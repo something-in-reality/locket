@@ -1,8 +1,8 @@
 //! palm — the one door to the cluster.
 //!
-//! Two commands, by design: `deploy` reconciles the cluster toward its
-//! declared shape; `status` asks the live mesh what shape it actually has.
-//! Everything else is a library, not a verb.
+//! Three commands, by design: `new` scaffolds an application, `deploy`
+//! reconciles the cluster toward its declared shape, `status` asks the live
+//! mesh what shape it actually has. Everything else is a library, not a verb.
 
 use std::path::PathBuf;
 
@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use palm_core::{identity, worldgen};
 
 mod effects;
+mod scaffold;
 
 #[derive(Parser)]
 #[command(
@@ -29,6 +30,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Scaffold a new 012 application (an opinionated `cargo new`).
+    New {
+        /// Application name ([a-z][a-z0-9-]*); becomes the directory name.
+        name: String,
+    },
     /// Reconcile the cluster toward its declared shape.
     Deploy {
         /// Cluster name (defaults to the sole manifest in clusters/).
@@ -45,6 +51,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let data = cli.data.as_deref();
     match cli.cmd {
+        Cmd::New { name } => scaffold::scaffold(&name),
         Cmd::Deploy { cluster } => {
             let seed = identity::Seed::load()?;
             let mut generated = worldgen::plan(cluster.as_deref(), data)?;

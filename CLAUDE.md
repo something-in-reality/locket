@@ -9,7 +9,7 @@ future 012 applications scaffold from.
 
 - `crates/model` — the contract: `Manifest` (what humans write) and `World`
   (what Nix consumes). One direction: manifest → world.
-- `crates/palm` — the CLI (`deploy`, `status`; everything else is a library).
+- `crates/palm` — the CLI (`new`, `deploy`, `status`; everything else is a library).
   Pure core (`worldgen`, `identity`); every effect goes through `effects.rs`.
   The pure core is the future wasm component.
 - `nix/world.nix` — the one interpreter: world.json → nixosConfigurations.

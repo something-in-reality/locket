@@ -1,0 +1,6 @@
+package __NAME__:app@0.1.0;
+
+world app {
+    /// The component's surface — replace with the real interface.
+    export hello: func() -> string;
+}
