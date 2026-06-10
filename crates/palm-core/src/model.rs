@@ -103,6 +103,43 @@ impl Manifest {
 }
 
 // ---------------------------------------------------------------------------
+// Bootstrap: clusters/<name>.bootstrap.toml — transport plumbing, quarantined.
+
+/// SSH deploy targets, one per host — rung (a) of the transport ladder,
+/// kept out of the manifest and the world so addresses never become part
+/// of the cluster's shape. The file dies when mesh-native deploy lands.
+/// `local` names the machine palm runs on.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bootstrap {
+    #[serde(default)]
+    pub targets: BTreeMap<String, String>,
+}
+
+impl Bootstrap {
+    pub fn parse(text: &str) -> Result<Self> {
+        toml::from_str(text).context("parsing bootstrap targets")
+    }
+
+    /// Every target names a declared host; `local` only fits a member —
+    /// the operator's machine cannot kexec itself into an installer.
+    pub fn validate(&self, world: &World) -> Result<()> {
+        for (host, target) in &self.targets {
+            let Some(declared) = world.hosts.get(host) else {
+                bail!(
+                    "bootstrap target `{host}` names no host in cluster `{}`",
+                    world.cluster
+                );
+            };
+            if target == "local" && declared.system.is_none() {
+                bail!("host `{host}` is fresh but targeted `local` — bootstrap needs a remote target");
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // World: world.json, fully explicit, the only thing Nix reads.
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,7 +172,7 @@ pub struct Account {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorldHost {
     /// From `hosts/<h>/facter.json` — the observed hardware truth.
-    /// `None` means the host is virgin: declared and deployable-to, with no
+    /// `None` means the host is fresh: declared and deployable-to, with no
     /// hardware report observed yet.
     pub system: Option<String>,
     /// The complete feature list: manifest features plus the injected ssh

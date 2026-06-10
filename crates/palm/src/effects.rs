@@ -1,9 +1,11 @@
-//! The impure edge of palm: file writes, git, and (as they land)
-//! subprocesses and the mesh. The other modules return plans; this one
-//! applies them.
+//! The impure edge of palm: file writes, git, and the subprocesses deploy
+//! drives (nix, ssh, nixos-anywhere). The other modules return plans; this
+//! one applies them.
 
 use std::fs;
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
@@ -59,6 +61,206 @@ fn git_add(generated: &Generated, rel: &str) -> Result<()> {
         .with_context(|| format!("running git add {rel}"))?;
     if !status.success() {
         bail!("git add {rel} exited with {status}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Deploy effects. Every subprocess inherits stderr so long builds and
+// installs stay visible; stdout is captured only where it carries a value.
+
+/// Builds one attribute of a host's configuration against the live data
+/// tree. Both repos are git worktrees, so plain paths give dirty-tree
+/// flake semantics: tracked files, no commit required.
+pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<PathBuf> {
+    let installable = format!(
+        "{}#nixosConfigurations.{host}.config.system.build.{attr}",
+        flake.display()
+    );
+    println!("building {installable}");
+    let out = Command::new("nix")
+        .args(["build", "--no-link", "--print-out-paths", &installable])
+        .arg("--override-input")
+        .arg("data")
+        .arg(data)
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running nix build")?;
+    if !out.status.success() {
+        bail!("nix build {installable} exited with {}", out.status);
+    }
+    let path = String::from_utf8(out.stdout).context("nix build output")?;
+    Ok(PathBuf::from(path.trim()))
+}
+
+/// Copies a closure to a member over SSH.
+pub fn copy_closure(store_path: &Path, target: &str) -> Result<()> {
+    run_visible(
+        Command::new("nix")
+            .args(["copy", "--to", &format!("ssh-ng://{target}")])
+            .arg(store_path),
+        "nix copy",
+    )
+}
+
+/// Sets the system profile and switches into the new configuration.
+pub fn activate_local(toplevel: &Path) -> Result<()> {
+    run_visible(
+        Command::new("sudo")
+            .args(["nix-env", "--profile", "/nix/var/nix/profiles/system", "--set"])
+            .arg(toplevel),
+        "setting system profile",
+    )?;
+    run_visible(
+        Command::new("sudo")
+            .arg(toplevel.join("bin/switch-to-configuration"))
+            .arg("switch"),
+        "switch-to-configuration",
+    )
+}
+
+pub fn activate_remote(toplevel: &Path, target: &str) -> Result<()> {
+    let script = format!(
+        "nix-env --profile /nix/var/nix/profiles/system --set {p} && {p}/bin/switch-to-configuration switch",
+        p = toplevel.display()
+    );
+    run_visible(
+        Command::new("ssh").args([target, &script]),
+        "remote activation",
+    )
+}
+
+/// Delivers the host's identity key on the machine palm runs on.
+pub fn write_key_local(seed: &Seed, host: &str) -> Result<()> {
+    let key = identity::key_file(seed, host)?;
+    pipe_into(
+        Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", KEY_PATH]),
+        &key,
+        "installing key file",
+    )
+}
+
+/// Delivers the host's identity key to a member over SSH.
+pub fn write_key_remote(seed: &Seed, host: &str, target: &str) -> Result<()> {
+    let key = identity::key_file(seed, host)?;
+    let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {KEY_PATH}");
+    pipe_into(
+        Command::new("ssh").args([target, &script]),
+        &key,
+        "delivering key file",
+    )
+}
+
+/// Where deploy places the key, root-owned; the runtime feature hands it
+/// to hostd through systemd credentials.
+const KEY_PATH: &str = "/var/lib/hostd/iroh.key";
+
+/// kexecs a fresh machine into the NixOS installer.
+pub fn kexec(target: &str) -> Result<()> {
+    run_visible(
+        Command::new("nixos-anywhere").args(["--phases", "kexec", "--target-host", target]),
+        "nixos-anywhere kexec",
+    )
+}
+
+/// Captures the hardware report from the installer into the data repo.
+/// The installer's host key differs from the machine's by construction,
+/// so verification is off for this one bootstrap-phase call.
+pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
+    let out = Command::new("ssh")
+        .args([
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            target,
+            "nixos-facter",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running nixos-facter on the installer")?;
+    if !out.status.success() {
+        bail!("nixos-facter on {target} exited with {}", out.status);
+    }
+    let rel = format!("hosts/{host}/facter.json");
+    let path = root.join(&rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    fs::write(&path, &out.stdout).with_context(|| format!("writing {}", path.display()))?;
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["add", &rel])
+        .status()
+        .with_context(|| format!("running git add {rel}"))?;
+    if !status.success() {
+        bail!("git add {rel} exited with {status}");
+    }
+    println!("hardware observed → {}", path.display());
+    Ok(())
+}
+
+/// Installs a freshly built system onto a kexec'd machine: disko, install,
+/// reboot, with the identity key delivered into the image.
+pub fn install(
+    seed: &Seed,
+    host: &str,
+    target: &str,
+    disko: &Path,
+    toplevel: &Path,
+) -> Result<()> {
+    let tree = tempdir(host)?;
+    let key_path = tree.join("var/lib/hostd/iroh.key");
+    fs::create_dir_all(key_path.parent().context("key tree")?).context("creating key tree")?;
+    fs::write(&key_path, identity::key_file(seed, host)?).context("writing key tree")?;
+    let result = run_visible(
+        Command::new("nixos-anywhere")
+            .args(["--phases", "disko,install,reboot"])
+            .arg("--store-paths")
+            .arg(disko)
+            .arg(toplevel)
+            .arg("--extra-files")
+            .arg(&tree)
+            .args(["--target-host", target]),
+        "nixos-anywhere install",
+    );
+    let _ = fs::remove_dir_all(&tree);
+    result
+}
+
+fn tempdir(host: &str) -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("palm-deploy-{host}-{}", std::process::id()));
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
+    let status = cmd
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .with_context(|| format!("running {what}"))?;
+    if !status.success() {
+        bail!("{what} exited with {status}");
+    }
+    Ok(())
+}
+
+fn pipe_into(cmd: &mut Command, input: &str, what: &str) -> Result<()> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {what}"))?;
+    child
+        .stdin
+        .take()
+        .with_context(|| format!("{what}: no stdin"))?
+        .write_all(input.as_bytes())
+        .with_context(|| format!("{what}: writing stdin"))?;
+    let status = child.wait().with_context(|| format!("waiting for {what}"))?;
+    if !status.success() {
+        bail!("{what} exited with {status}");
     }
     Ok(())
 }

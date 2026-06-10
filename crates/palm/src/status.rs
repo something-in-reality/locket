@@ -28,7 +28,7 @@ pub async fn run(world: &World) -> Result<()> {
     let width = world.hosts.keys().map(String::len).max().unwrap_or(0);
     for (name, host) in &world.hosts {
         if host.system.is_none() {
-            println!("{name:width$}  virgin — declared, never deployed");
+            println!("{name:width$}  fresh — declared, never deployed");
             continue;
         }
         let Some(addr) = roster.addr_of(name) else {

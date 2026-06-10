@@ -76,6 +76,19 @@ pub fn id_pub(seed: &Seed, host: &str) -> Result<String> {
     Ok(format!("{}\n", key.public()))
 }
 
+/// The delivered key file body (`/var/lib/palm/iroh.key`): the host's iroh
+/// secret as 64 hex characters. Deploy writes it; hostd reads it.
+pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
+    use std::fmt::Write;
+    let key = iroh_key(&host_root(seed, host)?)?;
+    let mut text = String::with_capacity(65);
+    for byte in key.to_bytes() {
+        write!(text, "{byte:02x}").context("encoding key file")?;
+    }
+    text.push('\n');
+    Ok(text)
+}
+
 fn hex_decode(s: &str) -> Result<[u8; 32]> {
     if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("expected 64 hex characters, got {} bytes", s.len());
@@ -124,5 +137,13 @@ mod tests {
         let root = host_root(&seed(), "dev-vm").unwrap();
         let key = iroh_key(&root).unwrap();
         assert_ne!(root, key.to_bytes());
+    }
+
+    #[test]
+    fn key_file_encodes_the_secret() {
+        let text = key_file(&seed(), "dev-vm").unwrap();
+        let bytes = hex_decode(text.trim()).unwrap();
+        let key = iroh_key(&host_root(&seed(), "dev-vm").unwrap()).unwrap();
+        assert_eq!(bytes, key.to_bytes());
     }
 }

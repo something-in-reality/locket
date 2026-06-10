@@ -28,7 +28,7 @@ impl Generated {
             .filter(|h| h.system.is_some())
             .count();
         println!(
-            "world `{}`: {} hosts ({} member, {} virgin){} → {}",
+            "world `{}`: {} hosts ({} member, {} fresh){} → {}",
             self.world.cluster,
             self.world.hosts.len(),
             members,
@@ -191,7 +191,7 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
 }
 
 /// `system` comes from the facter report — the observed hardware truth.
-/// A missing report means the host is virgin.
+/// A missing report means the host is fresh.
 fn system_of(host_dir: &Path) -> Result<Option<String>> {
     let facter = host_dir.join("facter.json");
     if !facter.is_file() {
@@ -299,6 +299,12 @@ fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
         .context("reading clusters/")?
         .into_iter()
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        // `<name>.bootstrap.toml` is the cluster's transport sidecar, not
+        // a manifest.
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(".bootstrap.toml"))
+        })
         .collect();
     match manifests.as_slice() {
         [one] => {

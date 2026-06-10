@@ -12,7 +12,7 @@ use serde::Deserialize;
 pub struct Config {
     /// This host's roster name.
     pub host: String,
-    /// Path of the iroh key file palm delivered at deploy.
+    /// Path of the host's iroh key file.
     pub key: PathBuf,
     /// Store path of the control component.
     pub component: PathBuf,

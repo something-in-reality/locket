@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use palm_core::{identity, worldgen};
 
+mod deploy;
 mod effects;
 mod scaffold;
 mod status;
@@ -25,8 +26,20 @@ struct Cli {
     #[arg(long, global = true)]
     data: Option<PathBuf>,
 
+    /// Path to the palm flake deploy builds against (defaults to ~/palm).
+    #[arg(long, global = true)]
+    flake: Option<PathBuf>,
+
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(flake) = flake {
+        return Ok(flake);
+    }
+    let home = std::env::var_os("HOME").context("HOME is unset")?;
+    Ok(PathBuf::from(home).join("palm"))
 }
 
 #[derive(Subcommand)]
@@ -51,9 +64,10 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let data = cli.data.as_deref();
-    match cli.cmd {
-        Cmd::New { name } => scaffold::scaffold(&name),
+    match &cli.cmd {
+        Cmd::New { name } => scaffold::scaffold(name),
         Cmd::Deploy { cluster } => {
+            let flake = flake_path(cli.flake.clone())?;
             let seed = identity::Seed::load()?;
             let mut generated = worldgen::plan(cluster.as_deref(), data)?;
             if effects::mint_identities(&generated, &seed)? > 0 {
@@ -61,7 +75,7 @@ fn main() -> Result<()> {
             }
             effects::commit_world(&generated)?;
             generated.report();
-            anyhow::bail!("deploy transport is not implemented yet")
+            deploy::run(&seed, generated, cluster.as_deref(), data, &flake)
         }
         Cmd::Status { cluster } => {
             let generated = worldgen::plan(cluster.as_deref(), data)?;
