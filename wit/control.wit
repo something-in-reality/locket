@@ -1,0 +1,35 @@
+package palm:host@0.1.0;
+
+/// The host's mesh, as the substrate exposes it to guests. Peers are roster
+/// names; addressing, keys, and transport stay on the host side of the seam.
+interface mesh {
+    /// Names of every roster peer.
+    peers: func() -> list<string>;
+
+    /// Dials the named peer now; true when a connection is established.
+    probe: func(peer: string) -> bool;
+}
+
+/// The control plane's first surface: a host reports its own state.
+interface status {
+    record peer-report {
+        name: string,
+        reachable: bool,
+    }
+
+    record report {
+        /// This host's roster name.
+        host: string,
+        /// The NixOS generation (store path of /run/current-system).
+        generation: string,
+        /// Roster adjacency, probed at call time.
+        peers: list<peer-report>,
+    }
+
+    get: func() -> report;
+}
+
+world control {
+    import mesh;
+    export status;
+}

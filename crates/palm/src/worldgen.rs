@@ -1,0 +1,308 @@
+//! The one reader: walk the repo, validate the declarations, plan the world.
+//!
+//! This module is pure — it reads the repo and returns a plan; `effects`
+//! applies plans. Validation happens here, against the declarations, so
+//! evaluation downstream starts from a world already known to be coherent.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldHost};
+
+pub struct Generated {
+    pub world: World,
+    pub rendered: String,
+    pub path: PathBuf,
+    pub changed: bool,
+    pub root: PathBuf,
+}
+
+impl Generated {
+    pub fn report(&self) {
+        let members = self
+            .world
+            .hosts
+            .values()
+            .filter(|h| h.system.is_some())
+            .count();
+        println!(
+            "world `{}`: {} hosts ({} member, {} virgin){} → {}",
+            self.world.cluster,
+            self.world.hosts.len(),
+            members,
+            self.world.hosts.len() - members,
+            if self.changed {
+                ", regenerated"
+            } else {
+                ", unchanged"
+            },
+            self.path.display()
+        );
+    }
+}
+
+pub fn plan(cluster: Option<&str>) -> Result<Generated> {
+    let root = repo_root()?;
+    let (name, manifest_path) = pick_cluster(&root, cluster)?;
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let manifest = Manifest::parse(&text)?;
+
+    let mut hosts = BTreeMap::new();
+    for (host, decl) in &manifest.hosts {
+        let host_dir = root.join("hosts").join(host);
+        let hardware = root.join("hardware").join(format!("{}.nix", decl.hardware));
+        if !hardware.is_file() {
+            bail!(
+                "host `{host}` names hardware profile `{}` but hardware/{}.nix does not exist",
+                decl.hardware,
+                decl.hardware
+            );
+        }
+        for f in &decl.features {
+            if !root.join("features").join(f).is_dir() {
+                bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
+            }
+        }
+        // The ssh transport feature is injected here, keeping manifests
+        // transport-free; the interpreter receives the complete list.
+        let mut features = vec!["base".to_string()];
+        features.extend(decl.features.iter().cloned());
+        features.push("identity-ssh".to_string());
+
+        let system = system_of(&host_dir).with_context(|| format!("host `{host}`"))?;
+
+        let endpoint = match fs::read_to_string(host_dir.join("id.pub")) {
+            Ok(s) => Some(s.trim().to_string()),
+            Err(_) => None,
+        };
+
+        // Config leaves in merge order: the hardware record, then each
+        // feature's leaves in declared order. A users/<name> feature's
+        // default.nix is its account leaf; its other leaves are ordinary.
+        let mut leaves = vec![rel(&root, &hardware)?];
+        let mut accounts = Vec::new();
+        for f in &features {
+            let dir = root.join("features").join(f);
+            let account_leaf = match f.strip_prefix("users/") {
+                Some(user) => {
+                    let leaf = dir.join("default.nix");
+                    if !leaf.is_file() {
+                        bail!("feature `{f}` declares no account (missing default.nix)");
+                    }
+                    accounts.push(Account {
+                        name: user.to_string(),
+                        leaf: rel(&root, &leaf)?,
+                    });
+                    Some(leaf)
+                }
+                None => None,
+            };
+            for p in nix_leaves(&dir)? {
+                if account_leaf.as_deref() == Some(p.as_path()) {
+                    continue;
+                }
+                leaves.push(rel(&root, &p)?);
+            }
+        }
+
+        // Home placement: a users/<name> feature's home tree applies to that
+        // user; any other feature's home tree applies to every account on the
+        // host except root. Secrets are excluded from placement.
+        let humans: Vec<String> = accounts
+            .iter()
+            .map(|a| a.name.clone())
+            .filter(|n| n != "root")
+            .collect();
+        let mut homes: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
+        for f in &features {
+            let files = home_files(&root.join("features").join(f))?;
+            if files.is_empty() {
+                continue;
+            }
+            let targets = match f.strip_prefix("users/") {
+                Some(user) => vec![user.to_string()],
+                None => humans.clone(),
+            };
+            for u in targets {
+                let placed = homes.entry(u.clone()).or_default();
+                for p in &files {
+                    if p.extension().is_some_and(|x| x == "secret") {
+                        eprintln!(
+                            "warning: skipping {} for `{u}` — secrets land later",
+                            rel(&root, p)?
+                        );
+                        continue;
+                    }
+                    placed.push(HomeFile {
+                        src: rel(&root, p)?,
+                        dst: home_dst(p)?,
+                    });
+                }
+            }
+        }
+
+        let settings = match serde_json::to_value(&decl.settings)? {
+            serde_json::Value::Object(map) => map,
+            other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
+        };
+
+        hosts.insert(
+            host.clone(),
+            WorldHost {
+                system,
+                features,
+                accounts,
+                settings,
+                endpoint,
+                leaves,
+                homes,
+            },
+        );
+    }
+
+    let relay_url = manifest.hosts.values().find_map(|d| {
+        let domain = d.settings.get("relay")?.get("domain")?.as_str()?;
+        Some(format!("https://{domain}"))
+    });
+
+    let world = World {
+        version: WORLD_VERSION,
+        cluster: name,
+        relay_url,
+        hosts,
+    };
+
+    let path = root.join("world.json");
+    let rendered = world.to_json()?;
+    let changed = fs::read_to_string(&path)
+        .map(|old| old != rendered)
+        .unwrap_or(true);
+
+    Ok(Generated {
+        world,
+        rendered,
+        path,
+        changed,
+        root,
+    })
+}
+
+/// `system` comes from the facter report — the observed hardware truth.
+/// A missing report means the host is virgin.
+fn system_of(host_dir: &Path) -> Result<Option<String>> {
+    let facter = host_dir.join("facter.json");
+    if !facter.is_file() {
+        return Ok(None);
+    }
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&facter)?).context("parsing facter.json")?;
+    report["system"]
+        .as_str()
+        .map(|s| Some(s.to_string()))
+        .context("facter.json has no `system` field")
+}
+
+/// All `.nix` files under a unit, sorted, excluding `home/` trees.
+fn nix_leaves(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(walk(dir)?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "nix"))
+        .filter(|p| !under_home(dir, p))
+        .collect())
+}
+
+/// All files under any `home/` tree of a unit, sorted.
+fn home_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(walk(dir)?
+        .into_iter()
+        .filter(|p| under_home(dir, p))
+        .collect())
+}
+
+fn under_home(unit: &Path, p: &Path) -> bool {
+    p.strip_prefix(unit)
+        .map(|r| r.components().any(|c| c.as_os_str() == "home"))
+        .unwrap_or(false)
+}
+
+/// Path inside the user's home: everything after the `home/` component.
+fn home_dst(p: &Path) -> Result<String> {
+    let s = p.to_string_lossy();
+    s.split_once("/home/")
+        .map(|(_, dst)| dst.to_string())
+        .ok_or_else(|| anyhow!("{} has no home/ component", p.display()))
+}
+
+/// Deterministic recursive walk (sorted at every level).
+fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p)?);
+        } else {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+fn rel(root: &Path, p: &Path) -> Result<String> {
+    Ok(p.strip_prefix(root)
+        .with_context(|| format!("{} lies outside the repo", p.display()))?
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn repo_root() -> Result<PathBuf> {
+    let mut dir = std::env::current_dir()?;
+    loop {
+        if dir.join("clusters").is_dir() {
+            return Ok(dir);
+        }
+        if !dir.pop() {
+            bail!("not inside a cluster-data repo (no clusters/ directory above the cwd)");
+        }
+    }
+}
+
+fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
+    if let Some(n) = name {
+        let p = root.join("clusters").join(format!("{n}.toml"));
+        if !p.is_file() {
+            bail!("no such cluster: {}", p.display());
+        }
+        return Ok((n.to_string(), p));
+    }
+    let manifests: Vec<_> = fs::read_dir(root.join("clusters"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    match manifests.as_slice() {
+        [one] => {
+            let stem = one
+                .file_stem()
+                .ok_or_else(|| anyhow!("{} has no file stem", one.display()))?
+                .to_string_lossy()
+                .into_owned();
+            Ok((stem, one.clone()))
+        }
+        [] => bail!("clusters/ holds no manifest"),
+        many => bail!(
+            "clusters/ holds {} manifests — name one: {}",
+            many.len(),
+            many.iter()
+                .filter_map(|p| p.file_stem())
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}

@@ -1,0 +1,108 @@
+# The one interpreter: world.json → nixosConfigurations.
+#
+# palm enumerates every leaf and home file into the world; this file
+# interprets that enumeration: import each Nix value, route its classes,
+# hand the fragments to the module system.
+#
+# Leaf grammar:
+#   *.nix evaluates to class-prefixed fragments (system. = every OS,
+#   nixos. = Linux, darwin. = dropped on this fleet); a fragment may itself
+#   be a module function; a leaf `<name>.nix` evaluating to { } installs
+#   pkgs.<name>; a users/<name> feature's default.nix carries `user = {…}`,
+#   the account declaration.
+{
+  lib,
+  nixpkgs,
+  disko,
+  root,
+}:
+let
+  worldFile = root + "/world.json";
+  hasWorld = builtins.pathExists worldFile;
+  world = builtins.fromJSON (builtins.readFile worldFile);
+
+  # Virgin hosts (no facter report yet) are declared but not buildable.
+  members = lib.filterAttrs (_: h: h.system != null) world.hosts;
+
+  leafModule =
+    relPath:
+    { pkgs, ... }@args:
+    let
+      base = baseNameOf relPath;
+      name = lib.removeSuffix ".nix" base;
+      raw = import (root + "/${relPath}");
+      v = if lib.isFunction raw then raw args else raw;
+      resolve = frag: if lib.isFunction frag then frag args else frag;
+      routed = lib.recursiveUpdate (resolve (v.system or { })) (resolve (v.nixos or { }));
+    in
+    if v == { } then
+      (if base == "default.nix" then { } else { environment.systemPackages = [ pkgs.${name} ]; })
+    else
+      routed;
+
+  ancestorsOf =
+    dst:
+    let
+      parts = lib.init (lib.splitString "/" dst);
+    in
+    lib.foldl' (
+      acc: part: acc ++ [ (if acc == [ ] then part else lib.last acc + "/" + part) ]
+    ) [ ] parts;
+
+  # Root-owned symlinks into the store; the user's ancestor directories are
+  # created first so ownership stays sane.
+  homeModule =
+    user: files:
+    let
+      homeDir = if user == "root" then "/root" else "/home/${user}";
+      group = if user == "root" then "root" else "users";
+      dirs = lib.unique (lib.concatMap (f: ancestorsOf f.dst) files);
+    in
+    {
+      systemd.tmpfiles.rules =
+        map (d: "d ${homeDir}/${d} 0755 ${user} ${group} -") dirs
+        ++ map (f: "L+ ${homeDir}/${f.dst} - - - - ${root + "/${f.src}"}") files;
+    };
+
+  userModule =
+    account:
+    { pkgs, ... }:
+    let
+      decl = import (root + "/${account.leaf}");
+      cfg = decl.user or { };
+      shell = lib.optionalAttrs (cfg ? shell) { shell = pkgs.${cfg.shell}; };
+    in
+    {
+      users.users.${account.name} =
+        builtins.removeAttrs cfg [ "shell" ]
+        // shell
+        // lib.optionalAttrs (account.name != "root") { isNormalUser = true; };
+    }
+    # declaring a shell implies enabling it — the account carries its program
+    // lib.optionalAttrs (cfg ? shell) { programs.${cfg.shell}.enable = true; };
+
+  mkHost =
+    name: h:
+    nixpkgs.lib.nixosSystem {
+      specialArgs = {
+        world012 = world;
+        hostName012 = name;
+        settings012 = h.settings;
+      };
+      modules = [
+        disko.nixosModules.disko
+        {
+          networking.hostName = name;
+          nixpkgs.hostPlatform = h.system;
+          # system != null ⟺ the report exists (its only source)
+          hardware.facter.reportPath = root + "/hosts/${name}/facter.json";
+        }
+      ]
+      ++ map leafModule h.leaves
+      ++ map userModule h.accounts
+      ++ lib.mapAttrsToList homeModule h.homes;
+    };
+in
+{
+  nixosConfigurations = if hasWorld then lib.mapAttrs mkHost members else { };
+}
