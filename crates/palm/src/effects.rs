@@ -107,7 +107,12 @@ pub fn copy_closure(store_path: &Path, target: &str) -> Result<()> {
 pub fn activate_local(toplevel: &Path) -> Result<()> {
     run_visible(
         Command::new("sudo")
-            .args(["nix-env", "--profile", "/nix/var/nix/profiles/system", "--set"])
+            .args([
+                "nix-env",
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "--set",
+            ])
             .arg(toplevel),
         "setting system profile",
     )?;
@@ -203,13 +208,7 @@ pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
 
 /// Installs a freshly built system onto a kexec'd machine: disko, install,
 /// reboot, with the identity key delivered into the image.
-pub fn install(
-    seed: &Seed,
-    host: &str,
-    target: &str,
-    disko: &Path,
-    toplevel: &Path,
-) -> Result<()> {
+pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &Path) -> Result<()> {
     let tree = tempdir(host)?;
     let key_path = tree.join("var/lib/hostd/iroh.key");
     fs::create_dir_all(key_path.parent().context("key tree")?).context("creating key tree")?;
@@ -258,7 +257,9 @@ fn pipe_into(cmd: &mut Command, input: &str, what: &str) -> Result<()> {
         .with_context(|| format!("{what}: no stdin"))?
         .write_all(input.as_bytes())
         .with_context(|| format!("{what}: writing stdin"))?;
-    let status = child.wait().with_context(|| format!("waiting for {what}"))?;
+    let status = child
+        .wait()
+        .with_context(|| format!("waiting for {what}"))?;
     if !status.success() {
         bail!("{what} exited with {status}");
     }

@@ -132,7 +132,9 @@ impl Bootstrap {
                 );
             };
             if target == "local" && declared.system.is_none() {
-                bail!("host `{host}` is fresh but targeted `local` — bootstrap needs a remote target");
+                bail!(
+                    "host `{host}` is fresh but targeted `local` — bootstrap needs a remote target"
+                );
             }
         }
         Ok(())
