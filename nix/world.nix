@@ -15,6 +15,9 @@
   nixpkgs,
   disko,
   root,
+  # system → palm's own packages for it ({ hostd, component }); the runtime
+  # feature places them on every member.
+  palmFor,
 }:
 let
   worldFile = root + "/world.json";
@@ -88,6 +91,7 @@ let
         world012 = world;
         hostName012 = name;
         settings012 = h.settings;
+        palm012 = palmFor h.system;
       };
       modules = [
         disko.nixosModules.disko

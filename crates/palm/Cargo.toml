@@ -5,5 +5,7 @@ edition.workspace = true
 
 [dependencies]
 palm-core.workspace = true
+mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
+tokio.workspace = true

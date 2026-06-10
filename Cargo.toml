@@ -1,13 +1,19 @@
 [workspace]
 resolver = "2"
-members = ["crates/palm-core", "crates/palm"]
-default-members = ["crates/palm-core", "crates/palm"]
+members = ["crates/palm-core", "crates/palm", "crates/mesh", "crates/hostd"]
+default-members = [
+  "crates/palm-core",
+  "crates/palm",
+  "crates/mesh",
+  "crates/hostd",
+]
 
 [workspace.package]
 edition = "2024"
 
 [workspace.dependencies]
 palm-core = { path = "crates/palm-core" }
+mesh = { path = "crates/mesh" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
@@ -15,3 +21,12 @@ anyhow = "1"
 hkdf = "0.12"
 sha2 = "0.10"
 iroh-base = { version = "1.0.0-rc.1", features = ["key"] }
+iroh = "1.0.0-rc.1"
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "macros",
+  "time",
+  "signal",
+] }
+wasmtime = "45"
+wasmtime-wasi = "45"

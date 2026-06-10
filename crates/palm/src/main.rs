@@ -6,12 +6,13 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use palm_core::{identity, worldgen};
 
 mod effects;
 mod scaffold;
+mod status;
 
 #[derive(Parser)]
 #[command(
@@ -64,9 +65,9 @@ fn main() -> Result<()> {
         }
         Cmd::Status { cluster } => {
             let generated = worldgen::plan(cluster.as_deref(), data)?;
-            effects::commit_world(&generated)?;
-            generated.report();
-            anyhow::bail!("status is not implemented yet")
+            tokio::runtime::Runtime::new()
+                .context("starting tokio")?
+                .block_on(status::run(&generated.world))
         }
     }
 }

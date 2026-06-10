@@ -56,6 +56,14 @@ pub fn host_root(seed: &Seed, host: &str) -> Result<[u8; 32]> {
     derive(&seed.0, &format!("host/{host}"))
 }
 
+/// The operator's identity root: the CLI dials the mesh with a face derived
+/// here, so the relay and authorization can recognize the operator the same
+/// way they recognize hosts. The info string sits outside the `host/`
+/// namespace, so no host name can collide with it.
+pub fn operator_root(seed: &Seed) -> Result<[u8; 32]> {
+    derive(&seed.0, "operator")
+}
+
 /// The host's network face: its iroh secret key. The public half is the
 /// EndpointId — the address the mesh dials.
 pub fn iroh_face(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
@@ -104,6 +112,14 @@ mod tests {
         let a = id_pub(&seed(), "dev-vm").unwrap();
         let b = id_pub(&seed(), "vm").unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn operator_is_no_host() {
+        let operator = operator_root(&seed()).unwrap();
+        for host in ["operator", "dev-vm"] {
+            assert_ne!(operator, host_root(&seed(), host).unwrap());
+        }
     }
 
     #[test]

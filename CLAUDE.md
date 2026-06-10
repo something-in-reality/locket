@@ -11,9 +11,18 @@ future 012 applications scaffold from.
   `worldgen` (the one reader), `identity` (seed → roots → faces). Builds
   twice: an rlib the CLI links, and a wasm component exporting the
   `palm:host` control world (the artifact hostd runs).
+- `crates/mesh` — the transport seam: iroh endpoint construction, the static
+  roster, the control protocol (ALPN `012/control/0`, one JSON request per
+  bi-stream, FIN-framed). palm dials through it; hostd accepts through it.
+- `crates/hostd` — the host daemon, the licensed native layer: load the
+  identity key, run the endpoint, make components callable, wire
+  capabilities. It routes control requests into palm.wasm (fresh
+  instantiation per request) and implements the guest's `mesh` import
+  against the live endpoint. Native code moves bytes to and from
+  components; it never interprets them.
 - `crates/palm` — the CLI shell (`new`, `deploy`, `status`); every effect
-  goes through `effects.rs`/`scaffold.rs`. Scaffold templates live in
-  `crates/palm/templates/` and ship inside the binary.
+  goes through `effects.rs`/`scaffold.rs`/`status.rs`. Scaffold templates
+  live in `crates/palm/templates/` and ship inside the binary.
 - `nix/world.nix` — the one interpreter: world.json → nixosConfigurations.
   It interprets exactly what worldgen enumerated; it discovers nothing.
 - `wit/` — the `palm:host` contract.
