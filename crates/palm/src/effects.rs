@@ -7,8 +7,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::identity::{self, Seed};
-use crate::worldgen::Generated;
+use palm_core::identity::{self, Seed};
+use palm_core::worldgen::Generated;
 
 /// Persist the planned world: write world.json and add it to the git index,
 /// where pure flake evaluation reads from.

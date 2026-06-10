@@ -4,12 +4,13 @@
 //! declared shape; `status` asks the live mesh what shape it actually has.
 //! Everything else is a library, not a verb.
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use palm_core::{identity, worldgen};
 
 mod effects;
-mod identity;
-mod worldgen;
 
 #[derive(Parser)]
 #[command(
@@ -18,6 +19,10 @@ mod worldgen;
     about = "palm — reads the cluster data, produces the machines"
 )]
 struct Cli {
+    /// Path to the cluster-data repo (defaults to the repo enclosing the cwd).
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -38,19 +43,20 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let data = cli.data.as_deref();
     match cli.cmd {
         Cmd::Deploy { cluster } => {
             let seed = identity::Seed::load()?;
-            let mut generated = worldgen::plan(cluster.as_deref())?;
+            let mut generated = worldgen::plan(cluster.as_deref(), data)?;
             if effects::mint_identities(&generated, &seed)? > 0 {
-                generated = worldgen::plan(cluster.as_deref())?;
+                generated = worldgen::plan(cluster.as_deref(), data)?;
             }
             effects::commit_world(&generated)?;
             generated.report();
             anyhow::bail!("deploy transport is not implemented yet")
         }
         Cmd::Status { cluster } => {
-            let generated = worldgen::plan(cluster.as_deref())?;
+            let generated = worldgen::plan(cluster.as_deref(), data)?;
             effects::commit_world(&generated)?;
             generated.report();
             anyhow::bail!("status is not implemented yet")

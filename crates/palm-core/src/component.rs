@@ -1,8 +1,6 @@
-//! The status component — the control plane's first guest.
-//!
-//! Pure logic: ask the host about its roster, probe each peer, shape the
-//! report. Host name and generation arrive as environment variables set by
-//! hostd at instantiation; the mesh arrives as the imported `mesh` interface.
+//! palm-core as a guest: exports the `palm:host` control world. The host
+//! name and generation arrive as environment variables set by hostd at
+//! instantiation; the mesh arrives as the imported `mesh` interface.
 
 wit_bindgen::generate!({
     path: "../../wit",
@@ -12,9 +10,9 @@ wit_bindgen::generate!({
 use exports::palm::host::status::{Guest, PeerReport, Report};
 use palm::host::mesh;
 
-struct Status;
+struct Control;
 
-impl Guest for Status {
+impl Guest for Control {
     fn get() -> Report {
         let peers = mesh::peers()
             .into_iter()
@@ -31,4 +29,4 @@ impl Guest for Status {
     }
 }
 
-export!(Status);
+export!(Control);

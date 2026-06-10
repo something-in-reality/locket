@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldHost};
 use anyhow::{Context, Result, anyhow, bail};
-use model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldHost};
 
 pub struct Generated {
     pub world: World,
@@ -43,8 +43,8 @@ impl Generated {
     }
 }
 
-pub fn plan(cluster: Option<&str>) -> Result<Generated> {
-    let root = repo_root()?;
+pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
+    let root = repo_root(data)?;
     let (name, manifest_path) = pick_cluster(&root, cluster)?;
     let text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
@@ -261,7 +261,19 @@ fn rel(root: &Path, p: &Path) -> Result<String> {
         .into_owned())
 }
 
-fn repo_root() -> Result<PathBuf> {
+fn repo_root(data: Option<&Path>) -> Result<PathBuf> {
+    if let Some(d) = data {
+        let dir = d
+            .canonicalize()
+            .with_context(|| format!("resolving {}", d.display()))?;
+        if !dir.join("clusters").is_dir() {
+            bail!(
+                "{} is not a cluster-data repo (no clusters/ directory)",
+                dir.display()
+            );
+        }
+        return Ok(dir);
+    }
     let mut dir = std::env::current_dir()?;
     loop {
         if dir.join("clusters").is_dir() {

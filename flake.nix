@@ -1,27 +1,37 @@
 # palm — the tool. Reads a cluster-data repo (the `data` input; the CLI
-# overrides it on every invocation) and produces machines from it.
-# Surface: nixosConfigurations (from data), packages, checks (tool
-# correctness only — data validity is the CLI's job), devShells, formatter.
+# wires it on every invocation) and produces machines from it. This flake is
+# also the template shape for every 012 application: flake-parts + crane +
+# rust-toolchain.toml, with nextest/clippy/fmt as the check set.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
   inputs = {
-    nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.xz";
-    disko = {
-      url = "github:nix-community/disko";
-      inputs.nixpkgs.follows = "nixpkgs";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    treefmt-nix = {
-      url = "github:numtide/treefmt-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # The cluster-data repo. Locked for hermetic evaluation; the CLI passes
-    # --override-input data on every invocation, so the lock never goes stale
-    # in practice.
+
+    crane.url = "github:ipetkov/crane";
+
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # The cluster-data repo this palm builds from; the CLI wires the real
+    # location on every invocation.
     data = {
       url = "git+file:///home/dyl/infra";
       flake = false;
@@ -29,124 +39,112 @@
   };
 
   outputs =
-    {
-      self,
-      nixpkgs,
-      disko,
-      treefmt-nix,
-      rust-overlay,
-      data,
-    }:
-    let
-      lib = nixpkgs.lib;
+    inputs@{ flake-parts, ... }:
+    flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "aarch64-linux"
         "x86_64-linux"
+        "aarch64-darwin"
       ];
-      forAll = lib.genAttrs systems;
-      pkgsFor =
-        system:
-        import nixpkgs {
-          inherit system;
-          overlays = [ rust-overlay.overlays.default ];
-        };
 
-      # Stable toolchain with the wasm component target.
-      toolchainFor =
-        pkgs:
-        pkgs.rust-bin.stable.latest.default.override {
-          targets = [ "wasm32-wasip2" ];
-        };
-      rustPlatformFor =
-        pkgs:
-        pkgs.makeRustPlatform {
-          cargo = toolchainFor pkgs;
-          rustc = toolchainFor pkgs;
-        };
+      imports = [ inputs.treefmt-nix.flakeModule ];
 
-      world = import ./nix/world.nix {
-        inherit lib nixpkgs disko;
-        root = data.outPath;
-      };
+      flake.nixosConfigurations =
+        (import ./nix/world.nix {
+          lib = inputs.nixpkgs.lib;
+          nixpkgs = inputs.nixpkgs;
+          disko = inputs.disko;
+          root = inputs.data.outPath;
+        }).nixosConfigurations;
 
-      treefmtFor =
-        system:
-        treefmt-nix.lib.evalModule (pkgsFor system) {
-          projectRootFile = "flake.nix";
-          programs.nixfmt.enable = true;
-          programs.rustfmt.enable = true;
-          programs.taplo.enable = true;
-        };
-    in
-    {
-      inherit (world) nixosConfigurations;
-
-      packages = forAll (
-        system:
+      perSystem =
+        { system, ... }:
         let
-          pkgs = pkgsFor system;
-          rustPlatform = rustPlatformFor pkgs;
-        in
-        {
-          palm = rustPlatform.buildRustPackage {
-            pname = "palm";
-            version = "0.1.0";
-            src = ./.;
-            cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [
-              "-p"
-              "palm"
-            ];
+          pkgs = import inputs.nixpkgs {
+            inherit system;
+            overlays = [ inputs.rust-overlay.overlays.default ];
           };
 
-          status-component = pkgs.stdenv.mkDerivation {
-            pname = "status-component";
-            version = "0.1.0";
-            src = ./.;
-            cargoDeps = rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
-            nativeBuildInputs = [
-              rustPlatform.cargoSetupHook
-              (toolchainFor pkgs)
-            ];
-            buildPhase = ''
-              runHook preBuild
-              cargo build --release --target wasm32-wasip2 -p status-component
-              runHook postBuild
-            '';
-            installPhase = ''
-              runHook preInstall
-              install -Dm444 \
-                target/wasm32-wasip2/release/status_component.wasm \
-                $out/lib/status.wasm
-              runHook postInstall
-            '';
+          toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
+
+          # One arg set feeds the dep cache, the package, and the checks, so
+          # adding build inputs can never desync them. The source filter
+          # keeps .wit files alongside the cargo sources (wit-bindgen reads
+          # them at compile time).
+          srcFilter =
+            path: type: (builtins.match ".*\\.wit$" path != null) || (craneLib.filterCargoSources path type);
+          commonArgs = {
+            src = inputs.nixpkgs.lib.cleanSourceWith {
+              src = craneLib.path ./.;
+              filter = srcFilter;
+            };
+            strictDeps = true;
           };
-        }
-      );
-
-      checks = forAll (system: {
-        palm = self.packages.${system}.palm;
-        status-component = self.packages.${system}.status-component;
-        fmt = (treefmtFor system).config.build.check self;
-      });
-
-      devShells = forAll (
-        system:
-        let
-          pkgs = pkgsFor system;
+          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          args = commonArgs // {
+            inherit cargoArtifacts;
+          };
         in
         {
-          default = pkgs.mkShell {
+          packages = {
+            default = craneLib.buildPackage (
+              args
+              // {
+                pname = "palm";
+                cargoExtraArgs = "-p palm";
+              }
+            );
+
+            # palm-core compiled as a wasm component: the same pure core the
+            # CLI links natively, exported through the palm:host control
+            # world for hostd to run.
+            palm-component = craneLib.buildPackage (
+              commonArgs
+              // {
+                pname = "palm-component";
+                cargoExtraArgs = "-p palm-core";
+                CARGO_BUILD_TARGET = "wasm32-wasip2";
+                doCheck = false;
+                installPhaseCommand = ''
+                  mkdir -p $out/lib
+                  cp target/wasm32-wasip2/release/palm_core.wasm $out/lib/palm.wasm
+                '';
+              }
+            );
+          };
+
+          devShells.default = pkgs.mkShell {
             packages = [
-              (toolchainFor pkgs)
-              pkgs.rust-analyzer
+              toolchain
+              pkgs.cargo-nextest
               pkgs.nixos-anywhere
               pkgs.nixos-facter
             ];
           };
-        }
-      );
 
-      formatter = forAll (system: (treefmtFor system).config.build.wrapper);
+          checks = {
+            nextest = craneLib.cargoNextest (
+              args
+              // {
+                cargoNextestExtraArgs = "--no-tests=pass";
+              }
+            );
+
+            clippy = craneLib.cargoClippy (
+              args
+              // {
+                cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+              }
+            );
+          };
+
+          treefmt = {
+            projectRootFile = "flake.nix";
+            programs.nixfmt.enable = true;
+            programs.rustfmt.enable = true;
+            programs.taplo.enable = true;
+          };
+        };
     };
 }
