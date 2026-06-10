@@ -72,8 +72,12 @@
           # adding build inputs can never desync them. The source filter
           # keeps .wit files alongside the cargo sources (wit-bindgen reads
           # them at compile time).
+          # keeps .wit files and the scaffold templates alongside cargo sources
           srcFilter =
-            path: type: (builtins.match ".*\\.wit$" path != null) || (craneLib.filterCargoSources path type);
+            path: type:
+            (builtins.match ".*\\.wit$" path != null)
+            || (builtins.match ".*/templates/.*" path != null)
+            || (craneLib.filterCargoSources path type);
           commonArgs = {
             src = inputs.nixpkgs.lib.cleanSourceWith {
               src = craneLib.path ./.;
