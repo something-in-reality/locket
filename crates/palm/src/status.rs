@@ -9,11 +9,10 @@ use palm_core::model::World;
 /// addressed through the cluster relay.
 fn roster_of(world: &World) -> Result<mesh::Roster> {
     mesh::Roster::parse(
-        world.hosts.iter().filter_map(|(name, host)| {
-            host.endpoint
-                .as_deref()
-                .map(|id| (name.as_str(), id.trim()))
-        }),
+        world
+            .hosts
+            .iter()
+            .filter_map(|(name, host)| host.endpoint.as_deref().map(|id| (name.as_str(), id))),
         world.relay_url.as_deref(),
     )
 }

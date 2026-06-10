@@ -12,6 +12,9 @@ use anyhow::{Context, Result, bail};
 const FILES: &[(&str, &str)] = &[
     ("flake.nix", include_str!("../templates/flake.nix")),
     ("Cargo.toml", include_str!("../templates/Cargo.toml")),
+    // The lockfile ships with the template: a scaffolded repo passes
+    // `nix flake check` offline, before cargo has ever run in it.
+    ("Cargo.lock", include_str!("../templates/Cargo.lock")),
     ("src/lib.rs", include_str!("../templates/lib.rs")),
     ("wit/app.wit", include_str!("../templates/app.wit")),
     (".envrc", include_str!("../templates/envrc")),

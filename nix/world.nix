@@ -27,6 +27,14 @@ let
   # Virgin hosts (no facter report yet) are declared but not buildable.
   members = lib.filterAttrs (_: h: h.system != null) world.hosts;
 
+  # Recognized fragment classes. `darwin` is parsed and dropped on this
+  # fleet; anything else in a leaf is an error, never a silent no-op.
+  classes = [
+    "system"
+    "nixos"
+    "darwin"
+  ];
+
   leafModule =
     relPath:
     { pkgs, ... }@args:
@@ -37,9 +45,12 @@ let
       v = if lib.isFunction raw then raw args else raw;
       resolve = frag: if lib.isFunction frag then frag args else frag;
       routed = lib.recursiveUpdate (resolve (v.system or { })) (resolve (v.nixos or { }));
+      unclassed = lib.filter (k: !(lib.elem k classes)) (lib.attrNames v);
     in
     if v == { } then
       (if base == "default.nix" then { } else { environment.systemPackages = [ pkgs.${name} ]; })
+    else if unclassed != [ ] then
+      throw "leaf ${relPath}: unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
     else
       routed;
 

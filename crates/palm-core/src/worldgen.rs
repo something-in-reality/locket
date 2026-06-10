@@ -294,7 +294,10 @@ fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
         return Ok((n.to_string(), p));
     }
     let manifests: Vec<_> = fs::read_dir(root.join("clusters"))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .context("reading clusters/")?
+        .into_iter()
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     match manifests.as_slice() {
