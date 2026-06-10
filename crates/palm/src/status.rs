@@ -20,7 +20,7 @@ fn roster_of(world: &World) -> Result<mesh::Roster> {
 
 pub async fn run(world: &World) -> Result<()> {
     let seed = Seed::load()?;
-    let secret = identity::iroh_face(&identity::operator_root(&seed)?)?;
+    let secret = identity::iroh_key(&identity::operator_root(&seed)?)?;
     let roster = roster_of(world)?;
     let endpoint = mesh::endpoint(secret, roster.relay.as_ref())
         .await

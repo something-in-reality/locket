@@ -1,7 +1,10 @@
 # palm — the tool. Reads a cluster-data repo (the `data` input; the CLI
-# wires it on every invocation) and produces machines from it. This flake is
-# also the template shape for every 012 application: flake-parts + crane +
-# rust-toolchain.toml, with nextest/clippy/fmt as the check set.
+# wires it on every invocation) and produces machines from it.
+#
+# The 012 application shape lives in nix/app.nix, exported as
+# `flakeModules.app`; palm is the first app of its own template, so this
+# flake imports the same module every scaffolded app does and adds only
+# what makes palm palm: the CLI, hostd, and nixosConfigurations.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -42,6 +45,11 @@
     inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } (
       { withSystem, ... }:
+      let
+        appModule = import ./nix/app.nix {
+          inherit (inputs) rust-overlay crane treefmt-nix;
+        };
+      in
       {
         systems = [
           "aarch64-linux"
@@ -49,7 +57,10 @@
           "aarch64-darwin"
         ];
 
-        imports = [ inputs.treefmt-nix.flakeModule ];
+        imports = [ appModule ];
+
+        # The template, as every 012 application consumes it.
+        flake.flakeModules.app = appModule;
 
         flake.nixosConfigurations =
           (import ./nix/world.nix {
@@ -63,45 +74,30 @@
                 { config, ... }:
                 {
                   hostd = config.packages.hostd;
-                  component = config.packages.palm-component;
+                  component = "${config.packages.palm-component}/lib/palm-component.wasm";
                 }
               );
           }).nixosConfigurations;
 
         perSystem =
-          { system, config, ... }:
+          { config, pkgs, ... }:
           let
-            pkgs = import inputs.nixpkgs {
-              inherit system;
-              overlays = [ inputs.rust-overlay.overlays.default ];
-            };
-
-            toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-            craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
-
-            # One arg set feeds the dep cache, the package, and the checks, so
-            # adding build inputs can never desync them. The source filter
-            # keeps .wit files alongside the cargo sources (wit-bindgen reads
-            # them at compile time).
-            # keeps .wit files and the scaffold templates alongside cargo sources
-            srcFilter =
-              path: type:
-              (builtins.match ".*\\.wit$" path != null)
-              || (builtins.match ".*/templates/.*" path != null)
-              || (craneLib.filterCargoSources path type);
-            commonArgs = {
-              src = inputs.nixpkgs.lib.cleanSourceWith {
-                src = craneLib.path ./.;
-                filter = srcFilter;
-              };
-              strictDeps = true;
-            };
-            cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-            args = commonArgs // {
-              inherit cargoArtifacts;
-            };
+            inherit (config.app012.lib) craneLib args;
           in
           {
+            app012 = {
+              name = "palm-component";
+              crate = "palm-core";
+              keepSources = [ ".*/templates/.*" ];
+              devPackages = [
+                pkgs.nixos-anywhere
+                pkgs.nixos-facter
+              ];
+              # The loopback test consumes the built component instead of
+              # invoking cargo inside the sandbox.
+              testEnv.PALM_COMPONENT = "${config.packages.palm-component}/lib/palm-component.wasm";
+            };
+
             packages = {
               default = craneLib.buildPackage (
                 args
@@ -119,58 +115,6 @@
                   cargoExtraArgs = "-p hostd";
                 }
               );
-
-              # palm-core compiled as a wasm component: the same pure core the
-              # CLI links natively, exported through the palm:host control
-              # world for hostd to run.
-              palm-component = craneLib.buildPackage (
-                commonArgs
-                // {
-                  pname = "palm-component";
-                  cargoExtraArgs = "-p palm-core";
-                  CARGO_BUILD_TARGET = "wasm32-wasip2";
-                  doCheck = false;
-                  installPhaseCommand = ''
-                    mkdir -p $out/lib
-                    cp target/wasm32-wasip2/release/palm_core.wasm $out/lib/palm.wasm
-                  '';
-                }
-              );
-            };
-
-            devShells.default = pkgs.mkShell {
-              packages = [
-                toolchain
-                pkgs.cargo-nextest
-                pkgs.nixos-anywhere
-                pkgs.nixos-facter
-              ];
-            };
-
-            checks = {
-              # The loopback test consumes the built component instead of
-              # invoking cargo inside the sandbox.
-              nextest = craneLib.cargoNextest (
-                args
-                // {
-                  cargoNextestExtraArgs = "--no-tests=pass";
-                  PALM_COMPONENT = "${config.packages.palm-component}/lib/palm.wasm";
-                }
-              );
-
-              clippy = craneLib.cargoClippy (
-                args
-                // {
-                  cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-                }
-              );
-            };
-
-            treefmt = {
-              projectRootFile = "flake.nix";
-              programs.nixfmt.enable = true;
-              programs.rustfmt.enable = true;
-              programs.taplo.enable = true;
             };
           };
       }

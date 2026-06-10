@@ -1,5 +1,5 @@
 //! hostd — the native layer of a 012 host, licensed to do exactly four
-//! things: load the identity face, run the mesh endpoint, make components
+//! things: load the identity key, run the mesh endpoint, make components
 //! callable, and wire their capabilities. Native code moves bytes to and
 //! from components; it never interprets them.
 //!

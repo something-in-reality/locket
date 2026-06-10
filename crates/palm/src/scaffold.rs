@@ -1,7 +1,8 @@
 //! `palm new` — the opinionated scaffold. A 012 application is a wasm
-//! component repo: the standard flake, a pinned toolchain, a WIT world, and
-//! direnv wiring. Writing it is an effect; this module is part of the
-//! impure edge.
+//! component repo: a slim flake importing palm's `flakeModules.app` (the
+//! shape — toolchain, component build, checks — lives there, once), a WIT
+//! world, and direnv wiring. Writing it is an effect; this module is part
+//! of the impure edge.
 
 use std::fs;
 use std::process::Command;
@@ -11,10 +12,6 @@ use anyhow::{Context, Result, bail};
 const FILES: &[(&str, &str)] = &[
     ("flake.nix", include_str!("../templates/flake.nix")),
     ("Cargo.toml", include_str!("../templates/Cargo.toml")),
-    (
-        "rust-toolchain.toml",
-        include_str!("../templates/rust-toolchain.toml"),
-    ),
     ("src/lib.rs", include_str!("../templates/lib.rs")),
     ("wit/app.wit", include_str!("../templates/app.wit")),
     (".envrc", include_str!("../templates/envrc")),

@@ -1,7 +1,7 @@
-//! Identity derivation: one seed → per-host roots → per-protocol faces.
+//! Identity derivation: one seed → per-host roots → per-protocol keys.
 //!
 //! All derivation happens here, on the operator's machine. Hosts receive
-//! ready face key files at deploy and perform no identity cryptography.
+//! ready protocol key files at deploy and perform no identity cryptography.
 //! Derivation is deterministic: the same seed and host name always yield
 //! the same keys, so the operator carries no key database.
 
@@ -51,12 +51,12 @@ fn derive(ikm: &[u8], info: &str) -> Result<[u8; 32]> {
     Ok(okm)
 }
 
-/// The host's identity root: the single node all of its faces derive from.
+/// The host's identity root: the single node all of its protocol keys derive from.
 pub fn host_root(seed: &Seed, host: &str) -> Result<[u8; 32]> {
     derive(&seed.0, &format!("host/{host}"))
 }
 
-/// The operator's identity root: the CLI dials the mesh with a face derived
+/// The operator's identity root: the CLI dials the mesh with a key derived
 /// here, so the relay and authorization can recognize the operator the same
 /// way they recognize hosts. The info string sits outside the `host/`
 /// namespace, so no host name can collide with it.
@@ -64,19 +64,16 @@ pub fn operator_root(seed: &Seed) -> Result<[u8; 32]> {
     derive(&seed.0, "operator")
 }
 
-/// The host's network face: its iroh secret key. The public half is the
+/// The host's iroh key, derived at path `key/iroh` under its root. The public half is the
 /// EndpointId — the address the mesh dials.
-pub fn iroh_face(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
-    Ok(iroh_base::SecretKey::from_bytes(&derive(
-        root,
-        "face/iroh",
-    )?))
+pub fn iroh_key(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
+    Ok(iroh_base::SecretKey::from_bytes(&derive(root, "key/iroh")?))
 }
 
 /// The committed public identity (`hosts/<h>/id.pub`): the iroh public key.
 pub fn id_pub(seed: &Seed, host: &str) -> Result<String> {
-    let face = iroh_face(&host_root(seed, host)?)?;
-    Ok(format!("{}\n", face.public()))
+    let key = iroh_key(&host_root(seed, host)?)?;
+    Ok(format!("{}\n", key.public()))
 }
 
 fn hex_decode(s: &str) -> Result<[u8; 32]> {
@@ -123,9 +120,9 @@ mod tests {
     }
 
     #[test]
-    fn faces_differ_from_roots() {
+    fn keys_differ_from_roots() {
         let root = host_root(&seed(), "dev-vm").unwrap();
-        let face = iroh_face(&root).unwrap();
-        assert_ne!(root, face.to_bytes());
+        let key = iroh_key(&root).unwrap();
+        assert_ne!(root, key.to_bytes());
     }
 }

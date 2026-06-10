@@ -1,4 +1,7 @@
 [toolchain]
-channel = "stable"
+# Pinned, not "stable": the resolved compiler must not depend on whose
+# rust-overlay lock wins. Bumps are explicit diffs here, and flow to every
+# 012 application through flakeModules.app.
+channel = "1.96.0"
 components = ["rustfmt", "clippy", "rust-analyzer"]
 targets = ["wasm32-wasip2"]

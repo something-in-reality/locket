@@ -89,7 +89,7 @@ impl Roster {
 // ---------------------------------------------------------------------------
 // Endpoint: the one shape every 012 process binds.
 
-/// Binds an endpoint: identity from a derived face key, relay from the
+/// Binds an endpoint: identity from a derived protocol key, relay from the
 /// roster, no address lookup service.
 pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<Endpoint> {
     let relay_mode = match relay {
@@ -105,19 +105,19 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<End
         .context("binding iroh endpoint")
 }
 
-/// Loads a face secret key file: 64 hex characters, as palm delivers at
+/// Loads a protocol key file: 64 hex characters, as palm delivers at
 /// deploy.
 pub fn load_secret_key(path: &Path) -> Result<SecretKey> {
     let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading face key {}", path.display()))?;
+        .with_context(|| format!("reading key file {}", path.display()))?;
     let s = text.trim();
     if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("{} is not 64 hex characters", path.display());
     }
     let mut bytes = [0u8; 32];
     for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
-        let pair = std::str::from_utf8(chunk).context("face key encoding")?;
-        bytes[i] = u8::from_str_radix(pair, 16).context("face key encoding")?;
+        let pair = std::str::from_utf8(chunk).context("key file encoding")?;
+        bytes[i] = u8::from_str_radix(pair, 16).context("key file encoding")?;
     }
     Ok(SecretKey::from_bytes(&bytes))
 }
