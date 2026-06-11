@@ -212,7 +212,8 @@ fn place_homes(
         .collect();
     let mut homes: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
     for f in features {
-        let files = home_files(&root.join("features").join(f))?;
+        let unit = root.join("features").join(f);
+        let files = home_files(&unit)?;
         if files.is_empty() {
             continue;
         }
@@ -229,7 +230,7 @@ fn place_homes(
                 }
                 placed.push(HomeFile {
                     src: rel(root, p)?,
-                    dst: home_dst(p)?,
+                    dst: home_dst(&unit, p)?,
                 });
             }
         }
@@ -275,11 +276,18 @@ fn under_home(unit: &Path, p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Path inside the user's home: everything after the `home/` component.
-fn home_dst(p: &Path) -> Result<String> {
-    let s = p.to_string_lossy();
-    s.split_once("/home/")
-        .map(|(_, dst)| dst.to_string())
+/// Path inside the user's home: everything after the unit's `home/`
+/// component. Component-wise on the unit-relative path — a repo that
+/// itself lives under `/home/` cannot shadow the feature's tree.
+fn home_dst(unit: &Path, p: &Path) -> Result<String> {
+    let r = p
+        .strip_prefix(unit)
+        .with_context(|| format!("{} lies outside {}", p.display(), unit.display()))?;
+    let mut comps = r.components();
+    comps
+        .by_ref()
+        .any(|c| c.as_os_str() == "home")
+        .then(|| comps.as_path().to_string_lossy().into_owned())
         .ok_or_else(|| anyhow!("{} has no home/ component", p.display()))
 }
 
@@ -372,5 +380,24 @@ fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_dst_is_the_path_after_the_units_home_component() {
+        let unit = Path::new("/home/dyl/infra/features/dev/claude-code");
+        let p = unit.join("home/.claude/CLAUDE.md");
+        assert_eq!(home_dst(unit, &p).unwrap(), ".claude/CLAUDE.md");
+    }
+
+    #[test]
+    fn home_dst_refuses_a_file_outside_any_home_tree() {
+        let unit = Path::new("/home/dyl/infra/features/dev/zsh");
+        let p = unit.join("default.nix");
+        assert!(home_dst(unit, &p).is_err());
     }
 }
