@@ -44,18 +44,25 @@
   outputs =
     inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } (
-      { withSystem, ... }:
+      { withSystem, lib, ... }:
       let
-        appModule = import ./nix/app.nix {
-          inherit (inputs) rust-overlay crane treefmt-nix;
-        };
-      in
-      {
         systems = [
           "aarch64-linux"
           "x86_64-linux"
           "aarch64-darwin"
         ];
+
+        # The system palm's host-plane binaries build from — the operator's
+        # machine. One declared fact, not a mechanism; it dissolves when the
+        # fleet gains a builder per member architecture.
+        buildSystem = "aarch64-linux";
+
+        appModule = import ./nix/app.nix {
+          inherit (inputs) rust-overlay crane treefmt-nix;
+        };
+      in
+      {
+        inherit systems;
 
         imports = [ appModule ];
 
@@ -68,48 +75,109 @@
             nixpkgs = inputs.nixpkgs;
             disko = inputs.disko;
             root = inputs.data.outPath;
-            # Host-plane binaries build on the operator's machine: native
-            # for aarch64 members, cross-compiled for x86 members. The wasm
-            # component is target-independent — one artifact serves every
-            # host.
+            # Host-plane binaries build on the operator's machine — native
+            # for its own architecture, cross-compiled for the rest. The
+            # wasm component is target-independent: one artifact serves
+            # every host.
             palmFor =
               system:
-              withSystem "aarch64-linux" (
+              withSystem buildSystem (
                 { config, ... }:
                 let
-                  native = system == "aarch64-linux";
+                  suffix = if system == buildSystem then "" else "-${system}";
                 in
                 {
                   component = "${config.packages.palm-component}/lib/palm-component.wasm";
-                  hostd =
-                    if native then config.packages.hostd else config.packages.hostd-x86_64;
-                  iroh-relay =
-                    if native then config.packages.iroh-relay else config.packages.iroh-relay-x86_64;
+                  hostd = config.packages."hostd${suffix}";
+                  iroh-relay = config.packages."iroh-relay${suffix}";
                 }
               );
           }).nixosConfigurations;
 
         perSystem =
-          { config, pkgs, system, ... }:
+          {
+            config,
+            pkgs,
+            system,
+            ...
+          }:
           let
             inherit (config.app012.lib) craneLib args commonArgs;
 
-            # Cross toolchain for x86 members: rustc runs natively and emits
-            # x86 code (emulated rustc segfaults under qemu). Only palm's own
-            # binaries cross-build; everything else substitutes from the
-            # cache.
-            crossCc = pkgs.pkgsCross.gnu64.stdenv.cc;
-            crossEnv = {
-              CARGO_BUILD_TARGET = "x86_64-unknown-linux-gnu";
-              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${crossCc}/bin/${crossCc.targetPrefix}cc";
-              CC_x86_64_unknown_linux_gnu = "${crossCc}/bin/${crossCc.targetPrefix}cc";
-              HOST_CC = "${pkgs.stdenv.cc}/bin/cc";
-              doCheck = false;
+            irohRelaySrc = pkgs.fetchCrate {
+              pname = "iroh-relay";
+              version = "1.0.0-rc.1";
+              hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
             };
-            crossInstall = bin: ''
-              mkdir -p $out/bin
-              cp target/x86_64-unknown-linux-gnu/release/${bin} $out/bin/
-            '';
+
+            # Host-plane binaries for every other Linux member architecture,
+            # cross-compiled from this one: rustc runs natively and emits
+            # foreign code (emulated rustc segfaults under qemu). The
+            # mechanism names no architecture; rust-toolchain.toml must
+            # carry std for each target. Everything else substitutes from
+            # the cache.
+            crossSystems = builtins.filter (s: s != system && lib.hasSuffix "-linux" s) systems;
+            crossFor =
+              s:
+              let
+                cc =
+                  (import inputs.nixpkgs {
+                    localSystem = system;
+                    crossSystem = s;
+                  }).stdenv.cc;
+                target = builtins.replaceStrings [ "-linux" ] [ "-unknown-linux-gnu" ] s;
+                caps = lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target);
+              in
+              {
+                inherit target;
+                env = {
+                  CARGO_BUILD_TARGET = target;
+                  "CARGO_TARGET_${caps}_LINKER" = "${cc}/bin/${cc.targetPrefix}cc";
+                  "CC_${builtins.replaceStrings [ "-" ] [ "_" ] target}" = "${cc}/bin/${cc.targetPrefix}cc";
+                  HOST_CC = "${pkgs.stdenv.cc}/bin/cc";
+                  doCheck = false;
+                };
+              };
+            crossPackages = lib.listToAttrs (
+              lib.concatMap (
+                s:
+                let
+                  cross = crossFor s;
+                  install = bin: ''
+                    mkdir -p $out/bin
+                    cp target/${cross.target}/release/${bin} $out/bin/
+                  '';
+                in
+                [
+                  {
+                    name = "hostd-${s}";
+                    value = craneLib.buildPackage (
+                      commonArgs
+                      // cross.env
+                      // {
+                        pname = "hostd";
+                        cargoExtraArgs = "-p hostd";
+                        installPhaseCommand = install "hostd";
+                      }
+                    );
+                  }
+                  {
+                    name = "iroh-relay-${s}";
+                    value = craneLib.buildPackage (
+                      cross.env
+                      // {
+                        pname = "iroh-relay";
+                        version = "1.0.0-rc.1";
+                        src = irohRelaySrc;
+                        cargoExtraArgs = "--features server";
+                        strictDeps = true;
+                        installPhaseCommand = install "iroh-relay";
+                      }
+                    );
+                  }
+                ]
+              ) crossSystems
+            );
           in
           {
             app012 = {
@@ -152,43 +220,13 @@
               iroh-relay = craneLib.buildPackage {
                 pname = "iroh-relay";
                 version = "1.0.0-rc.1";
-                src = pkgs.fetchCrate {
-                  pname = "iroh-relay";
-                  version = "1.0.0-rc.1";
-                  hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
-                };
+                src = irohRelaySrc;
                 cargoExtraArgs = "--features server";
                 doCheck = false;
                 strictDeps = true;
               };
-
-              # x86 members' binaries, cross-compiled here.
-              hostd-x86_64 = craneLib.buildPackage (
-                commonArgs
-                // crossEnv
-                // {
-                  pname = "hostd";
-                  cargoExtraArgs = "-p hostd";
-                  installPhaseCommand = crossInstall "hostd";
-                }
-              );
-
-              iroh-relay-x86_64 = craneLib.buildPackage (
-                crossEnv
-                // {
-                  pname = "iroh-relay";
-                  version = "1.0.0-rc.1";
-                  src = pkgs.fetchCrate {
-                    pname = "iroh-relay";
-                    version = "1.0.0-rc.1";
-                    hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
-                  };
-                  cargoExtraArgs = "--features server";
-                  strictDeps = true;
-                  installPhaseCommand = crossInstall "iroh-relay";
-                }
-              );
-            };
+            }
+            // crossPackages;
           };
       }
     );

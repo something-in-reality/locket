@@ -137,9 +137,9 @@ impl Machine<'_> {
                     .stderr(Stdio::null())
                     .output()
                     .ok()?;
-                out.status.success().then(|| {
-                    PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
-                })
+                out.status
+                    .success()
+                    .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string()))
             }
         }
     }
