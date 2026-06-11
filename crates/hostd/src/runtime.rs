@@ -127,7 +127,24 @@ impl ControlHost {
             .await
             .map_err(anyhow::Error::from)
             .context("calling status.get")?;
-        Ok(mesh::StatusReport {
+        Ok(report.into())
+    }
+}
+
+impl fmt::Debug for ControlHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ControlHost")
+            .field("host", &self.0.host)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The guest's report and the wire's report are the same shape twice —
+/// bindgen owns one, serde the other; this is the single place they meet.
+/// wRPC retires the wire struct and this impl with it.
+impl From<exports::palm::host::status::Report> for mesh::StatusReport {
+    fn from(report: exports::palm::host::status::Report) -> Self {
+        mesh::StatusReport {
             host: report.host,
             generation: report.generation,
             peers: report
@@ -138,15 +155,7 @@ impl ControlHost {
                     reachable: p.reachable,
                 })
                 .collect(),
-        })
-    }
-}
-
-impl fmt::Debug for ControlHost {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ControlHost")
-            .field("host", &self.0.host)
-            .finish_non_exhaustive()
+        }
     }
 }
 
