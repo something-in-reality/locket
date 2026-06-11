@@ -95,14 +95,19 @@ fn load_bootstrap(generated: &Generated) -> Result<Bootstrap> {
 }
 
 /// The member running palm: build, deliver the key, activate in place.
+/// An unchanged build hash *is* convergence — nothing runs.
 fn self_switch(seed: &Seed, generated: &Generated, flake: &Path, host: &str) -> Result<String> {
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
+    if effects::current_generation(None).as_deref() == Some(&toplevel) {
+        return Ok(format!("converged — unchanged ({})", short(&toplevel)));
+    }
     effects::write_key_local(seed, host)?;
     effects::activate_local(&toplevel)?;
     Ok(format!("switched → {}", short(&toplevel)))
 }
 
 /// A remote member: build here, copy the closure, deliver the key, activate.
+/// An unchanged build hash *is* convergence — nothing crosses the wire.
 fn rebuild(
     seed: &Seed,
     generated: &Generated,
@@ -111,6 +116,9 @@ fn rebuild(
     target: &str,
 ) -> Result<String> {
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
+    if effects::current_generation(Some(target)).as_deref() == Some(&toplevel) {
+        return Ok(format!("converged — unchanged ({})", short(&toplevel)));
+    }
     effects::copy_closure(&toplevel, target)?;
     effects::write_key_remote(seed, host, target)?;
     effects::activate_remote(&toplevel, target)?;

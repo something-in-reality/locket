@@ -127,6 +127,24 @@ pub fn copy_closure(store_path: &Path, target: &str) -> Result<()> {
     )
 }
 
+/// The generation a machine is running, by observation. `None` when the
+/// question can't be answered (unreachable, or not a NixOS system).
+pub fn current_generation(target: Option<&str>) -> Option<PathBuf> {
+    match target {
+        None => std::fs::read_link("/run/current-system").ok(),
+        Some(target) => {
+            let out = ssh(target)
+                .arg("readlink /run/current-system")
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            out.status.success().then(|| {
+                PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            })
+        }
+    }
+}
+
 /// Sets the system profile and switches into the new configuration.
 pub fn activate_local(toplevel: &Path) -> Result<()> {
     run_visible(
