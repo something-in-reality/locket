@@ -161,13 +161,16 @@ pub fn write_key_remote(seed: &Seed, host: &str, target: &str) -> Result<()> {
 const KEY_PATH: &str = "/var/lib/hostd/iroh.key";
 
 /// kexecs a fresh machine into the NixOS installer. The flake reference
-/// satisfies argument validation; a kexec-only run never evaluates it.
-/// Installer targets (ISO boots) are detected upstream and left as-is.
+/// satisfies argument validation; with machine substituters off, a
+/// kexec-only run never evaluates it — fresh hosts have no buildable
+/// configuration yet. Installer targets (ISO boots) are detected upstream
+/// and left as-is.
 pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
     run_visible(
         Command::new("nixos-anywhere").args([
             "--phases",
             "kexec",
+            "--no-use-machine-substituters",
             "--flake",
             &format!("{}#{host}", flake.display()),
             "--target-host",
