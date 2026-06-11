@@ -52,117 +52,7 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
 
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
-        let host_dir = root.join("hosts").join(host);
-        let hardware = root.join("hardware").join(format!("{}.nix", decl.hardware));
-        if !hardware.is_file() {
-            bail!(
-                "host `{host}` names hardware profile `{}` but hardware/{}.nix does not exist",
-                decl.hardware,
-                decl.hardware
-            );
-        }
-        for f in &decl.features {
-            if !root.join("features").join(f).is_dir() {
-                bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
-            }
-        }
-        // Injected, never declared: membership defaults (base), the mesh
-        // membership organ (runtime — every host runs hostd), and the ssh
-        // transport (identity-ssh). The interpreter receives the complete
-        // list.
-        let mut features = vec!["base".to_string(), "runtime".to_string()];
-        features.extend(decl.features.iter().cloned());
-        features.push("identity-ssh".to_string());
-
-        let system = system_of(&host_dir).with_context(|| format!("host `{host}`"))?;
-
-        let endpoint = match fs::read_to_string(host_dir.join("id.pub")) {
-            Ok(s) => Some(s.trim().to_string()),
-            Err(_) => None,
-        };
-
-        // Config leaves in merge order: the hardware record, then each
-        // feature's leaves in declared order. A users/<name> feature's
-        // default.nix is its account leaf; its other leaves are ordinary.
-        let mut leaves = vec![rel(&root, &hardware)?];
-        let mut accounts = Vec::new();
-        for f in &features {
-            let dir = root.join("features").join(f);
-            let account_leaf = match f.strip_prefix("users/") {
-                Some(user) => {
-                    let leaf = dir.join("default.nix");
-                    if !leaf.is_file() {
-                        bail!("feature `{f}` declares no account (missing default.nix)");
-                    }
-                    accounts.push(Account {
-                        name: user.to_string(),
-                        leaf: rel(&root, &leaf)?,
-                    });
-                    Some(leaf)
-                }
-                None => None,
-            };
-            for p in nix_leaves(&dir)? {
-                if account_leaf.as_deref() == Some(p.as_path()) {
-                    continue;
-                }
-                leaves.push(rel(&root, &p)?);
-            }
-        }
-
-        // Home placement: a users/<name> feature's home tree applies to that
-        // user; any other feature's home tree applies to every account on the
-        // host except root. Secrets are excluded from placement.
-        let humans: Vec<String> = accounts
-            .iter()
-            .map(|a| a.name.clone())
-            .filter(|n| n != "root")
-            .collect();
-        let mut homes: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
-        for f in &features {
-            let files = home_files(&root.join("features").join(f))?;
-            if files.is_empty() {
-                continue;
-            }
-            let targets = match f.strip_prefix("users/") {
-                Some(user) => vec![user.to_string()],
-                None => humans.clone(),
-            };
-            for u in targets {
-                let placed = homes.entry(u.clone()).or_default();
-                for p in &files {
-                    if p.extension().is_some_and(|x| x == "secret") {
-                        eprintln!(
-                            "warning: skipping {} for `{u}` — secrets land later",
-                            rel(&root, p)?
-                        );
-                        continue;
-                    }
-                    placed.push(HomeFile {
-                        src: rel(&root, p)?,
-                        dst: home_dst(p)?,
-                    });
-                }
-            }
-        }
-
-        let settings = match serde_json::to_value(&decl.settings)? {
-            serde_json::Value::Object(map) => map,
-            other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
-        };
-
-        hosts.insert(
-            host.clone(),
-            WorldHost {
-                system,
-                features,
-                accounts,
-                settings,
-                endpoint,
-                leaves,
-                homes,
-            },
-        );
+        hosts.insert(host.clone(), host_world(&root, host, decl)?);
     }
 
     let relay_url = manifest.hosts.values().find_map(|d| {
@@ -190,6 +80,138 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
         changed,
         root,
     })
+}
+
+/// One host's complete projection: declared features validated against the
+/// repo, the implied baseline injected, hardware truth and identity read,
+/// every leaf and home file enumerated.
+fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Result<WorldHost> {
+    let host_dir = root.join("hosts").join(host);
+    let hardware = root.join("hardware").join(format!("{}.nix", decl.hardware));
+    if !hardware.is_file() {
+        bail!(
+            "host `{host}` names hardware profile `{}` but hardware/{}.nix does not exist",
+            decl.hardware,
+            decl.hardware
+        );
+    }
+    for f in &decl.features {
+        if !root.join("features").join(f).is_dir() {
+            bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
+        }
+    }
+
+    // Injected, never declared: membership defaults (base), the mesh
+    // membership organ (runtime — every host runs hostd), and the ssh
+    // transport (identity-ssh). The interpreter receives the complete list.
+    let mut features = vec!["base".to_string(), "runtime".to_string()];
+    features.extend(decl.features.iter().cloned());
+    features.push("identity-ssh".to_string());
+
+    let system = system_of(&host_dir).with_context(|| format!("host `{host}`"))?;
+
+    let endpoint = match fs::read_to_string(host_dir.join("id.pub")) {
+        Ok(s) => Some(s.trim().to_string()),
+        Err(_) => None,
+    };
+
+    let (leaves, accounts) = enumerate_leaves(root, &hardware, &features)?;
+    let homes = place_homes(root, &features, &accounts)?;
+
+    let settings = match serde_json::to_value(&decl.settings)? {
+        serde_json::Value::Object(map) => map,
+        other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
+    };
+
+    Ok(WorldHost {
+        system,
+        features,
+        accounts,
+        settings,
+        endpoint,
+        leaves,
+        homes,
+    })
+}
+
+/// Config leaves in merge order — the hardware record, then each feature's
+/// leaves in declared order — plus the accounts found along the way. A
+/// users/<name> feature's default.nix is its account leaf; its other
+/// leaves are ordinary.
+fn enumerate_leaves(
+    root: &Path,
+    hardware: &Path,
+    features: &[String],
+) -> Result<(Vec<String>, Vec<Account>)> {
+    let mut leaves = vec![rel(root, hardware)?];
+    let mut accounts = Vec::new();
+    for f in features {
+        let dir = root.join("features").join(f);
+        let account_leaf = match f.strip_prefix("users/") {
+            Some(user) => {
+                let leaf = dir.join("default.nix");
+                if !leaf.is_file() {
+                    bail!("feature `{f}` declares no account (missing default.nix)");
+                }
+                accounts.push(Account {
+                    name: user.to_string(),
+                    leaf: rel(root, &leaf)?,
+                });
+                Some(leaf)
+            }
+            None => None,
+        };
+        for p in nix_leaves(&dir)? {
+            if account_leaf.as_deref() == Some(p.as_path()) {
+                continue;
+            }
+            leaves.push(rel(root, &p)?);
+        }
+    }
+    Ok((leaves, accounts))
+}
+
+/// Home placement: a users/<name> feature's home tree applies to that
+/// user; any other feature's home tree applies to every account on the
+/// host except root. Secrets are excluded from placement.
+fn place_homes(
+    root: &Path,
+    features: &[String],
+    accounts: &[Account],
+) -> Result<BTreeMap<String, Vec<HomeFile>>> {
+    let humans: Vec<String> = accounts
+        .iter()
+        .map(|a| a.name.clone())
+        .filter(|n| n != "root")
+        .collect();
+    let mut homes: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
+    for f in features {
+        let files = home_files(&root.join("features").join(f))?;
+        if files.is_empty() {
+            continue;
+        }
+        let targets = match f.strip_prefix("users/") {
+            Some(user) => vec![user.to_string()],
+            None => humans.clone(),
+        };
+        for u in targets {
+            let placed = homes.entry(u.clone()).or_default();
+            for p in &files {
+                if p.extension().is_some_and(|x| x == "secret") {
+                    eprintln!(
+                        "warning: skipping {} for `{u}` — secrets land later",
+                        rel(root, p)?
+                    );
+                    continue;
+                }
+                placed.push(HomeFile {
+                    src: rel(root, p)?,
+                    dst: home_dst(p)?,
+                });
+            }
+        }
+    }
+    Ok(homes)
 }
 
 /// `system` comes from the facter report — the observed hardware truth.
