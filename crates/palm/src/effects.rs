@@ -32,6 +32,29 @@ pub fn commit_world(generated: &Generated) -> Result<()> {
     Ok(())
 }
 
+/// Render the cluster's cloud resources to `cloud/main.tf.json` when any
+/// host declares a cloud existence. `tofu apply` interprets the artifact;
+/// provider tokens come from the environment, never the repo.
+pub fn commit_cloud(generated: &Generated) -> Result<()> {
+    let home = std::env::var_os("HOME").context("HOME is unset")?;
+    let pubkey_path = Path::new(&home).join(".ssh/id_ed25519.pub");
+    let pubkey = fs::read_to_string(&pubkey_path).unwrap_or_default();
+    let Some(rendered) = palm_core::cloud::render_tofu(&generated.manifest, &pubkey)? else {
+        return Ok(());
+    };
+    let path = generated.root.join("cloud/main.tf.json");
+    if fs::read_to_string(&path).map(|old| old == rendered).unwrap_or(false) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
+    git_add(generated, "cloud/main.tf.json")?;
+    println!("cloud resources rendered → {}", path.display());
+    Ok(())
+}
+
 /// Mint `cache.pub` — the fleet's store-signing public key — when absent.
 /// Returns true when minted; the caller re-plans so the world carries it.
 pub fn mint_cache_key(generated: &Generated, seed: &Seed) -> Result<bool> {

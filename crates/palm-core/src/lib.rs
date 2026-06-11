@@ -5,6 +5,7 @@
 //! the native CLI, and as a wasm component (the `palm:host` control world)
 //! that hostd runs. Effects live with whichever shell is hosting the core.
 
+pub mod cloud;
 pub mod identity;
 pub mod model;
 pub mod worldgen;

@@ -107,10 +107,25 @@ pub struct ManifestHost {
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
     /// implied baseline (`base`, `runtime`, `identity-ssh`) is never listed.
     pub features: Vec<FeaturePath>,
+    /// The machine's existence as a cloud resource, when a provider owns
+    /// it. Rendered to OpenTofu by palm; absent for physical hardware.
+    pub cloud: Option<CloudDecl>,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]
     pub settings: BTreeMap<String, toml::Value>,
+}
+
+/// `[hosts.<h>.cloud]` — what must exist before an OS can: the machine
+/// itself, sized and keyed. The image is not declared; bootstrap owns OS
+/// identity, the provider only guarantees a reachable fresh box.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudDecl {
+    /// Provider name; `digitalocean` is the one rendered today.
+    pub provider: String,
+    pub size: String,
+    pub region: String,
 }
 
 impl Manifest {

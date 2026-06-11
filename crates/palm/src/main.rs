@@ -75,6 +75,7 @@ fn main() -> Result<()> {
                 generated = worldgen::plan(cluster.as_deref(), data)?;
             }
             effects::commit_world(&generated)?;
+            effects::commit_cloud(&generated)?;
             generated.report();
             deploy::run(&seed, generated, cluster.as_deref(), data, &flake)
         }

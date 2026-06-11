@@ -13,6 +13,9 @@ use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Generated {
     pub world: World,
+    /// The manifest the plan was read from, retained for renders that
+    /// consume declarations directly (cloud resources).
+    pub manifest: Manifest,
     pub rendered: String,
     pub path: PathBuf,
     pub changed: bool,
@@ -90,6 +93,7 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
 
     Ok(Generated {
         world,
+        manifest,
         rendered,
         path,
         changed,
