@@ -69,6 +69,29 @@ fn git_add(generated: &Generated, rel: &str) -> Result<()> {
 // Deploy effects. Every subprocess inherits stderr so long builds and
 // installs stay visible; stdout is captured only where it carries a value.
 
+/// Deploy's transport policy, in one place. Rung (a) does not authenticate
+/// hosts: a target's SSH key legitimately changes three times during a
+/// bootstrap (vendor image → installer → installed system) — host identity
+/// belongs to the mesh layer, where keys are derived, not observed. Calls
+/// fail rather than prompt, so a detached deploy can never hang on a
+/// question.
+const SSH_OPTS: &[&str] = &[
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "StrictHostKeyChecking=no",
+    "-o",
+    "UserKnownHostsFile=/dev/null",
+];
+
+fn ssh(target: &str) -> Command {
+    let mut cmd = Command::new("ssh");
+    cmd.args(SSH_OPTS).arg(target);
+    cmd
+}
+
 /// Builds one attribute of a host's configuration against the live data
 /// tree. Both repos are git worktrees, so plain paths give dirty-tree
 /// flake semantics: tracked files, no commit required.
@@ -97,6 +120,7 @@ pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<Pa
 pub fn copy_closure(store_path: &Path, target: &str) -> Result<()> {
     run_visible(
         Command::new("nix")
+            .env("NIX_SSHOPTS", SSH_OPTS.join(" "))
             .args(["copy", "--to", &format!("ssh-ng://{target}")])
             .arg(store_path),
         "nix copy",
@@ -129,10 +153,7 @@ pub fn activate_remote(toplevel: &Path, target: &str) -> Result<()> {
         "nix-env --profile /nix/var/nix/profiles/system --set {p} && {p}/bin/switch-to-configuration switch",
         p = toplevel.display()
     );
-    run_visible(
-        Command::new("ssh").args([target, &script]),
-        "remote activation",
-    )
+    run_visible(ssh(target).arg(&script), "remote activation")
 }
 
 /// Delivers the host's identity key on the machine palm runs on.
@@ -149,11 +170,7 @@ pub fn write_key_local(seed: &Seed, host: &str) -> Result<()> {
 pub fn write_key_remote(seed: &Seed, host: &str, target: &str) -> Result<()> {
     let key = identity::key_file(seed, host)?;
     let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {KEY_PATH}");
-    pipe_into(
-        Command::new("ssh").args([target, &script]),
-        &key,
-        "delivering key file",
-    )
+    pipe_into(ssh(target).arg(&script), &key, "delivering key file")
 }
 
 /// Where deploy places the key, root-owned; the runtime feature hands it
@@ -184,17 +201,8 @@ pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
 /// observed, never assumed: a host whose hardware is on record may still
 /// be waiting for its first install.
 pub fn is_installer(target: &str) -> bool {
-    Command::new("ssh")
-        .args([
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            target,
-            "grep -q VARIANT_ID=installer /etc/os-release",
-        ])
+    ssh(target)
+        .arg("grep -q VARIANT_ID=installer /etc/os-release")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -203,24 +211,15 @@ pub fn is_installer(target: &str) -> bool {
 }
 
 /// Captures the hardware report from the installer into the data repo.
-/// The installer's host key differs from the machine's by construction,
-/// so verification is off for this one bootstrap-phase call. The ISO's
-/// `nixos` user reaches root through its passwordless sudo.
+/// The ISO's `nixos` user reaches root through its passwordless sudo.
 pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
     let facter = if target.starts_with("root@") {
         "nixos-facter"
     } else {
         "sudo -n nixos-facter"
     };
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            target,
-            facter,
-        ])
+    let out = ssh(target)
+        .arg(facter)
         .stderr(Stdio::inherit())
         .output()
         .context("running nixos-facter on the installer")?;
