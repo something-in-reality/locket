@@ -94,7 +94,10 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
     );
     root.insert("resource".into(), Value::Object(resource));
     if !zones.is_empty() {
-        root.insert("data".into(), json!({ "cloudflare_zone": Value::Object(zones) }));
+        root.insert(
+            "data".into(),
+            json!({ "cloudflare_zone": Value::Object(zones) }),
+        );
     }
 
     Ok(Some(
@@ -148,10 +151,6 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(
-            render_tofu(&manifest, "key")
-                .unwrap()
-                .is_none()
-        );
+        assert!(render_tofu(&manifest, "key").unwrap().is_none());
     }
 }

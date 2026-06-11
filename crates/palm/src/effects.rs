@@ -43,7 +43,10 @@ pub fn commit_cloud(generated: &Generated) -> Result<()> {
         return Ok(());
     };
     let path = generated.root.join("cloud/main.tf.json");
-    if fs::read_to_string(&path).map(|old| old == rendered).unwrap_or(false) {
+    if fs::read_to_string(&path)
+        .map(|old| old == rendered)
+        .unwrap_or(false)
+    {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
@@ -78,8 +81,7 @@ pub fn sign_closure(seed: &Seed, store_path: &Path) -> Result<()> {
         let (secret, _) = identity::nix_cache_key(seed)?;
         let dir = key_path.parent().context("key path parent")?;
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        fs::write(&key_path, secret)
-            .with_context(|| format!("writing {}", key_path.display()))?;
+        fs::write(&key_path, secret).with_context(|| format!("writing {}", key_path.display()))?;
         let mut perms = fs::metadata(&key_path)?.permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o600);
         fs::set_permissions(&key_path, perms)?;
