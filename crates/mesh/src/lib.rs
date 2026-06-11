@@ -1,7 +1,7 @@
 //! The 012 mesh: endpoint construction, the static roster, and the control
 //! protocol. palm dials through this as the client; hostd accepts through it
-//! as the server. Addressing comes entirely from the roster — there is no
-//! discovery service.
+//! as the server. Wide-area addressing comes entirely from the roster — no
+//! lookup service exists; mDNS finds same-LAN peers opportunistically.
 //!
 //! Wire shape: one request per bidirectional stream, JSON-encoded, with the
 //! stream's FIN as the frame boundary. `Request` is the protocol's single

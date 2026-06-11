@@ -49,4 +49,5 @@ run against a data repo. `nix fmt` = nixfmt + rustfmt + taplo.
 - Toolchain: Rust pinned in rust-toolchain.toml (exact version; bumps are
   explicit diffs), `wasm32-wasip2` (re-evaluate p3 at tier 2 + stable
   wasmtime), wasmtime 45, plain `cargo build` + wit-bindgen, iroh 1.0.0-rc.1
-  with static roster dialing (no discovery service).
+  with static roster dialing — mDNS finds LAN peers opportunistically; no
+  wide-area lookup service exists.
