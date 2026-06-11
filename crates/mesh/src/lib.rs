@@ -90,19 +90,34 @@ impl Roster {
 // Endpoint: the one shape every 012 process binds.
 
 /// Binds an endpoint: identity from a derived protocol key, relay from the
-/// roster, no address lookup service.
+/// roster, mDNS for same-LAN peers. No lookup service beyond the local
+/// network — wide-area addressing comes entirely from the roster.
+///
+/// mDNS is opportunistic: networks without multicast (cloud datacenters,
+/// build sandboxes) get an endpoint without it; the roster and relay carry
+/// reachability either way.
 pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<Endpoint> {
-    let relay_mode = match relay {
-        Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
-        None => RelayMode::Disabled,
+    let builder = || {
+        let relay_mode = match relay {
+            Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
+            None => RelayMode::Disabled,
+        };
+        Endpoint::builder(presets::Minimal)
+            .secret_key(secret.clone())
+            .relay_mode(relay_mode)
+            .alpns(vec![ALPN.to_vec()])
     };
-    Endpoint::builder(presets::Minimal)
-        .secret_key(secret)
-        .relay_mode(relay_mode)
-        .alpns(vec![ALPN.to_vec()])
+    match builder()
+        .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
         .bind()
         .await
-        .context("binding iroh endpoint")
+    {
+        Ok(endpoint) => Ok(endpoint),
+        Err(e) => {
+            tracing::warn!("mdns unavailable, continuing without local discovery: {e}");
+            builder().bind().await.context("binding iroh endpoint")
+        }
+    }
 }
 
 /// Loads a protocol key file: 64 hex characters, as palm delivers at

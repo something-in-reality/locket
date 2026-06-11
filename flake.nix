@@ -75,6 +75,7 @@
                 {
                   hostd = config.packages.hostd;
                   component = "${config.packages.palm-component}/lib/palm-component.wasm";
+                  iroh-relay = config.packages.iroh-relay;
                 }
               );
           }).nixosConfigurations;
@@ -99,11 +100,14 @@
             };
 
             packages = {
+              # Tests run once, in checks.nextest, with the component wired;
+              # package builds only build.
               default = craneLib.buildPackage (
                 args
                 // {
                   pname = "palm";
                   cargoExtraArgs = "-p palm";
+                  doCheck = false;
                 }
               );
 
@@ -113,8 +117,24 @@
                 // {
                   pname = "hostd";
                   cargoExtraArgs = "-p hostd";
+                  doCheck = false;
                 }
               );
+
+              # The cluster relay, built from crates.io at the exact version
+              # the mesh speaks — relay protocol and client must not drift.
+              iroh-relay = craneLib.buildPackage {
+                pname = "iroh-relay";
+                version = "1.0.0-rc.1";
+                src = pkgs.fetchCrate {
+                  pname = "iroh-relay";
+                  version = "1.0.0-rc.1";
+                  hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
+                };
+                cargoExtraArgs = "--features server";
+                doCheck = false;
+                strictDeps = true;
+              };
             };
           };
       }

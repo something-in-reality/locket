@@ -89,7 +89,7 @@ impl Manifest {
                     );
                 }
             }
-            for forbidden in ["base", "identity-ssh"] {
+            for forbidden in ["base", "runtime", "identity-ssh"] {
                 if decl.features.iter().any(|f| f == forbidden) {
                     bail!(
                         "host `{host}`: `{forbidden}` must not be declared — \

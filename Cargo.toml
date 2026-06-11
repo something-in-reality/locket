@@ -22,6 +22,7 @@ hkdf = "0.12"
 sha2 = "0.10"
 iroh-base = { version = "1.0.0-rc.1", features = ["key"] }
 iroh = "1.0.0-rc.1"
+iroh-mdns-address-lookup = "0.3.0"
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

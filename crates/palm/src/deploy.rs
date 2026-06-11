@@ -122,7 +122,7 @@ fn bootstrap_host(
     host: &str,
     target: &str,
 ) -> Result<String> {
-    effects::kexec(target)?;
+    effects::kexec(flake, host, target)?;
     effects::capture_facter(&generated.root, host, target)?;
     *generated = worldgen::plan(cluster, data)?;
     effects::commit_world(generated)?;

@@ -160,18 +160,33 @@ pub fn write_key_remote(seed: &Seed, host: &str, target: &str) -> Result<()> {
 /// to hostd through systemd credentials.
 const KEY_PATH: &str = "/var/lib/hostd/iroh.key";
 
-/// kexecs a fresh machine into the NixOS installer.
-pub fn kexec(target: &str) -> Result<()> {
+/// kexecs a fresh machine into the NixOS installer. The flake reference
+/// satisfies argument validation; a kexec-only run never evaluates it.
+/// Installer targets (ISO boots) are detected upstream and left as-is.
+pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
     run_visible(
-        Command::new("nixos-anywhere").args(["--phases", "kexec", "--target-host", target]),
+        Command::new("nixos-anywhere").args([
+            "--phases",
+            "kexec",
+            "--flake",
+            &format!("{}#{host}", flake.display()),
+            "--target-host",
+            target,
+        ]),
         "nixos-anywhere kexec",
     )
 }
 
 /// Captures the hardware report from the installer into the data repo.
 /// The installer's host key differs from the machine's by construction,
-/// so verification is off for this one bootstrap-phase call.
+/// so verification is off for this one bootstrap-phase call. The ISO's
+/// `nixos` user reaches root through its passwordless sudo.
 pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
+    let facter = if target.starts_with("root@") {
+        "nixos-facter"
+    } else {
+        "sudo -n nixos-facter"
+    };
     let out = Command::new("ssh")
         .args([
             "-o",
@@ -179,7 +194,7 @@ pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
             "-o",
             "UserKnownHostsFile=/dev/null",
             target,
-            "nixos-facter",
+            facter,
         ])
         .stderr(Stdio::inherit())
         .output()

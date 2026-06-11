@@ -66,9 +66,11 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
                 bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
             }
         }
-        // The ssh transport feature is injected here, keeping manifests
-        // transport-free; the interpreter receives the complete list.
-        let mut features = vec!["base".to_string()];
+        // Injected, never declared: membership defaults (base), the mesh
+        // membership organ (runtime — every host runs hostd), and the ssh
+        // transport (identity-ssh). The interpreter receives the complete
+        // list.
+        let mut features = vec!["base".to_string(), "runtime".to_string()];
         features.extend(decl.features.iter().cloned());
         features.push("identity-ssh".to_string());
 
