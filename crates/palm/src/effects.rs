@@ -92,6 +92,59 @@ fn ssh(target: &str) -> Command {
     cmd
 }
 
+/// First contact: a fresh machine does not know the operator. When key
+/// auth fails and `PALM_BOOTSTRAP_PASSWORD` is set, the operator's public
+/// key is installed over password auth — afterwards every call is keyed.
+/// The password never touches the repo; it lives one bootstrap long.
+pub fn ensure_keyed(target: &str) -> Result<()> {
+    let keyed = ssh(target)
+        .arg("true")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if keyed {
+        return Ok(());
+    }
+    let Some(password) = std::env::var_os("PALM_BOOTSTRAP_PASSWORD") else {
+        bail!(
+            "`{target}` rejects the operator key — set PALM_BOOTSTRAP_PASSWORD \
+             to let deploy introduce itself on first contact"
+        );
+    };
+    let home = std::env::var_os("HOME").context("HOME is unset")?;
+    let pubkey_path = Path::new(&home).join(".ssh/id_ed25519.pub");
+    let pubkey = fs::read_to_string(&pubkey_path)
+        .with_context(|| format!("reading operator key {}", pubkey_path.display()))?;
+    let script = format!(
+        "mkdir -p ~/.ssh && printf '%s' '{}' >> ~/.ssh/authorized_keys",
+        pubkey.trim_end().replace('\'', "'\\''") + "\n"
+    );
+    let status = Command::new("sshpass")
+        .args(["-e", "ssh"])
+        .args([
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "PreferredAuthentications=password",
+        ])
+        .arg(target)
+        .arg(&script)
+        .env("SSHPASS", &password)
+        .status()
+        .context("running sshpass (first contact)")?;
+    if !status.success() {
+        bail!("first-contact key install on `{target}` exited with {status}");
+    }
+    println!("operator key installed on `{target}`");
+    Ok(())
+}
+
 /// Builds one attribute of a host's configuration against the live data
 /// tree. Both repos are git worktrees, so plain paths give dirty-tree
 /// flake semantics: tracked files, no commit required.

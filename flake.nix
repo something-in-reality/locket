@@ -187,6 +187,7 @@
               devPackages = [
                 pkgs.nixos-anywhere
                 pkgs.nixos-facter
+                pkgs.sshpass
               ];
               # The loopback test consumes the built component instead of
               # invoking cargo inside the sandbox.
