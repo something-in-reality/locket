@@ -23,16 +23,15 @@ use palm_core::worldgen::{self, Generated};
 use crate::effects;
 
 enum Action {
-    SelfSwitch,
-    Rebuild(String),
+    Converge(Option<String>),
     Bootstrap(String),
     Skip,
 }
 
 fn action_of(member: bool, target: Option<&str>) -> Action {
     match (member, target) {
-        (true, Some("local")) => Action::SelfSwitch,
-        (true, Some(t)) => Action::Rebuild(t.to_string()),
+        (true, Some("local")) => Action::Converge(None),
+        (true, Some(t)) => Action::Converge(Some(t.to_string())),
         (false, Some(t)) => Action::Bootstrap(t.to_string()),
         (_, None) => Action::Skip,
     }
@@ -54,14 +53,13 @@ pub fn run(
         let member = generated.world.hosts[&host].system.is_some();
         let action = action_of(member, bootstrap.target_of(&host));
         let outcome = match action {
-            Action::SelfSwitch => self_switch(seed, &generated, flake, &host),
             // A host with hardware on record may still be sitting in the
             // installer (a bootstrap that stopped partway); the machine is
             // asked, not assumed.
-            Action::Rebuild(target) if effects::is_installer(&target) => {
+            Action::Converge(Some(target)) if effects::is_installer(&target) => {
                 bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)
             }
-            Action::Rebuild(target) => rebuild(seed, &generated, flake, &host, &target),
+            Action::Converge(target) => converge(seed, &generated, flake, &host, target.as_deref()),
             Action::Bootstrap(target) => {
                 bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)
             }
@@ -94,35 +92,28 @@ fn load_bootstrap(generated: &Generated) -> Result<Bootstrap> {
     }
 }
 
-/// The member running palm: build, deliver the key, activate in place.
-/// An unchanged build hash *is* convergence — nothing runs.
-fn self_switch(seed: &Seed, generated: &Generated, flake: &Path, host: &str) -> Result<String> {
-    let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
-    if effects::current_generation(None).as_deref() == Some(&toplevel) {
-        return Ok(format!("converged — unchanged ({})", short(&toplevel)));
-    }
-    effects::write_key_local(seed, host)?;
-    effects::activate_local(&toplevel)?;
-    Ok(format!("switched → {}", short(&toplevel)))
-}
-
-/// A remote member: build here, copy the closure, deliver the key, activate.
-/// An unchanged build hash *is* convergence — nothing crosses the wire.
-fn rebuild(
+/// One member converging toward the declared world: build, and when the
+/// build hash differs from the running generation — equal hashes *are*
+/// convergence — receive, deliver the key, activate.
+fn converge(
     seed: &Seed,
     generated: &Generated,
     flake: &Path,
     host: &str,
-    target: &str,
+    target: Option<&str>,
 ) -> Result<String> {
+    let machine = match target {
+        None => effects::Machine::Local,
+        Some(t) => effects::Machine::Remote(t),
+    };
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
-    if effects::current_generation(Some(target)).as_deref() == Some(&toplevel) {
+    if machine.current_generation().as_deref() == Some(&toplevel) {
         return Ok(format!("converged — unchanged ({})", short(&toplevel)));
     }
-    effects::copy_closure(&toplevel, target)?;
-    effects::write_key_remote(seed, host, target)?;
-    effects::activate_remote(&toplevel, target)?;
-    Ok(format!("rebuilt → {}", short(&toplevel)))
+    machine.receive(&toplevel)?;
+    machine.deliver_key(seed, host)?;
+    machine.activate(&toplevel)?;
+    Ok(format!("switched → {}", short(&toplevel)))
 }
 
 /// A fresh host: kexec, observe hardware, replan (it is a member now),

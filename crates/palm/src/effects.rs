@@ -116,79 +116,96 @@ pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<Pa
     Ok(PathBuf::from(path.trim()))
 }
 
-/// Copies a closure to a member over SSH.
-pub fn copy_closure(store_path: &Path, target: &str) -> Result<()> {
-    run_visible(
-        Command::new("nix")
-            .env("NIX_SSHOPTS", SSH_OPTS.join(" "))
-            .args(["copy", "--to", &format!("ssh-ng://{target}")])
-            .arg(store_path),
-        "nix copy",
-    )
+/// A machine deploy can act on: the one palm runs on, or one behind SSH.
+/// Every member operation — observing the running generation, delivering
+/// the key, activating a configuration — is the same act on either; only
+/// the transport differs, and it is named once here.
+pub enum Machine<'a> {
+    Local,
+    Remote(&'a str),
 }
 
-/// The generation a machine is running, by observation. `None` when the
-/// question can't be answered (unreachable, or not a NixOS system).
-pub fn current_generation(target: Option<&str>) -> Option<PathBuf> {
-    match target {
-        None => std::fs::read_link("/run/current-system").ok(),
-        Some(target) => {
-            let out = ssh(target)
-                .arg("readlink /run/current-system")
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
-            out.status.success().then(|| {
-                PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            })
+impl Machine<'_> {
+    /// The generation this machine is running, by observation. `None` when
+    /// the question can't be answered (unreachable, or not a NixOS system).
+    pub fn current_generation(&self) -> Option<PathBuf> {
+        match self {
+            Machine::Local => std::fs::read_link("/run/current-system").ok(),
+            Machine::Remote(target) => {
+                let out = ssh(target)
+                    .arg("readlink /run/current-system")
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()?;
+                out.status.success().then(|| {
+                    PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string())
+                })
+            }
         }
     }
-}
 
-/// Sets the system profile and switches into the new configuration.
-pub fn activate_local(toplevel: &Path) -> Result<()> {
-    run_visible(
-        Command::new("sudo")
-            .args([
-                "nix-env",
-                "--profile",
-                "/nix/var/nix/profiles/system",
-                "--set",
-            ])
-            .arg(toplevel),
-        "setting system profile",
-    )?;
-    run_visible(
-        Command::new("sudo")
-            .arg(toplevel.join("bin/switch-to-configuration"))
-            .arg("switch"),
-        "switch-to-configuration",
-    )
-}
+    /// Makes a closure present: members receive it over the wire; the
+    /// local store already holds what it built.
+    pub fn receive(&self, store_path: &Path) -> Result<()> {
+        match self {
+            Machine::Local => Ok(()),
+            Machine::Remote(target) => run_visible(
+                Command::new("nix")
+                    .env("NIX_SSHOPTS", SSH_OPTS.join(" "))
+                    .args(["copy", "--to", &format!("ssh-ng://{target}")])
+                    .arg(store_path),
+                "nix copy",
+            ),
+        }
+    }
 
-pub fn activate_remote(toplevel: &Path, target: &str) -> Result<()> {
-    let script = format!(
-        "nix-env --profile /nix/var/nix/profiles/system --set {p} && {p}/bin/switch-to-configuration switch",
-        p = toplevel.display()
-    );
-    run_visible(ssh(target).arg(&script), "remote activation")
-}
+    /// Delivers the host's identity key, root-owned, outside the store.
+    pub fn deliver_key(&self, seed: &Seed, host: &str) -> Result<()> {
+        let key = identity::key_file(seed, host)?;
+        match self {
+            Machine::Local => pipe_into(
+                Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", KEY_PATH]),
+                &key,
+                "installing key file",
+            ),
+            Machine::Remote(target) => {
+                let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {KEY_PATH}");
+                pipe_into(ssh(target).arg(&script), &key, "delivering key file")
+            }
+        }
+    }
 
-/// Delivers the host's identity key on the machine palm runs on.
-pub fn write_key_local(seed: &Seed, host: &str) -> Result<()> {
-    let key = identity::key_file(seed, host)?;
-    pipe_into(
-        Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", KEY_PATH]),
-        &key,
-        "installing key file",
-    )
-}
-
-/// Delivers the host's identity key to a member over SSH.
-pub fn write_key_remote(seed: &Seed, host: &str, target: &str) -> Result<()> {
-    let key = identity::key_file(seed, host)?;
-    let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {KEY_PATH}");
-    pipe_into(ssh(target).arg(&script), &key, "delivering key file")
+    /// Sets the system profile and switches into the new configuration.
+    pub fn activate(&self, toplevel: &Path) -> Result<()> {
+        match self {
+            Machine::Local => {
+                run_visible(
+                    Command::new("sudo")
+                        .args([
+                            "nix-env",
+                            "--profile",
+                            "/nix/var/nix/profiles/system",
+                            "--set",
+                        ])
+                        .arg(toplevel),
+                    "setting system profile",
+                )?;
+                run_visible(
+                    Command::new("sudo")
+                        .arg(toplevel.join("bin/switch-to-configuration"))
+                        .arg("switch"),
+                    "switch-to-configuration",
+                )
+            }
+            Machine::Remote(target) => {
+                let script = format!(
+                    "nix-env --profile /nix/var/nix/profiles/system --set {p} && {p}/bin/switch-to-configuration switch",
+                    p = toplevel.display()
+                );
+                run_visible(ssh(target).arg(&script), "remote activation")
+            }
+        }
+    }
 }
 
 /// Where deploy places the key, root-owned; the runtime feature hands it
