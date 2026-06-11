@@ -342,7 +342,7 @@ pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &P
     fs::write(&key_path, identity::key_file(seed, host)?).context("writing key tree")?;
     let result = run_visible(
         Command::new("nixos-anywhere")
-            .args(["--phases", "disko,install,reboot"])
+            .args(["--phases", "disko,install"])
             .arg("--store-paths")
             .arg(disko)
             .arg(toplevel)
@@ -353,6 +353,37 @@ pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &P
     );
     let _ = fs::remove_dir_all(&tree);
     result
+}
+
+/// The installed disk is interrogated before the machine resets: the boot
+/// sector must carry GRUB and the BIOS boot partition must exist. The
+/// reset is a sysrq hard reset — a kexec environment's soft reboot is the
+/// one step this flow does not trust.
+pub fn verify_install_and_reset(target: &str) -> Result<()> {
+    let out = ssh(target)
+        .arg(
+            "dd if=/dev/vda bs=512 count=1 2>/dev/null | grep -ac GRUB; \
+             fdisk -l /dev/vda | grep -c 'BIOS boot'",
+        )
+        .stderr(Stdio::inherit())
+        .output()
+        .context("interrogating the installed disk")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let grub = lines.next().unwrap_or("0").trim() != "0";
+    let ef02 = lines.next().unwrap_or("0").trim() != "0";
+    if !(grub && ef02) {
+        bail!(
+            "installed disk failed verification (grub in boot sector: {grub}, \
+             BIOS boot partition: {ef02}) — not resetting"
+        );
+    }
+    println!("disk verified: boot sector carries GRUB, BIOS boot partition present");
+    // The connection dies with the machine; any outcome is success.
+    let _ = ssh(target)
+        .arg("sync; sleep 1; echo b > /proc/sysrq-trigger")
+        .status();
+    Ok(())
 }
 
 fn tempdir(host: &str) -> Result<PathBuf> {

@@ -20,6 +20,7 @@ toml = "0.9"
 anyhow = "1"
 hkdf = "0.12"
 sha2 = "0.10"
+data-encoding = "2"
 iroh-base = { version = "1.0.0-rc.1", features = ["key"] }
 iroh = "1.0.0-rc.1"
 iroh-mdns-address-lookup = "0.3.0"

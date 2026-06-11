@@ -138,6 +138,7 @@ fn bootstrap_host(
     let disko = effects::nix_build(flake, &generated.root, host, "diskoScript")?;
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
     effects::install(seed, host, target, &disko, &toplevel)?;
+    effects::verify_install_and_reset(target)?;
     Ok(format!("bootstrapped → {}", short(&toplevel)))
 }
 

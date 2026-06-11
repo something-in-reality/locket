@@ -2917,6 +2917,7 @@ name = "palm-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "data-encoding",
  "hkdf",
  "iroh-base",
  "serde",
