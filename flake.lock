@@ -18,11 +18,11 @@
     "data": {
       "flake": false,
       "locked": {
-        "lastModified": 1781075128,
-        "narHash": "sha256-N4LIS/vgmFiuBITOH4J6y/1Rise9TsNOtsORHogiF4s=",
+        "lastModified": 1781165808,
+        "narHash": "sha256-ofs+icQ3SBsORp8CqO2M+53XohxoaG9k014jdGBOZxY=",
         "ref": "refs/heads/module-framework",
-        "rev": "19184adaa2bc36bcc5327a7fa40ce041a00d3a61",
-        "revCount": 126,
+        "rev": "495ca2776d9c3a9e05e39d9358bc08b3098d88b8",
+        "revCount": 127,
         "type": "git",
         "url": "file:///home/dyl/infra"
       },
