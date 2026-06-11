@@ -4,4 +4,6 @@
 # 012 application through flakeModules.app.
 channel = "1.96.0"
 components = ["rustfmt", "clippy", "rust-analyzer"]
-targets = ["wasm32-wasip2"]
+# x86_64 std: host-plane binaries cross-compile for x86 members — rustc
+# under qemu emulation is not viable.
+targets = ["wasm32-wasip2", "x86_64-unknown-linux-gnu"]

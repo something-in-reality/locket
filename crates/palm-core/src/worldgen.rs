@@ -59,7 +59,10 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     let mut hosts = BTreeMap::new();
     let mut notes = BTreeSet::new();
     for (host, decl) in &manifest.hosts {
-        hosts.insert(host.clone(), host_world(&root, host, decl, &mut notes)?);
+        hosts.insert(
+            host.to_string(),
+            host_world(&root, host.as_str(), decl, &mut notes)?,
+        );
     }
 
     let relay_url = manifest.hosts.values().find_map(|d| {
@@ -109,7 +112,7 @@ fn host_world(
         );
     }
     for f in &decl.features {
-        if !root.join("features").join(f).is_dir() {
+        if !root.join("features").join(f.as_str()).is_dir() {
             bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
         }
     }
@@ -118,7 +121,7 @@ fn host_world(
     // membership organ (runtime — every host runs hostd), and the ssh
     // transport (identity-ssh). The interpreter receives the complete list.
     let mut features = vec!["base".to_string(), "runtime".to_string()];
-    features.extend(decl.features.iter().cloned());
+    features.extend(decl.features.iter().map(|f| f.to_string()));
     features.push("identity-ssh".to_string());
 
     let system = system_of(&host_dir).with_context(|| format!("host `{host}`"))?;

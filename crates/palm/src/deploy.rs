@@ -52,9 +52,15 @@ pub fn run(
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
         let member = generated.world.hosts[&host].system.is_some();
-        let action = action_of(member, bootstrap.targets.get(&host).map(String::as_str));
+        let action = action_of(member, bootstrap.target_of(&host));
         let outcome = match action {
             Action::SelfSwitch => self_switch(seed, &generated, flake, &host),
+            // A host with hardware on record may still be sitting in the
+            // installer (a bootstrap that stopped partway); the machine is
+            // asked, not assumed.
+            Action::Rebuild(target) if effects::is_installer(&target) => {
+                bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)
+            }
             Action::Rebuild(target) => rebuild(seed, &generated, flake, &host, &target),
             Action::Bootstrap(target) => {
                 bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)

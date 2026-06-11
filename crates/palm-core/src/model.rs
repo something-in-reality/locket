@@ -17,6 +17,7 @@
 //! Nix side never discovers anything — it interprets exactly what it is handed.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -25,22 +26,87 @@ use serde::{Deserialize, Serialize};
 pub const WORLD_VERSION: u32 = 0;
 
 // ---------------------------------------------------------------------------
+// Names: parse, don't validate. A name that exists is a name that fits its
+// grammar — the constraint lives in the type, checked at deserialization.
+
+fn lower_kebab(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+macro_rules! name_type {
+    ($(#[$doc:meta])* $name:ident, $check:expr, $grammar:literal) => {
+        $(#[$doc])*
+        #[derive(
+            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+        )]
+        #[serde(try_from = "String")]
+        pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = anyhow::Error;
+            fn try_from(s: String) -> Result<Self> {
+                #[allow(clippy::redundant_closure_call)]
+                if ($check)(&s) {
+                    Ok(Self(s))
+                } else {
+                    bail!("`{s}` is not a valid {} ({})", stringify!($name), $grammar);
+                }
+            }
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+name_type!(
+    /// A host's roster name.
+    HostName,
+    lower_kebab,
+    "^[a-z0-9-]+$"
+);
+
+name_type!(
+    /// A machine-class profile: `hardware/<name>.nix` in the data repo.
+    ProfileName,
+    lower_kebab,
+    "^[a-z0-9-]+$"
+);
+
+name_type!(
+    /// A feature path under `features/`, e.g. `dev` or `users/dyl`.
+    FeaturePath,
+    |s: &str| s.split('/').all(lower_kebab),
+    "^[a-z0-9-]+(/[a-z0-9-]+)*$"
+);
+
+// ---------------------------------------------------------------------------
 // Manifest: clusters/<name>.toml, exactly as written.
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    pub hosts: BTreeMap<String, ManifestHost>,
+    pub hosts: BTreeMap<HostName, ManifestHost>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestHost {
     /// Machine-class profile name: `hardware/<name>.nix` in the data repo.
-    pub hardware: String,
-    /// Feature paths under `features/`, e.g. `dev` or `users/dyl`.
-    /// `base` and `identity-ssh` are never listed: membership is the
-    /// baseline, and SSH is injected plumbing.
-    pub features: Vec<String>,
+    pub hardware: ProfileName,
+    /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
+    /// implied baseline (`base`, `runtime`, `identity-ssh`) is never listed.
+    pub features: Vec<FeaturePath>,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]
@@ -54,34 +120,15 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Invariants that TOML's shape can't express.
+    /// Invariants the types can't express alone: relations between fields.
+    /// Name grammars live in the name types and are enforced at parse.
     fn validate(&self) -> Result<()> {
         if self.hosts.is_empty() {
             bail!("cluster declares no hosts");
         }
         for (host, decl) in &self.hosts {
-            let hw = &decl.hardware;
-            let hw_valid = !hw.is_empty()
-                && hw
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !hw_valid {
-                bail!("host `{host}`: hardware `{hw}` is not a valid profile name");
-            }
-            for f in &decl.features {
-                let valid = !f.is_empty()
-                    && f.split('/').all(|seg| {
-                        !seg.is_empty()
-                            && seg
-                                .bytes()
-                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                    });
-                if !valid {
-                    bail!("host `{host}`: feature `{f}` is not a valid feature path");
-                }
-            }
             for key in decl.settings.keys() {
-                if !decl.features.iter().any(|f| f == key) {
+                if !decl.features.iter().any(|f| f.as_str() == key) {
                     bail!(
                         "host `{host}`: settings table `[hosts.{host}.{key}]` \
                          names no declared feature (features: {:?})",
@@ -90,7 +137,7 @@ impl Manifest {
                 }
             }
             for forbidden in ["base", "runtime", "identity-ssh"] {
-                if decl.features.iter().any(|f| f == forbidden) {
+                if decl.features.iter().any(|f| f.as_str() == forbidden) {
                     bail!(
                         "host `{host}`: `{forbidden}` must not be declared — \
                          it is implied (see clusters/*.toml header)"
@@ -112,8 +159,10 @@ impl Manifest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bootstrap {
+    /// host → SSH target (`user@address`), or `local` for the machine palm
+    /// runs on.
     #[serde(default)]
-    pub targets: BTreeMap<String, String>,
+    pub targets: BTreeMap<HostName, String>,
 }
 
 impl Bootstrap {
@@ -121,11 +170,19 @@ impl Bootstrap {
         toml::from_str(text).context("parsing bootstrap targets")
     }
 
+    /// Looks up a host's transport target.
+    pub fn target_of(&self, host: &str) -> Option<&str> {
+        self.targets
+            .iter()
+            .find(|(h, _)| h.as_str() == host)
+            .map(|(_, t)| t.as_str())
+    }
+
     /// Every target names a declared host; `local` only fits a member —
     /// the operator's machine cannot kexec itself into an installer.
     pub fn validate(&self, world: &World) -> Result<()> {
         for (host, target) in &self.targets {
-            let Some(declared) = world.hosts.get(host) else {
+            let Some(declared) = world.hosts.get(host.as_str()) else {
                 bail!(
                     "bootstrap target `{host}` names no host in cluster `{}`",
                     world.cluster

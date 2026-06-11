@@ -180,6 +180,28 @@ pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
     )
 }
 
+/// Whether the machine behind a target is running the NixOS installer —
+/// observed, never assumed: a host whose hardware is on record may still
+/// be waiting for its first install.
+pub fn is_installer(target: &str) -> bool {
+    Command::new("ssh")
+        .args([
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            target,
+            "grep -q VARIANT_ID=installer /etc/os-release",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Captures the hardware report from the installer into the data repo.
 /// The installer's host key differs from the machine's by construction,
 /// so verification is off for this one bootstrap-phase call. The ISO's
