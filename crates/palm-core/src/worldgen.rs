@@ -4,7 +4,7 @@
 //! applies plans. Validation happens here, against the declarations, so
 //! evaluation downstream starts from a world already known to be coherent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,10 +17,16 @@ pub struct Generated {
     pub path: PathBuf,
     pub changed: bool,
     pub root: PathBuf,
+    /// Planning observations worth surfacing (skipped secrets, for now);
+    /// deduplicated, printed once by `report`.
+    pub notes: BTreeSet<String>,
 }
 
 impl Generated {
     pub fn report(&self) {
+        for note in &self.notes {
+            eprintln!("note: {note}");
+        }
         let members = self
             .world
             .hosts
@@ -51,8 +57,9 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     let manifest = Manifest::parse(&text)?;
 
     let mut hosts = BTreeMap::new();
+    let mut notes = BTreeSet::new();
     for (host, decl) in &manifest.hosts {
-        hosts.insert(host.clone(), host_world(&root, host, decl)?);
+        hosts.insert(host.clone(), host_world(&root, host, decl, &mut notes)?);
     }
 
     let relay_url = manifest.hosts.values().find_map(|d| {
@@ -79,13 +86,19 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
         path,
         changed,
         root,
+        notes,
     })
 }
 
 /// One host's complete projection: declared features validated against the
 /// repo, the implied baseline injected, hardware truth and identity read,
 /// every leaf and home file enumerated.
-fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Result<WorldHost> {
+fn host_world(
+    root: &Path,
+    host: &str,
+    decl: &crate::model::ManifestHost,
+    notes: &mut BTreeSet<String>,
+) -> Result<WorldHost> {
     let host_dir = root.join("hosts").join(host);
     let hardware = root.join("hardware").join(format!("{}.nix", decl.hardware));
     if !hardware.is_file() {
@@ -116,7 +129,7 @@ fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Res
     };
 
     let (leaves, accounts) = enumerate_leaves(root, &hardware, &features)?;
-    let homes = place_homes(root, &features, &accounts)?;
+    let homes = place_homes(root, &features, &accounts, notes)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
         serde_json::Value::Object(map) => map,
@@ -178,6 +191,7 @@ fn place_homes(
     root: &Path,
     features: &[String],
     accounts: &[Account],
+    notes: &mut BTreeSet<String>,
 ) -> Result<BTreeMap<String, Vec<HomeFile>>> {
     let humans: Vec<String> = accounts
         .iter()
@@ -198,10 +212,7 @@ fn place_homes(
             let placed = homes.entry(u.clone()).or_default();
             for p in &files {
                 if p.extension().is_some_and(|x| x == "secret") {
-                    eprintln!(
-                        "warning: skipping {} for `{u}` — secrets land later",
-                        rel(root, p)?
-                    );
+                    notes.insert(format!("{} skipped — secrets land later", rel(root, p)?));
                     continue;
                 }
                 placed.push(HomeFile {
