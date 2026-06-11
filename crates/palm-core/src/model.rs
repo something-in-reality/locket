@@ -208,6 +208,10 @@ pub struct World {
     /// URL of the cluster's relay, derived from the `relay` feature's
     /// settings on whichever host declares it. None until a relay exists.
     pub relay_url: Option<String>,
+    /// The fleet's store-signing public key (`cache.pub`, minted by palm
+    /// from the seed). Members trust closures signed by its secret half.
+    #[serde(default)]
+    pub cache_key: Option<String>,
     pub hosts: BTreeMap<String, WorldHost>,
 }
 

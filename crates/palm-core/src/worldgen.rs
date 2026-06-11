@@ -70,10 +70,15 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
         Some(format!("https://{domain}"))
     });
 
+    let cache_key = fs::read_to_string(root.join("cache.pub"))
+        .ok()
+        .map(|s| s.trim().to_string());
+
     let world = World {
         version: WORLD_VERSION,
         cluster: name,
         relay_url,
+        cache_key,
         hosts,
     };
 

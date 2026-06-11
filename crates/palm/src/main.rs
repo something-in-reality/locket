@@ -70,7 +70,8 @@ fn main() -> Result<()> {
             let flake = flake_path(cli.flake.clone())?;
             let seed = identity::Seed::load()?;
             let mut generated = worldgen::plan(cluster.as_deref(), data)?;
-            if effects::mint_identities(&generated, &seed)? > 0 {
+            let minted = effects::mint_identities(&generated, &seed)? > 0;
+            if effects::mint_cache_key(&generated, &seed)? || minted {
                 generated = worldgen::plan(cluster.as_deref(), data)?;
             }
             effects::commit_world(&generated)?;

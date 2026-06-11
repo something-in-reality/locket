@@ -32,6 +32,44 @@ pub fn commit_world(generated: &Generated) -> Result<()> {
     Ok(())
 }
 
+/// Mint `cache.pub` — the fleet's store-signing public key — when absent.
+/// Returns true when minted; the caller re-plans so the world carries it.
+pub fn mint_cache_key(generated: &Generated, seed: &Seed) -> Result<bool> {
+    let path = generated.root.join("cache.pub");
+    if path.exists() {
+        return Ok(false);
+    }
+    let (_, public) = identity::nix_cache_key(seed)?;
+    fs::write(&path, public).with_context(|| format!("writing {}", path.display()))?;
+    git_add(generated, "cache.pub")?;
+    println!("minted store-signing key → {}", path.display());
+    Ok(true)
+}
+
+/// Signs a closure with the fleet key so members accept it. The secret
+/// key file is materialized beside the seed on first use.
+pub fn sign_closure(seed: &Seed, store_path: &Path) -> Result<()> {
+    let home = std::env::var_os("HOME").context("HOME is unset")?;
+    let key_path = Path::new(&home).join(".config/012/nix-cache.key");
+    if !key_path.exists() {
+        let (secret, _) = identity::nix_cache_key(seed)?;
+        let dir = key_path.parent().context("key path parent")?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        fs::write(&key_path, secret)
+            .with_context(|| format!("writing {}", key_path.display()))?;
+        let mut perms = fs::metadata(&key_path)?.permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o600);
+        fs::set_permissions(&key_path, perms)?;
+    }
+    run_visible(
+        Command::new("nix")
+            .args(["store", "sign", "--recursive", "--key-file"])
+            .arg(&key_path)
+            .arg(store_path),
+        "signing closure",
+    )
+}
+
 /// Mint `hosts/<h>/id.pub` for every host that lacks one. Returns the number
 /// of identities minted; the caller re-plans the world when that is nonzero.
 pub fn mint_identities(generated: &Generated, seed: &Seed) -> Result<usize> {

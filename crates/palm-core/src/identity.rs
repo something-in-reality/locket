@@ -89,6 +89,30 @@ pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
     Ok(text)
 }
 
+/// Name under which the fleet's store signatures travel.
+pub const NIX_KEY_NAME: &str = "012-nix-1";
+
+/// The fleet's store-signing keypair, derived at `key/nix` under the
+/// operator's root: `(secret, public)` in nix's key file format. The
+/// operator signs what it builds; members trust the public half.
+pub fn nix_cache_key(seed: &Seed) -> Result<(String, String)> {
+    let raw = derive(&operator_root(seed)?, "key/nix")?;
+    let public = iroh_base::SecretKey::from_bytes(&raw).public();
+    let mut expanded = [0u8; 64];
+    expanded[..32].copy_from_slice(&raw);
+    expanded[32..].copy_from_slice(public.as_bytes());
+    Ok((
+        format!(
+            "{NIX_KEY_NAME}:{}\n",
+            data_encoding::BASE64.encode(&expanded)
+        ),
+        format!(
+            "{NIX_KEY_NAME}:{}\n",
+            data_encoding::BASE64.encode(public.as_bytes())
+        ),
+    ))
+}
+
 fn hex_decode(s: &str) -> Result<[u8; 32]> {
     if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("expected 64 hex characters, got {} bytes", s.len());

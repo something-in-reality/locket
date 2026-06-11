@@ -110,6 +110,9 @@ fn converge(
     if machine.current_generation().as_deref() == Some(&toplevel) {
         return Ok(format!("converged — unchanged ({})", short(&toplevel)));
     }
+    if target.is_some() {
+        effects::sign_closure(seed, &toplevel)?;
+    }
     machine.receive(&toplevel)?;
     machine.deliver_key(seed, host)?;
     machine.activate(&toplevel)?;
