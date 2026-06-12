@@ -200,7 +200,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
 
     let prefix = format!("hosts/{host}/sealed/");
     let mut resealed = false;
-    for entry in entries {
+    for entry in &entries {
         let source_rel = entry
             .src
             .strip_prefix(&prefix)
@@ -240,13 +240,61 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
         resealed = true;
         println!("sealed {source_rel} → {}", entry.src);
     }
-    if resealed {
+    // A secret that left its feature leaves no ciphertext behind.
+    let expected: std::collections::BTreeSet<&str> =
+        entries.iter().map(|e| e.src.as_str()).collect();
+    let mut pruned = false;
+    for blob in sealed_blobs(&generated.root.join(format!("hosts/{host}/sealed")))? {
+        let rel = blob
+            .strip_prefix(&generated.root)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !expected.contains(rel.as_str()) {
+            fs::remove_file(&blob).with_context(|| format!("pruning {rel}"))?;
+            git_add(generated, &rel)?;
+            pruned = true;
+            println!("pruned {rel} — its source left the tree");
+        }
+    }
+    let sources: std::collections::BTreeSet<String> = expected
+        .iter()
+        .filter_map(|s| {
+            s.strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(".age"))
+                .map(String::from)
+        })
+        .collect();
+    let before = hashes.len();
+    hashes.retain(|k, _| sources.contains(k));
+    if resealed || pruned || hashes.len() != before {
         let body = toml::to_string(&hashes).context("rendering source manifest")?;
         fs::write(&manifest_path, body)
             .with_context(|| format!("writing {}", manifest_path.display()))?;
         git_add(generated, &manifest_rel)?;
     }
     Ok(())
+}
+
+/// Every `.age` blob under a host's sealed dir.
+fn sealed_blobs(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries {
+            let p = entry
+                .with_context(|| format!("reading {}", d.display()))?
+                .path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "age") {
+                out.push(p);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn age_open(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Vec<u8>> {
@@ -657,9 +705,15 @@ pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
 /// reboot, with the identity key delivered into the image.
 pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &Path) -> Result<()> {
     let tree = tempdir(host)?;
-    let key_path = tree.join("var/lib/hostd/iroh.key");
-    fs::create_dir_all(key_path.parent().context("key tree")?).context("creating key tree")?;
-    fs::write(&key_path, identity::key_file(seed, host)?).context("writing key tree")?;
+    let key_dir = tree.join("var/lib/hostd");
+    fs::create_dir_all(&key_dir).context("creating key tree")?;
+    fs::write(key_dir.join("iroh.key"), identity::key_file(seed, host)?)
+        .context("writing iroh key")?;
+    fs::write(
+        key_dir.join("secrets.key"),
+        identity::secrets_identity_file(seed, host)?,
+    )
+    .context("writing secrets key")?;
     let mut cmd = Command::new("nixos-anywhere");
     cmd.args(["--phases", "disko,install"])
         .arg("--store-paths")
