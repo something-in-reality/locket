@@ -2,7 +2,7 @@
 //!
 //! Three states, exactly. A *member* (hardware observed) is rebuilt:
 //! build, copy, activate. A *fresh* host (declared, never seen) is
-//! bootstrapped: kexec into the installer, capture its hardware report,
+//! bootstrapped: brought into the installer, its hardware report captured,
 //! replan the world — it is a member now — then disko, install, reboot,
 //! with its identity key delivered into the image. A host with no
 //! transport target is reported and skipped. One pass, no retries: the

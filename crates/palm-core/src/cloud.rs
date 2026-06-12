@@ -11,18 +11,18 @@ use serde_json::{Map, Value, json};
 
 use crate::model::Manifest;
 
-/// The installer a cloud machine kexecs itself into at first boot —
+/// The installer image a cloud machine becomes at first boot —
 /// pinned like the toolchain; bumps are explicit diffs. The machine
 /// reaches the installer alone, so the operator's first contact is the
 /// finished installer: no ssh exists during the fragile window.
-const KEXEC_IMAGE: &str = "https://github.com/nix-community/nixos-images/releases/download/nixos-25.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
+const INSTALLER_IMAGE: &str = "https://github.com/nix-community/nixos-images/releases/download/nixos-25.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
 
 /// First-boot script: fetch the installer, become it. The image's run
 /// script carries the host's network config and authorized keys across
 /// the kexec, so the box answers afterwards exactly as before.
 fn user_data() -> String {
     format!(
-        "#!/bin/sh\nset -e\nmkdir -p /root/kexec\ncurl -fsSL {KEXEC_IMAGE} | tar -xzf - -C /root/kexec\n/root/kexec/kexec/run\n"
+        "#!/bin/sh\nset -e\nmkdir -p /root/kexec\ncurl -fsSL {INSTALLER_IMAGE} | tar -xzf - -C /root/kexec\n/root/kexec/kexec/run\n"
     )
 }
 
