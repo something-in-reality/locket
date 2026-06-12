@@ -11,20 +11,13 @@ use serde_json::{Map, Value, json};
 
 use crate::model::Manifest;
 
-/// The installer image a cloud machine becomes at first boot —
-/// pinned like the toolchain; bumps are explicit diffs. The machine
-/// reaches the installer alone, so the operator's first contact is the
-/// finished installer: no ssh exists during the fragile window.
-const INSTALLER_IMAGE: &str = "https://github.com/nix-community/nixos-images/releases/download/nixos-25.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
-
-/// First-boot script: fetch the installer, become it. The image's run
-/// script carries the host's network config and authorized keys across
-/// the kexec, so the box answers afterwards exactly as before.
-fn user_data() -> String {
-    format!(
-        "#!/bin/sh\nset -e\nmkdir -p /root/kexec\ncurl -fsSL {INSTALLER_IMAGE} | tar -xzf - -C /root/kexec\n/root/kexec/kexec/run\n"
-    )
-}
+/// The seed image cloud machines are born from: NixOS carrying the
+/// platform's own integration, so the fabric never meets a guest it
+/// doesn't recognize (kexec'd installers fell off DO's network — the
+/// ledger holds the autopsy). palm's artifact (`packages.
+/// digitalocean-image`), published by the operator; pinned like the
+/// toolchain, bumps are explicit diffs.
+const SEED_IMAGE: &str = "https://github.com/something-in-reality/012-images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
 
 /// Renders the cluster's cloud resources. `operator_pubkey` is the
 /// operator's SSH public key, installed on every created machine so first
@@ -49,11 +42,10 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
             host.to_string(),
             json!({
                 "name": host.to_string(),
-                "image": "ubuntu-24-04-x64",
+                "image": format!("${{digitalocean_custom_image.seed.id}}"),
                 "size": cloud.size,
                 "region": cloud.region,
                 "ssh_keys": [format!("${{digitalocean_ssh_key.operator.fingerprint}}")],
-                "user_data": user_data(),
             }),
         );
 
@@ -99,10 +91,25 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
         })
         .collect();
 
+    let regions: std::collections::BTreeSet<&str> = manifest
+        .hosts
+        .values()
+        .filter_map(|d| d.cloud.as_ref())
+        .map(|c| c.region.as_str())
+        .collect();
+
     let mut resource = Map::new();
     resource.insert(
         "digitalocean_ssh_key".into(),
         json!({ "operator": { "name": "012-operator", "public_key": operator_pubkey.trim() } }),
+    );
+    resource.insert(
+        "digitalocean_custom_image".into(),
+        json!({ "seed": {
+            "name": "012-nixos-seed",
+            "url": SEED_IMAGE,
+            "regions": regions,
+        }}),
     );
     resource.insert("digitalocean_droplet".into(), Value::Object(droplets));
     if !records.is_empty() {
@@ -166,8 +173,8 @@ mod tests {
             "012-operator",
             "\"output\"",
             "zone_012_dev",
-            "user_data",
-            "kexec",
+            "custom_image",
+            "012-nixos-seed",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }

@@ -149,8 +149,10 @@ fn converge(
     Ok(format!("switched → {}", short(&toplevel)))
 }
 
-/// A fresh host: kexec, observe hardware, replan (it is a member now),
-/// then install the freshly built system with its key in the image.
+/// A fresh host becomes a member. A provider machine is born NixOS from
+/// the seed image: observe its hardware, replan, converge — no installer
+/// exists for it. Hardware no API answers for takes the kexec road:
+/// installer, observe, replan, install with the key in the image.
 #[allow(clippy::too_many_arguments)]
 fn bootstrap_host(
     seed: &Seed,
@@ -163,14 +165,8 @@ fn bootstrap_host(
     provider: bool,
 ) -> Result<String> {
     if provider {
-        // A provider-created machine bootstraps itself: its first-boot
-        // script kexecs into the installer (the operator key rides
-        // across), so our first contact is the finished installer. The
-        // window covers boot, image download, and the kexec itself.
-        // Observed: first boot + image fetch + kexec can exceed ten
-        // minutes on a fresh droplet.
-        if !effects::await_installer(target, 1200) {
-            bail!("`{target}` never reached the installer — its first-boot log is the next stop");
+        if !effects::await_ssh(target, 600) {
+            bail!("`{target}` never answered after birth — the provider console is the next stop");
         }
     } else {
         effects::ensure_keyed(target)?;
@@ -193,6 +189,10 @@ fn bootstrap_host(
     effects::commit_world(generated)?;
     if generated.world.hosts[host].system.is_none() {
         bail!("hardware report captured but `{host}` is still fresh — facter.json unreadable?");
+    }
+    if provider {
+        // Born installed: the first converge is the bootstrap.
+        return converge(seed, generated, flake, host, Some(target));
     }
     effects::seal_secrets(generated, seed, host)?;
     let disko = effects::nix_build(flake, &generated.root, host, "diskoScript")?;

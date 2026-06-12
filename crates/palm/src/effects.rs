@@ -663,6 +663,20 @@ pub fn await_installer(target: &str, secs: u64) -> bool {
     within(secs, || is_installer(target))
 }
 
+/// Polls a machine until it answers at all — a newborn's window covers
+/// provider boot and first ssh.
+pub fn await_ssh(target: &str, secs: u64) -> bool {
+    within(secs, || {
+        ssh(target)
+            .arg("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
 /// Whether the machine behind a target is running the NixOS installer —
 /// observed, never assumed: a host whose hardware is on record may still
 /// be waiting for its first install.
