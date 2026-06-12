@@ -29,10 +29,16 @@ async fn main() -> Result<()> {
         roster,
     )?;
     let mut router = Router::builder(endpoint).accept(mesh::ALPN, control);
+    // A broken app is contained at its own door; the control plane and
+    // the other apps stay up.
     for app in &config.components {
-        let handler = AppHost::new(&app.path, app.name.clone(), config.host.clone())?;
-        tracing::info!(app = app.name, "app component loaded");
-        router = router.accept(mesh::app_alpn(&app.name), handler);
+        match AppHost::new(&app.path, app.name.clone(), config.host.clone()) {
+            Ok(handler) => {
+                tracing::info!(app = app.name, "app component loaded");
+                router = router.accept(mesh::app_alpn(&app.name), handler);
+            }
+            Err(e) => tracing::error!(app = app.name, "app component unavailable: {e:#}"),
+        }
     }
     let router = router.spawn();
 
