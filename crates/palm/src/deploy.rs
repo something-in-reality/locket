@@ -167,7 +167,9 @@ fn bootstrap_host(
         // script kexecs into the installer (the operator key rides
         // across), so our first contact is the finished installer. The
         // window covers boot, image download, and the kexec itself.
-        if !effects::await_installer(target, 600) {
+        // Observed: first boot + image fetch + kexec can exceed ten
+        // minutes on a fresh droplet.
+        if !effects::await_installer(target, 1200) {
             bail!("`{target}` never reached the installer — its first-boot log is the next stop");
         }
     } else {
