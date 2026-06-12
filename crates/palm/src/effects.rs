@@ -348,22 +348,17 @@ pub fn ensure_keyed(target: &str) -> Result<()> {
     // A machine seconds old may not have written its keys yet —
     // cloud-init installs them; auth is the one gate that cannot wait
     // behind itself. Patience, then the password path.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    loop {
-        let keyed = ssh(target)
+    let keyed = within(120, || {
+        ssh(target)
             .arg("true")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
-        if keyed {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+            .unwrap_or(false)
+    });
+    if keyed {
+        return Ok(());
     }
     let Some(password) = std::env::var_os("PALM_BOOTSTRAP_PASSWORD") else {
         bail!(
@@ -563,18 +558,38 @@ pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
     )
 }
 
+/// Polls a condition through a transient window — young machines drop
+/// connections while they configure themselves; the machine's eventual
+/// word beats the transport's mood.
+fn within(secs: u64, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if check() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
 /// Blocks until the machine's cloud-init run settles — kexec captures
 /// the running network configuration, and a half-configured machine
 /// hands the installer a broken one. Machines without cloud-init pass
-/// straight through.
+/// straight through; cloud-init itself bounces the network mid-run, so
+/// a dropped session is retried, not believed.
 pub fn await_cloud_init(target: &str) -> Result<()> {
-    let status = ssh(target)
-        .arg("command -v cloud-init >/dev/null && cloud-init status --wait || true")
-        .stdout(Stdio::null())
-        .status()
-        .context("awaiting cloud-init")?;
-    if !status.success() {
-        bail!("cloud-init wait on {target} exited with {status}");
+    let settled = within(180, || {
+        ssh(target)
+            .arg("command -v cloud-init >/dev/null && cloud-init status --wait || true")
+            .stdout(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    });
+    if !settled {
+        bail!("cloud-init on `{target}` did not settle");
     }
     Ok(())
 }
@@ -582,14 +597,7 @@ pub fn await_cloud_init(target: &str) -> Result<()> {
 /// Polls a machine through its kexec transition: true once it answers
 /// from the installer, false if it never does within the budget.
 pub fn await_installer(target: &str) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while std::time::Instant::now() < deadline {
-        if is_installer(target) {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(5));
-    }
-    false
+    within(120, || is_installer(target))
 }
 
 /// Whether the machine behind a target is running the NixOS installer —
