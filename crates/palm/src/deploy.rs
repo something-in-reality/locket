@@ -144,7 +144,12 @@ fn bootstrap_host(
     target: &str,
 ) -> Result<String> {
     effects::ensure_keyed(target)?;
-    effects::kexec(flake, host, target)?;
+    // A machine already in the installer (an earlier bootstrap that
+    // stopped partway) is not kexec'd again — the installer is the state
+    // kexec exists to reach.
+    if !effects::is_installer(target) {
+        effects::kexec(flake, host, target)?;
+    }
     effects::capture_facter(&generated.root, host, target)?;
     *generated = worldgen::plan(cluster, data)?;
     effects::commit_world(generated)?;
