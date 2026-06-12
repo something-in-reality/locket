@@ -17,7 +17,8 @@ use crate::model::Manifest;
 /// ledger holds the autopsy). palm's artifact (`packages.
 /// digitalocean-image`), published by the operator; pinned like the
 /// toolchain, bumps are explicit diffs.
-const SEED_IMAGE: &str = "https://github.com/something-in-reality/012-images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
+const SEED_IMAGE: &str =
+    "https://github.com/012-dev/images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
 
 /// Renders the cluster's cloud resources. `operator_pubkey` is the
 /// operator's SSH public key, installed on every created machine so first
