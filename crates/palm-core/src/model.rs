@@ -109,8 +109,10 @@ pub struct Manifest {
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestHost {
-    /// Machine-class profile name: `hardware/<name>.nix` in the data repo.
-    pub hardware: ProfileName,
+    /// Machine-class override: `hardware/<name>.nix` in the data repo.
+    /// Ordinary hosts carry no profile — boot facts derive from the facter
+    /// report; a profile exists when a machine genuinely deviates.
+    pub hardware: Option<ProfileName>,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
     /// implied baseline (`base`, `runtime`, `identity-ssh`) is never listed.
     pub features: Vec<FeaturePath>,
@@ -266,6 +268,26 @@ pub struct WorldComponent {
     pub path: String,
 }
 
+/// Boot facts derived from the facter report: the one disk a system can
+/// install to, the firmware the installer booted under, and the disk's
+/// own driver stack (initrd must carry it to mount root — builtins
+/// resolve to nothing, modules ride along). Hosts with a declared
+/// hardware profile carry none — the profile owns boot.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Boot {
+    pub device: String,
+    pub firmware: Firmware,
+    pub modules: Vec<String>,
+}
+
+/// How the machine boots — observed in the installer, never transcribed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Firmware {
+    Efi,
+    Bios,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorldHost {
     /// From `hosts/<h>/facter.json` — the observed hardware truth.
@@ -280,6 +302,10 @@ pub struct WorldHost {
     pub settings: serde_json::Map<String, serde_json::Value>,
     /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
     pub endpoint: Option<String>,
+    /// Boot facts from the facter report; absent for fresh hosts and for
+    /// hosts whose declared hardware profile owns boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<Boot>,
     /// Every config leaf, in merge order (hardware record first, then
     /// features in declared order). Repo-relative paths.
     pub leaves: Vec<String>,

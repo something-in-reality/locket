@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldComponent, WorldHost};
+use crate::model::{
+    Account, Boot, Firmware, HomeFile, Manifest, WORLD_VERSION, World, WorldComponent, WorldHost,
+};
 use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Generated {
@@ -112,14 +114,19 @@ fn host_world(
     notes: &mut BTreeSet<String>,
 ) -> Result<WorldHost> {
     let host_dir = root.join("hosts").join(host);
-    let hardware = root.join("hardware").join(format!("{}.nix", decl.hardware));
-    if !hardware.is_file() {
-        bail!(
-            "host `{host}` names hardware profile `{}` but hardware/{}.nix does not exist",
-            decl.hardware,
-            decl.hardware
-        );
-    }
+    let hardware = decl
+        .hardware
+        .as_ref()
+        .map(|p| -> Result<PathBuf> {
+            let leaf = root.join("hardware").join(format!("{p}.nix"));
+            if !leaf.is_file() {
+                bail!(
+                    "host `{host}` names hardware profile `{p}` but hardware/{p}.nix does not exist"
+                );
+            }
+            Ok(leaf)
+        })
+        .transpose()?;
     for f in &decl.features {
         if !root.join("features").join(f.as_str()).is_dir() {
             bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
@@ -133,14 +140,29 @@ fn host_world(
     features.extend(decl.features.iter().map(|f| f.to_string()));
     features.push("identity-ssh".to_string());
 
-    let system = system_of(&host_dir).with_context(|| format!("host `{host}`"))?;
+    let report = facter_of(&host_dir).with_context(|| format!("host `{host}`"))?;
+    let system = report
+        .as_ref()
+        .map(|r| {
+            r["system"]
+                .as_str()
+                .map(String::from)
+                .context("facter.json has no `system` field")
+        })
+        .transpose()
+        .with_context(|| format!("host `{host}`"))?;
+    // A declared profile owns boot; otherwise the report decides.
+    let boot = match (&report, &hardware) {
+        (Some(r), None) => Some(boot_of(r, host)?),
+        _ => None,
+    };
 
     let endpoint = match fs::read_to_string(host_dir.join("id.pub")) {
         Ok(s) => Some(s.trim().to_string()),
         Err(_) => None,
     };
 
-    let (leaves, accounts) = enumerate_leaves(root, &hardware, &features)?;
+    let (leaves, accounts) = enumerate_leaves(root, hardware.as_deref(), &features)?;
     let homes = place_homes(root, &features, &accounts, notes)?;
     let components = resolve_components(root, host, decl)?;
 
@@ -155,9 +177,68 @@ fn host_world(
         accounts,
         settings,
         endpoint,
+        boot,
         leaves,
         homes,
         components,
+    })
+}
+
+/// A system installs to exactly one disk; below this size nothing holds
+/// a closure, so smaller block devices (cloud config drives) are not
+/// candidates.
+const INSTALL_FLOOR: u64 = 1 << 30;
+
+/// The boot rule: one install-candidate disk, and the firmware the
+/// installer booted under (facter emits `uefi` only when it did).
+/// Ambiguity refuses loudly — a multi-disk machine declares a hardware
+/// profile instead of trusting a guess.
+fn boot_of(report: &serde_json::Value, host: &str) -> Result<Boot> {
+    let empty = Vec::new();
+    let disks = report["hardware"]["disk"].as_array().unwrap_or(&empty);
+    let mut candidates = Vec::new();
+    for disk in disks {
+        let bytes = disk["resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["type"] == "size")
+            .map(|r| r["value_1"].as_u64().unwrap_or(0) * r["value_2"].as_u64().unwrap_or(0))
+            .unwrap_or(0);
+        if bytes >= INSTALL_FLOOR {
+            candidates.push(disk);
+        }
+    }
+    let disk = match candidates.as_slice() {
+        [one] => one,
+        [] => bail!("host `{host}`: no disk can hold a system — declare a hardware profile"),
+        many => bail!(
+            "host `{host}`: {} install-candidate disks — declare a hardware profile",
+            many.len(),
+        ),
+    };
+    let name = disk["sysfs_id"]
+        .as_str()
+        .and_then(|s| s.rsplit('/').next())
+        .with_context(|| format!("host `{host}`: facter disk entry without sysfs_id"))?;
+    // The boot disk's driver stack must reach the initrd or root never
+    // mounts; hwinfo names drivers with dashes, modules with underscores.
+    let modules = disk["drivers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.as_str())
+        .map(|d| d.replace('-', "_"))
+        .collect();
+    let firmware = if report.get("uefi").is_some() {
+        Firmware::Efi
+    } else {
+        Firmware::Bios
+    };
+    Ok(Boot {
+        device: format!("/dev/{name}"),
+        firmware,
+        modules,
     })
 }
 
@@ -190,10 +271,13 @@ fn resolve_components(
 /// leaves are ordinary.
 fn enumerate_leaves(
     root: &Path,
-    hardware: &Path,
+    hardware: Option<&Path>,
     features: &[String],
 ) -> Result<(Vec<String>, Vec<Account>)> {
-    let mut leaves = vec![rel(root, hardware)?];
+    let mut leaves = match hardware {
+        Some(hw) => vec![rel(root, hw)?],
+        None => Vec::new(),
+    };
     let mut accounts = Vec::new();
     for f in features {
         let dir = root.join("features").join(f);
@@ -263,19 +347,16 @@ fn place_homes(
     Ok(homes)
 }
 
-/// `system` comes from the facter report — the observed hardware truth.
-/// A missing report means the host is fresh.
-fn system_of(host_dir: &Path) -> Result<Option<String>> {
+/// The facter report — the observed hardware truth. A missing report
+/// means the host is fresh.
+fn facter_of(host_dir: &Path) -> Result<Option<serde_json::Value>> {
     let facter = host_dir.join("facter.json");
     if !facter.is_file() {
         return Ok(None);
     }
-    let report: serde_json::Value =
+    let report =
         serde_json::from_str(&fs::read_to_string(&facter)?).context("parsing facter.json")?;
-    report["system"]
-        .as_str()
-        .map(|s| Some(s.to_string()))
-        .context("facter.json has no `system` field")
+    Ok(Some(report))
 }
 
 /// All `.nix` files under a unit, sorted, excluding `home/` trees.
@@ -424,5 +505,44 @@ mod tests {
         let unit = Path::new("/home/dyl/infra/features/dev/zsh");
         let p = unit.join("default.nix");
         assert!(home_dst(unit, &p).is_err());
+    }
+
+    fn disk(name: &str, sectors: u64) -> serde_json::Value {
+        serde_json::json!({
+            "sysfs_id": format!("/class/block/{name}"),
+            "drivers": ["virtio-pci", "virtio_blk"],
+            "resources": [{ "type": "size", "unit": "sectors",
+                            "value_1": sectors, "value_2": 512 }],
+        })
+    }
+
+    #[test]
+    fn boot_rule_takes_the_one_candidate_and_ignores_config_drives() {
+        let report = serde_json::json!({
+            "hardware": { "disk": [disk("vdb", 964), disk("vda", 125829120)] },
+        });
+        let boot = boot_of(&report, "h").unwrap();
+        assert_eq!(boot.device, "/dev/vda");
+        assert_eq!(boot.firmware, Firmware::Bios);
+        assert_eq!(boot.modules, ["virtio_pci", "virtio_blk"]);
+    }
+
+    #[test]
+    fn boot_rule_reads_uefi_presence_as_the_boot_mode() {
+        let report = serde_json::json!({
+            "uefi": { "supported": true },
+            "hardware": { "disk": [disk("vda", 134217728)] },
+        });
+        assert_eq!(boot_of(&report, "h").unwrap().firmware, Firmware::Efi);
+    }
+
+    #[test]
+    fn boot_rule_refuses_ambiguity_and_emptiness() {
+        let two = serde_json::json!({
+            "hardware": { "disk": [disk("sda", 1 << 30), disk("sdb", 1 << 30)] },
+        });
+        assert!(boot_of(&two, "h").is_err());
+        let none = serde_json::json!({ "hardware": { "disk": [disk("vdb", 964)] } });
+        assert!(boot_of(&none, "h").is_err());
     }
 }

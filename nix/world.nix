@@ -78,6 +78,68 @@ let
         ++ map (f: "L+ ${homeDir}/${f.dst} - - - - ${root + "/${f.src}"}") files;
     };
 
+  # The boot recipe: facter observed the disk and the firmware; one rule
+  # renders disko + loader from those two facts. A machine that deviates
+  # declares a hardware profile instead (the manifest's optional key).
+  bootModule =
+    boot:
+    let
+      efi = boot.firmware == "efi";
+    in
+    {
+      # The boot disk's own driver stack; builtins resolve to nothing,
+      # modules ride into the initrd so root always mounts.
+      boot = {
+        initrd.availableKernelModules = boot.modules;
+      }
+      // lib.optionalAttrs efi {
+        loader = {
+          systemd-boot.enable = true;
+          efi.canTouchEfiVariables = true;
+        };
+      };
+      disko.devices.disk.main = {
+        device = boot.device;
+        type = "disk";
+        content = {
+          type = "gpt";
+          partitions =
+            (
+              if efi then
+                {
+                  ESP = {
+                    type = "EF00";
+                    size = "1G";
+                    content = {
+                      type = "filesystem";
+                      format = "vfat";
+                      mountpoint = "/boot";
+                      mountOptions = [ "umask=0077" ];
+                    };
+                  };
+                }
+              else
+                {
+                  boot = {
+                    size = "1M";
+                    type = "EF02";
+                  };
+                }
+            )
+            // {
+              root = {
+                size = "100%";
+                content = {
+                  type = "filesystem";
+                  format = "ext4";
+                  mountpoint = "/";
+                };
+              };
+            };
+        };
+      };
+    };
+
   userModule =
     account:
     { pkgs, ... }:
@@ -119,6 +181,7 @@ let
           hardware.facter.reportPath = root + "/hosts/${name}/facter.json";
         }
       ]
+      ++ lib.optional (h.boot or null != null) (bootModule h.boot)
       ++ map leafModule h.leaves
       ++ map userModule h.accounts
       ++ lib.mapAttrsToList homeModule h.homes;
