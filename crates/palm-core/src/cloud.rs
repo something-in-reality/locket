@@ -50,14 +50,14 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
             .and_then(|d| d.as_str())
         {
             let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
-            zones.insert(
-                zone.replace('.', "_"),
-                json!({ "filter": { "name": zone } }),
-            );
+            // tofu identifiers must start with a letter or underscore; a
+            // zone like 012.dev needs the prefix.
+            let label = format!("zone_{}", zone.replace('.', "_"));
+            zones.insert(label.clone(), json!({ "filter": { "name": zone } }));
             records.insert(
                 host.to_string(),
                 json!({
-                    "zone_id": format!("${{data.cloudflare_zone.{}.zone_id}}", zone.replace('.', "_")),
+                    "zone_id": format!("${{data.cloudflare_zone.{label}.zone_id}}"),
                     "name": domain,
                     "type": "A",
                     "content": format!("${{digitalocean_droplet.{host}.ipv4_address}}"),
@@ -149,6 +149,7 @@ mod tests {
             "cloudflare_dns_record",
             "012-operator",
             "\"output\"",
+            "zone_012_dev",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
