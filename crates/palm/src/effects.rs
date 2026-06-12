@@ -345,15 +345,25 @@ fn ssh(target: &str) -> Command {
 /// key is installed over password auth — afterwards every call is keyed.
 /// The password never touches the repo; it lives one bootstrap long.
 pub fn ensure_keyed(target: &str) -> Result<()> {
-    let keyed = ssh(target)
-        .arg("true")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if keyed {
-        return Ok(());
+    // A machine seconds old may not have written its keys yet —
+    // cloud-init installs them; auth is the one gate that cannot wait
+    // behind itself. Patience, then the password path.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let keyed = ssh(target)
+            .arg("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if keyed {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
     }
     let Some(password) = std::env::var_os("PALM_BOOTSTRAP_PASSWORD") else {
         bail!(
