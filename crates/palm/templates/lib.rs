@@ -15,3 +15,18 @@ impl Guest for App {
 }
 
 export!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_answers() {
+        // arrange
+        let request = Vec::new();
+        // act
+        let response = <App as Guest>::handle(request);
+        // assert
+        assert!(!response.is_empty());
+    }
+}

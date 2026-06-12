@@ -20,3 +20,6 @@ bech32.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "0.58"
+
+[dev-dependencies]
+tempfile.workspace = true
