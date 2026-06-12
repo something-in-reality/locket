@@ -658,9 +658,9 @@ fn within(secs: u64, mut check: impl FnMut() -> bool) -> bool {
 }
 
 /// Polls a machine through its kexec transition: true once it answers
-/// from the installer, false if it never does within the budget.
-pub fn await_installer(target: &str) -> bool {
-    within(120, || is_installer(target))
+/// there, false if it never does within the budget.
+pub fn await_installer(target: &str, secs: u64) -> bool {
+    within(secs, || is_installer(target))
 }
 
 /// Whether the machine behind a target is running the NixOS installer —

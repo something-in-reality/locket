@@ -65,18 +65,33 @@ pub fn run(
             (Some(t), None) => Some(t.as_str()),
             (None, sidecar) => sidecar,
         };
+        let provider = cloud_target.is_some();
         let action = action_of(member, target);
         let outcome = match action {
             // A host with hardware on record may still be sitting in the
             // installer (a bootstrap that stopped partway); the machine is
             // asked, not assumed.
-            Action::Converge(Some(target)) if effects::is_installer(&target) => {
-                bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)
-            }
+            Action::Converge(Some(target)) if effects::is_installer(&target) => bootstrap_host(
+                seed,
+                &mut generated,
+                cluster,
+                data,
+                flake,
+                &host,
+                &target,
+                provider,
+            ),
             Action::Converge(target) => converge(seed, &generated, flake, &host, target.as_deref()),
-            Action::Bootstrap(target) => {
-                bootstrap_host(seed, &mut generated, cluster, data, flake, &host, &target)
-            }
+            Action::Bootstrap(target) => bootstrap_host(
+                seed,
+                &mut generated,
+                cluster,
+                data,
+                flake,
+                &host,
+                &target,
+                provider,
+            ),
             Action::Skip => Ok("no bootstrap target — skipped".to_string()),
         };
         let line = match outcome {
@@ -136,6 +151,7 @@ fn converge(
 
 /// A fresh host: kexec, observe hardware, replan (it is a member now),
 /// then install the freshly built system with its key in the image.
+#[allow(clippy::too_many_arguments)]
 fn bootstrap_host(
     seed: &Seed,
     generated: &mut Generated,
@@ -144,19 +160,30 @@ fn bootstrap_host(
     flake: &Path,
     host: &str,
     target: &str,
+    provider: bool,
 ) -> Result<String> {
-    effects::ensure_keyed(target)?;
-    // A machine already in the installer (an earlier bootstrap that
-    // stopped partway) is not kexec'd again — the installer is the state
-    // kexec exists to reach.
-    if !effects::is_installer(target) {
-        // An exit code is the tool's claim; the machine's state is the
-        // fact. A kexec that "failed" but answers from the installer
-        // succeeded.
-        if let Err(e) = effects::kexec(flake, host, target)
-            && !effects::await_installer(target)
-        {
-            return Err(e);
+    if provider {
+        // A provider-created machine bootstraps itself: its first-boot
+        // script kexecs into the installer (the operator key rides
+        // across), so our first contact is the finished installer. The
+        // window covers boot, image download, and the kexec itself.
+        if !effects::await_installer(target, 600) {
+            bail!("`{target}` never reached the installer — its first-boot log is the next stop");
+        }
+    } else {
+        effects::ensure_keyed(target)?;
+        // A machine already in the installer (an earlier bootstrap that
+        // stopped partway) is not kexec'd again — the installer is the
+        // state kexec exists to reach.
+        if !effects::is_installer(target) {
+            // An exit code is the tool's claim; the machine's state is
+            // the fact. A kexec that "failed" but answers from the
+            // installer succeeded.
+            if let Err(e) = effects::kexec(flake, host, target)
+                && !effects::await_installer(target, 120)
+            {
+                return Err(e);
+            }
         }
     }
     effects::capture_facter(&generated.root, host, target)?;

@@ -11,6 +11,21 @@ use serde_json::{Map, Value, json};
 
 use crate::model::Manifest;
 
+/// The installer a cloud machine kexecs itself into at first boot —
+/// pinned like the toolchain; bumps are explicit diffs. The machine
+/// reaches the installer alone, so the operator's first contact is the
+/// finished installer: no ssh exists during the fragile window.
+const KEXEC_IMAGE: &str = "https://github.com/nix-community/nixos-images/releases/download/nixos-25.05/nixos-kexec-installer-noninteractive-x86_64-linux.tar.gz";
+
+/// First-boot script: fetch the installer, become it. The image's run
+/// script carries the host's network config and authorized keys across
+/// the kexec, so the box answers afterwards exactly as before.
+fn user_data() -> String {
+    format!(
+        "#!/bin/sh\nset -e\nmkdir -p /root/kexec\ncurl -fsSL {KEXEC_IMAGE} | tar -xzf - -C /root/kexec\n/root/kexec/kexec/run\n"
+    )
+}
+
 /// Renders the cluster's cloud resources. `operator_pubkey` is the
 /// operator's SSH public key, installed on every created machine so first
 /// contact is keyed by construction. Returns `None` when no host declares
@@ -38,6 +53,7 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
                 "size": cloud.size,
                 "region": cloud.region,
                 "ssh_keys": [format!("${{digitalocean_ssh_key.operator.fingerprint}}")],
+                "user_data": user_data(),
             }),
         );
 
@@ -150,6 +166,8 @@ mod tests {
             "012-operator",
             "\"output\"",
             "zone_012_dev",
+            "user_data",
+            "kexec",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
