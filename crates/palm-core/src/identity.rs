@@ -25,6 +25,12 @@ impl Seed {
         Ok(PathBuf::from(home).join(".config/012/seed"))
     }
 
+    /// Fixture constructor for tests; production seeds come from `load`.
+    #[doc(hidden)]
+    pub fn test_only(bytes: [u8; 32]) -> Self {
+        Seed(bytes)
+    }
+
     /// Loads the root of trust: 64 hex characters, file mode 0600.
     pub fn load() -> Result<Self> {
         let path = Self::path()?;
@@ -87,6 +93,51 @@ pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
     }
     text.push('\n');
     Ok(text)
+}
+
+/// A secrets scalar, derived at `key/secrets` under a root — an X25519
+/// key in age's encoding. Minted now: the protocol (sealed foreign
+/// secrets) has landed.
+fn secrets_scalar(root: &[u8; 32]) -> Result<[u8; 32]> {
+    derive(root, "key/secrets")
+}
+
+fn age_recipient(scalar: [u8; 32]) -> Result<String> {
+    let secret = x25519_dalek::StaticSecret::from(scalar);
+    let public = x25519_dalek::PublicKey::from(&secret);
+    let hrp = bech32::Hrp::parse("age").map_err(|e| anyhow!("hrp: {e}"))?;
+    bech32::encode::<bech32::Bech32>(hrp, public.as_bytes())
+        .map_err(|e| anyhow!("encoding recipient: {e}"))
+}
+
+fn age_identity(scalar: [u8; 32]) -> Result<String> {
+    let hrp = bech32::Hrp::parse("age-secret-key-").map_err(|e| anyhow!("hrp: {e}"))?;
+    let encoded = bech32::encode::<bech32::Bech32>(hrp, &scalar)
+        .map_err(|e| anyhow!("encoding identity: {e}"))?;
+    Ok(encoded.to_uppercase())
+}
+
+/// The age recipient (`age1…`) secrets are sealed to for this host.
+pub fn secrets_recipient(seed: &Seed, host: &str) -> Result<String> {
+    age_recipient(secrets_scalar(&host_root(seed, host)?)?)
+}
+
+/// The delivered identity file body (`/var/lib/hostd/secrets.key`): the
+/// host's age identity. Deploy writes it; activation decrypts with it.
+pub fn secrets_identity_file(seed: &Seed, host: &str) -> Result<String> {
+    Ok(age_identity(secrets_scalar(&host_root(seed, host)?)?)? + "\n")
+}
+
+/// The operator's age recipient: repo `.secret` files are sealed to it,
+/// so plaintext exists only in operator memory at deploy.
+pub fn operator_secrets_recipient(seed: &Seed) -> Result<String> {
+    age_recipient(secrets_scalar(&operator_root(seed)?)?)
+}
+
+/// The operator's age identity — deploy opens repo `.secret` files with
+/// it to reseal per host. Never written to disk.
+pub fn operator_secrets_identity(seed: &Seed) -> Result<String> {
+    age_identity(secrets_scalar(&operator_root(seed)?)?)
 }
 
 /// Name under which the fleet's store signatures travel.

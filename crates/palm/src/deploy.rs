@@ -119,6 +119,7 @@ fn converge(
         None => effects::Machine::Local,
         Some(t) => effects::Machine::Remote(t),
     };
+    effects::seal_secrets(generated, seed, host)?;
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
     if machine.current_generation().as_deref() == Some(&toplevel) {
         return Ok(format!("converged — unchanged ({})", short(&toplevel)));
@@ -156,6 +157,7 @@ fn bootstrap_host(
     if generated.world.hosts[host].system.is_none() {
         bail!("hardware report captured but `{host}` is still fresh — facter.json unreadable?");
     }
+    effects::seal_secrets(generated, seed, host)?;
     let disko = effects::nix_build(flake, &generated.root, host, "diskoScript")?;
     let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
     effects::install(seed, host, target, &disko, &toplevel)?;

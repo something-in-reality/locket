@@ -157,6 +157,98 @@ pub fn sign_closure(seed: &Seed, store_path: &Path) -> Result<()> {
     )
 }
 
+/// Seals a host's secrets: open each operator-sealed `.secret` source
+/// with the seed-derived identity, reseal to the host's recipient,
+/// commit the ciphertext under `hosts/<h>/sealed/`. age output is
+/// randomized, so a source-hash manifest answers "is this blob
+/// current?" — resealing happens only when a source changes.
+pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()> {
+    use std::str::FromStr;
+    let Some(world_host) = generated.world.hosts.get(host) else {
+        return Ok(());
+    };
+    let entries: Vec<_> = world_host.sealed.values().flatten().collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    let manifest_rel = format!("hosts/{host}/sealed/.sources.toml");
+    let manifest_path = generated.root.join(&manifest_rel);
+    let mut hashes: BTreeMap<String, String> = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default();
+
+    let opener = age::x25519::Identity::from_str(&identity::operator_secrets_identity(seed)?)
+        .map_err(|e| anyhow::anyhow!("operator age identity: {e}"))?;
+    let recipient = age::x25519::Recipient::from_str(&identity::secrets_recipient(seed, host)?)
+        .map_err(|e| anyhow::anyhow!("host age recipient: {e}"))?;
+
+    let prefix = format!("hosts/{host}/sealed/");
+    let mut resealed = false;
+    for entry in entries {
+        let source_rel = entry
+            .src
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(".age"))
+            .with_context(|| format!("unexpected sealed path {}", entry.src))?;
+        let source = fs::read(generated.root.join(source_rel))
+            .with_context(|| format!("reading {source_rel}"))?;
+        let digest =
+            data_encoding::HEXLOWER.encode(&<sha2::Sha256 as sha2::Digest>::digest(&source));
+        let blob_path = generated.root.join(&entry.src);
+        if blob_path.is_file() && hashes.get(source_rel) == Some(&digest) {
+            continue;
+        }
+        let plain = age_open(&source, &opener).with_context(|| {
+            format!("opening {source_rel} — sources must be sealed to the operator recipient")
+        })?;
+        let blob = age_seal(&plain, &recipient)?;
+        if let Some(parent) = blob_path.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        fs::write(&blob_path, blob).with_context(|| format!("writing {}", blob_path.display()))?;
+        hashes.insert(source_rel.to_string(), digest);
+        git_add(generated, &entry.src)?;
+        resealed = true;
+        println!("sealed {source_rel} → {}", entry.src);
+    }
+    if resealed {
+        let body = toml::to_string(&hashes).context("rendering source manifest")?;
+        fs::write(&manifest_path, body)
+            .with_context(|| format!("writing {}", manifest_path.display()))?;
+        git_add(generated, &manifest_rel)?;
+    }
+    Ok(())
+}
+
+fn age_open(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Vec<u8>> {
+    let mut plain = Vec::new();
+    std::io::Read::read_to_end(
+        &mut age::Decryptor::new(sealed)
+            .map_err(|e| anyhow::anyhow!("reading age header: {e}"))?
+            .decrypt(std::iter::once(identity as &dyn age::Identity))
+            .map_err(|e| anyhow::anyhow!("decrypting: {e}"))?,
+        &mut plain,
+    )
+    .context("reading decrypted stream")?;
+    Ok(plain)
+}
+
+fn age_seal(plain: &[u8], recipient: &age::x25519::Recipient) -> Result<Vec<u8>> {
+    let mut sealed = Vec::new();
+    let mut writer =
+        age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
+            .map_err(|e| anyhow::anyhow!("building encryptor: {e}"))?
+            .wrap_output(&mut sealed)
+            .map_err(|e| anyhow::anyhow!("starting encryption: {e}"))?;
+    writer.write_all(plain).context("encrypting")?;
+    writer
+        .finish()
+        .map_err(|e| anyhow::anyhow!("finishing encryption: {e}"))?;
+    Ok(sealed)
+}
+
 /// Mint `hosts/<h>/id.pub` for every host that lacks one. Returns the number
 /// of identities minted; the caller re-plans the world when that is nonzero.
 pub fn mint_identities(generated: &Generated, seed: &Seed) -> Result<usize> {
@@ -341,18 +433,26 @@ impl Machine<'_> {
         }
     }
 
-    /// Delivers the host's identity key, root-owned, outside the store.
+    /// Delivers the host's protocol keys, root-owned, outside the store:
+    /// the iroh identity and the age identity sealed secrets open with.
     pub fn deliver_key(&self, seed: &Seed, host: &str) -> Result<()> {
-        let key = identity::key_file(seed, host)?;
+        self.install_keyfile(&identity::key_file(seed, host)?, KEY_PATH)?;
+        self.install_keyfile(
+            &identity::secrets_identity_file(seed, host)?,
+            SECRETS_KEY_PATH,
+        )
+    }
+
+    fn install_keyfile(&self, body: &str, path: &str) -> Result<()> {
         match self {
             Machine::Local => pipe_into(
-                Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", KEY_PATH]),
-                &key,
+                Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", path]),
+                body,
                 "installing key file",
             ),
             Machine::Remote(target) => {
-                let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {KEY_PATH}");
-                pipe_into(ssh(target).arg(&script), &key, "delivering key file")
+                let script = format!("umask 077 && mkdir -p /var/lib/hostd && cat > {path}");
+                pipe_into(ssh(target).arg(&script), body, "delivering key file")
             }
         }
     }
@@ -393,6 +493,9 @@ impl Machine<'_> {
 /// Where deploy places the key, root-owned; the runtime feature hands it
 /// to hostd through systemd credentials.
 const KEY_PATH: &str = "/var/lib/hostd/iroh.key";
+
+/// The host's age identity; activation opens sealed secrets with it.
+const SECRETS_KEY_PATH: &str = "/var/lib/hostd/secrets.key";
 
 /// kexecs a fresh machine into the NixOS installer. The flake reference
 /// satisfies argument validation; with machine substituters off, a
@@ -551,4 +654,43 @@ fn pipe_into(cmd: &mut Command, input: &str, what: &str) -> Result<()> {
         bail!("{what} exited with {status}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::str::FromStr;
+
+    use palm_core::identity::{Seed, secrets_identity_file, secrets_recipient};
+
+    /// The derived encodings are real age material: what palm seals to a
+    /// host's recipient, the host's delivered identity opens.
+    #[test]
+    fn derived_age_material_round_trips() {
+        let seed = Seed::test_only([7u8; 32]);
+        let recipient =
+            age::x25519::Recipient::from_str(&secrets_recipient(&seed, "dev-vm").unwrap())
+                .expect("recipient parses");
+        let identity =
+            age::x25519::Identity::from_str(secrets_identity_file(&seed, "dev-vm").unwrap().trim())
+                .expect("identity parses");
+
+        let mut sealed = Vec::new();
+        let mut writer =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .expect("encryptor")
+                .wrap_output(&mut sealed)
+                .expect("wrap");
+        writer.write_all(b"dop_v1_example").expect("write");
+        writer.finish().expect("finish");
+
+        let mut opened = Vec::new();
+        age::Decryptor::new(&sealed[..])
+            .expect("decryptor")
+            .decrypt(std::iter::once(&identity as &dyn age::Identity))
+            .expect("decrypt")
+            .read_to_end(&mut opened)
+            .expect("read");
+        assert_eq!(opened, b"dop_v1_example");
+    }
 }

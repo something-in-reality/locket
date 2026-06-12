@@ -312,6 +312,11 @@ pub struct WorldHost {
     /// user → files placed in that user's home (feature homes apply to all
     /// human users; a user's own `users/<u>/home` applies to them alone).
     pub homes: BTreeMap<String, Vec<HomeFile>>,
+    /// user → sealed secrets decrypted into that user's home at
+    /// activation. `src` is the per-host ciphertext under
+    /// `hosts/<h>/sealed/`; `dst` drops the `.secret` suffix.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sealed: BTreeMap<String, Vec<HomeFile>>,
     /// App components this host serves, each behind its own ALPN. Absent
     /// when the host declares none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -4,7 +4,7 @@
 //! applies plans. Validation happens here, against the declarations, so
 //! evaluation downstream starts from a world already known to be coherent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,16 +22,10 @@ pub struct Generated {
     pub path: PathBuf,
     pub changed: bool,
     pub root: PathBuf,
-    /// Planning observations worth surfacing (skipped secrets, for now);
-    /// deduplicated, printed once by `report`.
-    pub notes: BTreeSet<String>,
 }
 
 impl Generated {
     pub fn report(&self) {
-        for note in &self.notes {
-            eprintln!("note: {note}");
-        }
         let members = self
             .world
             .hosts
@@ -62,12 +56,8 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     let manifest = Manifest::parse(&text)?;
 
     let mut hosts = BTreeMap::new();
-    let mut notes = BTreeSet::new();
     for (host, decl) in &manifest.hosts {
-        hosts.insert(
-            host.to_string(),
-            host_world(&root, host.as_str(), decl, &mut notes)?,
-        );
+        hosts.insert(host.to_string(), host_world(&root, host.as_str(), decl)?);
     }
 
     let relay_url = manifest.hosts.values().find_map(|d| {
@@ -100,19 +90,13 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
         path,
         changed,
         root,
-        notes,
     })
 }
 
 /// One host's complete projection: declared features validated against the
 /// repo, the implied baseline injected, hardware truth and identity read,
 /// every leaf and home file enumerated.
-fn host_world(
-    root: &Path,
-    host: &str,
-    decl: &crate::model::ManifestHost,
-    notes: &mut BTreeSet<String>,
-) -> Result<WorldHost> {
+fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Result<WorldHost> {
     let host_dir = root.join("hosts").join(host);
     let hardware = decl
         .hardware
@@ -163,7 +147,7 @@ fn host_world(
     };
 
     let (leaves, accounts) = enumerate_leaves(root, hardware.as_deref(), &features)?;
-    let homes = place_homes(root, &features, &accounts, notes)?;
+    let (homes, sealed) = place_homes(root, host, &features, &accounts)?;
     let components = resolve_components(root, host, decl)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
@@ -180,6 +164,7 @@ fn host_world(
         boot,
         leaves,
         homes,
+        sealed,
         components,
     })
 }
@@ -305,21 +290,27 @@ fn enumerate_leaves(
     Ok((leaves, accounts))
 }
 
+/// user → files landing in that user's home.
+type Placement = BTreeMap<String, Vec<HomeFile>>;
+
 /// Home placement: a users/<name> feature's home tree applies to that
 /// user; any other feature's home tree applies to every account on the
-/// host except root. Secrets are excluded from placement.
+/// host except root. A `.secret` file places as a sealed entry: its
+/// `src` is the per-host ciphertext palm seals at deploy, its `dst`
+/// drops the suffix.
 fn place_homes(
     root: &Path,
+    host: &str,
     features: &[String],
     accounts: &[Account],
-    notes: &mut BTreeSet<String>,
-) -> Result<BTreeMap<String, Vec<HomeFile>>> {
+) -> Result<(Placement, Placement)> {
     let humans: Vec<String> = accounts
         .iter()
         .map(|a| a.name.clone())
         .filter(|n| n != "root")
         .collect();
-    let mut homes: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
+    let mut homes = Placement::new();
+    let mut sealed = Placement::new();
     for f in features {
         let unit = root.join("features").join(f);
         let files = home_files(&unit)?;
@@ -331,20 +322,24 @@ fn place_homes(
             None => humans.clone(),
         };
         for u in targets {
-            let placed = homes.entry(u.clone()).or_default();
             for p in &files {
+                let src = rel(root, p)?;
+                let dst = home_dst(&unit, p)?;
                 if p.extension().is_some_and(|x| x == "secret") {
-                    notes.insert(format!("{} skipped — secrets land later", rel(root, p)?));
-                    continue;
+                    sealed.entry(u.clone()).or_default().push(HomeFile {
+                        src: format!("hosts/{host}/sealed/{src}.age"),
+                        dst: dst.strip_suffix(".secret").map(String::from).unwrap_or(dst),
+                    });
+                } else {
+                    homes
+                        .entry(u.clone())
+                        .or_default()
+                        .push(HomeFile { src, dst });
                 }
-                placed.push(HomeFile {
-                    src: rel(root, p)?,
-                    dst: home_dst(&unit, p)?,
-                });
             }
         }
     }
-    Ok(homes)
+    Ok((homes, sealed))
 }
 
 /// The facter report — the observed hardware truth. A missing report

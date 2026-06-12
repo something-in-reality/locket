@@ -9,4 +9,8 @@ mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 serde_json.workspace = true
+age.workspace = true
+sha2.workspace = true
+toml.workspace = true
+data-encoding.workspace = true
 tokio.workspace = true

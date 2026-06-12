@@ -78,6 +78,38 @@ let
         ++ map (f: "L+ ${homeDir}/${f.dst} - - - - ${root + "/${f.src}"}") files;
     };
 
+  # Sealed secrets: ciphertext rides the store like any placed file; the
+  # host's delivered identity opens it at activation, never at eval.
+  # Ancestor directories follow the homeModule convention.
+  sealedModule =
+    user: files:
+    { pkgs, lib, ... }:
+    let
+      homeDir = if user == "root" then "/root" else "/home/${user}";
+      group = if user == "root" then "root" else "users";
+      dirs = lib.unique (lib.concatMap (f: ancestorsOf f.dst) files);
+      place = f: ''
+        ${pkgs.rage}/bin/rage -d -i /var/lib/hostd/secrets.key \
+          -o '${homeDir}/${f.dst}.tmp' ${root + "/${f.src}"}
+        chown ${user}:${group} '${homeDir}/${f.dst}.tmp'
+        chmod 600 '${homeDir}/${f.dst}.tmp'
+        mv -f '${homeDir}/${f.dst}.tmp' '${homeDir}/${f.dst}'
+      '';
+    in
+    {
+      systemd.tmpfiles.rules = map (d: "d ${homeDir}/${d} 0755 ${user} ${group} -") dirs;
+      systemd.services."sealed-${user}" = {
+        description = "sealed secrets for ${user}";
+        wantedBy = [ "multi-user.target" ];
+        after = [
+          "local-fs.target"
+          "systemd-tmpfiles-setup.service"
+        ];
+        serviceConfig.Type = "oneshot";
+        script = lib.concatMapStrings place files;
+      };
+    };
+
   # The boot recipe: facter observed the disk and the firmware; one rule
   # renders disko + loader from those two facts. A machine that deviates
   # declares a hardware profile instead (the manifest's optional key).
@@ -184,7 +216,8 @@ let
       ++ lib.optional (h.boot or null != null) (bootModule h.boot)
       ++ map leafModule h.leaves
       ++ map userModule h.accounts
-      ++ lib.mapAttrsToList homeModule h.homes;
+      ++ lib.mapAttrsToList homeModule h.homes
+      ++ lib.mapAttrsToList sealedModule (h.sealed or { });
     };
 in
 {
