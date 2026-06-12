@@ -149,6 +149,10 @@ fn bootstrap_host(
     // stopped partway) is not kexec'd again — the installer is the state
     // kexec exists to reach.
     if !effects::is_installer(target) {
+        // kexec inherits the running system's network configuration; a
+        // cloud machine still being configured hands the installer a
+        // broken one and goes dark. The machine says when it is ready.
+        effects::await_cloud_init(target)?;
         effects::kexec(flake, host, target)?;
     }
     effects::capture_facter(&generated.root, host, target)?;

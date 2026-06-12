@@ -192,8 +192,21 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
             .strip_prefix(&prefix)
             .and_then(|s| s.strip_suffix(".age"))
             .with_context(|| format!("unexpected sealed path {}", entry.src))?;
-        let source = fs::read(generated.root.join(source_rel))
-            .with_context(|| format!("reading {source_rel}"))?;
+        let source_path = generated.root.join(source_rel);
+        let mut source = fs::read(&source_path).with_context(|| format!("reading {source_rel}"))?;
+        // The door: a plaintext `.secret` was just dropped in. Seal it to
+        // the operator in place — deploy never leaves plaintext in the
+        // tree.
+        if !source.starts_with(b"age-encryption.org/v1") {
+            let operator =
+                age::x25519::Recipient::from_str(&identity::operator_secrets_recipient(seed)?)
+                    .map_err(|e| anyhow::anyhow!("operator age recipient: {e}"))?;
+            source = age_seal(&source, &operator)?;
+            fs::write(&source_path, &source)
+                .with_context(|| format!("sealing {source_rel} in place"))?;
+            git_add(generated, source_rel)?;
+            println!("sealed {source_rel} to the operator (plaintext replaced)");
+        }
         let digest =
             data_encoding::HEXLOWER.encode(&<sha2::Sha256 as sha2::Digest>::digest(&source));
         let blob_path = generated.root.join(&entry.src);
@@ -515,6 +528,22 @@ pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
         ]),
         "nixos-anywhere kexec",
     )
+}
+
+/// Blocks until the machine's cloud-init run settles — kexec captures
+/// the running network configuration, and a half-configured machine
+/// hands the installer a broken one. Machines without cloud-init pass
+/// straight through.
+pub fn await_cloud_init(target: &str) -> Result<()> {
+    let status = ssh(target)
+        .arg("command -v cloud-init >/dev/null && cloud-init status --wait || true")
+        .stdout(Stdio::null())
+        .status()
+        .context("awaiting cloud-init")?;
+    if !status.success() {
+        bail!("cloud-init wait on {target} exited with {status}");
+    }
+    Ok(())
 }
 
 /// Whether the machine behind a target is running the NixOS installer —
