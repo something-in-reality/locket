@@ -599,26 +599,6 @@ fn within(secs: u64, mut check: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Blocks until the machine's cloud-init run settles — kexec captures
-/// the running network configuration, and a half-configured machine
-/// hands the installer a broken one. Machines without cloud-init pass
-/// straight through; cloud-init itself bounces the network mid-run, so
-/// a dropped session is retried, not believed.
-pub fn await_cloud_init(target: &str) -> Result<()> {
-    let settled = within(180, || {
-        ssh(target)
-            .arg("command -v cloud-init >/dev/null && cloud-init status --wait || true")
-            .stdout(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    });
-    if !settled {
-        bail!("cloud-init on `{target}` did not settle");
-    }
-    Ok(())
-}
-
 /// Polls a machine through its kexec transition: true once it answers
 /// from the installer, false if it never does within the budget.
 pub fn await_installer(target: &str) -> bool {

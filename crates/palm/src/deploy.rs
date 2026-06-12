@@ -150,13 +150,9 @@ fn bootstrap_host(
     // stopped partway) is not kexec'd again — the installer is the state
     // kexec exists to reach.
     if !effects::is_installer(target) {
-        // kexec inherits the running system's network configuration; a
-        // cloud machine still being configured hands the installer a
-        // broken one and goes dark. The machine says when it is ready.
-        effects::await_cloud_init(target)?;
-        // The controller's session routinely dies in the kexec
-        // transition and the tool calls that fatal. The machine decides:
-        // if it reaches the installer, the step succeeded.
+        // An exit code is the tool's claim; the machine's state is the
+        // fact. A kexec that "failed" but answers from the installer
+        // succeeded.
         if let Err(e) = effects::kexec(flake, host, target)
             && !effects::await_installer(target)
         {
