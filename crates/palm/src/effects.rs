@@ -395,19 +395,27 @@ fn jump() -> Option<&'static str> {
 }
 
 /// The transport policy as argument material: SSH_OPTS plus the jump
-/// when one is declared.
-fn ssh_opts() -> Vec<String> {
+/// when one is declared — except toward the jump host itself, which is
+/// dialed directly (ssh refuses the loop).
+fn ssh_opts(target: &str) -> Vec<String> {
     let mut opts: Vec<String> = SSH_OPTS.iter().map(|s| s.to_string()).collect();
-    if let Some(j) = jump() {
+    if let Some(j) = jump()
+        && host_of(j) != host_of(target)
+    {
         opts.push("-o".into());
         opts.push(format!("ProxyJump={j}"));
     }
     opts
 }
 
+/// The address behind an optional `user@`.
+fn host_of(target: &str) -> &str {
+    target.rsplit('@').next().unwrap_or(target)
+}
+
 fn ssh(target: &str) -> Command {
     let mut cmd = Command::new("ssh");
-    cmd.args(ssh_opts()).arg(target);
+    cmd.args(ssh_opts(target)).arg(target);
     cmd
 }
 
@@ -532,7 +540,7 @@ impl Machine<'_> {
             // old configuration trusts no fleet key yet.
             Machine::Remote(target) => run_visible(
                 Command::new("nix")
-                    .env("NIX_SSHOPTS", ssh_opts().join(" "))
+                    .env("NIX_SSHOPTS", ssh_opts(target).join(" "))
                     .args([
                         "copy",
                         "--no-check-sigs",
@@ -625,7 +633,9 @@ pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
         "--target-host",
         target,
     ]);
-    if let Some(j) = jump() {
+    if let Some(j) = jump()
+        && host_of(j) != host_of(target)
+    {
         cmd.args(["--ssh-option", &format!("ProxyJump={j}")]);
     }
     run_visible(&mut cmd, "nixos-anywhere kexec")
@@ -722,7 +732,9 @@ pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &P
         .arg("--extra-files")
         .arg(&tree)
         .args(["--target-host", target]);
-    if let Some(j) = jump() {
+    if let Some(j) = jump()
+        && host_of(j) != host_of(target)
+    {
         cmd.args(["--ssh-option", &format!("ProxyJump={j}")]);
     }
     let result = run_visible(&mut cmd, "nixos-anywhere install");
