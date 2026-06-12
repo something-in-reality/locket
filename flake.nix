@@ -188,6 +188,12 @@
                 pkgs.nixos-anywhere
                 pkgs.nixos-facter
                 pkgs.sshpass
+                # Deploy drives tofu with nix-pinned providers — init never
+                # downloads; tokens come from the environment.
+                (pkgs.opentofu.withPlugins (p: [
+                  p.digitalocean_digitalocean
+                  p.cloudflare_cloudflare
+                ]))
               ];
               # The loopback test consumes the built component instead of
               # invoking cargo inside the sandbox.

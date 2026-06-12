@@ -2,6 +2,7 @@
 //! drives (nix, ssh, nixos-anywhere). The other modules return plans; this
 //! one applies them.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,67 @@ pub fn commit_cloud(generated: &Generated) -> Result<()> {
     git_add(generated, "cloud/main.tf.json")?;
     println!("cloud resources rendered → {}", path.display());
     Ok(())
+}
+
+/// Cloud resources converge before machines do: apply the rendered
+/// resources, read each machine's address back. The result is host → ipv4
+/// for every cloud-declared host — deploy's transport targets for
+/// API-managed machines. An unset provider token reports and yields
+/// nothing; members deploy fine without a provider.
+pub fn cloud_converge(generated: &Generated) -> Result<BTreeMap<String, String>> {
+    let dir = generated.root.join("cloud");
+    if !dir.join("main.tf.json").is_file() {
+        return Ok(BTreeMap::new());
+    }
+    if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
+        println!("cloud: resources declared but DIGITALOCEAN_TOKEN is unset — not converged");
+        return Ok(BTreeMap::new());
+    }
+    // tofu's working files: the provider lock is part of the declaration
+    // (committed); the plugin dir is machine-local.
+    let gitignore = dir.join(".gitignore");
+    if !gitignore.is_file() {
+        fs::write(&gitignore, ".terraform/\n")
+            .with_context(|| format!("writing {}", gitignore.display()))?;
+        git_add(generated, "cloud/.gitignore")?;
+    }
+    run_visible(
+        Command::new("tofu")
+            .current_dir(&dir)
+            .args(["init", "-input=false"]),
+        "tofu init",
+    )?;
+    run_visible(
+        Command::new("tofu")
+            .current_dir(&dir)
+            .args(["apply", "-input=false", "-auto-approve"]),
+        "tofu apply",
+    )?;
+    let out = Command::new("tofu")
+        .current_dir(&dir)
+        .args(["output", "-json"])
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running tofu output")?;
+    if !out.status.success() {
+        bail!("tofu output exited with {}", out.status);
+    }
+    let values: BTreeMap<String, serde_json::Value> =
+        serde_json::from_slice(&out.stdout).context("decoding tofu output")?;
+    let addrs: BTreeMap<String, String> = values
+        .into_iter()
+        .filter_map(|(host, v)| {
+            let ip = v.get("value").and_then(|v| v.as_str())?;
+            Some((host, ip.to_string()))
+        })
+        .collect();
+    for rel in ["cloud/terraform.tfstate", "cloud/.terraform.lock.hcl"] {
+        if generated.root.join(rel).is_file() {
+            git_add(generated, rel)?;
+        }
+    }
+    println!("cloud: converged — {} machine(s) addressed", addrs.len());
+    Ok(addrs)
 }
 
 /// Mint `cache.pub` — the fleet's store-signing public key — when absent.

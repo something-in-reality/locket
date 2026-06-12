@@ -2909,6 +2909,7 @@ dependencies = [
  "clap",
  "mesh",
  "palm-core",
+ "serde_json",
  "tokio",
 ]
 

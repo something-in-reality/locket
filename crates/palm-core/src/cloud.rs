@@ -72,6 +72,17 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
         return Ok(None);
     }
 
+    // Every machine's address is exported; deploy reads it back as the
+    // host's transport target — the address follows the machine.
+    let outputs: Map<String, Value> = droplets
+        .keys()
+        .map(|host| {
+            let value =
+                json!({ "value": format!("${{digitalocean_droplet.{host}.ipv4_address}}") });
+            (host.clone(), value)
+        })
+        .collect();
+
     let mut resource = Map::new();
     resource.insert(
         "digitalocean_ssh_key".into(),
@@ -93,6 +104,7 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
         }),
     );
     root.insert("resource".into(), Value::Object(resource));
+    root.insert("output".into(), Value::Object(outputs));
     if !zones.is_empty() {
         root.insert(
             "data".into(),
@@ -136,6 +148,7 @@ mod tests {
             "relay.012.dev",
             "cloudflare_dns_record",
             "012-operator",
+            "\"output\"",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }

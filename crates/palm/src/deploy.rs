@@ -46,12 +46,25 @@ pub fn run(
 ) -> Result<()> {
     let bootstrap = load_bootstrap(&generated)?;
     bootstrap.validate(&generated.world)?;
+    // Resources converge before machines do; each cloud machine's address
+    // comes back from the provider, so a recreated machine cannot leave a
+    // stale target behind.
+    let cloud = effects::cloud_converge(&generated)?;
 
     let hosts: Vec<String> = generated.world.hosts.keys().cloned().collect();
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
         let member = generated.world.hosts[&host].system.is_some();
-        let action = action_of(member, bootstrap.target_of(&host));
+        let cloud_target = cloud.get(&host).map(|ip| format!("root@{ip}"));
+        let target = match (&cloud_target, bootstrap.target_of(&host)) {
+            (Some(t), Some(s)) => {
+                println!("{host}: provider address {t} supersedes bootstrap target {s}");
+                Some(t.as_str())
+            }
+            (Some(t), None) => Some(t.as_str()),
+            (None, sidecar) => sidecar,
+        };
+        let action = action_of(member, target);
         let outcome = match action {
             // A host with hardware on record may still be sitting in the
             // installer (a bootstrap that stopped partway); the machine is
