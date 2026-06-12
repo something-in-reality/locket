@@ -103,6 +103,12 @@ let
         hostName012 = name;
         settings012 = h.settings;
         palm012 = palmFor h.system;
+        # App components as the world resolved them, artifact paths made
+        # absolute so interpolation imports each wasm into the store.
+        components012 = map (c: {
+          inherit (c) name;
+          path = root + "/${c.path}";
+        }) (h.components or [ ]);
       };
       modules = [
         disko.nixosModules.disko

@@ -91,6 +91,13 @@ name_type!(
     "^[a-z0-9-]+(/[a-z0-9-]+)*$"
 );
 
+name_type!(
+    /// An app component's name, as `palm new` mints it.
+    ComponentName,
+    |s: &str| s.starts_with(|c: char| c.is_ascii_lowercase()) && lower_kebab(s),
+    "^[a-z][a-z0-9-]*$"
+);
+
 // ---------------------------------------------------------------------------
 // Manifest: clusters/<name>.toml, exactly as written.
 
@@ -110,6 +117,10 @@ pub struct ManifestHost {
     /// The machine's existence as a cloud resource, when a provider owns
     /// it. Rendered to OpenTofu by palm; absent for physical hardware.
     pub cloud: Option<CloudDecl>,
+    /// App components placed on this host. Worldgen resolves each name to
+    /// an artifact in the data repo.
+    #[serde(default)]
+    pub components: Vec<ComponentName>,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]
@@ -247,6 +258,14 @@ pub struct Account {
     pub leaf: String,
 }
 
+/// An app component a host serves, resolved to its artifact.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorldComponent {
+    pub name: String,
+    /// Repo-relative path of the wasm artifact.
+    pub path: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorldHost {
     /// From `hosts/<h>/facter.json` — the observed hardware truth.
@@ -267,6 +286,10 @@ pub struct WorldHost {
     /// user → files placed in that user's home (feature homes apply to all
     /// human users; a user's own `users/<u>/home` applies to them alone).
     pub homes: BTreeMap<String, Vec<HomeFile>>,
+    /// App components this host serves, each behind its own ALPN. Absent
+    /// when the host declares none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<WorldComponent>,
 }
 
 impl World {
@@ -285,5 +308,39 @@ impl World {
             );
         }
         Ok(world)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn components_parse_on_a_host() {
+        let manifest = Manifest::parse(
+            r#"
+            [hosts.vm]
+            hardware = "vm"
+            features = ["dev"]
+            components = ["hello-app"]
+            "#,
+        )
+        .unwrap();
+        let host = manifest.hosts.values().next().unwrap();
+        assert_eq!(host.components.len(), 1);
+        assert_eq!(host.components[0].as_str(), "hello-app");
+    }
+
+    #[test]
+    fn component_names_fit_the_scaffold_grammar() {
+        for bad in ["Hello", "-app", "1app", "app_one", ""] {
+            assert!(
+                Manifest::parse(&format!(
+                    "[hosts.vm]\nhardware = \"vm\"\nfeatures = []\ncomponents = [\"{bad}\"]"
+                ))
+                .is_err(),
+                "`{bad}` should be rejected"
+            );
+        }
     }
 }

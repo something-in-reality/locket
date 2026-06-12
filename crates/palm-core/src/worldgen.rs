@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldHost};
+use crate::model::{Account, HomeFile, Manifest, WORLD_VERSION, World, WorldComponent, WorldHost};
 use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Generated {
@@ -142,6 +142,7 @@ fn host_world(
 
     let (leaves, accounts) = enumerate_leaves(root, &hardware, &features)?;
     let homes = place_homes(root, &features, &accounts, notes)?;
+    let components = resolve_components(root, host, decl)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
         serde_json::Value::Object(map) => map,
@@ -156,7 +157,31 @@ fn host_world(
         endpoint,
         leaves,
         homes,
+        components,
     })
+}
+
+/// Component names resolve to artifacts in the data repo:
+/// `components/<name>.wasm`. The resolver is the artifact-path decision's
+/// single seam — a store-path scheme replaces this function, nothing else.
+fn resolve_components(
+    root: &Path,
+    host: &str,
+    decl: &crate::model::ManifestHost,
+) -> Result<Vec<WorldComponent>> {
+    decl.components
+        .iter()
+        .map(|c| {
+            let path = format!("components/{c}.wasm");
+            if !root.join(&path).is_file() {
+                bail!("host `{host}` places component `{c}` but {path} does not exist");
+            }
+            Ok(WorldComponent {
+                name: c.to_string(),
+                path,
+            })
+        })
+        .collect()
 }
 
 /// Config leaves in merge order — the hardware record, then each feature's
