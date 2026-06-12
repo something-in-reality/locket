@@ -21,6 +21,12 @@ pub use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 /// ALPN of the control protocol. The trailing digit is the protocol version.
 pub const ALPN: &[u8] = b"012/control/0";
 
+/// ALPN of a named app component — every app answers its own protocol on
+/// the shared router. The trailing digit is the protocol version.
+pub fn app_alpn(name: &str) -> Vec<u8> {
+    format!("012/app/{name}/0").into_bytes()
+}
+
 /// Dial budget; a peer that cannot complete a connection within it counts as
 /// unreachable.
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(5);

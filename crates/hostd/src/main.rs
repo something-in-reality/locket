@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use hostd::config::Config;
-use hostd::runtime::ControlHost;
+use hostd::runtime::{AppHost, ControlHost};
 use iroh::protocol::Router;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -28,9 +28,13 @@ async fn main() -> Result<()> {
         endpoint.clone(),
         roster,
     )?;
-    let router = Router::builder(endpoint)
-        .accept(mesh::ALPN, control)
-        .spawn();
+    let mut router = Router::builder(endpoint).accept(mesh::ALPN, control);
+    for app in &config.components {
+        let handler = AppHost::new(&app.path, app.name.clone(), config.host.clone())?;
+        tracing::info!(app = app.name, "app component loaded");
+        router = router.accept(mesh::app_alpn(&app.name), handler);
+    }
+    let router = router.spawn();
 
     let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
     tokio::select! {

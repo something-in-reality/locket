@@ -8,8 +8,9 @@ wit_bindgen::generate!({
 struct App;
 
 impl Guest for App {
-    fn hello() -> String {
-        "hello from __NAME__".to_string()
+    fn handle(request: Vec<u8>) -> Vec<u8> {
+        let _ = request;
+        b"hello from __NAME__".to_vec()
     }
 }
 

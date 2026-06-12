@@ -1,6 +1,8 @@
 //! The component runtime: palm.wasm instantiated per control request, its
 //! `mesh` import implemented against the live endpoint, its environment
-//! carrying the host's name and generation.
+//! carrying the host's name and generation. App components answer their
+//! own ALPNs through the same shape — fresh instantiation per request,
+//! bytes in, bytes out.
 
 use std::fmt;
 use std::path::Path;
@@ -178,6 +180,132 @@ impl ProtocolHandler for ControlHost {
                     }
                 }
                 Err(e) => tracing::warn!("control: answering failed: {e:#}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One app frame, either direction. Generous enough for v0 payloads;
+/// streaming replaces framing when wRPC lands.
+const APP_FRAME_LIMIT: usize = 1024 * 1024;
+
+/// Per-instantiation store state for apps: WASI only. Imports grow per
+/// capability, never speculatively — an app asking for the mesh is a WIT
+/// change, not a default.
+struct AppState {
+    wasi: WasiCtx,
+    table: ResourceTable,
+}
+
+impl WasiView for AppState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+/// An app's server: accepts the app's ALPN and moves each request's bytes
+/// through the component's `handle` export. The component is loaded once;
+/// instantiation is per request. The host routes bytes and interprets
+/// none of them.
+#[derive(Clone)]
+pub struct AppHost(Arc<AppInner>);
+
+struct AppInner {
+    engine: Engine,
+    component: Component,
+    linker: Linker<AppState>,
+    name: String,
+    host: String,
+}
+
+impl AppHost {
+    pub fn new(component: &Path, name: String, host: String) -> Result<Self> {
+        let engine = Engine::default();
+        let component = Component::from_file(&engine, component)
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("loading app component {}", component.display()))?;
+        let mut linker = Linker::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker)
+            .map_err(anyhow::Error::from)
+            .context("linking wasi")?;
+        Ok(AppHost(Arc::new(AppInner {
+            engine,
+            component,
+            linker,
+            name,
+            host,
+        })))
+    }
+
+    async fn answer(&self, request: Vec<u8>) -> Result<Vec<u8>> {
+        let inner = &self.0;
+        let mut builder = WasiCtxBuilder::new();
+        builder.env("PALM_HOST", &inner.host);
+        let mut store = Store::new(
+            &inner.engine,
+            AppState {
+                wasi: builder.build(),
+                table: ResourceTable::new(),
+            },
+        );
+        let instance = inner
+            .linker
+            .instantiate_async(&mut store, &inner.component)
+            .await
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("instantiating app `{}`", inner.name))?;
+        let handle = instance
+            .get_typed_func::<(Vec<u8>,), (Vec<u8>,)>(&mut store, "handle")
+            .map_err(anyhow::Error::from)
+            .with_context(|| {
+                format!(
+                    "app `{}` exports no `handle: func(list<u8>) -> list<u8>`",
+                    inner.name
+                )
+            })?;
+        let (response,) = handle
+            .call_async(&mut store, (request,))
+            .await
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("calling app `{}`", inner.name))?;
+        Ok(response)
+    }
+}
+
+impl fmt::Debug for AppHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppHost")
+            .field("name", &self.0.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProtocolHandler for AppHost {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            let request = match recv.read_to_end(APP_FRAME_LIMIT).await {
+                Ok(request) => request,
+                Err(e) => {
+                    tracing::warn!(app = %self.0.name, "unreadable request: {e:#}");
+                    continue;
+                }
+            };
+            match self.answer(request).await {
+                Ok(response) => {
+                    if let Err(e) = send
+                        .write_all(&response)
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|()| send.finish().map_err(anyhow::Error::from))
+                    {
+                        tracing::warn!(app = %self.0.name, "response failed: {e:#}");
+                    }
+                }
+                Err(e) => tracing::warn!(app = %self.0.name, "answering failed: {e:#}"),
             }
         }
         Ok(())

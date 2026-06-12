@@ -21,6 +21,9 @@ pub struct Config {
     /// Every other roster member.
     #[serde(default)]
     pub peers: Vec<PeerEntry>,
+    /// App components this host serves, each behind its own ALPN.
+    #[serde(default)]
+    pub components: Vec<ComponentEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +31,14 @@ pub struct Config {
 pub struct PeerEntry {
     pub name: String,
     pub endpoint: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentEntry {
+    pub name: String,
+    /// Store path of the app's wasm artifact.
+    pub path: PathBuf,
 }
 
 impl Config {
