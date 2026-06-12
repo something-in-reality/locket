@@ -191,6 +191,10 @@ pub struct Bootstrap {
     /// runs on.
     #[serde(default)]
     pub targets: BTreeMap<HostName, String>,
+    /// SSH jump host every remote hop routes through — for operator
+    /// networks whose middleboxes mangle direct flows. Transport
+    /// bodge-data like everything in this file; dies with it.
+    pub jump: Option<String>,
 }
 
 impl Bootstrap {

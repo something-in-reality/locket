@@ -46,6 +46,7 @@ pub fn run(
 ) -> Result<()> {
     let bootstrap = load_bootstrap(&generated)?;
     bootstrap.validate(&generated.world)?;
+    effects::set_jump(bootstrap.jump.clone());
     // Resources converge before machines do; each cloud machine's address
     // comes back from the provider, so a recreated machine cannot leave a
     // stale target behind.

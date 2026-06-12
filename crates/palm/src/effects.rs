@@ -334,9 +334,32 @@ const SSH_OPTS: &[&str] = &[
     "UserKnownHostsFile=/dev/null",
 ];
 
+/// The deploy-wide jump host, read from the bootstrap sidecar once
+/// before any remote hop.
+static JUMP: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+pub fn set_jump(jump: Option<String>) {
+    let _ = JUMP.set(jump);
+}
+
+fn jump() -> Option<&'static str> {
+    JUMP.get().and_then(|j| j.as_deref())
+}
+
+/// The transport policy as argument material: SSH_OPTS plus the jump
+/// when one is declared.
+fn ssh_opts() -> Vec<String> {
+    let mut opts: Vec<String> = SSH_OPTS.iter().map(|s| s.to_string()).collect();
+    if let Some(j) = jump() {
+        opts.push("-o".into());
+        opts.push(format!("ProxyJump={j}"));
+    }
+    opts
+}
+
 fn ssh(target: &str) -> Command {
     let mut cmd = Command::new("ssh");
-    cmd.args(SSH_OPTS).arg(target);
+    cmd.args(ssh_opts()).arg(target);
     cmd
 }
 
@@ -461,7 +484,7 @@ impl Machine<'_> {
             // old configuration trusts no fleet key yet.
             Machine::Remote(target) => run_visible(
                 Command::new("nix")
-                    .env("NIX_SSHOPTS", SSH_OPTS.join(" "))
+                    .env("NIX_SSHOPTS", ssh_opts().join(" "))
                     .args([
                         "copy",
                         "--no-check-sigs",
@@ -544,18 +567,20 @@ const SECRETS_KEY_PATH: &str = "/var/lib/hostd/secrets.key";
 /// configuration yet. Installer targets (ISO boots) are detected upstream
 /// and left as-is.
 pub fn kexec(flake: &Path, host: &str, target: &str) -> Result<()> {
-    run_visible(
-        Command::new("nixos-anywhere").args([
-            "--phases",
-            "kexec",
-            "--no-use-machine-substituters",
-            "--flake",
-            &format!("{}#{host}", flake.display()),
-            "--target-host",
-            target,
-        ]),
-        "nixos-anywhere kexec",
-    )
+    let mut cmd = Command::new("nixos-anywhere");
+    cmd.args([
+        "--phases",
+        "kexec",
+        "--no-use-machine-substituters",
+        "--flake",
+        &format!("{}#{host}", flake.display()),
+        "--target-host",
+        target,
+    ]);
+    if let Some(j) = jump() {
+        cmd.args(["--ssh-option", &format!("ProxyJump={j}")]);
+    }
+    run_visible(&mut cmd, "nixos-anywhere kexec")
 }
 
 /// Polls a condition through a transient window — young machines drop
@@ -655,17 +680,18 @@ pub fn install(seed: &Seed, host: &str, target: &str, disko: &Path, toplevel: &P
     let key_path = tree.join("var/lib/hostd/iroh.key");
     fs::create_dir_all(key_path.parent().context("key tree")?).context("creating key tree")?;
     fs::write(&key_path, identity::key_file(seed, host)?).context("writing key tree")?;
-    let result = run_visible(
-        Command::new("nixos-anywhere")
-            .args(["--phases", "disko,install"])
-            .arg("--store-paths")
-            .arg(disko)
-            .arg(toplevel)
-            .arg("--extra-files")
-            .arg(&tree)
-            .args(["--target-host", target]),
-        "nixos-anywhere install",
-    );
+    let mut cmd = Command::new("nixos-anywhere");
+    cmd.args(["--phases", "disko,install"])
+        .arg("--store-paths")
+        .arg(disko)
+        .arg(toplevel)
+        .arg("--extra-files")
+        .arg(&tree)
+        .args(["--target-host", target]);
+    if let Some(j) = jump() {
+        cmd.args(["--ssh-option", &format!("ProxyJump={j}")]);
+    }
+    let result = run_visible(&mut cmd, "nixos-anywhere install");
     let _ = fs::remove_dir_all(&tree);
     result
 }
