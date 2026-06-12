@@ -153,7 +153,14 @@ fn bootstrap_host(
         // cloud machine still being configured hands the installer a
         // broken one and goes dark. The machine says when it is ready.
         effects::await_cloud_init(target)?;
-        effects::kexec(flake, host, target)?;
+        // The controller's session routinely dies in the kexec
+        // transition and the tool calls that fatal. The machine decides:
+        // if it reaches the installer, the step succeeded.
+        if let Err(e) = effects::kexec(flake, host, target)
+            && !effects::await_installer(target)
+        {
+            return Err(e);
+        }
     }
     effects::capture_facter(&generated.root, host, target)?;
     *generated = worldgen::plan(cluster, data)?;

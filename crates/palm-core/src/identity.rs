@@ -82,6 +82,13 @@ pub fn id_pub(seed: &Seed, host: &str) -> Result<String> {
     Ok(format!("{}\n", key.public()))
 }
 
+/// The operator's public identity (`operator.pub`): the role's iroh key,
+/// committed so the relay's door recognizes the dialing CLI.
+pub fn operator_id_pub(seed: &Seed) -> Result<String> {
+    let key = iroh_key(&operator_root(seed)?)?;
+    Ok(format!("{}\n", key.public()))
+}
+
 /// The delivered key file body (`/var/lib/palm/iroh.key`): the host's iroh
 /// secret as 64 hex characters. Deploy writes it; hostd reads it.
 pub fn key_file(seed: &Seed, host: &str) -> Result<String> {

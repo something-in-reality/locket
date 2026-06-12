@@ -240,6 +240,10 @@ pub struct World {
     /// from the seed). Members trust closures signed by its secret half.
     #[serde(default)]
     pub cache_key: Option<String>,
+    /// The operator's iroh public key (`operator.pub`, minted by palm).
+    /// The relay's allowlist admits the role beside the members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
     pub hosts: BTreeMap<String, WorldHost>,
 }
 

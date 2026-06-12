@@ -68,12 +68,16 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     let cache_key = fs::read_to_string(root.join("cache.pub"))
         .ok()
         .map(|s| s.trim().to_string());
+    let operator = fs::read_to_string(root.join("operator.pub"))
+        .ok()
+        .map(|s| s.trim().to_string());
 
     let world = World {
         version: WORLD_VERSION,
         cluster: name,
         relay_url,
         cache_key,
+        operator,
         hosts,
     };
 

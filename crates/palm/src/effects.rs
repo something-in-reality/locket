@@ -134,6 +134,20 @@ pub fn mint_cache_key(generated: &Generated, seed: &Seed) -> Result<bool> {
     Ok(true)
 }
 
+/// Mint `operator.pub` — the role's iroh public key — when absent, so the
+/// relay's allowlist admits the dialing CLI. Returns true when minted.
+pub fn mint_operator_id(generated: &Generated, seed: &Seed) -> Result<bool> {
+    let path = generated.root.join("operator.pub");
+    if path.exists() {
+        return Ok(false);
+    }
+    fs::write(&path, identity::operator_id_pub(seed)?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    git_add(generated, "operator.pub")?;
+    println!("minted operator identity → {}", path.display());
+    Ok(true)
+}
+
 /// Signs a closure with the fleet key so members accept it. The secret
 /// key file is materialized beside the seed on first use.
 pub fn sign_closure(seed: &Seed, store_path: &Path) -> Result<()> {
@@ -544,6 +558,19 @@ pub fn await_cloud_init(target: &str) -> Result<()> {
         bail!("cloud-init wait on {target} exited with {status}");
     }
     Ok(())
+}
+
+/// Polls a machine through its kexec transition: true once it answers
+/// from the installer, false if it never does within the budget.
+pub fn await_installer(target: &str) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::time::Instant::now() < deadline {
+        if is_installer(target) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    false
 }
 
 /// Whether the machine behind a target is running the NixOS installer —
