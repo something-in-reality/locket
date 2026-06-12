@@ -450,10 +450,19 @@ impl Machine<'_> {
     pub fn receive(&self, store_path: &Path) -> Result<()> {
         match self {
             Machine::Local => Ok(()),
+            // The push rides an authenticated channel from the machine
+            // that built the closure; the receiving daemon's signature
+            // gate exists for substituter pulls, and an adopted member's
+            // old configuration trusts no fleet key yet.
             Machine::Remote(target) => run_visible(
                 Command::new("nix")
                     .env("NIX_SSHOPTS", SSH_OPTS.join(" "))
-                    .args(["copy", "--to", &format!("ssh-ng://{target}")])
+                    .args([
+                        "copy",
+                        "--no-check-sigs",
+                        "--to",
+                        &format!("ssh-ng://{target}"),
+                    ])
                     .arg(store_path),
                 "nix copy",
             ),
