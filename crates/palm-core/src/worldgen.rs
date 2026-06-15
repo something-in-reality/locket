@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    Account, Boot, Firmware, HomeFile, Manifest, WORLD_VERSION, World, WorldComponent, WorldHost,
+    Account, Boot, Firmware, HomeFile, Leaf, Manifest, WORLD_VERSION, World, WorldComponent,
+    WorldHost,
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -57,7 +58,10 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
 
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
-        hosts.insert(host.to_string(), host_world(&root, host.as_str(), decl)?);
+        hosts.insert(
+            host.to_string(),
+            host_world(&root, host.as_str(), decl, &manifest.cluster.baseline)?,
+        );
     }
 
     let relay_url = manifest.hosts.values().find_map(|d| {
@@ -97,10 +101,15 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     })
 }
 
-/// One host's complete projection: declared features validated against the
-/// repo, the implied baseline injected, hardware truth and identity read,
-/// every leaf and home file enumerated.
-fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Result<WorldHost> {
+/// One host's complete projection: the cluster baseline prepended to the
+/// host's declared features, every feature validated against the repo,
+/// hardware truth and identity read, every leaf and home file enumerated.
+fn host_world(
+    root: &Path,
+    host: &str,
+    decl: &crate::model::ManifestHost,
+    baseline: &[crate::model::FeaturePath],
+) -> Result<WorldHost> {
     let host_dir = root.join("hosts").join(host);
     let hardware = decl
         .hardware
@@ -115,18 +124,21 @@ fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Res
             Ok(leaf)
         })
         .transpose()?;
-    for f in &decl.features {
-        if !root.join("features").join(f.as_str()).is_dir() {
+
+    // The complete feature list: the cluster baseline first (membership
+    // defaults, the mesh organ, the ssh transport — all declared as data in
+    // `[cluster] baseline`), then this host's own features. The interpreter
+    // receives this list verbatim; palm injects no feature by name.
+    let features: Vec<String> = baseline
+        .iter()
+        .chain(decl.features.iter())
+        .map(|f| f.to_string())
+        .collect();
+    for f in &features {
+        if !root.join("features").join(f).is_dir() {
             bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
         }
     }
-
-    // Injected, never declared: membership defaults (base), the mesh
-    // membership organ (runtime — every host runs hostd), and the ssh
-    // transport (identity-ssh). The interpreter receives the complete list.
-    let mut features = vec!["base".to_string(), "runtime".to_string()];
-    features.extend(decl.features.iter().map(|f| f.to_string()));
-    features.push("identity-ssh".to_string());
 
     let report = facter_of(&host_dir).with_context(|| format!("host `{host}`"))?;
     let system = report
@@ -152,6 +164,7 @@ fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Res
 
     let (leaves, accounts) = enumerate_leaves(root, hardware.as_deref(), &features)?;
     let (homes, sealed) = place_homes(root, host, &features, &accounts)?;
+    let sealed_system = place_system_secrets(root, host, &features)?;
     let components = resolve_components(root, host, decl)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
@@ -169,6 +182,7 @@ fn host_world(root: &Path, host: &str, decl: &crate::model::ManifestHost) -> Res
         leaves,
         homes,
         sealed,
+        sealed_system,
         components,
     })
 }
@@ -257,14 +271,15 @@ fn resolve_components(
 /// Config leaves in merge order — the hardware record, then each feature's
 /// leaves in declared order — plus the accounts found along the way. A
 /// users/<name> feature's default.nix is its account leaf; its other
-/// leaves are ordinary.
+/// leaves are ordinary. Each leaf is classified here (package vs module) so
+/// the interpreter never reads a leaf's contents.
 fn enumerate_leaves(
     root: &Path,
     hardware: Option<&Path>,
     features: &[String],
-) -> Result<(Vec<String>, Vec<Account>)> {
+) -> Result<(Vec<Leaf>, Vec<Account>)> {
     let mut leaves = match hardware {
-        Some(hw) => vec![rel(root, hw)?],
+        Some(hw) => vec![classify_leaf(root, hw)?],
         None => Vec::new(),
     };
     let mut accounts = Vec::new();
@@ -288,10 +303,82 @@ fn enumerate_leaves(
             if account_leaf.as_deref() == Some(p.as_path()) {
                 continue;
             }
-            leaves.push(rel(root, &p)?);
+            leaves.push(classify_leaf(root, &p)?);
         }
     }
     Ok((leaves, accounts))
+}
+
+/// Classify one leaf by its contents: a bare leaf (empty, or only `{ }`)
+/// installs `pkgs.<name>`; anything else is a module routed by the
+/// interpreter. The package name is the leaf's stem, or its parent
+/// directory when the leaf is `default.nix`.
+fn classify_leaf(root: &Path, p: &Path) -> Result<Leaf> {
+    let rel = rel(root, p)?;
+    let text = fs::read_to_string(p).with_context(|| format!("reading leaf {rel}"))?;
+    if is_bare(&text) {
+        Ok(Leaf::Package {
+            name: leaf_name(p)?,
+        })
+    } else {
+        Ok(Leaf::Module { path: rel })
+    }
+}
+
+/// The leaf's package name: the file stem, or the parent directory's name
+/// when the file is `default.nix` (`dev/helix/default.nix` → `helix`).
+fn leaf_name(p: &Path) -> Result<String> {
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .with_context(|| format!("leaf {} has no name", p.display()))?;
+    if stem == "default" {
+        p.parent()
+            .and_then(|d| d.file_name())
+            .and_then(|s| s.to_str())
+            .map(String::from)
+            .with_context(|| format!("leaf {} has no parent directory", p.display()))
+    } else {
+        Ok(stem.to_string())
+    }
+}
+
+/// A leaf is bare — a package marker — when it carries no configuration:
+/// the file is empty, or its only expression is the empty attrset `{ }`.
+/// Nix comments and whitespace are not content.
+fn is_bare(text: &str) -> bool {
+    let stripped = strip_nix_trivia(text);
+    stripped.is_empty() || stripped == "{}"
+}
+
+/// Drop Nix trivia — `/* … */` blocks, `#` line comments, and all
+/// whitespace — leaving only significant characters. Bare leaves contain no
+/// strings, so this need not track string context.
+fn strip_nix_trivia(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_block = false;
+    let mut in_line = false;
+    while let Some(c) = chars.next() {
+        if in_block {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_block = false;
+            }
+        } else if in_line {
+            if c == '\n' {
+                in_line = false;
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            in_block = true;
+        } else if c == '#' {
+            in_line = true;
+        } else if !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// user → files landing in that user's home.
@@ -346,6 +433,28 @@ fn place_homes(
     Ok((homes, sealed))
 }
 
+/// Host-scoped sealed system secrets: every `.secret` under a selected
+/// feature's `system/` tree, destined for the absolute path that mirrors
+/// its position (`system/run/secrets/x.secret` → `/run/secrets/x`). A
+/// system secret belongs to the machine, not an account — hostd opens it
+/// at activation with the host's delivered identity, like home secrets.
+fn place_system_secrets(root: &Path, host: &str, features: &[String]) -> Result<Vec<HomeFile>> {
+    let mut out = Vec::new();
+    for f in features {
+        let unit = root.join("features").join(f);
+        for p in system_secret_files(&unit)? {
+            let src = rel(root, &p)?;
+            let under = tree_dst(&unit, &p, "system")?;
+            let dst = format!("/{}", under.strip_suffix(".secret").unwrap_or(&under));
+            out.push(HomeFile {
+                src: format!("hosts/{host}/sealed/{src}.age"),
+                dst,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The facter report — the observed hardware truth. A missing report
 /// means the host is fresh.
 fn facter_of(host_dir: &Path) -> Result<Option<serde_json::Value>> {
@@ -375,25 +484,58 @@ fn home_files(dir: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// All `.secret` files under a unit's `system/` tree, sorted. A non-secret
+/// file there is an error: `system/` carries sealed secrets only — plain
+/// system state is a module (`system.`/`nixos.` options), never a placed
+/// file at a system path.
+fn system_secret_files(unit: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for p in walk(unit)? {
+        if !under_tree(unit, &p, "system") {
+            continue;
+        }
+        if p.extension().is_some_and(|x| x == "secret") {
+            out.push(p);
+        } else {
+            bail!(
+                "{} is not a secret — a feature's system/ tree carries .secret files only",
+                p.display()
+            );
+        }
+    }
+    Ok(out)
+}
+
 fn under_home(unit: &Path, p: &Path) -> bool {
+    under_tree(unit, p, "home")
+}
+
+/// Whether `p` lies under a `<name>/` component of the unit's relative path.
+fn under_tree(unit: &Path, p: &Path, name: &str) -> bool {
     p.strip_prefix(unit)
-        .map(|r| r.components().any(|c| c.as_os_str() == "home"))
+        .map(|r| r.components().any(|c| c.as_os_str() == name))
         .unwrap_or(false)
 }
 
 /// Path inside the user's home: everything after the unit's `home/`
-/// component. Component-wise on the unit-relative path — a repo that
-/// itself lives under `/home/` cannot shadow the feature's tree.
+/// component.
 fn home_dst(unit: &Path, p: &Path) -> Result<String> {
+    tree_dst(unit, p, "home")
+}
+
+/// The path after the unit's `<name>/` component. Component-wise on the
+/// unit-relative path — a repo that itself lives under `/home/` cannot
+/// shadow the feature's tree.
+fn tree_dst(unit: &Path, p: &Path, name: &str) -> Result<String> {
     let r = p
         .strip_prefix(unit)
         .with_context(|| format!("{} lies outside {}", p.display(), unit.display()))?;
     let mut comps = r.components();
     comps
         .by_ref()
-        .any(|c| c.as_os_str() == "home")
+        .any(|c| c.as_os_str() == name)
         .then(|| comps.as_path().to_string_lossy().into_owned())
-        .ok_or_else(|| anyhow!("{} has no home/ component", p.display()))
+        .ok_or_else(|| anyhow!("{} has no {name}/ component", p.display()))
 }
 
 /// Deterministic recursive walk (sorted at every level).
@@ -504,6 +646,49 @@ mod tests {
         let unit = Path::new("/home/dyl/infra/features/dev/zsh");
         let p = unit.join("default.nix");
         assert!(home_dst(unit, &p).is_err());
+    }
+
+    #[test]
+    fn bare_leaves_are_empty_or_only_an_empty_attrset() {
+        assert!(is_bare(""));
+        assert!(is_bare("\n  \n"));
+        assert!(is_bare("{ }\n"));
+        assert!(is_bare("{}"));
+        assert!(is_bare("# helix editor\n"));
+        assert!(is_bare("# the package only\n{ }\n"));
+        assert!(is_bare("/* block */\n{ }"));
+        assert!(!is_bare("{ nixos.services.foo.enable = true; }"));
+        assert!(!is_bare("{ environment.systemPackages = [ pkgs.foo ]; }"));
+        assert!(!is_bare("{ pkgs, ... }: { }"));
+    }
+
+    #[test]
+    fn leaf_name_is_the_stem_or_the_parent_for_default_nix() {
+        assert_eq!(leaf_name(Path::new("features/dev/gh.nix")).unwrap(), "gh");
+        assert_eq!(
+            leaf_name(Path::new("features/dev/helix/default.nix")).unwrap(),
+            "helix"
+        );
+    }
+
+    #[test]
+    fn tree_dst_reads_the_path_after_the_named_component() {
+        let unit = Path::new("/home/dyl/infra/features/base/nix");
+        let p = unit.join("system/run/secrets/nix-access-tokens.secret");
+        assert_eq!(
+            tree_dst(unit, &p, "system").unwrap(),
+            "run/secrets/nix-access-tokens.secret"
+        );
+    }
+
+    #[test]
+    fn system_secret_files_refuse_a_plain_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unit = dir.path();
+        let plain = unit.join("system/etc/foo.conf");
+        std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+        std::fs::write(&plain, "x").unwrap();
+        assert!(system_secret_files(unit).is_err());
     }
 
     fn disk(name: &str, sectors: u64) -> serde_json::Value {

@@ -4,12 +4,15 @@
 # interprets that enumeration: import each Nix value, route its classes,
 # hand the fragments to the module system.
 #
-# Leaf grammar:
-#   *.nix evaluates to class-prefixed fragments (system. = every OS,
-#   nixos. = Linux, darwin. = dropped on this fleet); a fragment may itself
-#   be a module function; a leaf `<name>.nix` evaluating to { } installs
-#   pkgs.<name>; a users/<name> feature's default.nix carries `user = {…}`,
-#   the account declaration.
+# Leaf grammar (palm classifies every leaf before it reaches here):
+#   { kind = "package"; name; }  installs pkgs.<name> — a bare leaf, named
+#     for its file (or parent dir when it is default.nix).
+#   { kind = "module"; path; }   imports the path and routes its
+#     class-prefixed fragments (system. = every OS, nixos. = Linux,
+#     darwin. = dropped on this fleet); a fragment may itself be a module
+#     function.
+#   A users/<name> feature's default.nix carries `user = {…}`, the account
+#   declaration — handled by userModule, never enumerated as a leaf.
 {
   lib,
   nixpkgs,
@@ -36,23 +39,22 @@ let
   ];
 
   leafModule =
-    relPath:
+    leaf:
     { pkgs, ... }@args:
-    let
-      base = baseNameOf relPath;
-      name = lib.removeSuffix ".nix" base;
-      raw = import (root + "/${relPath}");
-      v = if lib.isFunction raw then raw args else raw;
-      resolve = frag: if lib.isFunction frag then frag args else frag;
-      routed = lib.recursiveUpdate (resolve (v.system or { })) (resolve (v.nixos or { }));
-      unclassed = lib.filter (k: !(lib.elem k classes)) (lib.attrNames v);
-    in
-    if v == { } then
-      (if base == "default.nix" then { } else { environment.systemPackages = [ pkgs.${name} ]; })
-    else if unclassed != [ ] then
-      throw "leaf ${relPath}: unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
+    if leaf.kind == "package" then
+      { environment.systemPackages = [ pkgs.${leaf.name} ]; }
     else
-      routed;
+      let
+        raw = import (root + "/${leaf.path}");
+        v = if lib.isFunction raw then raw args else raw;
+        resolve = frag: if lib.isFunction frag then frag args else frag;
+        routed = lib.recursiveUpdate (resolve (v.system or { })) (resolve (v.nixos or { }));
+        unclassed = lib.filter (k: !(lib.elem k classes)) (lib.attrNames v);
+      in
+      if unclassed != [ ] then
+        throw "leaf ${leaf.path}: unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
+      else
+        routed;
 
   ancestorsOf =
     dst:
@@ -101,6 +103,40 @@ let
       systemd.services."sealed-${user}" = {
         description = "sealed secrets for ${user}";
         wantedBy = [ "multi-user.target" ];
+        after = [
+          "local-fs.target"
+          "systemd-tmpfiles-setup.service"
+        ];
+        serviceConfig.Type = "oneshot";
+        script = lib.concatMapStrings place files;
+      };
+    };
+
+  # Sealed system secrets: the same open-at-activation flow as sealedModule,
+  # but host-scoped — each blob decrypts to its absolute path, root-owned.
+  # Ordered before nix-daemon so a token it `!include`s exists when it reads.
+  sealedSystemModule =
+    files:
+    { pkgs, lib, ... }:
+    let
+      dirs = lib.unique (map (f: builtins.dirOf f.dst) files);
+      place = f: ''
+        ${pkgs.rage}/bin/rage -d -i /var/lib/hostd/secrets.key \
+          -o '${f.dst}.tmp' ${root + "/${f.src}"}
+        chown root:root '${f.dst}.tmp'
+        chmod 600 '${f.dst}.tmp'
+        mv -f '${f.dst}.tmp' '${f.dst}'
+      '';
+    in
+    {
+      systemd.tmpfiles.rules = map (d: "d ${d} 0755 root root -") dirs;
+      systemd.services.sealed-system = {
+        description = "sealed system secrets";
+        wantedBy = [
+          "multi-user.target"
+          "nix-daemon.service"
+        ];
+        before = [ "nix-daemon.service" ];
         after = [
           "local-fs.target"
           "systemd-tmpfiles-setup.service"
@@ -217,7 +253,8 @@ let
       ++ map leafModule h.leaves
       ++ map userModule h.accounts
       ++ lib.mapAttrsToList homeModule h.homes
-      ++ lib.mapAttrsToList sealedModule (h.sealed or { });
+      ++ lib.mapAttrsToList sealedModule (h.sealed or { })
+      ++ lib.optional ((h.sealed_system or [ ]) != [ ]) (sealedSystemModule h.sealed_system);
     };
 in
 {

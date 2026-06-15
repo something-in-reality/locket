@@ -23,7 +23,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// Schema version of `world.json`. Bump on breaking change.
-pub const WORLD_VERSION: u32 = 0;
+/// v1: leaves carry a `kind` (package | module) instead of a bare path.
+pub const WORLD_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Names: parse, don't validate. A name that exists is a name that fits its
@@ -104,7 +105,22 @@ name_type!(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// Cluster-wide policy. The baseline featureset lives here as data, not
+    /// as names hardcoded in palm — palm injects no feature of its own.
+    #[serde(default)]
+    pub cluster: ClusterDefaults,
     pub hosts: BTreeMap<HostName, ManifestHost>,
+}
+
+/// `[cluster]` — what holds for every host in the cluster.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterDefaults {
+    /// Features every host carries (e.g. `base`, `runtime`). Worldgen
+    /// prepends these to each host's declared features and validates them
+    /// against the repo like any other feature.
+    #[serde(default)]
+    pub baseline: Vec<FeaturePath>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,7 +130,8 @@ pub struct ManifestHost {
     /// report; a profile exists when a machine genuinely deviates.
     pub hardware: Option<ProfileName>,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
-    /// implied baseline (`base`, `runtime`, `identity-ssh`) is never listed.
+    /// cluster baseline (`[cluster] baseline`) is prepended by worldgen and
+    /// must not be repeated here.
     pub features: Vec<FeaturePath>,
     /// The machine's existence as a cloud resource, when a provider owns
     /// it. Rendered to OpenTofu by palm; absent for physical hardware.
@@ -164,11 +181,11 @@ impl Manifest {
                     );
                 }
             }
-            for forbidden in ["base", "runtime", "identity-ssh"] {
-                if decl.features.iter().any(|f| f.as_str() == forbidden) {
+            for f in &decl.features {
+                if self.cluster.baseline.contains(f) {
                     bail!(
-                        "host `{host}`: `{forbidden}` must not be declared — \
-                         it is implied (see clusters/*.toml header)"
+                        "host `{host}`: `{f}` is in the cluster baseline — \
+                         drop it from this host's features"
                     );
                 }
             }
@@ -259,6 +276,20 @@ pub struct HomeFile {
     pub dst: String,
 }
 
+/// A config leaf, classified by palm at read time so the interpreter never
+/// branches on a leaf's contents:
+///   - `Package` — a bare leaf (an empty file, or one whose only expression
+///     is `{ }`): install `pkgs.<name>`, where `name` is the file stem, or
+///     the parent directory when the leaf is `default.nix`.
+///   - `Module` — a leaf carrying configuration: import the path and route
+///     its `system.`/`nixos.` fragments.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Leaf {
+    Package { name: String },
+    Module { path: String },
+}
+
 /// An account on a host, declared by a `users/<name>` feature whose
 /// `default.nix` carries `user = {…}`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -302,8 +333,8 @@ pub struct WorldHost {
     /// `None` means the host is fresh: declared and deployable-to, with no
     /// hardware report observed yet.
     pub system: Option<String>,
-    /// The complete feature list: manifest features plus the injected ssh
-    /// transport feature. The interpreter receives this list verbatim.
+    /// The complete feature list: the cluster baseline followed by this
+    /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<String>,
     /// Accounts declared by this host's `users/<name>` features.
     pub accounts: Vec<Account>,
@@ -315,8 +346,8 @@ pub struct WorldHost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<Boot>,
     /// Every config leaf, in merge order (hardware record first, then
-    /// features in declared order). Repo-relative paths.
-    pub leaves: Vec<String>,
+    /// features in declared order), each classified as a package or a module.
+    pub leaves: Vec<Leaf>,
     /// user → files placed in that user's home (feature homes apply to all
     /// human users; a user's own `users/<u>/home` applies to them alone).
     pub homes: BTreeMap<String, Vec<HomeFile>>,
@@ -325,6 +356,12 @@ pub struct WorldHost {
     /// `hosts/<h>/sealed/`; `dst` drops the `.secret` suffix.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sealed: BTreeMap<String, Vec<HomeFile>>,
+    /// Host-scoped sealed secrets decrypted to absolute system paths at
+    /// activation (a feature's `system/` tree, `.secret` only). `src` is the
+    /// per-host ciphertext under `hosts/<h>/sealed/`; `dst` is the absolute
+    /// destination with the `.secret` suffix dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed_system: Vec<HomeFile>,
     /// App components this host serves, each behind its own ALPN. Absent
     /// when the host declares none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

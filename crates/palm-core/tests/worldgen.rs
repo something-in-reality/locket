@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use palm_core::model::Firmware;
+use palm_core::model::{Firmware, Leaf};
 use palm_core::worldgen;
 
 fn write(root: &Path, rel: &str, body: &str) {
@@ -35,14 +35,30 @@ fn fixture(root: &Path) {
         root,
         "clusters/dev.toml",
         r#"
+        [cluster]
+        baseline = ["base", "runtime", "identity-ssh"]
+
         [hosts.a]
-        features = ["users/dyl"]
+        features = ["dev", "users/dyl"]
         components = ["hello"]
         "#,
     );
+    // Baseline features carry configuration — they classify as modules.
     for implied in ["base", "runtime", "identity-ssh"] {
-        write(root, &format!("features/{implied}/default.nix"), "{ }\n");
+        write(
+            root,
+            &format!("features/{implied}/default.nix"),
+            "{ nixos = { }; }\n",
+        );
     }
+    // A bare leaf: an empty file installs pkgs.helix and nothing else.
+    write(root, "features/dev/helix.nix", "");
+    // A system secret on a baseline feature lands at an absolute path.
+    write(
+        root,
+        "features/base/system/run/secrets/token.secret",
+        "tok\n",
+    );
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
     write(root, "features/users/dyl/home/.config/git/identity", "[]\n");
     write(
@@ -69,7 +85,27 @@ fn plan_projects_a_minimal_cluster() {
     assert_eq!(host.system.as_deref(), Some("aarch64-linux"));
     assert_eq!(
         host.features,
-        ["base", "runtime", "users/dyl", "identity-ssh"]
+        ["base", "runtime", "identity-ssh", "dev", "users/dyl"]
+    );
+
+    // Leaves are classified: baseline features are modules, the empty
+    // helix.nix is a package, the account leaf is not enumerated here.
+    assert_eq!(
+        host.leaves,
+        [
+            Leaf::Module {
+                path: "features/base/default.nix".into()
+            },
+            Leaf::Module {
+                path: "features/runtime/default.nix".into()
+            },
+            Leaf::Module {
+                path: "features/identity-ssh/default.nix".into()
+            },
+            Leaf::Package {
+                name: "helix".into()
+            },
+        ]
     );
 
     let boot = host.boot.as_ref().expect("boot derived without a profile");
@@ -89,6 +125,13 @@ fn plan_projects_a_minimal_cluster() {
     );
     assert_eq!(sealed[0].dst, ".config/git/token");
 
+    assert_eq!(host.sealed_system.len(), 1);
+    assert_eq!(
+        host.sealed_system[0].src,
+        "hosts/a/sealed/features/base/system/run/secrets/token.secret.age"
+    );
+    assert_eq!(host.sealed_system[0].dst, "/run/secrets/token");
+
     assert_eq!(host.components.len(), 1);
     assert_eq!(host.components[0].path, "components/hello.wasm");
 }
@@ -102,6 +145,46 @@ fn plan_refuses_a_feature_that_does_not_exist() {
         repo.path(),
         "clusters/dev.toml",
         "[hosts.a]\nfeatures = [\"ghost\"]\n",
+    );
+
+    // act
+    let err = worldgen::plan(None, Some(repo.path()))
+        .err()
+        .expect("plan should refuse");
+
+    // assert
+    assert!(err.to_string().contains("ghost"), "{err:#}");
+}
+
+#[test]
+fn plan_refuses_a_host_redeclaring_a_baseline_feature() {
+    // arrange
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev.toml",
+        "[cluster]\nbaseline = [\"base\"]\n[hosts.a]\nfeatures = [\"base\"]\n",
+    );
+
+    // act
+    let err = worldgen::plan(None, Some(repo.path()))
+        .err()
+        .expect("plan should refuse");
+
+    // assert
+    assert!(err.to_string().contains("baseline"), "{err:#}");
+}
+
+#[test]
+fn plan_refuses_a_baseline_feature_that_does_not_exist() {
+    // arrange
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev.toml",
+        "[cluster]\nbaseline = [\"ghost\"]\n[hosts.a]\nfeatures = [\"users/dyl\"]\n",
     );
 
     // act
