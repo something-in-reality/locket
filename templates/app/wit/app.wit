@@ -1,4 +1,4 @@
-package __NAME__:app@0.1.0;
+package app:app@0.1.0;
 
 world app {
     /// One request in, one response out. The bytes' meaning belongs to

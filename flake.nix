@@ -69,6 +69,18 @@
         # The template, as every 012 application consumes it.
         flake.flakeModules.app = appModule;
 
+        # The scaffold is a flake template now — no binary. `nix flake init
+        # -t <palm>#app` copies a minimal app whose name lives in one place
+        # (app012.name); the crate and WIT package stay generic.
+        flake.templates.app = {
+          path = ./templates/app;
+          description = "A 012 application — a wasm component on the palm template";
+        };
+        flake.templates.default = {
+          path = ./templates/app;
+          description = "A 012 application — a wasm component on the palm template";
+        };
+
         flake.nixosConfigurations =
           (import ./nix/world.nix {
             lib = inputs.nixpkgs.lib;
@@ -183,7 +195,6 @@
             app012 = {
               name = "palm-component";
               crate = "control";
-              keepSources = [ ".*/templates/.*" ];
               devPackages = [
                 pkgs.nixos-anywhere
                 pkgs.nixos-facter
@@ -201,16 +212,9 @@
             };
 
             packages = {
-              # Tests run once, in checks.nextest, with the component wired;
-              # package builds only build.
-              default = craneLib.buildPackage (
-                args
-                // {
-                  pname = "palm";
-                  cargoExtraArgs = "-p palm";
-                  doCheck = false;
-                }
-              );
+              # Package builds only build; tests run once in checks.nextest
+              # with the component wired. The default package is the control
+              # component (from app.nix), like any app on the template.
 
               # The host daemon: the native layer every member runs.
               hostd = craneLib.buildPackage (

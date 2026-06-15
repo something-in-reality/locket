@@ -1,5 +1,5 @@
 [package]
-name = "__NAME__"
+name = "app"
 version = "0.1.0"
 edition = "2024"
 
