@@ -1045,6 +1045,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "deploy"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "anyhow",
+ "data-encoding",
+ "identity",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.9.12+spec-1.1.0",
+ "world",
+]
+
+[[package]]
 name = "der"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3207,16 +3221,12 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 name = "palm"
 version = "0.1.0"
 dependencies = [
- "age",
  "anyhow",
  "clap",
- "data-encoding",
+ "deploy",
  "identity",
  "mesh",
- "serde_json",
- "sha2 0.10.9",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
  "world",
 ]
 

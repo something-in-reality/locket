@@ -10,8 +10,6 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use world::worldgen;
 
-mod deploy;
-mod effects;
 mod scaffold;
 mod status;
 
@@ -69,16 +67,7 @@ fn main() -> Result<()> {
         Cmd::Deploy { cluster } => {
             let flake = flake_path(cli.flake.clone())?;
             let seed = identity::Seed::load()?;
-            let mut generated = worldgen::plan(cluster.as_deref(), data)?;
-            let minted = effects::mint_identities(&generated, &seed)? > 0;
-            let cache = effects::mint_cache_key(&generated, &seed)?;
-            if effects::mint_operator_id(&generated, &seed)? || cache || minted {
-                generated = worldgen::plan(cluster.as_deref(), data)?;
-            }
-            effects::commit_world(&generated)?;
-            effects::commit_cloud(&generated)?;
-            generated.report();
-            deploy::run(&seed, generated, cluster.as_deref(), data, &flake)
+            deploy::reconcile(&seed, cluster.as_deref(), data, &flake)
         }
         Cmd::Status { cluster } => {
             let generated = worldgen::plan(cluster.as_deref(), data)?;

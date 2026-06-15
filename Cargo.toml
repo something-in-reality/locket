@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/world",
   "crates/identity",
+  "crates/deploy",
   "crates/control",
   "crates/palm",
   "crates/mesh",
@@ -12,6 +13,7 @@ members = [
 default-members = [
   "crates/world",
   "crates/identity",
+  "crates/deploy",
   "crates/control",
   "crates/palm",
   "crates/mesh",
@@ -27,6 +29,7 @@ world = { path = "crates/world" }
 identity = { path = "crates/identity" }
 mesh = { path = "crates/mesh" }
 runtime = { path = "crates/runtime" }
+deploy = { path = "crates/deploy" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
