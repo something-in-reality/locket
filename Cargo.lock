@@ -1786,13 +1786,10 @@ dependencies = [
  "anyhow",
  "iroh",
  "mesh",
- "serde",
+ "runtime",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
- "wasmtime",
- "wasmtime-wasi",
 ]
 
 [[package]]
@@ -3773,6 +3770,21 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "iroh",
+ "mesh",
+ "serde",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "wasmtime",
+ "wasmtime-wasi",
 ]
 
 [[package]]

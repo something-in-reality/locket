@@ -1,8 +1,11 @@
-//! The component runtime: palm.wasm instantiated per control request, its
-//! `mesh` import implemented against the live endpoint, its environment
-//! carrying the host's name and generation. App components answer their
-//! own ALPNs through the same shape — fresh instantiation per request,
-//! bytes in, bytes out.
+//! runtime — the component runtime: the wasmtime embedding hostd is a thin
+//! shell over. The control component is instantiated per control request,
+//! its `mesh` import implemented against the live endpoint, its environment
+//! carrying the host's name and generation. App components answer their own
+//! ALPNs through the same shape — fresh instantiation per request, bytes in,
+//! bytes out.
+
+pub mod config;
 
 use std::fmt;
 use std::path::Path;

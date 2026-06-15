@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use hostd::runtime::ControlHost;
+use runtime::ControlHost;
 use iroh::protocol::Router;
 use mesh::{EndpointAddr, SecretKey};
 
