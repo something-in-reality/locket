@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use iroh::protocol::Router;
 use runtime::config::Config;
 use runtime::{AppHost, ControlHost};
-use iroh::protocol::Router;
 use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]

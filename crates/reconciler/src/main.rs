@@ -97,7 +97,9 @@ fn main() -> Result<()> {
                 Some(d) => d,
                 None => default_work_dir()?,
             };
-            watch(&seed, &remote, &branch, &work_dir, interval, cluster, &flake)
+            watch(
+                &seed, &remote, &branch, &work_dir, interval, cluster, &flake,
+            )
         }
         Cmd::Status { data } => {
             let generated = world::worldgen::plan(cluster, data.as_deref())?;

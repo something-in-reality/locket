@@ -10,9 +10,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use runtime::ControlHost;
 use iroh::protocol::Router;
 use mesh::{EndpointAddr, SecretKey};
+use runtime::ControlHost;
 
 /// The control component under test: `$PALM_COMPONENT` when the build
 /// system provides it (the flake check does), otherwise built here with
@@ -107,7 +107,11 @@ async fn status_answers_through_the_guest() -> Result<()> {
     // import for the peer's own report. Aggregation is guest-side; the host
     // only moves bytes.
     let fleet = mesh::fleet(&client, addr).await?;
-    assert_eq!(fleet.len(), 2, "the server folds its report and the client's");
+    assert_eq!(
+        fleet.len(),
+        2,
+        "the server folds its report and the client's"
+    );
     assert!(
         fleet.iter().any(|r| r.host == "test-host"),
         "the folding host's own report"

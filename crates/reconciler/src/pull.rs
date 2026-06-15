@@ -53,7 +53,10 @@ impl Source {
     /// Resets the checkout to a commit. The remote is the truth; any local
     /// files the reconcile pass writes are reproduced from it.
     pub fn checkout(&self, rev: &str) -> Result<()> {
-        run(self.git().args(["reset", "--hard", rev]), "git reset --hard")
+        run(
+            self.git().args(["reset", "--hard", rev]),
+            "git reset --hard",
+        )
     }
 
     fn rev(&self, refname: &str) -> Result<String> {
