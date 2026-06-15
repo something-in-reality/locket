@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    Account, Boot, Firmware, HomeFile, Leaf, Manifest, WORLD_VERSION, World, WorldComponent,
+    Account, Boot, Firmware, Leaf, Manifest, Placement, WORLD_VERSION, World, WorldComponent,
     WorldHost,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -163,8 +163,8 @@ fn host_world(
     };
 
     let (leaves, accounts) = enumerate_leaves(root, hardware.as_deref(), &features)?;
-    let (homes, sealed) = place_homes(root, host, &features, &accounts)?;
-    let sealed_system = place_system_secrets(root, host, &features)?;
+    let (homes, mut sealed) = place_homes(root, host, &features, &accounts)?;
+    sealed.extend(place_system_secrets(root, host, &features)?);
     let components = resolve_components(root, host, decl)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
@@ -182,7 +182,6 @@ fn host_world(
         leaves,
         homes,
         sealed,
-        sealed_system,
         components,
     })
 }
@@ -381,27 +380,25 @@ fn strip_nix_trivia(text: &str) -> String {
     out
 }
 
-/// user → files landing in that user's home.
-type Placement = BTreeMap<String, Vec<HomeFile>>;
-
 /// Home placement: a users/<name> feature's home tree applies to that
 /// user; any other feature's home tree applies to every account on the
-/// host except root. A `.secret` file places as a sealed entry: its
-/// `src` is the per-host ciphertext palm seals at deploy, its `dst`
-/// drops the suffix.
+/// host except root. Plain files symlink into place; a `.secret` resolves
+/// to a sealed placement (its `src` the per-host ciphertext, its `dst` the
+/// home destination with the suffix dropped). Every destination is resolved
+/// to an absolute path and owner here — the interpreter decides nothing.
 fn place_homes(
     root: &Path,
     host: &str,
     features: &[String],
     accounts: &[Account],
-) -> Result<(Placement, Placement)> {
+) -> Result<(Vec<Placement>, Vec<Placement>)> {
     let humans: Vec<String> = accounts
         .iter()
         .map(|a| a.name.clone())
         .filter(|n| n != "root")
         .collect();
-    let mut homes = Placement::new();
-    let mut sealed = Placement::new();
+    let mut homes = Vec::new();
+    let mut sealed = Vec::new();
     for f in features {
         let unit = root.join("features").join(f);
         let files = home_files(&unit)?;
@@ -412,20 +409,17 @@ fn place_homes(
             Some(user) => vec![user.to_string()],
             None => humans.clone(),
         };
-        for u in targets {
+        for u in &targets {
+            let base = home_dir(u);
+            let group = home_group(u);
             for p in &files {
-                let src = rel(root, p)?;
-                let dst = home_dst(&unit, p)?;
+                let rel_path = home_dst(&unit, p)?;
                 if p.extension().is_some_and(|x| x == "secret") {
-                    sealed.entry(u.clone()).or_default().push(HomeFile {
-                        src: format!("hosts/{host}/sealed/{src}.age"),
-                        dst: dst.strip_suffix(".secret").map(String::from).unwrap_or(dst),
-                    });
+                    let secret_rel = rel_path.strip_suffix(".secret").unwrap_or(&rel_path);
+                    let src = format!("hosts/{host}/sealed/{}.age", rel(root, p)?);
+                    sealed.push(placement(&base, u, &group, src, secret_rel));
                 } else {
-                    homes
-                        .entry(u.clone())
-                        .or_default()
-                        .push(HomeFile { src, dst });
+                    homes.push(placement(&base, u, &group, rel(root, p)?, &rel_path));
                 }
             }
         }
@@ -434,25 +428,81 @@ fn place_homes(
 }
 
 /// Host-scoped sealed system secrets: every `.secret` under a selected
-/// feature's `system/` tree, destined for the absolute path that mirrors
-/// its position (`system/run/secrets/x.secret` → `/run/secrets/x`). A
-/// system secret belongs to the machine, not an account — hostd opens it
-/// at activation with the host's delivered identity, like home secrets.
-fn place_system_secrets(root: &Path, host: &str, features: &[String]) -> Result<Vec<HomeFile>> {
+/// feature's `system/` tree, resolved to the absolute path that mirrors its
+/// position (`system/run/secrets/x.secret` → `/run/secrets/x`), root-owned.
+/// A system secret belongs to the machine, not an account; the same
+/// mechanism as home secrets, a different destination.
+fn place_system_secrets(root: &Path, host: &str, features: &[String]) -> Result<Vec<Placement>> {
     let mut out = Vec::new();
     for f in features {
         let unit = root.join("features").join(f);
         for p in system_secret_files(&unit)? {
-            let src = rel(root, &p)?;
             let under = tree_dst(&unit, &p, "system")?;
-            let dst = format!("/{}", under.strip_suffix(".secret").unwrap_or(&under));
-            out.push(HomeFile {
-                src: format!("hosts/{host}/sealed/{src}.age"),
+            let secret_rel = under.strip_suffix(".secret").unwrap_or(&under);
+            let dst = format!("/{secret_rel}");
+            // The leaf's directory chain, minus the pre-existing top-level
+            // root (/run, /etc, …), each created root-owned.
+            let dirs = rel_ancestors(secret_rel)
+                .into_iter()
+                .skip(1)
+                .map(|d| format!("/{d}"))
+                .collect();
+            out.push(Placement {
+                src: format!("hosts/{host}/sealed/{}.age", rel(root, &p)?),
                 dst,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+                dirs,
             });
         }
     }
     Ok(out)
+}
+
+/// A placement under a home base: `dst` and its ancestor directories made
+/// absolute by prefixing the base, owned by the tree's principal.
+fn placement(base: &str, owner: &str, group: &str, src: String, rel_path: &str) -> Placement {
+    Placement {
+        src,
+        dst: format!("{base}/{rel_path}"),
+        owner: owner.to_string(),
+        group: group.to_string(),
+        dirs: rel_ancestors(rel_path)
+            .into_iter()
+            .map(|d| format!("{base}/{d}"))
+            .collect(),
+    }
+}
+
+/// The home directory of a principal: root lives in `/root`, everyone else
+/// under `/home`. The one place this policy lives.
+fn home_dir(user: &str) -> String {
+    if user == "root" {
+        "/root".to_string()
+    } else {
+        format!("/home/{user}")
+    }
+}
+
+fn home_group(user: &str) -> String {
+    if user == "root" { "root" } else { "users" }.to_string()
+}
+
+/// Cumulative ancestor directories of a relative path, leaf excluded:
+/// `a/b/c` → `["a", "a/b"]`.
+fn rel_ancestors(rel: &str) -> Vec<String> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut acc = String::new();
+    let mut out = Vec::new();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        if acc.is_empty() {
+            acc = part.to_string();
+        } else {
+            acc = format!("{acc}/{part}");
+        }
+        out.push(acc.clone());
+    }
+    out
 }
 
 /// The facter report — the observed hardware truth. A missing report

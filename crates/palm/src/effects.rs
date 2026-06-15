@@ -181,12 +181,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
     let Some(world_host) = generated.world.hosts.get(host) else {
         return Ok(());
     };
-    let entries: Vec<_> = world_host
-        .sealed
-        .values()
-        .flatten()
-        .chain(world_host.sealed_system.iter())
-        .collect();
+    let entries: Vec<_> = world_host.sealed.iter().collect();
     if entries.is_empty() {
         return Ok(());
     }

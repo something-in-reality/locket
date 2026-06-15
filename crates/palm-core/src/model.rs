@@ -24,7 +24,9 @@ use serde::{Deserialize, Serialize};
 
 /// Schema version of `world.json`. Bump on breaking change.
 /// v1: leaves carry a `kind` (package | module) instead of a bare path.
-pub const WORLD_VERSION: u32 = 1;
+/// v2: homes/sealed are one flat `Placement` list (absolute dst, owner,
+///     group, dirs); sealed_system folded in.
+pub const WORLD_VERSION: u32 = 2;
 
 // ---------------------------------------------------------------------------
 // Names: parse, don't validate. A name that exists is a name that fits its
@@ -268,12 +270,23 @@ pub struct World {
     pub hosts: BTreeMap<String, WorldHost>,
 }
 
-/// One file placed into a user's home: `src` is repo-relative, `dst` is
-/// relative to the user's home directory.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct HomeFile {
+/// A file placed onto a host: repo-relative `src` lands at the absolute
+/// `dst`, owned by `owner:group`, with `dirs` (its ancestor directories,
+/// absolute) created and owned the same. palm resolves destination and
+/// ownership here — for a home tree, `dst` under the user's home; for a
+/// `system/` tree, an absolute system path — so the interpreter places what
+/// it is handed and decides nothing. The same shape serves a symlinked file
+/// and a decrypted secret; only the placement operation differs.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
     pub src: String,
     pub dst: String,
+    pub owner: String,
+    pub group: String,
+    /// Ancestor directories to create (absolute), owned like the file.
+    /// Always present — empty when the destination sits at the tree root.
+    #[serde(default)]
+    pub dirs: Vec<String>,
 }
 
 /// A config leaf, classified by palm at read time so the interpreter never
@@ -348,20 +361,17 @@ pub struct WorldHost {
     /// Every config leaf, in merge order (hardware record first, then
     /// features in declared order), each classified as a package or a module.
     pub leaves: Vec<Leaf>,
-    /// user → files placed in that user's home (feature homes apply to all
-    /// human users; a user's own `users/<u>/home` applies to them alone).
-    pub homes: BTreeMap<String, Vec<HomeFile>>,
-    /// user → sealed secrets decrypted into that user's home at
-    /// activation. `src` is the per-host ciphertext under
-    /// `hosts/<h>/sealed/`; `dst` drops the `.secret` suffix.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sealed: BTreeMap<String, Vec<HomeFile>>,
-    /// Host-scoped sealed secrets decrypted to absolute system paths at
-    /// activation (a feature's `system/` tree, `.secret` only). `src` is the
-    /// per-host ciphertext under `hosts/<h>/sealed/`; `dst` is the absolute
-    /// destination with the `.secret` suffix dropped.
+    /// Files symlinked into place from the store, destinations resolved to
+    /// absolute paths (a feature's home tree applies to every human user; a
+    /// user's own `users/<u>/home` applies to them alone).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sealed_system: Vec<HomeFile>,
+    pub homes: Vec<Placement>,
+    /// Sealed secrets — ciphertext under `hosts/<h>/sealed/` — decrypted to
+    /// their resolved destination at activation with the host's identity.
+    /// Home-tree `.secret`s resolve under the user's home; `system/`-tree
+    /// `.secret`s to an absolute system path. One mechanism, one module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sealed: Vec<Placement>,
     /// App components this host serves, each behind its own ALPN. Absent
     /// when the host declares none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

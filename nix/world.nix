@@ -56,82 +56,40 @@ let
       else
         routed;
 
-  ancestorsOf =
-    dst:
-    let
-      parts = lib.init (lib.splitString "/" dst);
-    in
-    lib.foldl' (
-      acc: part: acc ++ [ (if acc == [ ] then part else lib.last acc + "/" + part) ]
-    ) [ ] parts;
+  # palm resolves every placement to an absolute dst, owner, group and the
+  # ancestor dirs to create — so this file decides no destinations. The dirs
+  # a set of placements needs, each owned by its principal.
+  dirRules =
+    placements:
+    lib.unique (lib.concatMap (p: map (d: "d ${d} 0755 ${p.owner} ${p.group} -") p.dirs) placements);
 
-  # Root-owned symlinks into the store; the user's ancestor directories are
-  # created first so ownership stays sane.
-  homeModule =
-    user: files:
-    let
-      homeDir = if user == "root" then "/root" else "/home/${user}";
-      group = if user == "root" then "root" else "users";
-      dirs = lib.unique (lib.concatMap (f: ancestorsOf f.dst) files);
-    in
-    {
-      systemd.tmpfiles.rules =
-        map (d: "d ${homeDir}/${d} 0755 ${user} ${group} -") dirs
-        ++ map (f: "L+ ${homeDir}/${f.dst} - - - - ${root + "/${f.src}"}") files;
-    };
+  # Plain files: root-owned symlinks into the store, ancestor dirs owned by
+  # the tree's principal.
+  placeModule = placements: {
+    systemd.tmpfiles.rules =
+      dirRules placements ++ map (p: "L+ ${p.dst} - - - - ${root + "/${p.src}"}") placements;
+  };
 
-  # Sealed secrets: ciphertext rides the store like any placed file; the
-  # host's delivered identity opens it at activation, never at eval.
-  # Ancestor directories follow the homeModule convention.
+  # Sealed secrets: ciphertext rides the store; the host's delivered identity
+  # opens each at activation, never at eval, writing it to its resolved dst.
+  # One module for every secret, home or system. Ordered before nix-daemon so
+  # a token it `!include`s exists when the daemon reads its config.
   sealedModule =
-    user: files:
+    placements:
     { pkgs, lib, ... }:
     let
-      homeDir = if user == "root" then "/root" else "/home/${user}";
-      group = if user == "root" then "root" else "users";
-      dirs = lib.unique (lib.concatMap (f: ancestorsOf f.dst) files);
-      place = f: ''
+      place = p: ''
         ${pkgs.rage}/bin/rage -d -i /var/lib/hostd/secrets.key \
-          -o '${homeDir}/${f.dst}.tmp' ${root + "/${f.src}"}
-        chown ${user}:${group} '${homeDir}/${f.dst}.tmp'
-        chmod 600 '${homeDir}/${f.dst}.tmp'
-        mv -f '${homeDir}/${f.dst}.tmp' '${homeDir}/${f.dst}'
+          -o '${p.dst}.tmp' ${root + "/${p.src}"}
+        chown ${p.owner}:${p.group} '${p.dst}.tmp'
+        chmod 600 '${p.dst}.tmp'
+        mv -f '${p.dst}.tmp' '${p.dst}'
       '';
     in
     {
-      systemd.tmpfiles.rules = map (d: "d ${homeDir}/${d} 0755 ${user} ${group} -") dirs;
-      systemd.services."sealed-${user}" = {
-        description = "sealed secrets for ${user}";
-        wantedBy = [ "multi-user.target" ];
-        after = [
-          "local-fs.target"
-          "systemd-tmpfiles-setup.service"
-        ];
-        serviceConfig.Type = "oneshot";
-        script = lib.concatMapStrings place files;
-      };
-    };
-
-  # Sealed system secrets: the same open-at-activation flow as sealedModule,
-  # but host-scoped — each blob decrypts to its absolute path, root-owned.
-  # Ordered before nix-daemon so a token it `!include`s exists when it reads.
-  sealedSystemModule =
-    files:
-    { pkgs, lib, ... }:
-    let
-      dirs = lib.unique (map (f: builtins.dirOf f.dst) files);
-      place = f: ''
-        ${pkgs.rage}/bin/rage -d -i /var/lib/hostd/secrets.key \
-          -o '${f.dst}.tmp' ${root + "/${f.src}"}
-        chown root:root '${f.dst}.tmp'
-        chmod 600 '${f.dst}.tmp'
-        mv -f '${f.dst}.tmp' '${f.dst}'
-      '';
-    in
-    {
-      systemd.tmpfiles.rules = map (d: "d ${d} 0755 root root -") dirs;
-      systemd.services.sealed-system = {
-        description = "sealed system secrets";
+      systemd.tmpfiles.rules = dirRules placements;
+      systemd.services.sealed-secrets = {
+        description = "sealed secrets";
         wantedBy = [
           "multi-user.target"
           "nix-daemon.service"
@@ -142,7 +100,7 @@ let
           "systemd-tmpfiles-setup.service"
         ];
         serviceConfig.Type = "oneshot";
-        script = lib.concatMapStrings place files;
+        script = lib.concatMapStrings place placements;
       };
     };
 
@@ -252,9 +210,8 @@ let
       ++ lib.optional (h.boot or null != null) (bootModule h.boot)
       ++ map leafModule h.leaves
       ++ map userModule h.accounts
-      ++ lib.mapAttrsToList homeModule h.homes
-      ++ lib.mapAttrsToList sealedModule (h.sealed or { })
-      ++ lib.optional ((h.sealed_system or [ ]) != [ ]) (sealedSystemModule h.sealed_system);
+      ++ lib.optional ((h.homes or [ ]) != [ ]) (placeModule h.homes)
+      ++ lib.optional ((h.sealed or [ ]) != [ ]) (sealedModule h.sealed);
     };
 in
 {

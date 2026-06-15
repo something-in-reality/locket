@@ -113,24 +113,41 @@ fn plan_projects_a_minimal_cluster() {
     assert_eq!(boot.firmware, Firmware::Efi);
     assert_eq!(boot.modules, ["virtio_pci", "virtio_blk"]);
 
-    let homes = &host.homes["dyl"];
-    assert_eq!(homes.len(), 1);
-    assert_eq!(homes[0].dst, ".config/git/identity");
-
-    let sealed = &host.sealed["dyl"];
-    assert_eq!(sealed.len(), 1);
+    // Plain home file: resolved to an absolute, user-owned destination.
+    assert_eq!(host.homes.len(), 1);
+    assert_eq!(host.homes[0].dst, "/home/dyl/.config/git/identity");
+    assert_eq!(host.homes[0].owner, "dyl");
+    assert_eq!(host.homes[0].group, "users");
     assert_eq!(
-        sealed[0].src,
+        host.homes[0].dirs,
+        ["/home/dyl/.config", "/home/dyl/.config/git"]
+    );
+
+    // One sealed list for both: a home secret (user-owned, under the home)
+    // and a system secret (root-owned, at an absolute path).
+    assert_eq!(host.sealed.len(), 2);
+    let git = host
+        .sealed
+        .iter()
+        .find(|p| p.dst == "/home/dyl/.config/git/token")
+        .expect("home secret");
+    assert_eq!(
+        git.src,
         "hosts/a/sealed/features/users/dyl/home/.config/git/token.secret.age"
     );
-    assert_eq!(sealed[0].dst, ".config/git/token");
-
-    assert_eq!(host.sealed_system.len(), 1);
+    assert_eq!(git.owner, "dyl");
+    let tok = host
+        .sealed
+        .iter()
+        .find(|p| p.dst == "/run/secrets/token")
+        .expect("system secret");
     assert_eq!(
-        host.sealed_system[0].src,
+        tok.src,
         "hosts/a/sealed/features/base/system/run/secrets/token.secret.age"
     );
-    assert_eq!(host.sealed_system[0].dst, "/run/secrets/token");
+    assert_eq!(tok.owner, "root");
+    assert_eq!(tok.group, "root");
+    assert_eq!(tok.dirs, ["/run/secrets"]);
 
     assert_eq!(host.components.len(), 1);
     assert_eq!(host.components[0].path, "components/hello.wasm");
