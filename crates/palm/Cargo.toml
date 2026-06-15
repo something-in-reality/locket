@@ -4,10 +4,5 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-world.workspace = true
-identity.workspace = true
-mesh.workspace = true
-deploy.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
-tokio.workspace = true

@@ -5,6 +5,9 @@ edition.workspace = true
 
 [dependencies]
 deploy.workspace = true
+world.workspace = true
 identity.workspace = true
+mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
+tokio.workspace = true

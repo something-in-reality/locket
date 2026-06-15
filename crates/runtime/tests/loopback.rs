@@ -92,7 +92,7 @@ async fn status_answers_through_the_guest() -> Result<()> {
     for sock in loopback_addrs(&server) {
         addr = addr.with_ip_addr(sock);
     }
-    let report = mesh::status(&client, addr).await?;
+    let report = mesh::status(&client, addr.clone()).await?;
 
     assert_eq!(report.host, "test-host");
     assert_eq!(report.peers.len(), 1);
@@ -100,6 +100,21 @@ async fn status_answers_through_the_guest() -> Result<()> {
     assert!(
         report.peers[0].reachable,
         "the guest's probe dials the client back"
+    );
+
+    // The fleet folds through the same guest: the server's component reports
+    // itself, then dials its one peer (the client) through the status-of
+    // import for the peer's own report. Aggregation is guest-side; the host
+    // only moves bytes.
+    let fleet = mesh::fleet(&client, addr).await?;
+    assert_eq!(fleet.len(), 2, "the server folds its report and the client's");
+    assert!(
+        fleet.iter().any(|r| r.host == "test-host"),
+        "the folding host's own report"
+    );
+    assert!(
+        fleet.iter().any(|r| r.host == "operator"),
+        "the peer's report, fetched through status-of"
     );
     Ok(())
 }

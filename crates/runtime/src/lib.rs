@@ -51,6 +51,16 @@ impl palm::host::mesh::Host for HostState {
     async fn probe(&mut self, peer: String) -> bool {
         mesh::probe(&self.endpoint, &self.roster, &peer).await
     }
+
+    async fn status_of(&mut self, peer: String) -> Result<palm::host::types::Report, String> {
+        let Some(addr) = self.roster.addr_of(&peer) else {
+            return Err(format!("`{peer}` is not a roster peer"));
+        };
+        mesh::status(&self.endpoint, addr)
+            .await
+            .map(Into::into)
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 /// The control protocol's server: accepts mesh connections and routes each
@@ -96,16 +106,11 @@ impl ControlHost {
         })))
     }
 
-    async fn answer(&self, request: mesh::Request) -> Result<mesh::StatusReport> {
-        match request {
-            mesh::Request::Status => self.status().await,
-        }
-    }
-
-    async fn status(&self) -> Result<mesh::StatusReport> {
+    /// A fresh instance of the control component, its environment carrying
+    /// the host's name and generation. The generation is read per request,
+    /// so a system switch shows up without restarting the daemon.
+    async fn instance(&self) -> Result<(Store<HostState>, Control)> {
         let inner = &self.0;
-        // The generation is read per request, so a system switch shows up
-        // without restarting the daemon.
         let generation = std::fs::read_link("/run/current-system")
             .map(|p| p.display().to_string())
             .unwrap_or_default();
@@ -126,6 +131,12 @@ impl ControlHost {
             .await
             .map_err(anyhow::Error::from)
             .context("instantiating control component")?;
+        Ok((store, control))
+    }
+
+    /// This host's own report, through the guest.
+    async fn status(&self) -> Result<mesh::StatusReport> {
+        let (mut store, control) = self.instance().await?;
         let report = control
             .palm_host_status()
             .call_get(&mut store)
@@ -133,6 +144,20 @@ impl ControlHost {
             .map_err(anyhow::Error::from)
             .context("calling status.get")?;
         Ok(report.into())
+    }
+
+    /// The fleet, folded by the guest: it calls back through `status-of` for
+    /// every peer, and this host dials each on its behalf — native code only
+    /// moves the bytes.
+    async fn fleet(&self) -> Result<Vec<mesh::StatusReport>> {
+        let (mut store, control) = self.instance().await?;
+        let reports = control
+            .palm_host_status()
+            .call_fleet(&mut store)
+            .await
+            .map_err(anyhow::Error::from)
+            .context("calling status.fleet")?;
+        Ok(reports.into_iter().map(Into::into).collect())
     }
 }
 
@@ -144,11 +169,11 @@ impl fmt::Debug for ControlHost {
     }
 }
 
-/// The guest's report and the wire's report are the same shape twice —
-/// bindgen owns one, serde the other; this is the single place they meet.
-/// wRPC retires the wire struct and this impl with it.
-impl From<exports::palm::host::status::Report> for mesh::StatusReport {
-    fn from(report: exports::palm::host::status::Report) -> Self {
+/// The guest's report and the wire's report are the same shape; bindgen owns
+/// one, serde the other, and these are the two places they meet — call_get /
+/// call_fleet folding inward, status-of folding outward. wRPC retires both.
+impl From<palm::host::types::Report> for mesh::StatusReport {
+    fn from(report: palm::host::types::Report) -> Self {
         mesh::StatusReport {
             host: report.host,
             generation: report.generation,
@@ -156,6 +181,23 @@ impl From<exports::palm::host::status::Report> for mesh::StatusReport {
                 .peers
                 .into_iter()
                 .map(|p| mesh::PeerStatus {
+                    name: p.name,
+                    reachable: p.reachable,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<mesh::StatusReport> for palm::host::types::Report {
+    fn from(report: mesh::StatusReport) -> Self {
+        palm::host::types::Report {
+            host: report.host,
+            generation: report.generation,
+            peers: report
+                .peers
+                .into_iter()
+                .map(|p| palm::host::types::PeerReport {
                     name: p.name,
                     reachable: p.reachable,
                 })
@@ -176,13 +218,24 @@ impl ProtocolHandler for ControlHost {
                     continue;
                 }
             };
-            match self.answer(request).await {
-                Ok(report) => {
-                    if let Err(e) = mesh::write_response(&mut send, &report).await {
-                        tracing::warn!("control: response failed: {e:#}");
+            let written = match request {
+                mesh::Request::Status => match self.status().await {
+                    Ok(report) => mesh::write_response(&mut send, &report).await,
+                    Err(e) => {
+                        tracing::warn!("control: status failed: {e:#}");
+                        continue;
                     }
-                }
-                Err(e) => tracing::warn!("control: answering failed: {e:#}"),
+                },
+                mesh::Request::Fleet => match self.fleet().await {
+                    Ok(reports) => mesh::write_response(&mut send, &reports).await,
+                    Err(e) => {
+                        tracing::warn!("control: fleet failed: {e:#}");
+                        continue;
+                    }
+                },
+            };
+            if let Err(e) = written {
+                tracing::warn!("control: response failed: {e:#}");
             }
         }
         Ok(())

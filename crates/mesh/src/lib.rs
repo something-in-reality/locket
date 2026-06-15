@@ -147,10 +147,14 @@ pub fn load_secret_key(path: &Path) -> Result<SecretKey> {
 // The control protocol.
 
 /// The control protocol's request type — the only thing the wire carries
-/// toward a host.
+/// toward a host. Every verb the mesh carries is a variant.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    /// This host's own report.
     Status,
+    /// The whole fleet, folded by this host's component — its own report and
+    /// every roster peer's.
+    Fleet,
 }
 
 /// One row of a host's adjacency: a roster peer and whether a dial to it
@@ -169,14 +173,19 @@ pub struct StatusReport {
     pub peers: Vec<PeerStatus>,
 }
 
-/// Client side: dials `addr` and runs one status request.
-pub async fn status(endpoint: &Endpoint, addr: EndpointAddr) -> Result<StatusReport> {
+/// Client side: dials `addr`, sends one request, and decodes the response —
+/// the response type is the request's.
+async fn request<R: serde::de::DeserializeOwned>(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    req: &Request,
+) -> Result<R> {
     let conn = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, ALPN))
         .await
         .context("dial timed out")?
         .context("dialing")?;
     let (mut send, mut recv) = conn.open_bi().await.context("opening control stream")?;
-    send.write_all(&serde_json::to_vec(&Request::Status).context("encoding request")?)
+    send.write_all(&serde_json::to_vec(req).context("encoding request")?)
         .await
         .context("sending request")?;
     send.finish().context("finishing request stream")?;
@@ -184,9 +193,20 @@ pub async fn status(endpoint: &Endpoint, addr: EndpointAddr) -> Result<StatusRep
         .read_to_end(RESPONSE_LIMIT)
         .await
         .context("reading response")?;
-    let report = serde_json::from_slice(&body).context("decoding status report")?;
+    let response = serde_json::from_slice(&body).context("decoding response")?;
     conn.close(0u32.into(), b"done");
-    Ok(report)
+    Ok(response)
+}
+
+/// Asks a host for its own report.
+pub async fn status(endpoint: &Endpoint, addr: EndpointAddr) -> Result<StatusReport> {
+    request(endpoint, addr, &Request::Status).await
+}
+
+/// Asks one host to fold the whole fleet: it dials every roster peer's
+/// control plane and returns the matrix.
+pub async fn fleet(endpoint: &Endpoint, addr: EndpointAddr) -> Result<Vec<StatusReport>> {
+    request(endpoint, addr, &Request::Fleet).await
 }
 
 /// Dials a named roster peer and reports only whether a connection forms.
@@ -212,9 +232,11 @@ pub async fn read_request(recv: &mut RecvStream) -> Result<Request> {
     serde_json::from_slice(&body).context("decoding request")
 }
 
-/// Server side: writes the response and closes the frame.
-pub async fn write_response(send: &mut SendStream, report: &StatusReport) -> Result<()> {
-    send.write_all(&serde_json::to_vec(report).context("encoding status report")?)
+/// Server side: writes a response value and closes the frame. The value's
+/// type is the request's — a `StatusReport` for `Status`, the reports for
+/// `Fleet`.
+pub async fn write_response<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
+    send.write_all(&serde_json::to_vec(value).context("encoding response")?)
         .await
         .context("sending response")?;
     send.finish().context("finishing response stream")?;

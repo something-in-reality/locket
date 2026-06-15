@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use identity::Seed;
 
 mod pull;
+mod status;
 
 #[derive(Parser)]
 #[command(
@@ -58,6 +59,12 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         interval: u64,
     },
+    /// Observe the fleet: ask one member to fold the matrix, and print it.
+    Status {
+        /// Cluster-data repo (defaults to the repo enclosing the cwd).
+        #[arg(long)]
+        data: Option<PathBuf>,
+    },
 }
 
 fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
@@ -91,6 +98,12 @@ fn main() -> Result<()> {
                 None => default_work_dir()?,
             };
             watch(&seed, &remote, &branch, &work_dir, interval, cluster, &flake)
+        }
+        Cmd::Status { data } => {
+            let generated = world::worldgen::plan(cluster, data.as_deref())?;
+            tokio::runtime::Runtime::new()
+                .context("starting tokio")?
+                .block_on(status::run(&seed, &generated.world))
         }
     }
 }

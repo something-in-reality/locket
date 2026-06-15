@@ -3223,11 +3223,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "deploy",
- "identity",
- "mesh",
- "tokio",
- "world",
 ]
 
 [[package]]
@@ -3682,6 +3677,9 @@ dependencies = [
  "clap",
  "deploy",
  "identity",
+ "mesh",
+ "tokio",
+ "world",
 ]
 
 [[package]]
