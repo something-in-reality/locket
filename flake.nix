@@ -117,9 +117,22 @@
           let
             inherit (config.app012.lib) craneLib args commonArgs;
 
+            # The relay is the iroh-relay binary with its `server` feature —
+            # a build cargo cannot request from the workspace (features can't
+            # be set on a transitive dep), so it is fetched and built as its
+            # own crate. The version comes from the lock that already pins
+            # iroh-relay (a dep of the iroh client), so relay and client
+            # cannot drift. The hash is the one irreducible literal:
+            # fetchCrate hashes the unpacked source, distinct from the lock's
+            # .crate-tarball checksum, so it cannot be derived from the lock.
+            irohRelayVersion =
+              let
+                lock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+              in
+              (builtins.head (builtins.filter (p: p.name == "iroh-relay") lock.package)).version;
             irohRelaySrc = pkgs.fetchCrate {
               pname = "iroh-relay";
-              version = "1.0.0-rc.1";
+              version = irohRelayVersion;
               hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
             };
 
@@ -180,7 +193,7 @@
                       cross.env
                       // {
                         pname = "iroh-relay";
-                        version = "1.0.0-rc.1";
+                        version = irohRelayVersion;
                         src = irohRelaySrc;
                         cargoExtraArgs = "--features server";
                         strictDeps = true;
@@ -238,11 +251,12 @@
                 }
               );
 
-              # The cluster relay, built from crates.io at the exact version
-              # the mesh speaks — relay protocol and client must not drift.
+              # The cluster relay: the iroh-relay binary at the version the
+              # lock pins for the iroh client (see irohRelaySrc), built with
+              # its server feature.
               iroh-relay = craneLib.buildPackage {
                 pname = "iroh-relay";
-                version = "1.0.0-rc.1";
+                version = irohRelayVersion;
                 src = irohRelaySrc;
                 cargoExtraArgs = "--features server";
                 doCheck = false;
