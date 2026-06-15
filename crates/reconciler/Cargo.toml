@@ -1,0 +1,10 @@
+[package]
+name = "reconciler"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+deploy.workspace = true
+identity.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }

@@ -222,6 +222,17 @@
                 }
               );
 
+              # The reconciler: the daemon that owns deploy, and the
+              # break-glass tool that runs one pass by hand.
+              reconciler = craneLib.buildPackage (
+                args
+                // {
+                  pname = "reconciler";
+                  cargoExtraArgs = "-p reconciler";
+                  doCheck = false;
+                }
+              );
+
               # The cluster relay, built from crates.io at the exact version
               # the mesh speaks — relay protocol and client must not drift.
               iroh-relay = craneLib.buildPackage {
