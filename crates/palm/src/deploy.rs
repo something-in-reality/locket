@@ -16,9 +16,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use palm_core::identity::Seed;
-use palm_core::model::Bootstrap;
-use palm_core::worldgen::{self, Generated};
+use identity::Seed;
+use world::model::Bootstrap;
+use world::worldgen::{self, Generated};
 
 use crate::effects;
 

@@ -615,6 +615,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
+name = "control"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2087,6 +2094,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
+name = "identity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bech32 0.11.1",
+ "data-encoding",
+ "hkdf",
+ "iroh-base",
+ "sha2 0.10.9",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "identity-hash"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3194,30 +3214,13 @@ dependencies = [
  "anyhow",
  "clap",
  "data-encoding",
+ "identity",
  "mesh",
- "palm-core",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "palm-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bech32 0.11.1",
- "data-encoding",
- "hkdf",
- "iroh-base",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "toml 0.9.12+spec-1.1.0",
- "wit-bindgen 0.58.0",
- "x25519-dalek",
+ "world",
 ]
 
 [[package]]
@@ -6123,6 +6126,17 @@ dependencies = [
  "thiserror 2.0.18",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "world"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

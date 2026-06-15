@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use palm_core::{identity, worldgen};
+use world::worldgen;
 
 mod deploy;
 mod effects;

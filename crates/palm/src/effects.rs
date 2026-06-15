@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use palm_core::identity::{self, Seed};
-use palm_core::worldgen::Generated;
+use identity::{self, Seed};
+use world::worldgen::Generated;
 
 /// Persist the planned world: write world.json and add it to the git index,
 /// where pure flake evaluation reads from.
@@ -40,7 +40,7 @@ pub fn commit_cloud(generated: &Generated) -> Result<()> {
     let home = std::env::var_os("HOME").context("HOME is unset")?;
     let pubkey_path = Path::new(&home).join(".ssh/id_ed25519.pub");
     let pubkey = fs::read_to_string(&pubkey_path).unwrap_or_default();
-    let Some(rendered) = palm_core::cloud::render_tofu(&generated.manifest, &pubkey)? else {
+    let Some(rendered) = world::cloud::render_tofu(&generated.manifest, &pubkey)? else {
         return Ok(());
     };
     let path = generated.root.join("cloud/main.tf.json");
@@ -830,7 +830,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::str::FromStr;
 
-    use palm_core::identity::{Seed, secrets_identity_file, secrets_recipient};
+    use identity::{Seed, secrets_identity_file, secrets_recipient};
 
     /// The derived encodings are real age material: what palm seals to a
     /// host's recipient, the host's delivered identity opens.

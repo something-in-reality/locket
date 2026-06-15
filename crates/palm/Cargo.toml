@@ -4,7 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-palm-core.workspace = true
+world.workspace = true
+identity.workspace = true
 mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }

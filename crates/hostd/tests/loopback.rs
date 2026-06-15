@@ -27,17 +27,17 @@ fn component() -> Result<PathBuf> {
         .args([
             "build",
             "-p",
-            "palm-core",
+            "control",
             "--target",
             "wasm32-wasip2",
             "--release",
         ])
         .status()
-        .context("building palm-core component")?;
+        .context("building the control component")?;
     if !status.success() {
         bail!("component build exited with {status}");
     }
-    Ok(root.join("target/wasm32-wasip2/release/palm_core.wasm"))
+    Ok(root.join("target/wasm32-wasip2/release/control.wasm"))
 }
 
 /// The endpoint's bound sockets, with unspecified addresses pinned to

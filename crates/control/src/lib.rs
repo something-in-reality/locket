@@ -1,6 +1,12 @@
-//! palm-core as a guest: exports the `palm:host` control world. The host
-//! name and generation arrive as environment variables set by hostd at
-//! instantiation; the mesh arrives as the imported `mesh` interface.
+//! control — the `palm:host` control component: the tool's own control
+//! surface, compiled to a wasm component that hostd runs. The host name and
+//! generation arrive as environment variables set by hostd at instantiation;
+//! the mesh arrives as the imported `mesh` interface.
+//!
+//! Built only for wasm32 (the flake's component package); on any other
+//! target the crate is empty, so a host-side `cargo build --workspace` skips
+//! the guest bindings.
+#![cfg(target_arch = "wasm32")]
 
 wit_bindgen::generate!({
     path: "../../wit",

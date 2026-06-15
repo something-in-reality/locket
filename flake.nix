@@ -182,7 +182,7 @@
           {
             app012 = {
               name = "palm-component";
-              crate = "palm-core";
+              crate = "control";
               keepSources = [ ".*/templates/.*" ];
               devPackages = [
                 pkgs.nixos-anywhere

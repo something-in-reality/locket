@@ -2,8 +2,8 @@
 //! what the cluster actually looks like. Reads the world; mutates nothing.
 
 use anyhow::{Context, Result};
-use palm_core::identity::{self, Seed};
-use palm_core::model::World;
+use identity::{self, Seed};
+use world::model::World;
 
 /// The world as dialing material: every host with a minted identity,
 /// addressed through the cluster relay.

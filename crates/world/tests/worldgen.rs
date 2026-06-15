@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use palm_core::model::{Firmware, Leaf};
-use palm_core::worldgen;
+use world::model::{Firmware, Leaf};
+use world::worldgen;
 
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
