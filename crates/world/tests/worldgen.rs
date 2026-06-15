@@ -174,6 +174,26 @@ fn plan_refuses_a_feature_that_does_not_exist() {
 }
 
 #[test]
+fn plan_refuses_a_duplicate_feature() {
+    // arrange
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev.toml",
+        "[cluster]\nbaseline = []\n[hosts.a]\nfeatures = [\"dev\", \"dev\"]\n",
+    );
+
+    // act
+    let err = worldgen::plan(None, Some(repo.path()))
+        .err()
+        .expect("plan should refuse");
+
+    // assert
+    assert!(err.to_string().contains("twice"), "{err:#}");
+}
+
+#[test]
 fn plan_refuses_a_host_redeclaring_a_baseline_feature() {
     // arrange
     let repo = tempfile::tempdir().expect("tempdir");

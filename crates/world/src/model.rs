@@ -160,6 +160,14 @@ pub struct CloudDecl {
     pub region: String,
 }
 
+/// The first feature that appears twice in a list. Duplicate features
+/// double-place every leaf and home file they carry, so the manifest is
+/// refused rather than silently doubling.
+fn first_duplicate(features: &[FeaturePath]) -> Option<&FeaturePath> {
+    let mut seen = std::collections::BTreeSet::new();
+    features.iter().find(|f| !seen.insert(f.as_str()))
+}
+
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
         let manifest: Manifest = toml::from_str(text).context("parsing cluster manifest")?;
@@ -173,7 +181,13 @@ impl Manifest {
         if self.hosts.is_empty() {
             bail!("cluster declares no hosts");
         }
+        if let Some(dup) = first_duplicate(&self.cluster.baseline) {
+            bail!("cluster baseline lists `{dup}` twice");
+        }
         for (host, decl) in &self.hosts {
+            if let Some(dup) = first_duplicate(&decl.features) {
+                bail!("host `{host}`: feature `{dup}` is listed twice");
+            }
             for key in decl.settings.keys() {
                 if !decl.features.iter().any(|f| f.as_str() == key) {
                     bail!(
