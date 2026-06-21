@@ -53,7 +53,7 @@ async fn fold(endpoint: &mesh::Endpoint, roster: &mesh::Roster) -> Vec<StatusRep
 fn print(world: &World, reports: &[StatusReport]) {
     let width = world.hosts.keys().map(String::len).max().unwrap_or(0);
     for (name, host) in &world.hosts {
-        if host.system.is_none() {
+        if host.is_fresh() {
             println!("{name:width$}  fresh — declared, never deployed");
             continue;
         }

@@ -31,7 +31,7 @@ struct HostState {
     wasi: WasiCtx,
     table: ResourceTable,
     endpoint: mesh::Endpoint,
-    roster: mesh::Roster,
+    roster: Arc<mesh::Roster>,
 }
 
 impl WasiView for HostState {
@@ -75,7 +75,7 @@ struct Inner {
     linker: Linker<HostState>,
     host: String,
     endpoint: mesh::Endpoint,
-    roster: mesh::Roster,
+    roster: Arc<mesh::Roster>,
 }
 
 impl ControlHost {
@@ -102,7 +102,7 @@ impl ControlHost {
             linker,
             host,
             endpoint,
-            roster,
+            roster: Arc::new(roster),
         })))
     }
 
@@ -111,7 +111,8 @@ impl ControlHost {
     /// so a system switch shows up without restarting the daemon.
     async fn instance(&self) -> Result<(Store<HostState>, Control)> {
         let inner = &self.0;
-        let generation = std::fs::read_link("/run/current-system")
+        let generation = tokio::fs::read_link("/run/current-system")
+            .await
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let mut builder = WasiCtxBuilder::new();

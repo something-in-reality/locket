@@ -71,13 +71,11 @@ fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(flake) = flake {
         return Ok(flake);
     }
-    let home = std::env::var_os("HOME").context("HOME is unset")?;
-    Ok(PathBuf::from(home).join("palm"))
+    Ok(identity::home()?.join("palm"))
 }
 
 fn default_work_dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is unset")?;
-    Ok(PathBuf::from(home).join(".cache/012/reconciler/data"))
+    Ok(identity::home()?.join(".cache/012/reconciler/data"))
 }
 
 fn main() -> Result<()> {

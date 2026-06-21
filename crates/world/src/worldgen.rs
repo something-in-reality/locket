@@ -27,12 +27,7 @@ pub struct Generated {
 
 impl Generated {
     pub fn report(&self) {
-        let members = self
-            .world
-            .hosts
-            .values()
-            .filter(|h| h.system.is_some())
-            .count();
+        let members = self.world.hosts.values().filter(|h| !h.is_fresh()).count();
         println!(
             "world `{}`: {} hosts ({} member, {} fresh){} → {}",
             self.world.cluster,
@@ -588,8 +583,11 @@ fn tree_dst(unit: &Path, p: &Path, name: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{} has no {name}/ component", p.display()))
 }
 
-/// Deterministic recursive walk (sorted at every level).
-fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
+/// Deterministic recursive walk of a tree (sorted at every level), every
+/// file path returned. The reader's leaf/home/secret enumerations are built
+/// on it, and `deploy`'s sealed-blob pruning reuses it so both enumerate the
+/// same tree the same way.
+pub fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut entries: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?

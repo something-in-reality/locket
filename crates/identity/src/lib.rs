@@ -18,11 +18,19 @@ const SALT: &[u8] = b"012/identity/v0";
 
 pub struct Seed([u8; 32]);
 
+/// The operator's home directory. The seed, derived key material, and the
+/// operator's SSH key all hang off it; resolving `HOME` lives here so every
+/// caller fails the same way when it is unset.
+pub fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("HOME").context("HOME is unset")?,
+    ))
+}
+
 impl Seed {
     /// The seed lives in the operator's config dir, outside every repo.
     pub fn path() -> Result<PathBuf> {
-        let home = std::env::var_os("HOME").context("HOME is unset")?;
-        Ok(PathBuf::from(home).join(".config/012/seed"))
+        Ok(home()?.join(".config/012/seed"))
     }
 
     /// Fixture constructor for tests; production seeds come from `load`.

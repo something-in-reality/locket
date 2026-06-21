@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use deploy::run_visible;
 
 /// A local checkout tracking one branch of a remote data repo.
 pub struct Source {
@@ -24,7 +25,7 @@ impl Source {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            run(
+            run_visible(
                 Command::new("git")
                     .args(["clone", "--branch", branch, remote])
                     .arg(dir),
@@ -43,7 +44,7 @@ impl Source {
 
     /// Fetches the tracked branch and returns the remote tip's commit id.
     pub fn fetch(&self) -> Result<String> {
-        run(
+        run_visible(
             self.git().args(["fetch", "origin", &self.branch]),
             "git fetch",
         )?;
@@ -53,7 +54,7 @@ impl Source {
     /// Resets the checkout to a commit. The remote is the truth; any local
     /// files the reconcile pass writes are reproduced from it.
     pub fn checkout(&self, rev: &str) -> Result<()> {
-        run(
+        run_visible(
             self.git().args(["reset", "--hard", rev]),
             "git reset --hard",
         )
@@ -80,16 +81,4 @@ impl Source {
         cmd.arg("-C").arg(&self.dir);
         cmd
     }
-}
-
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
-    let status = cmd
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| format!("running {what}"))?;
-    if !status.success() {
-        bail!("{what} exited with {status}");
-    }
-    Ok(())
 }

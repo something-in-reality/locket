@@ -21,24 +21,14 @@ pub fn commit_world(generated: &Generated) -> Result<()> {
     }
     fs::write(&generated.path, &generated.rendered)
         .with_context(|| format!("writing {}", generated.path.display()))?;
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(&generated.root)
-        .args(["add", "world.json"])
-        .status()
-        .context("running git add world.json")?;
-    if !status.success() {
-        bail!("git add world.json exited with {status}");
-    }
-    Ok(())
+    git_add(&generated.root, "world.json")
 }
 
 /// Render the cluster's cloud resources to `cloud/main.tf.json` when any
 /// host declares a cloud existence. `tofu apply` interprets the artifact;
 /// provider tokens come from the environment, never the repo.
 pub fn commit_cloud(generated: &Generated) -> Result<()> {
-    let home = std::env::var_os("HOME").context("HOME is unset")?;
-    let pubkey_path = Path::new(&home).join(".ssh/id_ed25519.pub");
+    let pubkey_path = identity::home()?.join(".ssh/id_ed25519.pub");
     let pubkey = fs::read_to_string(&pubkey_path).unwrap_or_default();
     let Some(rendered) = world::cloud::render_tofu(&generated.manifest, &pubkey)? else {
         return Ok(());
@@ -54,7 +44,7 @@ pub fn commit_cloud(generated: &Generated) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
-    git_add(generated, "cloud/main.tf.json")?;
+    git_add(&generated.root, "cloud/main.tf.json")?;
     println!("cloud resources rendered → {}", path.display());
     Ok(())
 }
@@ -79,7 +69,7 @@ pub fn cloud_converge(generated: &Generated) -> Result<BTreeMap<String, String>>
     if !gitignore.is_file() {
         fs::write(&gitignore, ".terraform/\n")
             .with_context(|| format!("writing {}", gitignore.display()))?;
-        git_add(generated, "cloud/.gitignore")?;
+        git_add(&generated.root, "cloud/.gitignore")?;
     }
     run_visible(
         Command::new("tofu")
@@ -113,7 +103,7 @@ pub fn cloud_converge(generated: &Generated) -> Result<BTreeMap<String, String>>
         .collect();
     for rel in ["cloud/terraform.tfstate", "cloud/.terraform.lock.hcl"] {
         if generated.root.join(rel).is_file() {
-            git_add(generated, rel)?;
+            git_add(&generated.root, rel)?;
         }
     }
     println!("cloud: converged — {} machine(s) addressed", addrs.len());
@@ -129,7 +119,7 @@ pub fn mint_cache_key(generated: &Generated, seed: &Seed) -> Result<bool> {
     }
     let (_, public) = identity::nix_cache_key(seed)?;
     fs::write(&path, public).with_context(|| format!("writing {}", path.display()))?;
-    git_add(generated, "cache.pub")?;
+    git_add(&generated.root, "cache.pub")?;
     println!("minted store-signing key → {}", path.display());
     Ok(true)
 }
@@ -143,7 +133,7 @@ pub fn mint_operator_id(generated: &Generated, seed: &Seed) -> Result<bool> {
     }
     fs::write(&path, identity::operator_id_pub(seed)?)
         .with_context(|| format!("writing {}", path.display()))?;
-    git_add(generated, "operator.pub")?;
+    git_add(&generated.root, "operator.pub")?;
     println!("minted operator identity → {}", path.display());
     Ok(true)
 }
@@ -151,8 +141,7 @@ pub fn mint_operator_id(generated: &Generated, seed: &Seed) -> Result<bool> {
 /// Signs a closure with the fleet key so members accept it. The secret
 /// key file is materialized beside the seed on first use.
 pub fn sign_closure(seed: &Seed, store_path: &Path) -> Result<()> {
-    let home = std::env::var_os("HOME").context("HOME is unset")?;
-    let key_path = Path::new(&home).join(".config/012/nix-cache.key");
+    let key_path = identity::home()?.join(".config/012/nix-cache.key");
     if !key_path.exists() {
         let (secret, _) = identity::nix_cache_key(seed)?;
         let dir = key_path.parent().context("key path parent")?;
@@ -218,7 +207,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
             source = age_seal(&source, &operator)?;
             fs::write(&source_path, &source)
                 .with_context(|| format!("sealing {source_rel} in place"))?;
-            git_add(generated, source_rel)?;
+            git_add(&generated.root, source_rel)?;
             println!("sealed {source_rel} to the operator (plaintext replaced)");
         }
         let digest =
@@ -236,7 +225,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
         }
         fs::write(&blob_path, blob).with_context(|| format!("writing {}", blob_path.display()))?;
         hashes.insert(source_rel.to_string(), digest);
-        git_add(generated, &entry.src)?;
+        git_add(&generated.root, &entry.src)?;
         resealed = true;
         println!("sealed {source_rel} → {}", entry.src);
     }
@@ -251,7 +240,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
             .unwrap_or_default();
         if !expected.contains(rel.as_str()) {
             fs::remove_file(&blob).with_context(|| format!("pruning {rel}"))?;
-            git_add(generated, &rel)?;
+            git_add(&generated.root, &rel)?;
             pruned = true;
             println!("pruned {rel} — its source left the tree");
         }
@@ -270,31 +259,22 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
         let body = toml::to_string(&hashes).context("rendering source manifest")?;
         fs::write(&manifest_path, body)
             .with_context(|| format!("writing {}", manifest_path.display()))?;
-        git_add(generated, &manifest_rel)?;
+        git_add(&generated.root, &manifest_rel)?;
     }
     Ok(())
 }
 
-/// Every `.age` blob under a host's sealed dir.
+/// Every `.age` blob under a host's sealed dir. A host whose sealed dir does
+/// not exist yet has none; otherwise this is the reader's own deterministic
+/// walk, so pruning enumerates the tree exactly as sealing does.
 fn sealed_blobs(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&d) else {
-            continue;
-        };
-        for entry in entries {
-            let p = entry
-                .with_context(|| format!("reading {}", d.display()))?
-                .path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "age") {
-                out.push(p);
-            }
-        }
+    if !dir.is_dir() {
+        return Ok(Vec::new());
     }
-    Ok(out)
+    Ok(world::worldgen::walk(dir)?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "age"))
+        .collect())
 }
 
 fn age_open(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Vec<u8>> {
@@ -324,10 +304,10 @@ fn age_seal(plain: &[u8], recipient: &age::x25519::Recipient) -> Result<Vec<u8>>
     Ok(sealed)
 }
 
-/// Mint `hosts/<h>/id.pub` for every host that lacks one. Returns the number
-/// of identities minted; the caller re-plans the world when that is nonzero.
-pub fn mint_identities(generated: &Generated, seed: &Seed) -> Result<usize> {
-    let mut minted = 0;
+/// Mint `hosts/<h>/id.pub` for every host that lacks one. Returns whether any
+/// were minted; the caller re-plans the world so it carries the new keys.
+pub fn mint_identities(generated: &Generated, seed: &Seed) -> Result<bool> {
+    let mut minted = false;
     for host in generated.world.hosts.keys() {
         let dir = generated.root.join("hosts").join(host);
         let path = dir.join("id.pub");
@@ -337,17 +317,17 @@ pub fn mint_identities(generated: &Generated, seed: &Seed) -> Result<usize> {
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         fs::write(&path, identity::id_pub(seed, host)?)
             .with_context(|| format!("writing {}", path.display()))?;
-        git_add(generated, &format!("hosts/{host}/id.pub"))?;
+        git_add(&generated.root, &format!("hosts/{host}/id.pub"))?;
         println!("minted identity for `{host}` → {}", path.display());
-        minted += 1;
+        minted = true;
     }
     Ok(minted)
 }
 
-fn git_add(generated: &Generated, rel: &str) -> Result<()> {
+fn git_add(root: &Path, rel: &str) -> Result<()> {
     let status = Command::new("git")
         .arg("-C")
-        .arg(&generated.root)
+        .arg(root)
         .args(["add", rel])
         .status()
         .with_context(|| format!("running git add {rel}"))?;
@@ -445,8 +425,7 @@ pub fn ensure_keyed(target: &str) -> Result<()> {
              to let deploy introduce itself on first contact"
         );
     };
-    let home = std::env::var_os("HOME").context("HOME is unset")?;
-    let pubkey_path = Path::new(&home).join(".ssh/id_ed25519.pub");
+    let pubkey_path = identity::home()?.join(".ssh/id_ed25519.pub");
     let pubkey = fs::read_to_string(&pubkey_path)
         .with_context(|| format!("reading operator key {}", pubkey_path.display()))?;
     let script = format!(
@@ -712,15 +691,7 @@ pub fn capture_facter(root: &Path, host: &str, target: &str) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, &out.stdout).with_context(|| format!("writing {}", path.display()))?;
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["add", &rel])
-        .status()
-        .with_context(|| format!("running git add {rel}"))?;
-    if !status.success() {
-        bail!("git add {rel} exited with {status}");
-    }
+    git_add(root, &rel)?;
     println!("hardware observed → {}", path.display());
     Ok(())
 }
@@ -793,7 +764,11 @@ fn tempdir(host: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
+/// Runs a subprocess to completion with stdout/stderr inherited — long
+/// builds and installs stay visible — bailing on a nonzero exit. deploy is
+/// the impure-edge crate, so the reconciler's git driving reuses this rather
+/// than keep a second copy of the same nine lines.
+pub fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

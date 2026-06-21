@@ -55,7 +55,7 @@ pub fn run(
     let hosts: Vec<String> = generated.world.hosts.keys().cloned().collect();
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
-        let member = generated.world.hosts[&host].system.is_some();
+        let member = !generated.world.hosts[&host].is_fresh();
         let cloud_target = cloud.get(&host).map(|ip| format!("root@{ip}"));
         let target = match (&cloud_target, bootstrap.target_of(&host)) {
             (Some(t), Some(s)) => {
@@ -187,7 +187,7 @@ fn bootstrap_host(
     effects::capture_facter(&generated.root, host, target)?;
     *generated = worldgen::plan(cluster, data)?;
     effects::commit_world(generated)?;
-    if generated.world.hosts[host].system.is_none() {
+    if generated.world.hosts[host].is_fresh() {
         bail!("hardware report captured but `{host}` is still fresh — facter.json unreadable?");
     }
     if provider {

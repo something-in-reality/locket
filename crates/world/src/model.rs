@@ -70,6 +70,15 @@ macro_rules! name_type {
                 f.write_str(&self.0)
             }
         }
+
+        // `Ord` derives from the inner `String`, which orders as its `str`,
+        // so borrowing as `str` keeps map lookups consistent — a
+        // `BTreeMap<$name, _>` can be indexed by `&str` without allocating.
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
     };
 }
 
@@ -95,7 +104,8 @@ name_type!(
 );
 
 name_type!(
-    /// An app component's name, as `palm new` mints it.
+    /// An app component's name, as a host's `components` list names it —
+    /// resolved to `components/<name>.wasm` in the data repo.
     ComponentName,
     |s: &str| s.starts_with(|c: char| c.is_ascii_lowercase()) && lower_kebab(s),
     "^[a-z][a-z0-9-]*$"
@@ -237,10 +247,7 @@ impl Bootstrap {
 
     /// Looks up a host's transport target.
     pub fn target_of(&self, host: &str) -> Option<&str> {
-        self.targets
-            .iter()
-            .find(|(h, _)| h.as_str() == host)
-            .map(|(_, t)| t.as_str())
+        self.targets.get(host).map(String::as_str)
     }
 
     /// Every target names a declared host; `local` only fits a member —
@@ -253,7 +260,7 @@ impl Bootstrap {
                     world.cluster
                 );
             };
-            if target == "local" && declared.system.is_none() {
+            if target == "local" && declared.is_fresh() {
                 bail!(
                     "host `{host}` is fresh but targeted `local` — bootstrap needs a remote target"
                 );
@@ -392,6 +399,16 @@ pub struct WorldHost {
     pub components: Vec<WorldComponent>,
 }
 
+impl WorldHost {
+    /// A fresh host: declared and deployable-to, with no hardware report
+    /// observed yet. `system` is the report's only trace, so the
+    /// fresh-vs-member distinction is named here rather than re-derived as a
+    /// bare `Option` probe at every call site.
+    pub fn is_fresh(&self) -> bool {
+        self.system.is_none()
+    }
+}
+
 impl World {
     /// Stable, diff-friendly rendering; world.json is committed.
     pub fn to_json(&self) -> Result<String> {
@@ -432,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn component_names_fit_the_scaffold_grammar() {
+    fn component_names_fit_the_grammar() {
         for bad in ["Hello", "-app", "1app", "app_one", ""] {
             assert!(
                 Manifest::parse(&format!(

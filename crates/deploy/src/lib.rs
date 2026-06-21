@@ -13,6 +13,10 @@ use world::worldgen;
 mod effects;
 mod machine;
 
+/// The shared impure-edge subprocess runner: the reconciler's git `Source`
+/// drives commands through the same helper deploy uses for nix and ssh.
+pub use effects::run_visible;
+
 /// One reconcile pass: plan the world, mint any missing identities and keys,
 /// commit the regenerated world and cloud render, then drive every host
 /// toward it. The break-glass invocation (run by hand, once) and the
@@ -25,7 +29,7 @@ pub fn reconcile(
     flake: &Path,
 ) -> Result<()> {
     let mut generated = worldgen::plan(cluster, data)?;
-    let minted = effects::mint_identities(&generated, seed)? > 0;
+    let minted = effects::mint_identities(&generated, seed)?;
     let cache = effects::mint_cache_key(&generated, seed)?;
     if effects::mint_operator_id(&generated, seed)? || cache || minted {
         generated = worldgen::plan(cluster, data)?;

@@ -60,6 +60,13 @@
         appModule = import ./nix/app.nix {
           inherit (inputs) rust-overlay crane treefmt-nix;
         };
+
+        # The scaffold template, defined once and aliased to `default` so
+        # `nix flake init -t <palm>` and `<palm>#app` never drift apart.
+        appTemplate = {
+          path = ./templates/app;
+          description = "A 012 application — a wasm component on the palm template";
+        };
       in
       {
         inherit systems;
@@ -72,14 +79,8 @@
         # The scaffold is a flake template now — no binary. `nix flake init
         # -t <palm>#app` copies a minimal app whose name lives in one place
         # (app012.name); the crate and WIT package stay generic.
-        flake.templates.app = {
-          path = ./templates/app;
-          description = "A 012 application — a wasm component on the palm template";
-        };
-        flake.templates.default = {
-          path = ./templates/app;
-          description = "A 012 application — a wasm component on the palm template";
-        };
+        flake.templates.app = appTemplate;
+        flake.templates.default = appTemplate;
 
         flake.nixosConfigurations =
           (import ./nix/world.nix {

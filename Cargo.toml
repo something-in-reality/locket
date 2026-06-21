@@ -49,6 +49,7 @@ tokio = { version = "1", features = [
   "macros",
   "time",
   "signal",
+  "fs",
 ] }
 wasmtime = "45"
 wasmtime-wasi = "45"
