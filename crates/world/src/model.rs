@@ -170,12 +170,13 @@ pub struct CloudDecl {
     pub region: String,
 }
 
-/// The first feature that appears twice in a list. Duplicate features
-/// double-place every leaf and home file they carry, so the manifest is
-/// refused rather than silently doubling.
-fn first_duplicate(features: &[FeaturePath]) -> Option<&FeaturePath> {
+/// The first name that appears twice. A repeated feature double-places every
+/// leaf and home file it carries; a repeated component resolves to two
+/// entries claiming the same ALPN — both are refused at read time rather than
+/// silently doubled.
+fn first_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen = std::collections::BTreeSet::new();
-    features.iter().find(|f| !seen.insert(f.as_str()))
+    names.into_iter().find(|name| !seen.insert(*name))
 }
 
 impl Manifest {
@@ -191,12 +192,15 @@ impl Manifest {
         if self.hosts.is_empty() {
             bail!("cluster declares no hosts");
         }
-        if let Some(dup) = first_duplicate(&self.cluster.baseline) {
+        if let Some(dup) = first_duplicate(self.cluster.baseline.iter().map(|f| f.as_str())) {
             bail!("cluster baseline lists `{dup}` twice");
         }
         for (host, decl) in &self.hosts {
-            if let Some(dup) = first_duplicate(&decl.features) {
+            if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {
                 bail!("host `{host}`: feature `{dup}` is listed twice");
+            }
+            if let Some(dup) = first_duplicate(decl.components.iter().map(|c| c.as_str())) {
+                bail!("host `{host}`: component `{dup}` is placed twice");
             }
             for key in decl.settings.keys() {
                 if !decl.features.iter().any(|f| f.as_str() == key) {
@@ -410,21 +414,12 @@ impl WorldHost {
 }
 
 impl World {
-    /// Stable, diff-friendly rendering; world.json is committed.
+    /// Stable, diff-friendly rendering; world.json is committed. The schema
+    /// gate lives at the one reader (`nix/world.nix`): nothing in Rust reads
+    /// world.json back, so a parse-side check would guard a path with no
+    /// callers while the real reader bypassed it.
     pub fn to_json(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self).context("serializing world")? + "\n")
-    }
-
-    pub fn parse(text: &str) -> Result<Self> {
-        let world: World = serde_json::from_str(text).context("parsing world.json")?;
-        if world.version != WORLD_VERSION {
-            bail!(
-                "world.json is version {} but this palm speaks {} — regenerate it",
-                world.version,
-                WORLD_VERSION
-            );
-        }
-        Ok(world)
     }
 }
 
@@ -459,5 +454,14 @@ mod tests {
                 "`{bad}` should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn validate_refuses_a_duplicate_component() {
+        let err = Manifest::parse(
+            "[hosts.vm]\nhardware = \"vm\"\nfeatures = []\ncomponents = [\"app\", \"app\"]",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("twice"), "{err:#}");
     }
 }

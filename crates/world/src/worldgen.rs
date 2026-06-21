@@ -200,7 +200,17 @@ fn boot_of(report: &serde_json::Value, host: &str) -> Result<Boot> {
             .into_iter()
             .flatten()
             .find(|r| r["type"] == "size")
-            .map(|r| r["value_1"].as_u64().unwrap_or(0) * r["value_2"].as_u64().unwrap_or(0))
+            // sectors × sector-size, from external facter input: an
+            // overflowing product is a corrupt report, not a real disk — fold
+            // it to zero so it falls below the install floor rather than
+            // wrapping into a plausible (wrong) size or panicking the daemon.
+            .map(|r| {
+                r["value_1"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .checked_mul(r["value_2"].as_u64().unwrap_or(0))
+                    .unwrap_or(0)
+            })
             .unwrap_or(0);
         if bytes >= INSTALL_FLOOR {
             candidates.push(disk);
@@ -555,11 +565,15 @@ fn under_home(unit: &Path, p: &Path) -> bool {
     under_tree(unit, p, "home")
 }
 
-/// Whether `p` lies under a `<name>/` component of the unit's relative path.
+/// Whether `p` lies under the unit's *top-level* `<name>/` directory. A
+/// feature's tree is `features/<f>/<name>/…`, so only the first component
+/// counts — a `<name>` deeper down (a `home/.config/system/` dotfile, say)
+/// is not that tree and must not be mistaken for it.
 fn under_tree(unit: &Path, p: &Path, name: &str) -> bool {
     p.strip_prefix(unit)
-        .map(|r| r.components().any(|c| c.as_os_str() == name))
-        .unwrap_or(false)
+        .ok()
+        .and_then(|r| r.components().next())
+        .is_some_and(|c| c.as_os_str() == name)
 }
 
 /// Path inside the user's home: everything after the unit's `home/`
@@ -568,19 +582,19 @@ fn home_dst(unit: &Path, p: &Path) -> Result<String> {
     tree_dst(unit, p, "home")
 }
 
-/// The path after the unit's `<name>/` component. Component-wise on the
-/// unit-relative path — a repo that itself lives under `/home/` cannot
-/// shadow the feature's tree.
+/// The path after the unit's top-level `<name>/` directory. Anchored on the
+/// first component of the unit-relative path, so the feature's tree is
+/// exactly `features/<f>/<name>/…`; a repo that itself lives under `/home/`
+/// cannot shadow it, and a `<name>` deeper down does not match.
 fn tree_dst(unit: &Path, p: &Path, name: &str) -> Result<String> {
     let r = p
         .strip_prefix(unit)
         .with_context(|| format!("{} lies outside {}", p.display(), unit.display()))?;
     let mut comps = r.components();
-    comps
-        .by_ref()
-        .any(|c| c.as_os_str() == name)
-        .then(|| comps.as_path().to_string_lossy().into_owned())
-        .ok_or_else(|| anyhow!("{} has no {name}/ component", p.display()))
+    match comps.next() {
+        Some(c) if c.as_os_str() == name => Ok(comps.as_path().to_string_lossy().into_owned()),
+        _ => bail!("{} has no top-level {name}/ directory", p.display()),
+    }
 }
 
 /// Deterministic recursive walk of a tree (sorted at every level), every
@@ -737,6 +751,19 @@ mod tests {
         std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
         std::fs::write(&plain, "x").unwrap();
         assert!(system_secret_files(unit).is_err());
+    }
+
+    #[test]
+    fn system_secret_files_ignore_a_nested_system_dir() {
+        // `system/` names only the feature's top-level tree; a `system/`
+        // deeper down (here inside a home dotfile path) carries no system
+        // secret and must not trip the secrets-only guard.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unit = dir.path();
+        let nested = unit.join("home/.config/system/keymap.json");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "{}").unwrap();
+        assert!(system_secret_files(unit).unwrap().is_empty());
     }
 
     fn disk(name: &str, sectors: u64) -> serde_json::Value {
