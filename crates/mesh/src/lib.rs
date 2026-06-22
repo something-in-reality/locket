@@ -81,14 +81,22 @@ impl Roster {
         Ok(Roster { peers, relay })
     }
 
-    /// The dialable address of a named peer: its key plus the cluster relay.
-    pub fn addr_of(&self, name: &str) -> Option<EndpointAddr> {
-        let peer = self.peers.iter().find(|p| p.name == name)?;
+    /// The dialable address of a roster peer: its key plus the cluster relay.
+    pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
         let mut addr = EndpointAddr::new(peer.id);
         if let Some(url) = &self.relay {
             addr = addr.with_relay_url(url.clone());
         }
-        Some(addr)
+        addr
+    }
+
+    /// The dialable address of a named peer, or `None` when the roster has no
+    /// peer by that name.
+    pub fn addr_of(&self, name: &str) -> Option<EndpointAddr> {
+        self.peers
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| self.addr_for(p))
     }
 }
 
