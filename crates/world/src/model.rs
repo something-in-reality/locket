@@ -179,6 +179,8 @@ pub struct CloudDecl {
 pub struct RelaySettings {
     /// The relay's fully-qualified domain, e.g. `relay.012.dev`.
     pub domain: String,
+    // No `deny_unknown_fields`: the [relay] table also carries the feature's
+    // own keys (contact, …) that this view does not model and must ignore.
 }
 
 impl ManifestHost {
@@ -337,20 +339,27 @@ pub struct Placement {
     pub dirs: Vec<String>,
 }
 
+/// The directory a host's sealed ciphertexts live in, repo-relative. The one
+/// place the sealing convention names this directory: `sealed_blob`,
+/// `sealed_source`, the source-hash manifest, and the prune walk all build on
+/// it, so renaming it is a single edit.
+pub fn sealed_dir(host: &str) -> String {
+    format!("hosts/{host}/sealed")
+}
+
 /// The committed path of a host's sealed ciphertext for a repo-relative
-/// `source`: the per-host `.age` blob under `hosts/<h>/sealed/`. Worldgen emits
-/// it as a sealed placement's `src`; the inverse `sealed_source` recovers the
-/// plaintext source to reseal it. Defining both here keeps the convention in
-/// one place, so renaming the directory or suffix cannot leave the producer
-/// and the consumer disagreeing.
+/// `source`: the per-host `.age` blob under `sealed_dir`. Worldgen emits it as
+/// a sealed placement's `src`; the inverse `sealed_source` recovers the
+/// plaintext source to reseal it. Defining both here keeps the producer and
+/// consumer from disagreeing.
 pub fn sealed_blob(host: &str, source: &str) -> String {
-    format!("hosts/{host}/sealed/{source}.age")
+    format!("{}/{source}.age", sealed_dir(host))
 }
 
 /// The repo-relative source a host's sealed blob was made from, or `None` when
-/// `blob` is not that host's sealed path. The inverse of `sealed_blob`.
+/// `blob` is not under the host's `sealed_dir`. The inverse of `sealed_blob`.
 pub fn sealed_source<'a>(host: &str, blob: &'a str) -> Option<&'a str> {
-    blob.strip_prefix(&format!("hosts/{host}/sealed/"))?
+    blob.strip_prefix(&format!("{}/", sealed_dir(host)))?
         .strip_suffix(".age")
 }
 

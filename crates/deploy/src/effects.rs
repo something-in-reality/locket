@@ -175,7 +175,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
         return Ok(());
     }
 
-    let manifest_rel = format!("hosts/{host}/sealed/.sources.toml");
+    let manifest_rel = format!("{}/.sources.toml", world::model::sealed_dir(host));
     let manifest_path = generated.root.join(&manifest_rel);
     let mut hashes: BTreeMap<String, String> = fs::read_to_string(&manifest_path)
         .ok()
@@ -229,7 +229,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
     let expected: std::collections::BTreeSet<&str> =
         entries.iter().map(|e| e.src.as_str()).collect();
     let mut pruned = false;
-    for blob in sealed_blobs(&generated.root.join(format!("hosts/{host}/sealed")))? {
+    for blob in sealed_blobs(&generated.root.join(world::model::sealed_dir(host)))? {
         let rel = blob
             .strip_prefix(&generated.root)
             .map(|p| p.to_string_lossy().into_owned())
