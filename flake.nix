@@ -138,10 +138,9 @@
 
             # Host-plane binaries for every other Linux member architecture,
             # cross-compiled from this one: rustc runs natively and emits
-            # foreign code (emulated rustc segfaults under qemu). The
-            # mechanism names no architecture; rust-toolchain.toml must
-            # carry std for each target. Everything else substitutes from
-            # the cache.
+            # foreign code (emulated rustc segfaults under qemu). The toolchain
+            # (nix/app.nix) carries std for each target; everything else
+            # substitutes from the cache.
             crossSystems = builtins.filter (s: s != system && lib.hasSuffix "-linux" s) systems;
             crossFor =
               s:

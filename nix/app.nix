@@ -1,7 +1,7 @@
-# The 012 application shape, as a flake-parts module: one toolchain (palm's
-# rust-toolchain.toml), one source filter, one component package, one check
-# set. palm exports this as `flakeModules.app` and imports it itself — the
-# template is a single artifact, distributed by import, never by copy.
+# The 012 application shape, as a flake-parts module: one toolchain, one
+# source filter, one component package, one check set. palm exports this as
+# `flakeModules.app` and imports it itself — the template is a single
+# artifact, distributed by import, never by copy.
 #
 # The function argument captures palm's own inputs, so consumers declare
 # only `palm` (plus nixpkgs/flake-parts follows) and inherit the rest.
@@ -65,7 +65,10 @@
         overlays = [ rust-overlay.overlays.default ];
       };
 
-      toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+      toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
+        extensions = [ "rustfmt" "clippy" "rust-analyzer" ];
+        targets = [ "wasm32-wasip2" "x86_64-unknown-linux-gnu" ];
+      };
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
       # One arg set feeds the dep cache, the package, and the checks, so
