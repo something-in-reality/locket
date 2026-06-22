@@ -52,12 +52,8 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
 
         // A relay host's record follows the machine: the address is a
         // reference, so a recreated droplet re-points DNS by construction.
-        if let Some(domain) = decl
-            .settings
-            .get("relay")
-            .and_then(|r| r.get("domain"))
-            .and_then(|d| d.as_str())
-        {
+        if let Some(relay) = decl.relay()? {
+            let domain = relay.domain.as_str();
             let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
             // tofu identifiers must start with a letter or underscore; a
             // zone like 012.dev needs the prefix.

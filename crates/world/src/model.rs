@@ -170,6 +170,29 @@ pub struct CloudDecl {
     pub region: String,
 }
 
+/// The `relay` feature's settings (`[hosts.<h>.relay]`): the cluster's relay
+/// lives on whichever host declares it. One typed shape, parsed from the
+/// untyped settings table once — worldgen reads the relay URL from it and
+/// cloud reads the DNS record, neither poking raw string keys (other keys,
+/// e.g. `contact`, are the feature's own and ignored here).
+#[derive(Debug, Deserialize)]
+pub struct RelaySettings {
+    /// The relay's fully-qualified domain, e.g. `relay.012.dev`.
+    pub domain: String,
+}
+
+impl ManifestHost {
+    /// The relay this host declares, if any, parsed from its settings. A
+    /// malformed `[relay]` table is a read-time error, not a silent skip.
+    pub fn relay(&self) -> Result<Option<RelaySettings>> {
+        self.settings
+            .get("relay")
+            .map(|v| RelaySettings::deserialize(v.clone()))
+            .transpose()
+            .context("parsing the [relay] settings table")
+    }
+}
+
 /// The first name that appears twice. A repeated feature double-places every
 /// leaf and home file it carries; a repeated component resolves to two
 /// entries claiming the same ALPN — both are refused at read time rather than

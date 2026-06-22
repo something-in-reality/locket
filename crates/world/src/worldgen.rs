@@ -59,10 +59,14 @@ pub fn plan(cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
         );
     }
 
-    let relay_url = manifest.hosts.values().find_map(|d| {
-        let domain = d.settings.get("relay")?.get("domain")?.as_str()?;
-        Some(format!("https://{domain}"))
-    });
+    // The cluster's relay URL, from whichever host declares the relay
+    // feature; a malformed [relay] table errors here rather than vanishing.
+    let relay_url = manifest
+        .hosts
+        .values()
+        .find_map(|d| d.relay().transpose())
+        .transpose()?
+        .map(|r| format!("https://{}", r.domain));
 
     let cache_key = fs::read_to_string(root.join("cache.pub"))
         .ok()
