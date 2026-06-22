@@ -337,6 +337,23 @@ pub struct Placement {
     pub dirs: Vec<String>,
 }
 
+/// The committed path of a host's sealed ciphertext for a repo-relative
+/// `source`: the per-host `.age` blob under `hosts/<h>/sealed/`. Worldgen emits
+/// it as a sealed placement's `src`; the inverse `sealed_source` recovers the
+/// plaintext source to reseal it. Defining both here keeps the convention in
+/// one place, so renaming the directory or suffix cannot leave the producer
+/// and the consumer disagreeing.
+pub fn sealed_blob(host: &str, source: &str) -> String {
+    format!("hosts/{host}/sealed/{source}.age")
+}
+
+/// The repo-relative source a host's sealed blob was made from, or `None` when
+/// `blob` is not that host's sealed path. The inverse of `sealed_blob`.
+pub fn sealed_source<'a>(host: &str, blob: &'a str) -> Option<&'a str> {
+    blob.strip_prefix(&format!("hosts/{host}/sealed/"))?
+        .strip_suffix(".age")
+}
+
 /// A config leaf, classified by palm at read time so the interpreter never
 /// branches on a leaf's contents:
 ///   - `Package` — a bare leaf (an empty file, or one whose only expression

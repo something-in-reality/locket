@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{
     Account, Boot, Firmware, Leaf, Manifest, Placement, WORLD_VERSION, World, WorldComponent,
-    WorldHost,
+    WorldHost, sealed_blob,
 };
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -419,16 +419,15 @@ fn place_homes(
             None => humans.clone(),
         };
         for u in &targets {
-            let base = home_dir(u);
-            let group = home_group(u);
+            let owner = Owner::of(u);
             for p in &files {
                 let rel_path = home_dst(&unit, p)?;
                 if p.extension().is_some_and(|x| x == "secret") {
                     let secret_rel = rel_path.strip_suffix(".secret").unwrap_or(&rel_path);
-                    let src = format!("hosts/{host}/sealed/{}.age", rel(root, p)?);
-                    sealed.push(placement(&base, u, &group, src, secret_rel));
+                    let src = sealed_blob(host, &rel(root, p)?);
+                    sealed.push(placement(&owner, src, secret_rel));
                 } else {
-                    homes.push(placement(&base, u, &group, rel(root, p)?, &rel_path));
+                    homes.push(placement(&owner, rel(root, p)?, &rel_path));
                 }
             }
         }
@@ -457,7 +456,7 @@ fn place_system_secrets(root: &Path, host: &str, features: &[String]) -> Result<
                 .map(|d| format!("/{d}"))
                 .collect();
             out.push(Placement {
-                src: format!("hosts/{host}/sealed/{}.age", rel(root, &p)?),
+                src: sealed_blob(host, &rel(root, &p)?),
                 dst,
                 owner: "root".to_string(),
                 group: "root".to_string(),
@@ -468,33 +467,61 @@ fn place_system_secrets(root: &Path, host: &str, features: &[String]) -> Result<
     Ok(out)
 }
 
-/// A placement under a home base: `dst` and its ancestor directories made
-/// absolute by prefixing the base, owned by the tree's principal.
-fn placement(base: &str, owner: &str, group: &str, src: String, rel_path: &str) -> Placement {
+/// A placement's principal: who owns the placed file and the directories made
+/// for it. A home tree's owner fixes its group and its home base together, so
+/// the three cannot drift — only `root:root` and `<user>:users` arise.
+enum Owner {
+    Root,
+    User(String),
+}
+
+impl Owner {
+    /// The principal owning a home tree placed for `user` — root or a human.
+    fn of(user: &str) -> Owner {
+        if user == "root" {
+            Owner::Root
+        } else {
+            Owner::User(user.to_string())
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Owner::Root => "root",
+            Owner::User(u) => u,
+        }
+    }
+
+    fn group(&self) -> &str {
+        match self {
+            Owner::Root => "root",
+            Owner::User(_) => "users",
+        }
+    }
+
+    /// The home directory this principal's home tree resolves under.
+    fn home(&self) -> String {
+        match self {
+            Owner::Root => "/root".to_string(),
+            Owner::User(u) => format!("/home/{u}"),
+        }
+    }
+}
+
+/// A placement under a home tree: `dst` and its ancestor directories made
+/// absolute by prefixing the owner's home, owned by that principal.
+fn placement(owner: &Owner, src: String, rel_path: &str) -> Placement {
+    let base = owner.home();
     Placement {
         src,
         dst: format!("{base}/{rel_path}"),
-        owner: owner.to_string(),
-        group: group.to_string(),
+        owner: owner.name().to_string(),
+        group: owner.group().to_string(),
         dirs: rel_ancestors(rel_path)
             .into_iter()
             .map(|d| format!("{base}/{d}"))
             .collect(),
     }
-}
-
-/// The home directory of a principal: root lives in `/root`, everyone else
-/// under `/home`. The one place this policy lives.
-fn home_dir(user: &str) -> String {
-    if user == "root" {
-        "/root".to_string()
-    } else {
-        format!("/home/{user}")
-    }
-}
-
-fn home_group(user: &str) -> String {
-    if user == "root" { "root" } else { "users" }.to_string()
 }
 
 /// Cumulative ancestor directories of a relative path, leaf excluded:

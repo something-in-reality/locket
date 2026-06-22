@@ -187,13 +187,9 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
     let recipient = age::x25519::Recipient::from_str(&identity::secrets_recipient(seed, host)?)
         .map_err(|e| anyhow::anyhow!("host age recipient: {e}"))?;
 
-    let prefix = format!("hosts/{host}/sealed/");
     let mut resealed = false;
     for entry in &entries {
-        let source_rel = entry
-            .src
-            .strip_prefix(&prefix)
-            .and_then(|s| s.strip_suffix(".age"))
+        let source_rel = world::model::sealed_source(host, &entry.src)
             .with_context(|| format!("unexpected sealed path {}", entry.src))?;
         let source_path = generated.root.join(source_rel);
         let mut source = fs::read(&source_path).with_context(|| format!("reading {source_rel}"))?;
@@ -247,11 +243,7 @@ pub fn seal_secrets(generated: &Generated, seed: &Seed, host: &str) -> Result<()
     }
     let sources: std::collections::BTreeSet<String> = expected
         .iter()
-        .filter_map(|s| {
-            s.strip_prefix(&prefix)
-                .and_then(|s| s.strip_suffix(".age"))
-                .map(String::from)
-        })
+        .filter_map(|s| world::model::sealed_source(host, s).map(String::from))
         .collect();
     let before = hashes.len();
     hashes.retain(|k, _| sources.contains(k));
