@@ -109,8 +109,9 @@ fn main() -> Result<()> {
 }
 
 /// The continuous loop: fetch the remote, and when it advances, reset the
-/// checkout to the new tip and run one reconcile pass. A failed pass is
-/// retried on the next tick — nothing is marked converged until it lands.
+/// checkout to the new tip and converge that revision. A revision the operator
+/// has not yet authored is skipped; a failed pass is retried next tick —
+/// nothing is marked converged until it is handled.
 fn watch(
     seed: &Seed,
     remote: &str,
@@ -130,15 +131,17 @@ fn watch(
     loop {
         match source.fetch() {
             Ok(rev) if converged.as_deref() != Some(rev.as_str()) => {
-                println!("data advanced to {} — reconciling", short(&rev));
+                println!("data advanced to {}", short(&rev));
                 if let Err(e) = source.checkout(&rev) {
-                    eprintln!("checkout {} failed: {e:#}", short(&rev));
+                    eprintln!(
+                        "checkout {} failed: {e:#} — retrying next tick",
+                        short(&rev)
+                    );
                 } else {
-                    match deploy::reconcile(seed, cluster, Some(source.dir()), flake) {
-                        Ok(()) => {
-                            converged = Some(rev);
-                            println!("reconciled.");
-                        }
+                    // A skip (unauthored revision) and a successful converge
+                    // both mark the rev handled; only an error retries.
+                    match converge_revision(seed, cluster, source.dir(), flake) {
+                        Ok(()) => converged = Some(rev),
                         Err(e) => eprintln!("reconcile failed: {e:#} — retrying next tick"),
                     }
                 }
@@ -148,6 +151,20 @@ fn watch(
         }
         std::thread::sleep(period);
     }
+}
+
+/// Converge one pulled revision, but only when the operator has already
+/// authored it. The daemon never writes the data repo — the next fetch resets
+/// the checkout — so a revision that still needs minting, sealing, or a fresh
+/// host's bootstrap is reported and skipped rather than authored into a tree
+/// that will be thrown away.
+fn converge_revision(seed: &Seed, cluster: Option<&str>, data: &Path, flake: &Path) -> Result<()> {
+    let generated = world::worldgen::plan(cluster, Some(data))?;
+    if let Some(reason) = deploy::needs_authoring(&generated) {
+        eprintln!("{reason} — run `reconciler reconcile` and push; skipping this revision");
+        return Ok(());
+    }
+    deploy::reconcile(seed, cluster, Some(data), flake)
 }
 
 fn short(rev: &str) -> &str {

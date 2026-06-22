@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use identity::Seed;
-use world::worldgen;
+use world::worldgen::{self, Generated};
 
 mod effects;
 mod machine;
@@ -17,17 +17,18 @@ mod machine;
 /// drives commands through the same helper deploy uses for nix and ssh.
 pub use effects::run_visible;
 
-/// One reconcile pass: plan the world, mint any missing identities and keys,
-/// commit the regenerated world and cloud render, then drive every host
-/// toward it. The break-glass invocation (run by hand, once) and the
-/// continuous loop (long against the git remote) both call this — one way to
-/// deploy, two invocations.
-pub fn reconcile(
-    seed: &Seed,
-    cluster: Option<&str>,
-    data: Option<&Path>,
-    flake: &Path,
-) -> Result<()> {
+/// Author the world: the generative half of a pass, which writes the data
+/// repo and only the operator may run. Mints any missing host identities, the
+/// store-signing key, and the operator key, re-planning once when minting
+/// changed the inputs so the committed world carries the new keys, then writes
+/// and stages world.json and the cloud render.
+///
+/// Sealing each host's secrets and capturing a fresh host's hardware are
+/// likewise generative, but stay inside the per-host drive in `machine` — a
+/// fresh host can only be sealed once it is a member. Lifting those out, so a
+/// converge writes nothing, is the daemon-safe seam this split sets up; see
+/// `needs_authoring`.
+fn author(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<Generated> {
     let mut generated = worldgen::plan(cluster, data)?;
     let minted = effects::mint_identities(&generated, seed)?;
     let cache = effects::mint_cache_key(&generated, seed)?;
@@ -36,6 +37,48 @@ pub fn reconcile(
     }
     effects::commit_world(&generated)?;
     effects::commit_cloud(&generated)?;
+    Ok(generated)
+}
+
+/// One reconcile pass, run by the operator (break-glass): author the world,
+/// then drive every host toward it. One pass, no retries — the report is one
+/// observation of the cluster settling toward the manifest.
+pub fn reconcile(
+    seed: &Seed,
+    cluster: Option<&str>,
+    data: Option<&Path>,
+    flake: &Path,
+) -> Result<()> {
+    let generated = author(seed, cluster, data)?;
     generated.report();
     machine::run(seed, generated, cluster, data, flake)
+}
+
+/// Why the tree is not yet ready to converge — a fresh host, an unminted
+/// identity, or an unsealed secret — or `None` when it is fully authored.
+///
+/// The pull daemon consults this before it touches a revision: `reconcile`
+/// would mint and seal an under-authored checkout, but the daemon never pushes
+/// and the next fetch resets the checkout away, so those writes are lost and
+/// re-made every revision. The daemon therefore converges a ready revision and
+/// skips one that is not, leaving authoring to the operator's break-glass pass.
+/// (A secret whose source changed without a reseal is not detected here — that
+/// is an authoring mistake the operator's pass resolves.)
+pub fn needs_authoring(generated: &Generated) -> Option<String> {
+    for (name, host) in &generated.world.hosts {
+        if host.is_fresh() {
+            return Some(format!("host `{name}` is fresh — needs bootstrap"));
+        }
+        if host.endpoint.is_none() {
+            return Some(format!("host `{name}` has no minted identity"));
+        }
+        if let Some(p) = host
+            .sealed
+            .iter()
+            .find(|p| !generated.root.join(&p.src).exists())
+        {
+            return Some(format!("secret `{}` is not sealed", p.dst));
+        }
+    }
+    None
 }
