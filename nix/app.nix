@@ -65,9 +65,14 @@
         overlays = [ rust-overlay.overlays.default ];
       };
 
+      wasmTarget = "wasm32-wasip2";
       toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
-        extensions = [ "rustfmt" "clippy" "rust-analyzer" ];
-        targets = [ "wasm32-wasip2" "x86_64-unknown-linux-gnu" ];
+        extensions = [
+          "rustfmt"
+          "clippy"
+          "rust-analyzer"
+        ];
+        targets = [ wasmTarget ];
       };
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
@@ -97,11 +102,11 @@
         // {
           pname = cfg.name;
           cargoExtraArgs = "-p ${cfg.crate}";
-          CARGO_BUILD_TARGET = "wasm32-wasip2";
+          CARGO_BUILD_TARGET = wasmTarget;
           doCheck = false;
           installPhaseCommand = ''
             mkdir -p $out/lib
-            cp target/wasm32-wasip2/release/${lib.replaceStrings [ "-" ] [ "_" ] cfg.crate}.wasm \
+            cp target/${wasmTarget}/release/${lib.replaceStrings [ "-" ] [ "_" ] cfg.crate}.wasm \
               $out/lib/${cfg.name}.wasm
           '';
         }
