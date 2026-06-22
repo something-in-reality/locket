@@ -20,7 +20,21 @@ impl Source {
     /// Ensures a checkout of `remote` at `dir` tracking `branch`: clones on
     /// first use, adopts an existing checkout otherwise.
     pub fn ensure(remote: &str, branch: &str, dir: &Path) -> Result<Self> {
-        if !dir.join(".git").is_dir() {
+        if dir.join(".git").is_dir() {
+            // An adopted checkout must already track the requested remote.
+            // `fetch` pulls `origin`, so a checkout left over from a different
+            // `--remote` would otherwise reconcile the fleet from the wrong
+            // repo with no sign anything was amiss.
+            let origin = Self::capture(dir, &["remote", "get-url", "origin"])
+                .context("reading the existing checkout's origin")?;
+            if origin != remote {
+                bail!(
+                    "checkout at {} tracks `{origin}`, not `{remote}` — \
+                     remove it or pass a different --work-dir",
+                    dir.display()
+                );
+            }
+        } else {
             if let Some(parent) = dir.parent() {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
@@ -61,24 +75,66 @@ impl Source {
     }
 
     fn rev(&self, refname: &str) -> Result<String> {
-        let out = self
-            .git()
-            .args(["rev-parse", refname])
+        Self::capture(&self.dir, &["rev-parse", refname])
+    }
+
+    /// Runs a git command in `dir` and returns its trimmed stdout, bailing on
+    /// a nonzero exit — for reads whose output is a value (a rev, a remote
+    /// url). stderr is inherited so a failure stays visible.
+    fn capture(dir: &Path, args: &[&str]) -> Result<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
             .stderr(Stdio::inherit())
             .output()
-            .with_context(|| format!("git rev-parse {refname}"))?;
+            .with_context(|| format!("running git {}", args.join(" ")))?;
         if !out.status.success() {
-            bail!("git rev-parse {refname} exited with {}", out.status);
+            bail!("git {} exited with {}", args.join(" "), out.status);
         }
-        Ok(String::from_utf8(out.stdout)
-            .context("rev-parse output")?
-            .trim()
-            .to_string())
+        String::from_utf8(out.stdout)
+            .context("git output")
+            .map(|s| s.trim().to_string())
     }
 
     fn git(&self) -> Command {
         let mut cmd = Command::new("git");
         cmd.arg("-C").arg(&self.dir);
         cmd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .expect("running git");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn ensure_refuses_a_checkout_tracking_a_different_remote() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        git(
+            dir,
+            &["remote", "add", "origin", "https://example.com/a.git"],
+        );
+
+        // Same remote: the existing checkout is adopted.
+        assert!(Source::ensure("https://example.com/a.git", "main", dir).is_ok());
+
+        // Different remote: refused rather than silently fetching from `a`.
+        let err = Source::ensure("https://example.com/b.git", "main", dir)
+            .err()
+            .expect("a mismatched remote must be refused");
+        assert!(err.to_string().contains("tracks"), "{err:#}");
     }
 }

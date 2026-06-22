@@ -3670,6 +3670,7 @@ dependencies = [
  "deploy",
  "identity",
  "mesh",
+ "tempfile",
  "tokio",
  "world",
 ]

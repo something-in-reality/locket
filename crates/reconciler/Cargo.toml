@@ -11,3 +11,6 @@ mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
