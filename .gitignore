@@ -1,1 +1,15 @@
+# Rust build output
 /target
+
+# nix build result symlinks
+result
+result-*
+
+# direnv
+.direnv/
+
+# Claude Code: .claude/settings.json is shared project config and stays tracked;
+# everything else under .claude/ is local/per-machine state.
+.claude/worktrees/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
