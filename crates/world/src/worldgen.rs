@@ -539,6 +539,26 @@ fn home_files(dir: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// The placement trees a feature may carry. A file belongs to the *first* of
+/// these on its path — outermost wins — so a `system/` nested inside a `home/`
+/// tree is part of that home tree, never a second system placement; the tree
+/// a file lands in is unambiguous by construction.
+const TREES: [&str; 2] = ["home", "system"];
+
+/// The tree `p` belongs to and its path within that tree: the first `TREES`
+/// component on the unit-relative path, and everything after it. `None` when
+/// `p` lies under no tree — an ordinary config leaf. Skipping the components
+/// before the tree lets a feature group its leaves (`git/home/…`,
+/// `nix/system/…`) without the grouping directory shadowing the tree.
+fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
+    let rel = p.strip_prefix(unit).ok()?;
+    let mut comps = rel.components();
+    let tree = comps
+        .by_ref()
+        .find_map(|c| TREES.iter().copied().find(|&t| c.as_os_str() == t))?;
+    Some((tree, comps.as_path().to_string_lossy().into_owned()))
+}
+
 /// All `.secret` files under a unit's `system/` tree, sorted. A non-secret
 /// file there is an error: `system/` carries sealed secrets only — plain
 /// system state is a module (`system.`/`nixos.` options), never a placed
@@ -546,54 +566,33 @@ fn home_files(dir: &Path) -> Result<Vec<PathBuf>> {
 fn system_secret_files(unit: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for p in walk(unit)? {
-        if !under_tree(unit, &p, "system") {
-            continue;
-        }
-        if p.extension().is_some_and(|x| x == "secret") {
-            out.push(p);
-        } else {
-            bail!(
+        match tree_of(unit, &p) {
+            Some(("system", _)) if p.extension().is_some_and(|x| x == "secret") => out.push(p),
+            Some(("system", _)) => bail!(
                 "{} is not a secret — a feature's system/ tree carries .secret files only",
                 p.display()
-            );
+            ),
+            _ => {}
         }
     }
     Ok(out)
 }
 
 fn under_home(unit: &Path, p: &Path) -> bool {
-    under_tree(unit, p, "home")
+    matches!(tree_of(unit, p), Some(("home", _)))
 }
 
-/// Whether `p` lies under the unit's *top-level* `<name>/` directory. A
-/// feature's tree is `features/<f>/<name>/…`, so only the first component
-/// counts — a `<name>` deeper down (a `home/.config/system/` dotfile, say)
-/// is not that tree and must not be mistaken for it.
-fn under_tree(unit: &Path, p: &Path, name: &str) -> bool {
-    p.strip_prefix(unit)
-        .ok()
-        .and_then(|r| r.components().next())
-        .is_some_and(|c| c.as_os_str() == name)
-}
-
-/// Path inside the user's home: everything after the unit's `home/`
-/// component.
+/// The home tree's sub-path of `p` — its destination within the user's home.
 fn home_dst(unit: &Path, p: &Path) -> Result<String> {
     tree_dst(unit, p, "home")
 }
 
-/// The path after the unit's top-level `<name>/` directory. Anchored on the
-/// first component of the unit-relative path, so the feature's tree is
-/// exactly `features/<f>/<name>/…`; a repo that itself lives under `/home/`
-/// cannot shadow it, and a `<name>` deeper down does not match.
+/// `p`'s path within the unit's `<name>/` tree, or an error when `p` does not
+/// lie in that tree.
 fn tree_dst(unit: &Path, p: &Path, name: &str) -> Result<String> {
-    let r = p
-        .strip_prefix(unit)
-        .with_context(|| format!("{} lies outside {}", p.display(), unit.display()))?;
-    let mut comps = r.components();
-    match comps.next() {
-        Some(c) if c.as_os_str() == name => Ok(comps.as_path().to_string_lossy().into_owned()),
-        _ => bail!("{} has no top-level {name}/ directory", p.display()),
+    match tree_of(unit, p) {
+        Some((tree, sub)) if tree == name => Ok(sub),
+        _ => bail!("{} has no {name}/ tree", p.display()),
     }
 }
 
@@ -741,6 +740,36 @@ mod tests {
             tree_dst(unit, &p, "system").unwrap(),
             "run/secrets/nix-access-tokens.secret"
         );
+    }
+
+    #[test]
+    fn a_tree_is_found_below_grouping_dirs() {
+        // Real features group leaves into subdirs; the placement tree sits a
+        // level (or more) down, not at the feature root.
+        let unit = Path::new("/r/features/dev");
+        assert_eq!(
+            home_dst(unit, &unit.join("git/home/.config/git/config")).unwrap(),
+            ".config/git/config"
+        );
+        assert_eq!(
+            tree_dst(
+                unit,
+                &unit.join("nix/system/run/secrets/x.secret"),
+                "system"
+            )
+            .unwrap(),
+            "run/secrets/x.secret"
+        );
+    }
+
+    #[test]
+    fn the_outermost_tree_wins() {
+        // A `system/` nested inside a home tree belongs to home, so the file
+        // is placed once (as a home file), never doubled as a system secret.
+        let unit = Path::new("/r/features/dev");
+        let p = unit.join("home/.config/system/keymap.json");
+        assert_eq!(home_dst(unit, &p).unwrap(), ".config/system/keymap.json");
+        assert!(tree_dst(unit, &p, "system").is_err());
     }
 
     #[test]

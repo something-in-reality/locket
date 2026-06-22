@@ -53,10 +53,15 @@ fn fixture(root: &Path) {
     }
     // A bare leaf: an empty file installs pkgs.helix and nothing else.
     write(root, "features/dev/helix.nix", "");
-    // A system secret on a baseline feature lands at an absolute path.
+    // A grouped feature: dev places this dotfile under a `git/` subdir for
+    // every human account — the home tree sits below the feature root, as in
+    // the real data repo (features/dev/git/home/...).
+    write(root, "features/dev/git/home/.gitconfig", "[user]\n");
+    // A system secret on a baseline feature, grouped under `nix/`, lands at an
+    // absolute path mirroring its position under system/.
     write(
         root,
-        "features/base/system/run/secrets/token.secret",
+        "features/base/nix/system/run/secrets/token.secret",
         "tok\n",
     );
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
@@ -113,15 +118,28 @@ fn plan_projects_a_minimal_cluster() {
     assert_eq!(boot.firmware, Firmware::Efi);
     assert_eq!(boot.modules, ["virtio_pci", "virtio_blk"]);
 
-    // Plain home file: resolved to an absolute, user-owned destination.
-    assert_eq!(host.homes.len(), 1);
-    assert_eq!(host.homes[0].dst, "/home/dyl/.config/git/identity");
-    assert_eq!(host.homes[0].owner, "dyl");
-    assert_eq!(host.homes[0].group, "users");
+    // Home files resolve to absolute, user-owned destinations: the user's own
+    // dotfile, and the grouped dev dotfile placed for that human.
+    assert_eq!(host.homes.len(), 2);
+    let identity = host
+        .homes
+        .iter()
+        .find(|p| p.dst == "/home/dyl/.config/git/identity")
+        .expect("identity home file");
+    assert_eq!(identity.owner, "dyl");
+    assert_eq!(identity.group, "users");
     assert_eq!(
-        host.homes[0].dirs,
+        identity.dirs,
         ["/home/dyl/.config", "/home/dyl/.config/git"]
     );
+    // The grouped dev dotfile: tree found below `git/`, placed at the home root.
+    let gitconfig = host
+        .homes
+        .iter()
+        .find(|p| p.dst == "/home/dyl/.gitconfig")
+        .expect("grouped dev home file");
+    assert_eq!(gitconfig.owner, "dyl");
+    assert_eq!(gitconfig.src, "features/dev/git/home/.gitconfig");
 
     // One sealed list for both: a home secret (user-owned, under the home)
     // and a system secret (root-owned, at an absolute path).
@@ -143,7 +161,7 @@ fn plan_projects_a_minimal_cluster() {
         .expect("system secret");
     assert_eq!(
         tok.src,
-        "hosts/a/sealed/features/base/system/run/secrets/token.secret.age"
+        "hosts/a/sealed/features/base/nix/system/run/secrets/token.secret.age"
     );
     assert_eq!(tok.owner, "root");
     assert_eq!(tok.group, "root");

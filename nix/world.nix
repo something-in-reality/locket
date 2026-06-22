@@ -25,16 +25,20 @@
 let
   worldFile = root + "/world.json";
   hasWorld = builtins.pathExists worldFile;
-  raw = builtins.fromJSON (builtins.readFile worldFile);
+  # The schema version this interpreter speaks; must track palm's
+  # WORLD_VERSION (crates/world/src/model.rs).
+  schemaVersion = 2;
+  rawWorld = builtins.fromJSON (builtins.readFile worldFile);
   # world.json is the only artifact this file reads, so the schema gate lives
   # here: refuse a stale world loudly rather than fail deep in eval on a
-  # renamed or missing field. Tracks palm's WORLD_VERSION
-  # (crates/world/src/model.rs).
+  # renamed or missing field.
   world =
-    if (raw.version or 0) == 2 then
-      raw
+    if (rawWorld.version or 0) == schemaVersion then
+      rawWorld
     else
-      throw "world.json is version ${toString (raw.version or 0)} but this interpreter speaks 2 — regenerate it with palm";
+      throw "world.json is version ${
+        toString (rawWorld.version or 0)
+      } but this interpreter speaks ${toString schemaVersion} — regenerate it with palm";
 
   # Virgin hosts (no facter report yet) are declared but not buildable.
   members = lib.filterAttrs (_: h: h.system != null) world.hosts;
