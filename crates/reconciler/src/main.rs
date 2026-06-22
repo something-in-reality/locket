@@ -154,10 +154,10 @@ fn watch(
 }
 
 /// Converge one pulled revision, but only when the operator has already
-/// authored it. The daemon never writes the data repo — the next fetch resets
-/// the checkout — so a revision that still needs minting, sealing, or a fresh
-/// host's bootstrap is reported and skipped rather than authored into a tree
-/// that will be thrown away.
+/// authored it. On a correctly authored tree a converge writes nothing to the
+/// data repo, and the next fetch resets the checkout anyway — so a revision
+/// that still needs minting, sealing, or a fresh host's bootstrap is reported
+/// and skipped rather than authored into a tree that will be thrown away.
 fn converge_revision(seed: &Seed, cluster: Option<&str>, data: &Path, flake: &Path) -> Result<()> {
     let generated = world::worldgen::plan(cluster, Some(data))?;
     if let Some(reason) = deploy::needs_authoring(&generated) {

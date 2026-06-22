@@ -54,8 +54,10 @@ pub fn reconcile(
     machine::run(seed, generated, cluster, data, flake)
 }
 
-/// Why the tree is not yet ready to converge — a fresh host, an unminted
-/// identity, or an unsealed secret — or `None` when it is fully authored.
+/// Why the tree is not yet ready for the daemon to converge, or `None` when it
+/// is. Checks the evidence that the operator's generative pass has run: the
+/// store-signing key and operator identity minted, and every host a member
+/// with a minted identity and its declared secrets sealed.
 ///
 /// The pull daemon consults this before it touches a revision: `reconcile`
 /// would mint and seal an under-authored checkout, but the daemon never pushes
@@ -65,7 +67,14 @@ pub fn reconcile(
 /// (A secret whose source changed without a reseal is not detected here — that
 /// is an authoring mistake the operator's pass resolves.)
 pub fn needs_authoring(generated: &Generated) -> Option<String> {
-    for (name, host) in &generated.world.hosts {
+    let world = &generated.world;
+    if world.cache_key.is_none() {
+        return Some("the store-signing key is not minted".to_string());
+    }
+    if world.operator.is_none() {
+        return Some("the operator identity is not minted".to_string());
+    }
+    for (name, host) in &world.hosts {
         if host.is_fresh() {
             return Some(format!("host `{name}` is fresh — needs bootstrap"));
         }

@@ -56,12 +56,15 @@ impl palm::host::mesh::Host for HostState {
         let Some(addr) = self.roster.addr_of(&peer) else {
             return Err(format!("`{peer}` is not a roster peer"));
         };
-        // Bound the whole call: a peer that connects but never answers must
-        // not hang the fleet fold this host runs on the operator's behalf.
-        match tokio::time::timeout(mesh::DIAL_TIMEOUT, mesh::status(&self.endpoint, addr)).await {
-            Ok(result) => result.map(Into::into).map_err(|e| format!("{e:#}")),
-            Err(_) => Err(format!("`{peer}` timed out")),
-        }
+        // No per-call bound here: the peer probes its own roster serially, so a
+        // self-report legitimately takes several dial timeouts when peers are
+        // down — a short bound would drop a healthy member from the fold. The
+        // operator's FOLD_TIMEOUT bounds the wait; the read is backstopped by
+        // the QUIC idle timeout.
+        mesh::status(&self.endpoint, addr)
+            .await
+            .map(Into::into)
+            .map_err(|e| format!("{e:#}"))
     }
 }
 
