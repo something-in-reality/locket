@@ -1,5 +1,5 @@
-//! hostd's configuration, rendered by the `runtime` feature from the world.
-//! hostd reads this one file and discovers nothing else; repo semantics live
+//! palmd's configuration, rendered by the `runtime` feature from the lock.
+//! palmd reads this one file and discovers nothing else; repo semantics live
 //! in palm.
 
 use std::path::{Path, PathBuf};
@@ -14,16 +14,11 @@ pub struct Config {
     pub host: String,
     /// Path of the host's iroh key file.
     pub key: PathBuf,
-    /// Store path of the control component.
-    pub component: PathBuf,
     /// The cluster relay; absent until the relay host exists.
     pub relay: Option<String>,
     /// Every other roster member.
     #[serde(default)]
     pub peers: Vec<PeerEntry>,
-    /// App components this host serves, each behind its own ALPN.
-    #[serde(default)]
-    pub components: Vec<ComponentEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,14 +26,6 @@ pub struct Config {
 pub struct PeerEntry {
     pub name: String,
     pub endpoint: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComponentEntry {
-    pub name: String,
-    /// Store path of the app's wasm artifact.
-    pub path: PathBuf,
 }
 
 impl Config {

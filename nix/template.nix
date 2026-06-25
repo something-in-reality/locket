@@ -1,6 +1,8 @@
-# The 012 application shape, as a flake-parts module: one toolchain, one
-# source filter, one component package, one check set. palm exports this as
-# `flakeModules.app` and imports it itself — the template is a single
+# The 012 application template, as a flake-parts module: one toolchain, one
+# source filter, one component package, one check set — the shape every
+# scaffolded app builds through. palm exports this as `flakeModules.app` for
+# `palm new` to consume; palm itself builds no app, so it no longer imports
+# this (its native toolchain is nix/toolchain.nix). The template is a single
 # artifact, distributed by import, never by copy.
 #
 # The function argument captures palm's own inputs, so consumers declare

@@ -1,38 +1,16 @@
-//! The 012 mesh: endpoint construction, the static roster, and the control
-//! protocol. palm dials through this as the client; hostd accepts through it
-//! as the server. Wide-area addressing comes entirely from the roster — no
-//! lookup service exists; mDNS finds same-LAN peers opportunistically.
-//!
-//! Wire shape: one request per bidirectional stream, JSON-encoded, with the
-//! stream's FIN as the frame boundary. `Request` is the protocol's single
-//! type; every verb the mesh carries is a variant of it.
+//! The 012 mesh: endpoint construction and the static roster. A host binds its
+//! derived key and joins the network; wide-area addressing comes entirely from
+//! the roster — no lookup service exists; mDNS finds same-LAN peers
+//! opportunistically. There is no host-to-host request channel here:
+//! interaction is the log's, never a side channel.
 
 use std::path::Path;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use iroh::endpoint::presets;
 use iroh::{RelayMap, RelayMode};
-use serde::{Deserialize, Serialize};
 
-pub use iroh::endpoint::{RecvStream, SendStream};
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
-
-/// ALPN of the control protocol. The trailing digit is the protocol version.
-pub const ALPN: &[u8] = b"012/control/0";
-
-/// ALPN of a named app component — every app answers its own protocol on
-/// the shared router. The trailing digit is the protocol version.
-pub fn app_alpn(name: &str) -> Vec<u8> {
-    format!("012/app/{name}/0").into_bytes()
-}
-
-/// Dial budget; a peer that cannot complete a connection within it counts as
-/// unreachable.
-pub const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
-
-const REQUEST_LIMIT: usize = 64 * 1024;
-const RESPONSE_LIMIT: usize = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Roster: the cluster as dialing material.
@@ -45,7 +23,7 @@ pub struct Peer {
 }
 
 /// Every peer a process may dial, plus the relay they all home to. The
-/// roster is rendered from the world; holding one is the only addressing
+/// roster is rendered from the lock; holding one is the only addressing
 /// knowledge any 012 process has.
 #[derive(Debug, Clone)]
 pub struct Roster {
@@ -55,7 +33,7 @@ pub struct Roster {
 
 impl Roster {
     /// Builds a roster from `(name, endpoint-id)` pairs as they appear in
-    /// world.json and in hostd's config.
+    /// the lock and in palmd's config.
     pub fn parse<'a>(
         peers: impl IntoIterator<Item = (&'a str, &'a str)>,
         relay: Option<&str>,
@@ -104,8 +82,10 @@ impl Roster {
 // Endpoint: the one shape every 012 process binds.
 
 /// Binds an endpoint: identity from a derived protocol key, relay from the
-/// roster, mDNS for same-LAN peers. No lookup service beyond the local
-/// network — wide-area addressing comes entirely from the roster.
+/// roster, mDNS for same-LAN peers. The host joins the network for presence
+/// and outbound dialing; no protocol is accepted here. No lookup service
+/// beyond the local network — wide-area addressing comes entirely from the
+/// roster.
 ///
 /// mDNS is opportunistic: networks without multicast (cloud datacenters,
 /// build sandboxes) get an endpoint without it; the roster and relay carry
@@ -119,7 +99,6 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<End
         Endpoint::builder(presets::Minimal)
             .secret_key(secret.clone())
             .relay_mode(relay_mode)
-            .alpns(vec![ALPN.to_vec()])
     };
     match builder()
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
@@ -149,104 +128,4 @@ pub fn load_secret_key(path: &Path) -> Result<SecretKey> {
         bytes[i] = u8::from_str_radix(pair, 16).context("key file encoding")?;
     }
     Ok(SecretKey::from_bytes(&bytes))
-}
-
-// ---------------------------------------------------------------------------
-// The control protocol.
-
-/// The control protocol's request type — the only thing the wire carries
-/// toward a host. Every verb the mesh carries is a variant.
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Request {
-    /// This host's own report.
-    Status,
-    /// The whole fleet, folded by this host's component — its own report and
-    /// every roster peer's.
-    Fleet,
-}
-
-/// One row of a host's adjacency: a roster peer and whether a dial to it
-/// completed.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PeerStatus {
-    pub name: String,
-    pub reachable: bool,
-}
-
-/// A host's self-report, produced by its control component.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct StatusReport {
-    pub host: String,
-    pub generation: String,
-    pub peers: Vec<PeerStatus>,
-}
-
-/// Client side: dials `addr`, sends one request, and decodes the response —
-/// the response type is the request's.
-async fn request<R: serde::de::DeserializeOwned>(
-    endpoint: &Endpoint,
-    addr: EndpointAddr,
-    req: &Request,
-) -> Result<R> {
-    let conn = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, ALPN))
-        .await
-        .context("dial timed out")?
-        .context("dialing")?;
-    let (mut send, mut recv) = conn.open_bi().await.context("opening control stream")?;
-    send.write_all(&serde_json::to_vec(req).context("encoding request")?)
-        .await
-        .context("sending request")?;
-    send.finish().context("finishing request stream")?;
-    let body = recv
-        .read_to_end(RESPONSE_LIMIT)
-        .await
-        .context("reading response")?;
-    let response = serde_json::from_slice(&body).context("decoding response")?;
-    conn.close(0u32.into(), b"done");
-    Ok(response)
-}
-
-/// Asks a host for its own report.
-pub async fn status(endpoint: &Endpoint, addr: EndpointAddr) -> Result<StatusReport> {
-    request(endpoint, addr, &Request::Status).await
-}
-
-/// Asks one host to fold the whole fleet: it dials every roster peer's
-/// control plane and returns the matrix.
-pub async fn fleet(endpoint: &Endpoint, addr: EndpointAddr) -> Result<Vec<StatusReport>> {
-    request(endpoint, addr, &Request::Fleet).await
-}
-
-/// Dials a named roster peer and reports only whether a connection forms.
-pub async fn probe(endpoint: &Endpoint, roster: &Roster, name: &str) -> bool {
-    let Some(addr) = roster.addr_of(name) else {
-        return false;
-    };
-    match tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(addr, ALPN)).await {
-        Ok(Ok(conn)) => {
-            conn.close(0u32.into(), b"probe");
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Server side: reads the one request framed on an accepted stream.
-pub async fn read_request(recv: &mut RecvStream) -> Result<Request> {
-    let body = recv
-        .read_to_end(REQUEST_LIMIT)
-        .await
-        .context("reading request")?;
-    serde_json::from_slice(&body).context("decoding request")
-}
-
-/// Server side: writes a response value and closes the frame. The value's
-/// type is the request's — a `StatusReport` for `Status`, the reports for
-/// `Fleet`.
-pub async fn write_response<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
-    send.write_all(&serde_json::to_vec(value).context("encoding response")?)
-        .await
-        .context("sending response")?;
-    send.finish().context("finishing response stream")?;
-    Ok(())
 }

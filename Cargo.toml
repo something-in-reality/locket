@@ -1,32 +1,36 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/world",
+  "crates/model",
+  "crates/cloud",
   "crates/identity",
+  "crates/secret",
   "crates/deploy",
-  "crates/control",
   "crates/mesh",
   "crates/runtime",
-  "crates/hostd",
-  "crates/reconciler",
+  "crates/palmd",
+  "crates/palm",
 ]
 default-members = [
-  "crates/world",
+  "crates/model",
+  "crates/cloud",
   "crates/identity",
+  "crates/secret",
   "crates/deploy",
-  "crates/control",
   "crates/mesh",
   "crates/runtime",
-  "crates/hostd",
-  "crates/reconciler",
+  "crates/palmd",
+  "crates/palm",
 ]
 
 [workspace.package]
 edition = "2024"
 
 [workspace.dependencies]
-world = { path = "crates/world" }
+model = { path = "crates/model" }
+cloud = { path = "crates/cloud" }
 identity = { path = "crates/identity" }
+secret = { path = "crates/secret" }
 mesh = { path = "crates/mesh" }
 runtime = { path = "crates/runtime" }
 deploy = { path = "crates/deploy" }

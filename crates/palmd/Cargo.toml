@@ -1,5 +1,5 @@
 [package]
-name = "hostd"
+name = "palmd"
 version = "0.1.0"
 edition.workspace = true
 
@@ -8,6 +8,5 @@ runtime.workspace = true
 mesh.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
-iroh.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

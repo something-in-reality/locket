@@ -1,16 +1,10 @@
 [package]
-name = "reconciler"
+name = "palm"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
 deploy.workspace = true
-world.workspace = true
 identity.workspace = true
-mesh.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
-tokio.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

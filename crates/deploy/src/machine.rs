@@ -1,98 +1,35 @@
-//! `palm deploy` — reconcile every host toward the declared world.
+//! `palm deploy` — converge the local host toward the declared cluster.
 //!
-//! Three states, exactly. A *member* (hardware observed) is rebuilt:
-//! build, copy, activate. A *fresh* host (declared, never seen) is
-//! bootstrapped: brought into the installer, its hardware report captured,
-//! replan the world — it is a member now — then disko, install, reboot,
-//! with its identity key delivered into the image. A host with no
-//! transport target is reported and skipped. One pass, no retries: the
-//! report is one observation of the cluster settling toward the manifest.
-//!
-//! Transport is rung (a) of the ladder: SSH addresses live in
-//! `clusters/<c>.bootstrap.toml`, quarantined there, and the whole rung
-//! dies when mesh-native deploy lands.
+//! A host is converged only when palm runs on it: build, and when the build
+//! differs from the running generation, deliver the key and activate. Remote
+//! hosts await the mesh hot-switch transport, which lands with the log; until
+//! then they are reported and skipped. One pass, no retries: the report is one
+//! observation of the cluster settling toward the manifest.
 
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use identity::Seed;
-use world::model::Bootstrap;
-use world::worldgen::{self, Generated};
+use model::resolve::Resolved;
 
 use crate::effects;
 
-enum Action {
-    Converge(Option<String>),
-    Bootstrap(String),
-    Skip,
-}
+pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
+    // Resources converge before machines do.
+    effects::cloud_converge(&resolved)?;
 
-fn action_of(member: bool, target: Option<&str>) -> Action {
-    match (member, target) {
-        (true, Some("local")) => Action::Converge(None),
-        (true, Some(t)) => Action::Converge(Some(t.to_string())),
-        (false, Some(t)) => Action::Bootstrap(t.to_string()),
-        (_, None) => Action::Skip,
-    }
-}
-
-pub fn run(
-    seed: &Seed,
-    mut generated: Generated,
-    cluster: Option<&str>,
-    data: Option<&Path>,
-    flake: &Path,
-) -> Result<()> {
-    let bootstrap = load_bootstrap(&generated)?;
-    bootstrap.validate(&generated.world)?;
-    effects::set_jump(bootstrap.jump.clone());
-    // Resources converge before machines do; each cloud machine's address
-    // comes back from the provider, so a recreated machine cannot leave a
-    // stale target behind.
-    let cloud = effects::cloud_converge(&generated)?;
-
-    let hosts: Vec<String> = generated.world.hosts.keys().cloned().collect();
+    let local = local_host(&resolved);
+    let hosts: Vec<String> = resolved.lock.hosts.keys().cloned().collect();
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
-        let member = !generated.world.hosts[&host].is_fresh();
-        let cloud_target = cloud.get(&host).map(|ip| format!("root@{ip}"));
-        let target = match (&cloud_target, bootstrap.target_of(&host)) {
-            (Some(t), Some(s)) => {
-                println!("{host}: provider address {t} supersedes bootstrap target {s}");
-                Some(t.as_str())
+        let outcome = if local.as_deref() == Some(host.as_str()) {
+            if resolved.lock.hosts[&host].is_buildable() {
+                converge(seed, &resolved, flake, &host)
+            } else {
+                Ok("declared, no hardware report — skipped".to_string())
             }
-            (Some(t), None) => Some(t.as_str()),
-            (None, sidecar) => sidecar,
-        };
-        let provider = cloud_target.is_some();
-        let action = action_of(member, target);
-        let outcome = match action {
-            // A host with hardware on record may still be sitting in the
-            // installer (a bootstrap that stopped partway); the machine is
-            // asked, not assumed.
-            Action::Converge(Some(target)) if effects::is_installer(&target) => bootstrap_host(
-                seed,
-                &mut generated,
-                cluster,
-                data,
-                flake,
-                &host,
-                &target,
-                provider,
-            ),
-            Action::Converge(target) => converge(seed, &generated, flake, &host, target.as_deref()),
-            Action::Bootstrap(target) => bootstrap_host(
-                seed,
-                &mut generated,
-                cluster,
-                data,
-                flake,
-                &host,
-                &target,
-                provider,
-            ),
-            Action::Skip => Ok("no bootstrap target — skipped".to_string()),
+        } else {
+            Ok("remote — awaiting mesh transport".to_string())
         };
         let line = match outcome {
             Ok(line) => line,
@@ -102,7 +39,7 @@ pub fn run(
         report.push((host, line));
     }
 
-    println!("\ndeploy report — cluster `{}`:", generated.world.cluster);
+    println!("\ndeploy report — cluster `{}`:", resolved.lock.cluster);
     let width = report.iter().map(|(h, _)| h.len()).max().unwrap_or(0);
     for (host, line) in &report {
         println!("  {host:width$}  {line}");
@@ -110,96 +47,45 @@ pub fn run(
     Ok(())
 }
 
-fn load_bootstrap(generated: &Generated) -> Result<Bootstrap> {
-    let path = generated
-        .root
-        .join("clusters")
-        .join(format!("{}.bootstrap.toml", generated.world.cluster));
-    match fs::read_to_string(&path) {
-        Ok(text) => Bootstrap::parse(&text).with_context(|| path.display().to_string()),
-        Err(_) => Ok(Bootstrap::default()),
-    }
+/// The cluster host palm is running on, matched by hostname — the one machine
+/// this pass can converge until the mesh transport lands.
+fn local_host(resolved: &Resolved) -> Option<String> {
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    let name = hostname.trim();
+    resolved
+        .lock
+        .hosts
+        .keys()
+        .find(|h| h.as_str() == name)
+        .cloned()
 }
 
-/// One member converging toward the declared world: build, and when the
+/// The local host converging toward the declared cluster: build, and when the
 /// build hash differs from the running generation — equal hashes *are*
-/// convergence — receive, deliver the key, activate.
-fn converge(
-    seed: &Seed,
-    generated: &Generated,
-    flake: &Path,
-    host: &str,
-    target: Option<&str>,
-) -> Result<String> {
-    let machine = match target {
-        None => effects::Machine::Local,
-        Some(t) => effects::Machine::Remote(t),
-    };
-    effects::seal_secrets(generated, seed, host)?;
-    let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
-    if machine.current_generation().as_deref() == Some(&toplevel) {
-        return Ok(format!("converged — unchanged ({})", short(&toplevel)));
+/// convergence — deliver the key and activate.
+fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Result<String> {
+    let toplevel = effects::nix_build(flake, &resolved.root, host, "toplevel")?;
+    let switched = effects::current_generation().as_deref() != Some(&toplevel);
+    if switched {
+        effects::deliver_key(seed, host)?;
+        effects::activate(&toplevel)?;
     }
-    if target.is_some() {
-        effects::sign_closure(seed, &toplevel)?;
-    }
-    machine.receive(&toplevel)?;
-    machine.deliver_key(seed, host)?;
-    machine.activate(&toplevel)?;
-    Ok(format!("switched → {}", short(&toplevel)))
-}
-
-/// A fresh host becomes a member. A provider machine is born NixOS from
-/// the seed image: observe its hardware, replan, converge — no installer
-/// exists for it. Hardware no API answers for takes the kexec road:
-/// installer, observe, replan, install with the key in the image.
-#[allow(clippy::too_many_arguments)]
-fn bootstrap_host(
-    seed: &Seed,
-    generated: &mut Generated,
-    cluster: Option<&str>,
-    data: Option<&Path>,
-    flake: &Path,
-    host: &str,
-    target: &str,
-    provider: bool,
-) -> Result<String> {
-    if provider {
-        if !effects::await_ssh(target, 600) {
-            bail!("`{target}` never answered after birth — the provider console is the next stop");
-        }
+    // Secrets are delivered every pass, independent of the closure: a `.secret`
+    // can change without the system changing. The seed decrypts; the host's
+    // accounts decide who a `home/` secret lands for.
+    let entry = &resolved.lock.hosts[host];
+    let humans: Vec<String> = entry
+        .accounts
+        .iter()
+        .map(|a| a.name.clone())
+        .filter(|n| n != "root")
+        .collect();
+    secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
+    Ok(if switched {
+        format!("switched → {} (secrets delivered)", short(&toplevel))
     } else {
-        effects::ensure_keyed(target)?;
-        // A machine already in the installer (an earlier bootstrap that
-        // stopped partway) is not kexec'd again — the installer is the
-        // state kexec exists to reach.
-        if !effects::is_installer(target) {
-            // An exit code is the tool's claim; the machine's state is
-            // the fact. A kexec that "failed" but answers from the
-            // installer succeeded.
-            if let Err(e) = effects::kexec(flake, host, target)
-                && !effects::await_installer(target, 120)
-            {
-                return Err(e);
-            }
-        }
-    }
-    effects::capture_facter(&generated.root, host, target)?;
-    *generated = worldgen::plan(cluster, data)?;
-    effects::commit_world(generated)?;
-    if generated.world.hosts[host].is_fresh() {
-        bail!("hardware report captured but `{host}` is still fresh — facter.json unreadable?");
-    }
-    if provider {
-        // Born installed: the first converge is the bootstrap.
-        return converge(seed, generated, flake, host, Some(target));
-    }
-    effects::seal_secrets(generated, seed, host)?;
-    let disko = effects::nix_build(flake, &generated.root, host, "diskoScript")?;
-    let toplevel = effects::nix_build(flake, &generated.root, host, "toplevel")?;
-    effects::install(seed, host, target, &disko, &toplevel)?;
-    effects::verify_install_and_reset(target)?;
-    Ok(format!("bootstrapped → {}", short(&toplevel)))
+        format!("converged — unchanged ({}); secrets delivered", short(&toplevel))
+    })
 }
 
 fn short(store_path: &Path) -> String {

@@ -2,29 +2,23 @@
 //! OpenTofu JSON (`cloud/main.tf.json` in the data repo — generated,
 //! committed, never hand-edited; tofu's native JSON syntax, no HCL).
 //!
-//! The render covers existence only: the machine, its size and region,
-//! the operator's key on it, and the relay's DNS record following the
-//! machine's address. OS identity stays with bootstrap.
+//! The render covers existence only: the machine, its size and region, and
+//! the relay's DNS record following the machine's address.
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::model::Manifest;
+use model::Manifest;
 
-/// The seed image cloud machines are born from: NixOS carrying the
-/// platform's own integration, so the fabric never meets a guest it
-/// doesn't recognize (kexec'd installers fell off DO's network — the
-/// ledger holds the autopsy). palm's artifact (`packages.
-/// digitalocean-image`), published by the operator; pinned like the
-/// toolchain, bumps are explicit diffs.
+/// The seed image cloud machines are born from: NixOS carrying the platform's
+/// own integration (`packages.digitalocean-image`), pinned like the
+/// toolchain — bumps are explicit diffs.
 const SEED_IMAGE: &str =
     "https://github.com/012-dev/images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
 
-/// Renders the cluster's cloud resources. `operator_pubkey` is the
-/// operator's SSH public key, installed on every created machine so first
-/// contact is keyed by construction. Returns `None` when no host declares
-/// a cloud existence.
-pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<String>> {
+/// Renders the cluster's cloud resources to OpenTofu JSON. Returns `None`
+/// when no host declares a cloud existence.
+pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
     let mut droplets = Map::new();
     let mut records = Map::new();
     let mut zones = Map::new();
@@ -46,7 +40,6 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
                 "image": format!("${{digitalocean_custom_image.seed.id}}"),
                 "size": cloud.size,
                 "region": cloud.region,
-                "ssh_keys": [format!("${{digitalocean_ssh_key.operator.fingerprint}}")],
             }),
         );
 
@@ -97,10 +90,6 @@ pub fn render_tofu(manifest: &Manifest, operator_pubkey: &str) -> Result<Option<
 
     let mut resource = Map::new();
     resource.insert(
-        "digitalocean_ssh_key".into(),
-        json!({ "operator": { "name": "012-operator", "public_key": operator_pubkey.trim() } }),
-    );
-    resource.insert(
         "digitalocean_custom_image".into(),
         json!({ "seed": {
             "name": "012-nixos-seed",
@@ -146,7 +135,6 @@ mod tests {
         let manifest = Manifest::parse(
             r#"
             [hosts.digital-ocean-1]
-            hardware = "cloud"
             features = ["relay"]
             [hosts.digital-ocean-1.cloud]
             provider = "digitalocean"
@@ -158,16 +146,13 @@ mod tests {
             "#,
         )
         .unwrap();
-        let rendered = render_tofu(&manifest, "ssh-ed25519 AAAA test")
-            .unwrap()
-            .unwrap();
+        let rendered = render_tofu(&manifest).unwrap().unwrap();
         for needle in [
             "digitalocean_droplet",
             "s-1vcpu-2gb",
             "ipv4_address",
             "relay.012.dev",
             "cloudflare_dns_record",
-            "012-operator",
             "\"output\"",
             "zone_012_dev",
             "custom_image",
@@ -182,11 +167,10 @@ mod tests {
         let manifest = Manifest::parse(
             r#"
             [hosts.dev-vm]
-            hardware = "vm"
             features = []
             "#,
         )
         .unwrap();
-        assert!(render_tofu(&manifest, "key").unwrap().is_none());
+        assert!(render_tofu(&manifest).unwrap().is_none());
     }
 }
