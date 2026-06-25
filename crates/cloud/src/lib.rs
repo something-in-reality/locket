@@ -1,6 +1,7 @@
 //! Cloud resources, rendered: `[hosts.<h>.cloud]` declarations become
-//! OpenTofu JSON (`cloud/main.tf.json` in the data repo — generated,
-//! committed, never hand-edited; tofu's native JSON syntax, no HCL).
+//! OpenTofu JSON (`clusters/<c>/cloud/main.tf.json` in the data repo —
+//! generated, committed, never hand-edited; tofu's native JSON syntax, no
+//! HCL). The cloud state lives inside the cluster it provisions.
 //!
 //! The render covers existence only: the machine, its size and region, and
 //! the relay's DNS record following the machine's address.

@@ -25,14 +25,16 @@ pub fn commit_lock(resolved: &Resolved) -> Result<()> {
     )
 }
 
-/// Render the cluster's cloud resources to `cloud/main.tf.json` when any
-/// host declares a cloud existence. `tofu apply` interprets the artifact;
-/// provider tokens come from the environment, never the repo.
+/// Render the cluster's cloud resources to `clusters/<c>/cloud/main.tf.json`
+/// when any host declares a cloud existence — the cloud state lives inside the
+/// cluster it belongs to. `tofu apply` interprets the artifact; provider tokens
+/// come from the environment, never the repo.
 pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
     let Some(rendered) = cloud::render_tofu(&resolved.manifest)? else {
         return Ok(());
     };
-    let path = resolved.root.join("cloud/main.tf.json");
+    let rel = format!("clusters/{}/cloud/main.tf.json", resolved.lock.cluster);
+    let path = resolved.root.join(&rel);
     if fs::read_to_string(&path)
         .map(|old| old == rendered)
         .unwrap_or(false)
@@ -43,7 +45,7 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
-    git_add(&resolved.root, "cloud/main.tf.json")?;
+    git_add(&resolved.root, &rel)?;
     println!("cloud resources rendered → {}", path.display());
     Ok(())
 }
@@ -52,7 +54,8 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
 /// resources. An unset provider token reports and does nothing; hosts
 /// deploy fine without a provider.
 pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
-    let dir = resolved.root.join("cloud");
+    let base = format!("clusters/{}/cloud", resolved.lock.cluster);
+    let dir = resolved.root.join(&base);
     if !dir.join("main.tf.json").is_file() {
         return Ok(());
     }
@@ -66,7 +69,7 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
     if !gitignore.is_file() {
         fs::write(&gitignore, ".terraform/\n")
             .with_context(|| format!("writing {}", gitignore.display()))?;
-        git_add(&resolved.root, "cloud/.gitignore")?;
+        git_add(&resolved.root, &format!("{base}/.gitignore"))?;
     }
     run_visible(
         Command::new("tofu")
@@ -80,9 +83,9 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
             .args(["apply", "-input=false", "-auto-approve"]),
         "tofu apply",
     )?;
-    for rel in ["cloud/terraform.tfstate", "cloud/.terraform.lock.hcl"] {
-        if resolved.root.join(rel).is_file() {
-            git_add(&resolved.root, rel)?;
+    for leaf in ["terraform.tfstate", ".terraform.lock.hcl"] {
+        if dir.join(leaf).is_file() {
+            git_add(&resolved.root, &format!("{base}/{leaf}"))?;
         }
     }
     println!("cloud: converged");
