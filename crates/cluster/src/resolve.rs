@@ -168,9 +168,11 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, V
                 if !default_nix.is_file() {
                     bail!("feature `{f}` declares no user (missing default.nix)");
                 }
+                let text = fs::read_to_string(&default_nix)
+                    .with_context(|| format!("reading user module for `{f}`"))?;
                 users.push(User {
                     name: user.to_string(),
-                    module: rel(root, &default_nix)?,
+                    module: Module(text),
                 });
                 Some(default_nix)
             }
@@ -180,26 +182,33 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, V
             if user_module.as_deref() == Some(p.as_path()) {
                 continue;
             }
-            modules.push(classify_module(root, &p)?);
+            modules.push(inline_module(&p)?);
         }
     }
     Ok((modules, users))
 }
 
-/// Classify one module by its contents: a bare file (empty, or only `{ }`)
-/// installs `pkgs.<name>`; anything else is imported and routed by the
-/// interpreter. The package name is the file's stem, or its parent
-/// directory when the file is `default.nix`.
-fn classify_module(root: &Path, p: &Path) -> Result<Module> {
-    let rel = rel(root, p)?;
-    let text = fs::read_to_string(p).with_context(|| format!("reading module {rel}"))?;
+/// Inline one module as text: a bare file (empty, or only `{ }`) becomes the
+/// fragment that installs `pkgs.<name>`; any other module is carried as its own
+/// source. Either way the lock owns the text and the interpreter never reads
+/// the repo. The package name is the file's stem, or its parent directory when
+/// the file is `default.nix`.
+fn inline_module(p: &Path) -> Result<Module> {
+    let text =
+        fs::read_to_string(p).with_context(|| format!("reading module {}", p.display()))?;
     if is_bare(&text) {
-        Ok(Module::Package {
-            name: package_name(p)?,
-        })
+        Ok(Module(package_module(&package_name(p)?)))
     } else {
-        Ok(Module::Import { path: rel })
+        Ok(Module(text))
     }
+}
+
+/// The install fragment a bare package marker expands to: a `nixos` (Linux)
+/// module adding `pkgs.<name>` to the system packages — the same effect the
+/// former `kind = "package"` branch produced, now carried as text so a package
+/// marker and a config module are one thing in the lock.
+fn package_module(name: &str) -> String {
+    format!("{{ pkgs, ... }}: {{ nixos.environment.systemPackages = [ pkgs.{name} ]; }}\n")
 }
 
 /// A bare module's package name: the file stem, or the parent directory's
@@ -518,6 +527,14 @@ mod tests {
         assert_eq!(
             package_name(Path::new("features/dev/helix/default.nix")).unwrap(),
             "helix"
+        );
+    }
+
+    #[test]
+    fn a_marker_expands_to_a_routed_install_fragment() {
+        assert_eq!(
+            package_module("ripgrep"),
+            "{ pkgs, ... }: { nixos.environment.systemPackages = [ pkgs.ripgrep ]; }\n"
         );
     }
 

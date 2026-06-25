@@ -31,7 +31,7 @@ fn fixture(root: &Path) {
         features = ["dev", "users/dyl"]
         "#,
     );
-    // Baseline features carry configuration — they classify as imports.
+    // Baseline features carry configuration — inlined as their own text.
     for implied in ["nix", "runtime", "network"] {
         write(
             root,
@@ -78,23 +78,16 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Modules are classified: baseline features are imports, the empty
-    // helix.nix is a package, the account module is not enumerated here.
+    // Modules are inlined as text: each baseline feature carries its own
+    // source, and the empty helix.nix expands to its install fragment; the
+    // user module is enumerated as a user, not here.
     assert_eq!(
         host.modules,
         [
-            Module::Import {
-                path: "features/nix/default.nix".into()
-            },
-            Module::Import {
-                path: "features/runtime/default.nix".into()
-            },
-            Module::Import {
-                path: "features/network/default.nix".into()
-            },
-            Module::Package {
-                name: "helix".into()
-            },
+            Module("{ nixos = { }; }\n".into()),
+            Module("{ nixos = { }; }\n".into()),
+            Module("{ nixos = { }; }\n".into()),
+            Module("{ pkgs, ... }: { nixos.environment.systemPackages = [ pkgs.helix ]; }\n".into()),
         ]
     );
 

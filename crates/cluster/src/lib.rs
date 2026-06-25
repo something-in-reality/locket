@@ -31,10 +31,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// Schema version of the lock. Bump on breaking change.
-/// v3: the cluster resolves to `clusters/<c>/lock`; config modules carry a
-///     `kind` (package | import); a host's hardware is its own
-///     `hosts/<h>/hardware.nix`, no longer derived by palm.
-pub const LOCK_VERSION: u32 = 3;
+/// v4: config and user modules are inlined as Nix text, not repo paths, and a
+///     bare package marker expands to its install fragment — the lock owns its
+///     modules, so the interpreter reads text and never the repo. A host's
+///     hardware remains its own `hosts/<h>/hardware.nix`, read at build.
+pub const LOCK_VERSION: u32 = 4;
 
 // ---------------------------------------------------------------------------
 // Names: parse, don't validate. A name that exists is a name that fits its
@@ -262,27 +263,26 @@ pub struct File {
     pub dirs: Vec<String>,
 }
 
-/// A config module, classified by palm at read time so the interpreter never
-/// branches on its contents:
-///   - `Package` — a bare module (an empty file, or one whose only expression
-///     is `{ }`): install `pkgs.<name>`, where `name` is the file stem, or
-///     the parent directory when the file is `default.nix`.
-///   - `Import` — a module carrying configuration: import the path and route
-///     its `system.`/`nixos.` fragments.
+/// A configuration module, inlined as Nix text. palm resolves every feature
+/// module to text at read time — a bare marker (an empty file, or one whose
+/// only expression is `{ }`) to the fragment that installs `pkgs.<name>`, any
+/// other module to its own source — so the lock *owns* the module rather than
+/// pointing at the repo, and the interpreter imports text without ever
+/// branching on what it was. A module is a `{ pkgs, lib, … }: { … }` fragment
+/// whose top-level keys are the routing classes (`system` every OS, `nixos`
+/// Linux).
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Module {
-    Package { name: String },
-    Import { path: String },
-}
+#[serde(transparent)]
+pub struct Module(pub String);
 
 /// A user on a host, declared by a `users/<name>` feature whose
 /// `default.nix` carries `user = {…}`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct User {
     pub name: String,
-    /// Repo-relative path of the user module.
-    pub module: String,
+    /// The user's declaration module, inlined as Nix text like any other —
+    /// the lock owns it, not a path into the repo.
+    pub module: Module,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -300,7 +300,7 @@ pub struct Host {
     /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
     pub endpoint: Option<String>,
     /// Every config module, in merge order (features in declared order),
-    /// each classified as a package or an import.
+    /// inlined as Nix text — the lock carries the modules, not paths to them.
     pub modules: Vec<Module>,
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the

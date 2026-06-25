@@ -1,11 +1,12 @@
 # User interpreter: a users/<name> feature's default.nix carries
 # `user = {…}`, the user declaration. palm enumerates it as a user
-# (never as a config module); this renders it into the module system.
-{ lib, root }:
+# (never as a config module) and inlines its text; this imports the
+# text and renders it into the module system.
+{ lib }:
 user:
 { pkgs, ... }:
 let
-  decl = import (root + "/${user.module}");
+  decl = import (builtins.toFile "user.nix" user.module);
   cfg = decl.user or { };
   shell = lib.optionalAttrs (cfg ? shell) { shell = pkgs.${cfg.shell}; };
 in

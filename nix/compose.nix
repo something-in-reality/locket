@@ -16,10 +16,13 @@
 let
   # The schema version this interpreter speaks; must track palm's LOCK_VERSION
   # (crates/cluster/src/lib.rs).
-  schemaVersion = 3;
+  schemaVersion = 4;
 
-  moduleOf = import ./modules.nix { inherit lib root; };
-  userModule = import ./users.nix { inherit lib root; };
+  # Modules and users are inlined as text in the lock — these interpreters read
+  # the lock, never the repo. Files still resolve their content from `root`
+  # (next slice inlines them too).
+  moduleOf = import ./modules.nix { inherit lib; };
+  userModule = import ./users.nix { inherit lib; };
   inherit (import ./files.nix { inherit lib root; }) placeModule;
 
   clustersDir = root + "/clusters";
