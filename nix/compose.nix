@@ -14,10 +14,6 @@
   palmFor,
 }:
 let
-  # The schema version this interpreter speaks; must track palm's LOCK_VERSION
-  # (crates/cluster/src/lib.rs).
-  schemaVersion = 4;
-
   # Modules and users are inlined as text in the lock — these interpreters read
   # the lock, never the repo. Files still resolve their content from `root`
   # (next slice inlines them too).
@@ -36,19 +32,7 @@ let
     else
       [ ];
 
-  # The lock is the only artifact this file reads, so the schema gate lives
-  # here: refuse a stale lock loudly rather than fail deep in eval on a
-  # renamed or missing field.
-  gated =
-    lock:
-    if (lock.version or 0) == schemaVersion then
-      lock
-    else
-      throw "the lock is version ${
-        toString (lock.version or 0)
-      } but this interpreter speaks ${toString schemaVersion} — regenerate it with palm";
-
-  readLock = name: gated (builtins.fromJSON (builtins.readFile (clustersDir + "/${name}/lock")));
+  readLock = name: builtins.fromJSON (builtins.readFile (clustersDir + "/${name}/lock"));
 
   # compose builds one cluster's hosts; the flat nixosConfigurations namespace
   # holds a single cluster, so a second is named at resolve time, not here.

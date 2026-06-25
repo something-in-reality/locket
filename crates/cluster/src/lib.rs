@@ -30,13 +30,6 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// Schema version of the lock. Bump on breaking change.
-/// v4: config and user modules are inlined as Nix text, not repo paths, and a
-///     bare package marker expands to its install fragment — the lock owns its
-///     modules, so the interpreter reads text and never the repo. A host's
-///     hardware remains its own `hosts/<h>/hardware.nix`, read at build.
-pub const LOCK_VERSION: u32 = 4;
-
 // ---------------------------------------------------------------------------
 // Names: parse, don't validate. A name that exists is a name that fits its
 // grammar — the constraint lives in the type, checked at deserialization.
@@ -237,7 +230,6 @@ impl Manifest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lock {
-    pub version: u32,
     pub cluster: String,
     /// URL of the cluster's relay, derived from the `relay` feature's
     /// settings on whichever host declares it. None until a relay exists.
@@ -322,10 +314,9 @@ impl Host {
 }
 
 impl Lock {
-    /// Stable, diff-friendly rendering; the lock is committed. The schema
-    /// gate lives at the one reader (`nix/compose.nix`): nothing in Rust reads
-    /// the lock back, so a parse-side check would guard a path with no
-    /// callers while the real reader bypassed it.
+    /// Stable, diff-friendly rendering; the lock is committed and never hand
+    /// edited. Nothing in Rust reads the lock back — palm authors it, Nix
+    /// interprets it — so there is no parse-side schema check to keep in sync.
     pub fn to_json(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self).context("serializing the lock")? + "\n")
     }

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{File, Host, LOCK_VERSION, Lock, Manifest, Module, User};
+use crate::{File, Host, Lock, Manifest, Module, User};
 use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Resolved {
@@ -66,7 +66,6 @@ pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
         .map(|r| format!("https://{}", r.domain));
 
     let lock = Lock {
-        version: LOCK_VERSION,
         cluster: name.clone(),
         relay_url,
         hosts,

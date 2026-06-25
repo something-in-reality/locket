@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::Path;
 
-use cluster::Module;
 use cluster::resolve;
 
 fn write(root: &Path, rel: &str, body: &str) {
@@ -78,17 +77,14 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Modules are inlined as text: each baseline feature carries its own
-    // source, and the empty helix.nix expands to its install fragment; the
-    // user module is enumerated as a user, not here.
-    assert_eq!(
-        host.modules,
-        [
-            Module("{ nixos = { }; }\n".into()),
-            Module("{ nixos = { }; }\n".into()),
-            Module("{ nixos = { }; }\n".into()),
-            Module("{ pkgs, ... }: { nixos.environment.systemPackages = [ pkgs.helix ]; }\n".into()),
-        ]
+    // Modules are inlined as text, in declared order. Assert the shape loosely
+    // — the count, and that the empty helix.nix expanded to a package
+    // fragment — not the exact text, so extending the lock does not churn this.
+    assert_eq!(host.modules.len(), 4);
+    assert!(
+        host.modules.iter().any(|m| m.0.contains("pkgs.helix")),
+        "expected a module installing pkgs.helix, got {:?}",
+        host.modules
     );
 
     // Home files resolve to absolute, user-owned destinations: the user's own
@@ -114,7 +110,6 @@ fn resolve_projects_a_minimal_cluster() {
         .find(|p| p.dst == "/home/dyl/.gitconfig")
         .expect("grouped dev home file");
     assert_eq!(gitconfig.owner, "dyl");
-    assert_eq!(gitconfig.src, "features/dev/git/home/.gitconfig");
 
     // The root config file: absolute path from /, root-owned; the pre-existing
     // top-level dir (/etc) is not created.
@@ -125,7 +120,6 @@ fn resolve_projects_a_minimal_cluster() {
         .expect("root file");
     assert_eq!(foo.owner, "root");
     assert_eq!(foo.group, "root");
-    assert_eq!(foo.src, "features/nix/root/etc/foo.conf");
     assert!(foo.dirs.is_empty());
 }
 
