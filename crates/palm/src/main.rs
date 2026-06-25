@@ -3,8 +3,8 @@
 //! from the template.
 //!
 //! `deploy` is the break-glass pass — one pass, no retries — run by hand
-//! against a local data tree. Deploy stays native (it drives nix, ssh,
-//! nixos-anywhere) until mesh-native deploy retires that residue.
+//! against a local data tree. It converges the host palm runs on directly;
+//! remote hosts await the network transport that lands with the log.
 //!
 //! Observing the fleet and converging continuously from the log are deferred
 //! (§5): both belong on the log, where palmd writes and an app reads, not as a

@@ -102,7 +102,7 @@ fn resolve_host(
     let host_dir = root.join("hosts").join(host);
 
     // The complete feature list: the cluster baseline first (membership
-    // defaults, the mesh organ, the ssh transport — all declared as data in
+    // defaults and the network organ, all declared as data in
     // `[cluster] baseline`), then this host's own features. The interpreter
     // receives this list verbatim; palm injects no feature by name.
     let features: Vec<String> = baseline

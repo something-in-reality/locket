@@ -25,14 +25,14 @@ fn fixture(root: &Path) {
         "clusters/dev/cluster.toml",
         r#"
         [cluster]
-        baseline = ["nix", "runtime", "identity-ssh"]
+        baseline = ["nix", "runtime", "network"]
 
         [hosts.a]
         features = ["dev", "users/dyl"]
         "#,
     );
     // Baseline features carry configuration — they classify as imports.
-    for implied in ["nix", "runtime", "identity-ssh"] {
+    for implied in ["nix", "runtime", "network"] {
         write(
             root,
             &format!("features/{implied}/default.nix"),
@@ -75,7 +75,7 @@ fn resolve_projects_a_minimal_cluster() {
     assert_eq!(host.system.as_deref(), Some("aarch64-linux"));
     assert_eq!(
         host.features,
-        ["nix", "runtime", "identity-ssh", "dev", "users/dyl"]
+        ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
     // Modules are classified: baseline features are imports, the empty
@@ -90,7 +90,7 @@ fn resolve_projects_a_minimal_cluster() {
                 path: "features/runtime/default.nix".into()
             },
             Module::Import {
-                path: "features/identity-ssh/default.nix".into()
+                path: "features/network/default.nix".into()
             },
             Module::Package {
                 name: "helix".into()

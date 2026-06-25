@@ -3,9 +3,8 @@
 #
 # The flake is one module per job, each with a clean edge: nix/toolchain.nix
 # (palm's native build foundation), nix/host.nix (palmd + palm + the relay
-# binary), nix/fleet.nix (the nixosConfigurations), nix/bootstrap.nix (the
-# cloud seed image). This file declares inputs and wires those modules
-# together.
+# binary), nix/fleet.nix (the nixosConfigurations), nix/image.nix (the cloud
+# seed image). This file declares inputs and wires those modules together.
 #
 # nix/template.nix is the wasm-component app template; palm exports it as
 # flakeModules.app for `palm new` but builds no app itself, so it does not
@@ -77,7 +76,7 @@
           toolchainModule
           ./nix/host.nix
           ./nix/fleet.nix
-          ./nix/bootstrap.nix
+          ./nix/image.nix
         ];
 
         # The template, as every 012 application consumes it. `nix flake init

@@ -1,8 +1,7 @@
-# Cloud bootstrap — fenced and temporary. A generic seed image births a fresh
-# cloud host as NixOS (kexec'd guests fall off DO's fabric — the day that
-# proved it is in the ledger); the box converges as a buildable host
-# afterward. This dies when mesh-native deploy can bring up a bare host
-# directly, so it is walled off in one file.
+# The seed image: a generic NixOS a fresh cloud host boots from. The provider
+# births the box from this image; it comes up as NixOS and is converged as an
+# ordinary host afterward. Bootstrapping is image-only — there is no SSH path —
+# so this one file is the whole of how a bare machine joins.
 { inputs, ... }:
 {
   perSystem =
@@ -13,7 +12,6 @@
           system = "x86_64-linux";
           modules = [
             "${inputs.nixpkgs}/nixos/modules/virtualisation/digital-ocean-image.nix"
-            (import (inputs.data + "/features/identity-ssh/default.nix")).nixos
             (
               { pkgs, ... }:
               {

@@ -136,8 +136,8 @@ pub struct ManifestHost {
 }
 
 /// `[hosts.<h>.cloud]` — what must exist before an OS can: the machine
-/// itself, sized and keyed. The image is not declared; bootstrap owns OS
-/// identity, the provider only guarantees a reachable fresh box.
+/// itself, sized and placed. The image is not declared here; the seed image
+/// is fixed, the provider only guarantees a reachable fresh box.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudDecl {
