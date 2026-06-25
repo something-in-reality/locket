@@ -1,4 +1,4 @@
-//! The 012 mesh: endpoint construction and the static roster. A host binds its
+//! The 012 network: endpoint construction and the static roster. A host binds its
 //! derived key and joins the network; wide-area addressing comes entirely from
 //! the roster — no lookup service exists; mDNS finds same-LAN peers
 //! opportunistically. There is no host-to-host request channel here:

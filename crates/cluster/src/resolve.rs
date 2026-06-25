@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Account, File, Host, LOCK_VERSION, Lock, Manifest, Module};
+use crate::{File, Host, LOCK_VERSION, Lock, Manifest, Module, User};
 use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Resolved {
@@ -91,13 +91,13 @@ pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
 /// One host's complete projection: the cluster baseline prepended to the
 /// host's declared features, every feature validated against the repo,
 /// hardware report and identity read, every config module and home file
-/// enumerated. Disk layout is the host's own `disko.nix` — palm models none
+/// enumerated. Hardware is the host's own `hardware.nix` — palm models none
 /// of it, so the resolver carries no boot facts.
 fn resolve_host(
     root: &Path,
     host: &str,
-    decl: &crate::model::ManifestHost,
-    baseline: &[crate::model::FeaturePath],
+    decl: &crate::ManifestHost,
+    baseline: &[crate::FeaturePath],
 ) -> Result<Host> {
     let host_dir = root.join("hosts").join(host);
 
@@ -133,8 +133,8 @@ fn resolve_host(
         Err(_) => None,
     };
 
-    let (modules, accounts) = enumerate_modules(root, &features)?;
-    let files = place_files(root, &features, &accounts)?;
+    let (modules, users) = enumerate_modules(root, &features)?;
+    let files = place_files(root, &features, &users)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
         serde_json::Value::Object(map) => map,
@@ -144,7 +144,7 @@ fn resolve_host(
     Ok(Host {
         system,
         features,
-        accounts,
+        users,
         settings,
         endpoint,
         modules,
@@ -153,22 +153,22 @@ fn resolve_host(
 }
 
 /// Config modules in merge order — each feature's modules in declared order —
-/// plus the accounts found along the way. A users/<name> feature's
-/// default.nix is its account module; its other files are ordinary modules.
-/// Each is classified here (package vs import) so the interpreter never reads
-/// a module's contents.
-fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, Vec<Account>)> {
+/// plus the users found along the way. A users/<name> feature's default.nix
+/// is its user module; its other files are ordinary modules. Each is
+/// classified here (package vs import) so the interpreter never reads a
+/// module's contents.
+fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, Vec<User>)> {
     let mut modules = Vec::new();
-    let mut accounts = Vec::new();
+    let mut users = Vec::new();
     for f in features {
         let dir = root.join("features").join(f);
-        let account_module = match f.strip_prefix("users/") {
+        let user_module = match f.strip_prefix("users/") {
             Some(user) => {
                 let default_nix = dir.join("default.nix");
                 if !default_nix.is_file() {
-                    bail!("feature `{f}` declares no account (missing default.nix)");
+                    bail!("feature `{f}` declares no user (missing default.nix)");
                 }
-                accounts.push(Account {
+                users.push(User {
                     name: user.to_string(),
                     module: rel(root, &default_nix)?,
                 });
@@ -177,13 +177,13 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, V
             None => None,
         };
         for p in nix_modules(&dir)? {
-            if account_module.as_deref() == Some(p.as_path()) {
+            if user_module.as_deref() == Some(p.as_path()) {
                 continue;
             }
             modules.push(classify_module(root, &p)?);
         }
     }
-    Ok((modules, accounts))
+    Ok((modules, users))
 }
 
 /// Classify one module by its contents: a bare file (empty, or only `{ }`)
@@ -264,10 +264,10 @@ fn strip_nix_trivia(text: &str) -> String {
 /// at the absolute path from `/`, owned by root. Owner is never declared — it
 /// is the tree. A `.secret` is skipped here: it is a deploy-time delivery,
 /// never a committed store symlink.
-fn place_files(root: &Path, features: &[String], accounts: &[Account]) -> Result<Vec<File>> {
-    let humans: Vec<String> = accounts
+fn place_files(root: &Path, features: &[String], users: &[User]) -> Result<Vec<File>> {
+    let humans: Vec<String> = users
         .iter()
-        .map(|a| a.name.clone())
+        .map(|u| u.name.clone())
         .filter(|n| n != "root")
         .collect();
     let mut out = Vec::new();

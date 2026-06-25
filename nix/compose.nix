@@ -2,8 +2,8 @@
 #
 # palm enumerates every config module and home file into the lock; this file
 # interprets that enumeration: import each Nix value, route its classes, and
-# hand the fragments to the module system. A host's disk layout is its own
-# hosts/<h>/disko.nix, imported directly — palm models none of it.
+# hand the fragments to the module system. A host's hardware is its own
+# hosts/<h>/hardware.nix, imported directly — palm models none of it.
 {
   lib,
   nixpkgs,
@@ -15,7 +15,7 @@
 }:
 let
   # The schema version this interpreter speaks; must track palm's LOCK_VERSION
-  # (crates/model/src/model.rs).
+  # (crates/cluster/src/lib.rs).
   schemaVersion = 3;
 
   moduleOf = import ./modules.nix { inherit lib root; };
@@ -71,8 +71,8 @@ let
       };
       modules = [
         disko.nixosModules.disko
-        # The host's own disk layout; palm models none of it.
-        (root + "/hosts/${name}/disko.nix")
+        # The host's own hardware; palm models none of it.
+        (root + "/hosts/${name}/hardware.nix")
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = h.system;
@@ -81,7 +81,7 @@ let
         }
       ]
       ++ map moduleOf h.modules
-      ++ map userModule h.accounts
+      ++ map userModule h.users
       ++ lib.optional ((h.files or [ ]) != [ ]) (placeModule h.files);
     };
 in

@@ -35,8 +35,8 @@ impl Config {
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
-    pub fn roster(&self) -> Result<mesh::Roster> {
-        mesh::Roster::parse(
+    pub fn roster(&self) -> Result<network::Roster> {
+        network::Roster::parse(
             self.peers
                 .iter()
                 .map(|p| (p.name.as_str(), p.endpoint.as_str())),

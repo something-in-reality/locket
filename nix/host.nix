@@ -1,5 +1,5 @@
 # The native host plane: the daemon every buildable host runs (palmd), the
-# operator's tool (palm), and the cluster relay binary. All build from the
+# deploy tool (palm), and the cluster relay binary. All build from the
 # workspace through palm's shared crane toolchain (nix/toolchain.nix).
 { ... }:
 {
@@ -39,7 +39,7 @@
           }
         );
 
-        # palm: the operator's tool — deploy a cluster, scaffold an app.
+        # palm: the deploy tool — deploy a cluster, scaffold an app.
         palm = craneLib.buildPackage (
           args
           // {

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-model.workspace = true
+cluster.workspace = true
 cloud.workspace = true
 identity.workspace = true
 secret.workspace = true

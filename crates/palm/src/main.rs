@@ -8,7 +8,7 @@
 //!
 //! Observing the fleet and converging continuously from the log are deferred
 //! (§5): both belong on the log, where palmd writes and an app reads, not as a
-//! second operator channel beside deploy.
+//! second control channel beside deploy.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

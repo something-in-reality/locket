@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use identity::{self, Seed};
-use model::resolve::Resolved;
+use cluster::resolve::Resolved;
 
 /// Persist the resolved lock: write `clusters/<c>/lock` and add it to the git
 /// index, where pure flake evaluation reads from.

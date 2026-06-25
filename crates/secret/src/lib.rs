@@ -17,12 +17,12 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Seed;
-use model::File;
-use model::resolve::{placed_home, placed_root, rel, tree_of, walk};
+use cluster::File;
+use cluster::resolve::{placed_home, placed_root, rel, tree_of, walk};
 
 /// Decrypt every `.secret` the host's features carry and write the plaintext to
 /// its tree-derived destination on the local host. `humans` are the host's
-/// non-root accounts: a `home/` secret is delivered to each, a `root/` secret
+/// non-root users: a `home/` secret is delivered to each, a `root/` secret
 /// once at `/`. The seed is the sole decryptor; the host decrypts nothing.
 pub fn deliver(seed: &Seed, root: &Path, features: &[String], humans: &[String]) -> Result<()> {
     let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)

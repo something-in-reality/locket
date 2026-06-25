@@ -1,19 +1,19 @@
-# Account interpreter: a users/<name> feature's default.nix carries
-# `user = {…}`, the account declaration. palm enumerates it as an account
+# User interpreter: a users/<name> feature's default.nix carries
+# `user = {…}`, the user declaration. palm enumerates it as a user
 # (never as a config module); this renders it into the module system.
 { lib, root }:
-account:
+user:
 { pkgs, ... }:
 let
-  decl = import (root + "/${account.module}");
+  decl = import (root + "/${user.module}");
   cfg = decl.user or { };
   shell = lib.optionalAttrs (cfg ? shell) { shell = pkgs.${cfg.shell}; };
 in
 {
-  users.users.${account.name} =
+  users.users.${user.name} =
     builtins.removeAttrs cfg [ "shell" ]
     // shell
-    // lib.optionalAttrs (account.name != "root") { isNormalUser = true; };
+    // lib.optionalAttrs (user.name != "root") { isNormalUser = true; };
 }
-# declaring a shell implies enabling it — the account carries its program
+# declaring a shell implies enabling it — the user carries its program
 // lib.optionalAttrs (cfg ? shell) { programs.${cfg.shell}.enable = true; }

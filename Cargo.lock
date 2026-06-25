@@ -502,8 +502,19 @@ name = "cloud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "model",
+ "cluster",
  "serde_json",
+]
+
+[[package]]
+name = "cluster"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -978,8 +989,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cloud",
+ "cluster",
  "identity",
- "model",
  "secret",
 ]
 
@@ -2564,19 +2575,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mesh"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "iroh",
- "iroh-mdns-address-lookup",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2591,17 +2589,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "model"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "tempfile",
- "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -2830,6 +2817,19 @@ dependencies = [
  "windows",
  "windows-result",
  "wmi",
+]
+
+[[package]]
+name = "network"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "iroh",
+ "iroh-mdns-address-lookup",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3104,7 +3104,7 @@ name = "palmd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "mesh",
+ "network",
  "runtime",
  "tokio",
  "tracing",
@@ -3668,7 +3668,7 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "mesh",
+ "network",
  "serde",
  "toml 0.9.12+spec-1.1.0",
  "wasmtime",
@@ -3900,8 +3900,8 @@ version = "0.1.0"
 dependencies = [
  "age",
  "anyhow",
+ "cluster",
  "identity",
- "model",
 ]
 
 [[package]]

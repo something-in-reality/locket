@@ -14,10 +14,10 @@ async fn main() -> Result<()> {
         .nth(1)
         .context("usage: palmd <config.toml>")?;
     let config = Config::load(Path::new(&path))?;
-    let secret = mesh::load_secret_key(&config.key)?;
+    let secret = network::load_secret_key(&config.key)?;
     let roster = config.roster()?;
 
-    let endpoint = mesh::endpoint(secret, roster.relay.as_ref()).await?;
+    let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
     tracing::info!(host = config.host, id = %endpoint.id(), "joined the network");
 
     let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;

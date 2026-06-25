@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 runtime.workspace = true
-mesh.workspace = true
+network.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 tracing = "0.1"

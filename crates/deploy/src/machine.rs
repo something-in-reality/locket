@@ -2,7 +2,7 @@
 //!
 //! A host is converged only when palm runs on it: build, and when the build
 //! differs from the running generation, deliver the key and activate. Remote
-//! hosts await the mesh hot-switch transport, which lands with the log; until
+//! hosts await the network hot-switch transport, which lands with the log; until
 //! then they are reported and skipped. One pass, no retries: the report is one
 //! observation of the cluster settling toward the manifest.
 
@@ -10,7 +10,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use identity::Seed;
-use model::resolve::Resolved;
+use cluster::resolve::Resolved;
 
 use crate::effects;
 
@@ -29,7 +29,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
                 Ok("declared, no hardware report — skipped".to_string())
             }
         } else {
-            Ok("remote — awaiting mesh transport".to_string())
+            Ok("remote — awaiting network transport".to_string())
         };
         let line = match outcome {
             Ok(line) => line,
@@ -48,7 +48,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
 }
 
 /// The cluster host palm is running on, matched by hostname — the one machine
-/// this pass can converge until the mesh transport lands.
+/// this pass can converge until the network transport lands.
 fn local_host(resolved: &Resolved) -> Option<String> {
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
     let name = hostname.trim();
@@ -72,10 +72,10 @@ fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Resul
     }
     // Secrets are delivered every pass, independent of the closure: a `.secret`
     // can change without the system changing. The seed decrypts; the host's
-    // accounts decide who a `home/` secret lands for.
+    // users decide who a `home/` secret lands for.
     let entry = &resolved.lock.hosts[host];
     let humans: Vec<String> = entry
-        .accounts
+        .users
         .iter()
         .map(|a| a.name.clone())
         .filter(|n| n != "root")

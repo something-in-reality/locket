@@ -1,4 +1,10 @@
-//! The cluster model — the single internal contract of the repo.
+//! cluster — the cluster as data: its types and the one reader.
+//!
+//! Pure, effect-free. This crate is the single internal contract of the repo:
+//! the types defined here (`Manifest` — what a human writes — and `Lock` —
+//! what Nix consumes), plus `resolve`, the one reader that walks the data repo
+//! and resolves the cluster into the lock. The cloud render lives in the
+//! `cloud` crate; effects live with whichever shell hosts this library.
 //!
 //! Flow, one direction only:
 //!
@@ -12,9 +18,11 @@
 //! nixosConfigurations                      (closures)
 //! ```
 //!
-//! `Manifest` is what a human writes; `Lock` is what Nix consumes. The lock
-//! is *complete*: every config module and home file is enumerated here, so the
-//! Nix side never discovers anything — it interprets exactly what it is handed.
+//! The lock is *complete*: every config module and home file is enumerated
+//! here, so the Nix side never discovers anything — it interprets exactly what
+//! it is handed.
+
+pub mod resolve;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,8 +32,8 @@ use serde::{Deserialize, Serialize};
 
 /// Schema version of the lock. Bump on breaking change.
 /// v3: the cluster resolves to `clusters/<c>/lock`; config modules carry a
-///     `kind` (package | import); a host's disk layout is its own
-///     `hosts/<h>/disko.nix`, no longer derived by palm.
+///     `kind` (package | import); a host's hardware is its own
+///     `hosts/<h>/hardware.nix`, no longer derived by palm.
 pub const LOCK_VERSION: u32 = 3;
 
 // ---------------------------------------------------------------------------
@@ -268,12 +276,12 @@ pub enum Module {
     Import { path: String },
 }
 
-/// An account on a host, declared by a `users/<name>` feature whose
+/// A user on a host, declared by a `users/<name>` feature whose
 /// `default.nix` carries `user = {…}`.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Account {
+pub struct User {
     pub name: String,
-    /// Repo-relative path of the account module.
+    /// Repo-relative path of the user module.
     pub module: String,
 }
 
@@ -286,8 +294,8 @@ pub struct Host {
     /// The complete feature list: the cluster baseline followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<String>,
-    /// Accounts declared by this host's `users/<name>` features.
-    pub accounts: Vec<Account>,
+    /// Users declared by this host's `users/<name>` features.
+    pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
     /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
     pub endpoint: Option<String>,

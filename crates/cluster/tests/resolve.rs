@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use model::Module;
-use model::resolve;
+use cluster::Module;
+use cluster::resolve;
 
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
@@ -16,7 +16,7 @@ fn write(root: &Path, rel: &str, body: &str) {
 }
 
 /// The host's hardware report. palm reads only `system` from it now —
-/// disk layout is the host's own `disko.nix`, which the lock does not model.
+/// hardware is the host's own `hardware.nix`, which the lock does not model.
 const FACTER: &str = r#"{ "system": "aarch64-linux" }"#;
 
 fn fixture(root: &Path) {

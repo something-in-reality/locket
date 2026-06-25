@@ -1,9 +1,9 @@
 //! Identity derivation: one seed → per-host roots → per-protocol keys.
 //!
-//! All derivation happens here, on the operator's machine. Hosts receive
+//! All derivation happens here, on the machine that runs deploy. Hosts receive
 //! ready protocol key files at deploy and perform no identity cryptography.
 //! Derivation is deterministic: the same seed and host name always yield
-//! the same keys, so the operator carries no key database.
+//! the same keys, so deploy carries no key database.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ impl Seed {
 
     /// Loads the root of trust from `path`: 64 hex characters, file mode 0600.
     /// The location is the caller's to supply — the seed lives wherever the
-    /// operator keeps it, never a path baked into the tool.
+    /// seed-holder keeps it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).with_context(|| {
             format!(
@@ -75,7 +75,7 @@ pub fn secret_root(seed: &Seed) -> Result<[u8; 32]> {
 }
 
 /// The host's iroh key, derived at path `key/iroh` under its root. The public half is the
-/// EndpointId — the address the mesh dials.
+/// EndpointId — the address the network dials.
 pub fn iroh_key(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
     Ok(iroh_base::SecretKey::from_bytes(&derive(root, "key/iroh")?))
 }
