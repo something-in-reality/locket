@@ -77,15 +77,10 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Modules are inlined as text, in declared order. Assert the shape loosely
-    // — the count, and that the empty helix.nix expanded to a package
-    // fragment — not the exact text, so extending the lock does not churn this.
-    assert_eq!(host.modules.len(), 4);
-    assert!(
-        host.modules.iter().any(|m| m.0.contains("pkgs.helix")),
-        "expected a module installing pkgs.helix, got {:?}",
-        host.modules
-    );
+    // Bare markers are packages (by name); config modules are inlined text.
+    // helix is the one package; the three baseline features are config modules.
+    assert_eq!(host.packages, ["helix"]);
+    assert_eq!(host.modules.len(), 3);
 
     // Home files resolve to absolute, user-owned destinations: the user's own
     // dotfile, and the grouped dev dotfile placed for that human.

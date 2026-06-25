@@ -255,14 +255,12 @@ pub struct File {
     pub dirs: Vec<String>,
 }
 
-/// A configuration module, inlined as Nix text. palm resolves every feature
-/// module to text at read time — a bare marker (an empty file, or one whose
-/// only expression is `{ }`) to the fragment that installs `pkgs.<name>`, any
-/// other module to its own source — so the lock *owns* the module rather than
-/// pointing at the repo, and the interpreter imports text without ever
-/// branching on what it was. A module is a `{ pkgs, lib, … }: { … }` fragment
-/// whose top-level keys are the routing classes (`system` every OS, `nixos`
-/// Linux).
+/// A configuration module, inlined as Nix text — the lock *owns* the module
+/// rather than pointing at the repo, and the interpreter imports the text
+/// without reading anything else. A module is a `{ pkgs, lib, … }: { … }`
+/// fragment whose top-level keys are the routing classes (`system` every OS,
+/// `nixos` Linux). Bare package markers are not modules: they collect into the
+/// host's `packages` list, where a name installs `pkgs.<name>`.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Module(pub String);
@@ -291,6 +289,10 @@ pub struct Host {
     pub settings: serde_json::Map<String, serde_json::Value>,
     /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
     pub endpoint: Option<String>,
+    /// Packages to install, by name — every bare marker across the host's
+    /// features, collected into one list. The interpreter installs each as
+    /// `pkgs.<name>` in `environment.systemPackages`.
+    pub packages: Vec<String>,
     /// Every config module, in merge order (features in declared order),
     /// inlined as Nix text — the lock carries the modules, not paths to them.
     pub modules: Vec<Module>,

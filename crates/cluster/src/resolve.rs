@@ -132,7 +132,7 @@ fn resolve_host(
         Err(_) => None,
     };
 
-    let (modules, users) = enumerate_modules(root, &features)?;
+    let (packages, modules, users) = enumerate_modules(root, &features)?;
     let files = place_files(root, &features, &users)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
@@ -143,6 +143,7 @@ fn resolve_host(
     Ok(Host {
         system,
         features,
+        packages,
         users,
         settings,
         endpoint,
@@ -151,12 +152,15 @@ fn resolve_host(
     })
 }
 
-/// Config modules in merge order — each feature's modules in declared order —
-/// plus the users found along the way. A users/<name> feature's default.nix
-/// is its user module; its other files are ordinary modules. Each is
-/// classified here (package vs import) so the interpreter never reads a
-/// module's contents.
-fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, Vec<User>)> {
+/// A feature's contents in declared order: bare markers collected as package
+/// names, config modules inlined as text, and the users found along the way. A
+/// users/<name> feature's default.nix is its user module; its other files are
+/// ordinary modules. Classified here so the interpreter never reads the repo.
+fn enumerate_modules(
+    root: &Path,
+    features: &[String],
+) -> Result<(Vec<String>, Vec<Module>, Vec<User>)> {
+    let mut packages = Vec::new();
     let mut modules = Vec::new();
     let mut users = Vec::new();
     for f in features {
@@ -181,33 +185,18 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<Module>, V
             if user_module.as_deref() == Some(p.as_path()) {
                 continue;
             }
-            modules.push(inline_module(&p)?);
+            // A bare marker is a package, installed by name; any other module
+            // carries configuration and is inlined as text.
+            let text = fs::read_to_string(&p)
+                .with_context(|| format!("reading module {}", p.display()))?;
+            if is_bare(&text) {
+                packages.push(package_name(&p)?);
+            } else {
+                modules.push(Module(text));
+            }
         }
     }
-    Ok((modules, users))
-}
-
-/// Inline one module as text: a bare file (empty, or only `{ }`) becomes the
-/// fragment that installs `pkgs.<name>`; any other module is carried as its own
-/// source. Either way the lock owns the text and the interpreter never reads
-/// the repo. The package name is the file's stem, or its parent directory when
-/// the file is `default.nix`.
-fn inline_module(p: &Path) -> Result<Module> {
-    let text =
-        fs::read_to_string(p).with_context(|| format!("reading module {}", p.display()))?;
-    if is_bare(&text) {
-        Ok(Module(package_module(&package_name(p)?)))
-    } else {
-        Ok(Module(text))
-    }
-}
-
-/// The install fragment a bare package marker expands to: a `nixos` (Linux)
-/// module adding `pkgs.<name>` to the system packages — the same effect the
-/// former `kind = "package"` branch produced, now carried as text so a package
-/// marker and a config module are one thing in the lock.
-fn package_module(name: &str) -> String {
-    format!("{{ pkgs, ... }}: {{ nixos.environment.systemPackages = [ pkgs.{name} ]; }}\n")
+    Ok((packages, modules, users))
 }
 
 /// A bare module's package name: the file stem, or the parent directory's
@@ -526,14 +515,6 @@ mod tests {
         assert_eq!(
             package_name(Path::new("features/dev/helix/default.nix")).unwrap(),
             "helix"
-        );
-    }
-
-    #[test]
-    fn a_marker_expands_to_a_routed_install_fragment() {
-        assert_eq!(
-            package_module("ripgrep"),
-            "{ pkgs, ... }: { nixos.environment.systemPackages = [ pkgs.ripgrep ]; }\n"
         );
     }
 
