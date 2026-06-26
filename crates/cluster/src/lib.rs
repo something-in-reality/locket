@@ -300,10 +300,6 @@ pub struct Host {
     pub settings: serde_json::Map<String, serde_json::Value>,
     /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
     pub endpoint: Option<String>,
-    /// Packages to install, by name — every bare marker across the host's
-    /// features, collected into one list. The interpreter installs each as
-    /// `pkgs.<name>` in `environment.systemPackages`.
-    pub packages: Vec<String>,
     /// Every config module, in merge order (features in declared order), as a
     /// tree-relative subpath into the pinned feature tree (e.g.
     /// `features/security/default.nix`). compose imports the real `.nix`; the

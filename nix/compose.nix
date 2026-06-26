@@ -48,8 +48,6 @@ let
           # system != null ⟺ the report exists (its only source)
           hardware.facter.reportPath = tree + "/hosts/${name}/facter.json";
         }
-        # The host's packages, installed by name (every bare feature marker).
-        ({ pkgs, ... }: { environment.systemPackages = map (pkg: pkgs.${pkg}) h.packages; })
       ]
       ++ map (sub: route (import (tree + "/${sub}"))) h.modules
       ++ map (u: userModule u.name (import (tree + "/${u.module}"))) h.users

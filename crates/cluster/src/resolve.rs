@@ -147,7 +147,7 @@ fn resolve_host(
         Err(_) => None,
     };
 
-    let (packages, modules, users) = enumerate_modules(root, &features)?;
+    let (modules, users) = enumerate_modules(root, &features)?;
     let files = place_files(root, &features, &users)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
@@ -158,7 +158,6 @@ fn resolve_host(
     Ok(Host {
         system,
         features,
-        packages,
         users,
         settings,
         endpoint,
@@ -167,16 +166,11 @@ fn resolve_host(
     })
 }
 
-/// A feature's contents in declared order: bare markers collected as package
-/// names, config modules recorded as subpaths into the feature tree, and the
-/// users found along the way. A users/<name> feature's default.nix is its user
-/// module; its other files are ordinary modules. Text is read only to classify
-/// bare-vs-config; the value kept is the subpath compose imports.
-fn enumerate_modules(
-    root: &Path,
-    features: &[String],
-) -> Result<(Vec<String>, Vec<String>, Vec<User>)> {
-    let mut packages = Vec::new();
+/// A feature's modules and users in declared order. Every `.nix` outside a
+/// placement tree is a config module, recorded as a subpath into the feature
+/// tree; a `users/<name>` feature's `default.nix` is its user module instead.
+/// compose imports the real `.nix` from the pin — no file is read here.
+fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<String>, Vec<User>)> {
     let mut modules = Vec::new();
     let mut users = Vec::new();
     for f in features {
@@ -199,76 +193,10 @@ fn enumerate_modules(
             if user_module.as_deref() == Some(p.as_path()) {
                 continue;
             }
-            // A bare marker is a package, installed by name; any other module
-            // carries configuration — recorded as a subpath into the pinned
-            // tree, where compose imports the real file. The text is read only
-            // to classify bare-vs-config.
-            let text = fs::read_to_string(&p)
-                .with_context(|| format!("reading module {}", p.display()))?;
-            if is_bare(&text) {
-                packages.push(package_name(&p)?);
-            } else {
-                modules.push(rel(root, &p)?);
-            }
+            modules.push(rel(root, &p)?);
         }
     }
-    Ok((packages, modules, users))
-}
-
-/// A bare module's package name: the file stem, or the parent directory's
-/// name when the file is `default.nix` (`dev/helix/default.nix` → `helix`).
-fn package_name(p: &Path) -> Result<String> {
-    let stem = p
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .with_context(|| format!("module {} has no name", p.display()))?;
-    if stem == "default" {
-        p.parent()
-            .and_then(|d| d.file_name())
-            .and_then(|s| s.to_str())
-            .map(String::from)
-            .with_context(|| format!("module {} has no parent directory", p.display()))
-    } else {
-        Ok(stem.to_string())
-    }
-}
-
-/// A module is bare — a package marker — when it carries no configuration:
-/// the file is empty, or its only expression is the empty attrset `{ }`.
-/// Nix comments and whitespace are not content.
-fn is_bare(text: &str) -> bool {
-    let stripped = strip_nix_trivia(text);
-    stripped.is_empty() || stripped == "{}"
-}
-
-/// Drop Nix trivia — `/* … */` blocks, `#` line comments, and all
-/// whitespace — leaving only significant characters. Bare modules contain no
-/// strings, so this need not track string context.
-fn strip_nix_trivia(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    let mut in_block = false;
-    let mut in_line = false;
-    while let Some(c) = chars.next() {
-        if in_block {
-            if c == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                in_block = false;
-            }
-        } else if in_line {
-            if c == '\n' {
-                in_line = false;
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            in_block = true;
-        } else if c == '#' {
-            in_line = true;
-        } else if !c.is_whitespace() {
-            out.push(c);
-        }
-    }
-    out
+    Ok((modules, users))
 }
 
 /// Placement: every file under a feature's `home/` or `root/` tree lands on
@@ -509,29 +437,6 @@ mod tests {
     fn tree_of_is_none_outside_any_tree() {
         let unit = Path::new("/home/dyl/infra/features/dev/zsh");
         assert!(tree_of(unit, &unit.join("default.nix")).is_none());
-    }
-
-    #[test]
-    fn bare_modules_are_empty_or_only_an_empty_attrset() {
-        assert!(is_bare(""));
-        assert!(is_bare("\n  \n"));
-        assert!(is_bare("{ }\n"));
-        assert!(is_bare("{}"));
-        assert!(is_bare("# helix editor\n"));
-        assert!(is_bare("# the package only\n{ }\n"));
-        assert!(is_bare("/* block */\n{ }"));
-        assert!(!is_bare("{ nixos.services.foo.enable = true; }"));
-        assert!(!is_bare("{ environment.systemPackages = [ pkgs.foo ]; }"));
-        assert!(!is_bare("{ pkgs, ... }: { }"));
-    }
-
-    #[test]
-    fn package_name_is_the_stem_or_the_parent_for_default_nix() {
-        assert_eq!(package_name(Path::new("features/dev/gh.nix")).unwrap(), "gh");
-        assert_eq!(
-            package_name(Path::new("features/dev/helix/default.nix")).unwrap(),
-            "helix"
-        );
     }
 
     #[test]

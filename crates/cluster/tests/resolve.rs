@@ -77,10 +77,9 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Bare markers are packages (by name); config modules are subpaths into the pin.
-    // helix is the one package; the three baseline features are config modules.
-    assert_eq!(host.packages, ["helix"]);
-    assert_eq!(host.modules.len(), 3);
+    // Every `.nix` outside a placement tree is a config module, by subpath:
+    // the three baseline default.nix plus dev's helix.nix.
+    assert_eq!(host.modules.len(), 4);
 
     // Home files resolve to absolute, user-owned destinations: the user's own
     // dotfile, and the grouped dev dotfile placed for that human.
