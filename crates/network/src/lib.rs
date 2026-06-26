@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow};
 use iroh::endpoint::presets;
 use iroh::{RelayMap, RelayMode};
 
@@ -118,14 +118,9 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<End
 pub fn load_secret_key(path: &Path) -> Result<SecretKey> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading key file {}", path.display()))?;
-    let s = text.trim();
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("{} is not 64 hex characters", path.display());
-    }
-    let mut bytes = [0u8; 32];
-    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
-        let pair = std::str::from_utf8(chunk).context("key file encoding")?;
-        bytes[i] = u8::from_str_radix(pair, 16).context("key file encoding")?;
-    }
+    let bytes: [u8; 32] = hex::decode(text.trim())
+        .with_context(|| format!("{} is not valid hex", path.display()))?
+        .try_into()
+        .map_err(|b: Vec<u8>| anyhow!("{} is {} bytes, want 32", path.display(), b.len()))?;
     Ok(SecretKey::from_bytes(&bytes))
 }

@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
@@ -51,8 +51,10 @@ impl Seed {
                 p = path.display()
             )
         })?;
-        let bytes = hex_decode(text.trim())
-            .with_context(|| format!("{} is not 64 hex characters", path.display()))?;
+        let bytes: [u8; 32] = hex::decode(text.trim())
+            .with_context(|| format!("{} is not valid hex", path.display()))?
+            .try_into()
+            .map_err(|b: Vec<u8>| anyhow!("{} is {} bytes, want 32", path.display(), b.len()))?;
         Ok(Seed(bytes))
     }
 }
@@ -95,14 +97,8 @@ pub fn node_id(seed: &Seed, host: &str) -> Result<EndpointId> {
 /// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
 /// secret as 64 hex characters. Deploy writes it; irohd reads it.
 pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
-    use std::fmt::Write;
     let key = iroh_key(&host_root(seed, host)?)?;
-    let mut text = String::with_capacity(65);
-    for byte in key.to_bytes() {
-        write!(text, "{byte:02x}").context("encoding key file")?;
-    }
-    text.push('\n');
-    Ok(text)
+    Ok(format!("{}\n", hex::encode(key.to_bytes())))
 }
 
 /// A secrets scalar, derived at `key/secrets` under a root — an X25519
@@ -137,19 +133,6 @@ pub fn secret_recipient(seed: &Seed) -> Result<String> {
 /// to reseal per host. Never written to disk.
 pub fn secret_identity(seed: &Seed) -> Result<String> {
     age_identity(secrets_scalar(&secret_root(seed)?)?)
-}
-
-fn hex_decode(s: &str) -> Result<[u8; 32]> {
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("expected 64 hex characters, got {} bytes", s.len());
-    }
-    let mut out = [0u8; 32];
-    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
-        let hi = (chunk[0] as char).to_digit(16).context("hex digit")?;
-        let lo = (chunk[1] as char).to_digit(16).context("hex digit")?;
-        out[i] = ((hi << 4) | lo) as u8;
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -192,7 +175,7 @@ mod tests {
     #[test]
     fn key_file_encodes_the_secret() {
         let text = key_file(&seed(), "dev-vm").unwrap();
-        let bytes = hex_decode(text.trim()).unwrap();
+        let bytes: [u8; 32] = hex::decode(text.trim()).unwrap().try_into().unwrap();
         let key = iroh_key(&host_root(&seed(), "dev-vm").unwrap()).unwrap();
         assert_eq!(bytes, key.to_bytes());
     }
