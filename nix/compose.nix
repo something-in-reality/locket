@@ -9,9 +9,10 @@
   nixpkgs,
   disko,
   lock,
-  # system → palm's own native packages for it ({ irohd, iroh-relay }); the
-  # runtime feature places them on every buildable host.
-  palmFor,
+  # Builds palm's own native packages ({ irohd, iroh-relay }) for a system;
+  # compose adds them to pkgs as an overlay, so features reach them as ordinary
+  # packages (pkgs.irohd, pkgs.iroh-relay).
+  packagesFor,
 }:
 let
   # The feature tree, located and integrity-checked by its pin (a flake.lock
@@ -66,11 +67,6 @@ let
   mkHost =
     name: h:
     nixpkgs.lib.nixosSystem {
-      specialArgs.palm = {
-        inherit lock;
-        host = name;
-        packages = palmFor h.system;
-      };
       modules = [
         disko.nixosModules.disko
         # The host's own hardware, from the pinned tree; palm models none of it.
@@ -78,9 +74,21 @@ let
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = h.system;
+          # palm's native binaries join pkgs for this host's arch, so features
+          # reach them as ordinary packages (pkgs.irohd, pkgs.iroh-relay).
+          nixpkgs.overlays = [ (_: _: packagesFor h.system) ];
           # system != null ⟺ the report exists (its only source)
           hardware.facter.reportPath = tree + "/hosts/${name}/facter.json";
         }
+        # The resolved cluster facts, read-only: palm derived and validated them
+        # at resolve, so Nix takes them as-is (freeform) and only reads them.
+        (
+          { lib, ... }:
+          {
+            options.cluster = lib.mkOption { type = lib.types.anything; };
+            config.cluster = lock;
+          }
+        )
       ]
       ++ map (sub: route (import (tree + "/${sub}"))) h.modules
       ++ map (u: userModule u.name (import (tree + "/${u.module}"))) h.users
