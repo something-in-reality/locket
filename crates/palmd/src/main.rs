@@ -1,7 +1,9 @@
+mod config;
+
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use runtime::config::Config;
+use config::Config;
 use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]

@@ -28,7 +28,7 @@
     in
     {
       packages = {
-        # The host daemon: the native layer (wasmtime + iroh) every buildable
+        # The host daemon: the native layer (iroh) every buildable
         # host runs.
         palmd = craneLib.buildPackage (
           args
@@ -39,7 +39,7 @@
           }
         );
 
-        # palm: the deploy tool — deploy a cluster, scaffold an app.
+        # palm: the deploy tool — deploy a cluster.
         palm = craneLib.buildPackage (
           args
           // {

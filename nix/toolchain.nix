@@ -1,8 +1,6 @@
 # palm's native build foundation: the rust toolchain, crane setup, dev shell,
 # and workspace checks every native crate (palmd, palm, the relay) builds
-# through. Extracted from the app template so the host plane (nix/host.nix)
-# builds palm directly, without going through the wasm-component template
-# (nix/template.nix). host.nix consumes `config.palmBuild`.
+# through. host.nix consumes `config.palmBuild`.
 #
 # The function argument captures palm's own inputs; the module wires them.
 {

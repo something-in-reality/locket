@@ -1,8 +1,0 @@
-package app:app@0.1.0;
-
-world app {
-    /// One request in, one response out. The bytes' meaning belongs to
-    /// the app; the host routes them and interprets nothing. wRPC
-    /// replaces this seam with typed interfaces.
-    export handle: func(request: list<u8>) -> list<u8>;
-}

@@ -1,6 +1,5 @@
 //! palm — the tool. Reads a cluster-data repo and acts on it: `deploy`
-//! converges the cluster toward its declaration, and `new` scaffolds an app
-//! from the template.
+//! converges the cluster toward its declaration.
 //!
 //! `deploy` is the break-glass pass — one pass, no retries — run by hand
 //! against a local data tree. It converges the host palm runs on directly;
@@ -10,10 +9,9 @@
 //! (§5): both belong on the log, where palmd writes and an app reads, not as a
 //! second control channel beside deploy.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use identity::Seed;
 
@@ -53,11 +51,6 @@ enum Cmd {
         #[arg(long)]
         data: Option<PathBuf>,
     },
-    /// Scaffold a new app from the palm template into a new directory.
-    New {
-        /// Directory to create the app in.
-        dir: PathBuf,
-    },
 }
 
 fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
@@ -77,24 +70,5 @@ fn main() -> Result<()> {
             deploy::reconcile(&seed, cluster, data.as_deref(), &flake)
         }
         Cmd::Lock { data } => deploy::lock(cluster, data.as_deref()),
-        Cmd::New { dir } => new(&flake, &dir),
     }
-}
-
-/// Scaffold a new app from the palm `#app` template into a new directory (the
-/// scaffolded app then imports `flakeModules.app` for its build). The app is
-/// its logic plus a short declaration; everything else — deploying, running,
-/// updating, testing — is provided by the template.
-fn new(flake: &Path, dir: &Path) -> Result<()> {
-    let template = format!("{}#app", flake.display());
-    let status = Command::new("nix")
-        .args(["flake", "new", "-t", &template])
-        .arg(dir)
-        .status()
-        .context("running nix flake new")?;
-    if !status.success() {
-        bail!("nix flake new exited with {status}");
-    }
-    println!("scaffolded a new app → {}", dir.display());
-    Ok(())
 }

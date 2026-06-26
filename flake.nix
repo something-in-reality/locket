@@ -5,10 +5,6 @@
 # (palm's native build foundation), nix/host.nix (palmd + palm + the relay
 # binary), nix/fleet.nix (the nixosConfigurations), nix/image.nix (the cloud
 # seed image). This file declares inputs and wires those modules together.
-#
-# nix/template.nix is the wasm-component app template; palm exports it as
-# flakeModules.app for `palm new` but builds no app itself, so it does not
-# import it.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -53,17 +49,6 @@
         toolchainModule = import ./nix/toolchain.nix {
           inherit (inputs) rust-overlay crane treefmt-nix;
         };
-
-        templateModule = import ./nix/template.nix {
-          inherit (inputs) rust-overlay crane treefmt-nix;
-        };
-
-        # The scaffold template, defined once and aliased to `default` so
-        # `nix flake init -t <palm>` and `<palm>#app` never drift apart.
-        appTemplate = {
-          path = ./templates/app;
-          description = "A 012 application — a wasm component on the palm template";
-        };
       in
       {
         systems = [
@@ -78,13 +63,6 @@
           ./nix/fleet.nix
           ./nix/image.nix
         ];
-
-        # The template, as every 012 application consumes it. `nix flake init
-        # -t <palm>#app` copies a minimal app whose name lives in one place
-        # (app012.name); the crate and WIT package stay generic.
-        flake.flakeModules.app = templateModule;
-        flake.templates.app = appTemplate;
-        flake.templates.default = appTemplate;
       }
     );
 }

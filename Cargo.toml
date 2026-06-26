@@ -7,7 +7,6 @@ members = [
   "crates/secret",
   "crates/deploy",
   "crates/network",
-  "crates/runtime",
   "crates/palmd",
   "crates/palm",
 ]
@@ -18,7 +17,6 @@ default-members = [
   "crates/secret",
   "crates/deploy",
   "crates/network",
-  "crates/runtime",
   "crates/palmd",
   "crates/palm",
 ]
@@ -32,7 +30,6 @@ cloud = { path = "crates/cloud" }
 identity = { path = "crates/identity" }
 secret = { path = "crates/secret" }
 network = { path = "crates/network" }
-runtime = { path = "crates/runtime" }
 deploy = { path = "crates/deploy" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -55,5 +52,3 @@ tokio = { version = "1", features = [
   "signal",
   "fs",
 ] }
-wasmtime = "45"
-wasmtime-wasi = "45"
