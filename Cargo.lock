@@ -491,6 +491,7 @@ name = "cluster"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "identity",
  "serde",
  "serde_json",
  "tempfile",

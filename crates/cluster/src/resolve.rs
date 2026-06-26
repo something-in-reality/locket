@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{File, Host, Lock, Manifest, User};
 use anyhow::{Context, Result, anyhow, bail};
+use identity::Seed;
 use walkdir::WalkDir;
 
 pub struct Resolved {
@@ -54,7 +55,7 @@ impl Resolved {
     }
 }
 
-pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
+pub fn resolve(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
     let root = repo_root(data)?;
     let (name, manifest_path) = pick_cluster(&root, cluster)?;
     let text = fs::read_to_string(&manifest_path)
@@ -65,7 +66,7 @@ pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
     for (host, decl) in &manifest.hosts {
         hosts.insert(
             host.to_string(),
-            resolve_host(&root, host.as_str(), decl, &manifest.cluster.baseline)?,
+            resolve_host(seed, &root, host.as_str(), decl, &manifest.cluster.baseline)?,
         );
     }
 
@@ -109,6 +110,7 @@ pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
 /// enumerated. Hardware is the host's own `hardware.nix` — palm models none
 /// of it, so the resolver carries no boot facts.
 fn resolve_host(
+    seed: &Seed,
     root: &Path,
     host: &str,
     decl: &crate::ManifestHost,
@@ -143,10 +145,7 @@ fn resolve_host(
         .transpose()
         .with_context(|| format!("host `{host}`"))?;
 
-    let endpoint = match fs::read_to_string(host_dir.join("id.pub")) {
-        Ok(s) => Some(s.trim().to_string()),
-        Err(_) => None,
-    };
+    let endpoint = identity::node_id(seed, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
     let files = place_files(root, &features, &users)?;

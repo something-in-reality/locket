@@ -14,16 +14,11 @@ mod effects;
 mod machine;
 
 /// Author the cluster: the generative half of a pass that writes the data
-/// repo. Mints any missing host identities, re-resolving once when minting
-/// changed the inputs so the committed lock carries the new keys, pins the
-/// feature tree, then writes the lock and the cloud render.
+/// repo. Resolves the cluster — host identities are derived from the seed as
+/// lock facts, not minted into files — pins the feature tree, then writes the
+/// lock and the cloud render.
 fn author(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
-    let mut resolved = resolve::resolve(cluster, data)?;
-    if effects::mint_identities(&resolved, seed)? {
-        resolved = resolve::resolve(cluster, data)?;
-    }
-    // The pin covers the post-mint tree (id.pub now under hosts/), so it is
-    // taken after minting and completes the lock before it is committed.
+    let mut resolved = resolve::resolve(seed, cluster, data)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
@@ -47,9 +42,10 @@ pub fn reconcile(
 
 /// Resolve the cluster and write its lock, without deploying — palm reads the
 /// manifest and generates the lock. The one way to refresh the committed lock
-/// outside a full pass; mints nothing, so identities must already exist.
-pub fn lock(cluster: Option<&str>, data: Option<&Path>) -> Result<()> {
-    let mut resolved = resolve::resolve(cluster, data)?;
+/// outside a full pass; identities are derived from the seed, so it needs the
+/// seed as a deploy does.
+pub fn lock(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<()> {
+    let mut resolved = resolve::resolve(seed, cluster, data)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;

@@ -82,25 +82,6 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
     Ok(())
 }
 
-/// Mint `hosts/<h>/id.pub` for every host that lacks one. Returns whether any
-/// were minted; the caller re-resolves the lock so it carries the new keys.
-pub fn mint_identities(resolved: &Resolved, seed: &Seed) -> Result<bool> {
-    let mut minted = false;
-    for host in resolved.lock.hosts.keys() {
-        let dir = resolved.root.join("hosts").join(host);
-        let path = dir.join("id.pub");
-        if path.exists() {
-            continue;
-        }
-        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        fs::write(&path, identity::id_pub(seed, host)?)
-            .with_context(|| format!("writing {}", path.display()))?;
-        println!("minted identity for `{host}` → {}", path.display());
-        minted = true;
-    }
-    Ok(minted)
-}
-
 // ---------------------------------------------------------------------------
 // Deploy effects. Every subprocess inherits stderr so long builds and
 // installs stay visible; stdout is captured only where it carries a value.

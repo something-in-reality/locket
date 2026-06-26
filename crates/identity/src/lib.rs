@@ -12,6 +12,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
+/// A host's public identity on the network — iroh's endpoint id, the public
+/// half of its derived key. Re-exported so the lock and the resolver speak
+/// identity's vocabulary directly, without a separate iroh dependency.
+pub use iroh_base::EndpointId;
+
 /// Domain-separation salt for every derivation in this scheme.
 /// Changing it rotates every identity in every cluster.
 const SALT: &[u8] = b"012/identity/v0";
@@ -80,10 +85,11 @@ pub fn iroh_key(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
     Ok(iroh_base::SecretKey::from_bytes(&derive(root, "key/iroh")?))
 }
 
-/// The committed public identity (`hosts/<h>/id.pub`): the iroh public key.
-pub fn id_pub(seed: &Seed, host: &str) -> Result<String> {
-    let key = iroh_key(&host_root(seed, host)?)?;
-    Ok(format!("{}\n", key.public()))
+/// The host's endpoint id: the public half of its derived iroh key, the
+/// address the network dials. Pure in `(seed, host)`, so the lock carries it
+/// as a derived fact — never a committed file.
+pub fn node_id(seed: &Seed, host: &str) -> Result<EndpointId> {
+    Ok(iroh_key(&host_root(seed, host)?)?.public())
 }
 
 /// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
@@ -156,15 +162,15 @@ mod tests {
 
     #[test]
     fn derivation_is_deterministic() {
-        let a = id_pub(&seed(), "dev-vm").unwrap();
-        let b = id_pub(&seed(), "dev-vm").unwrap();
+        let a = node_id(&seed(), "dev-vm").unwrap();
+        let b = node_id(&seed(), "dev-vm").unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn hosts_get_distinct_identities() {
-        let a = id_pub(&seed(), "dev-vm").unwrap();
-        let b = id_pub(&seed(), "vm").unwrap();
+        let a = node_id(&seed(), "dev-vm").unwrap();
+        let b = node_id(&seed(), "vm").unwrap();
         assert_ne!(a, b);
     }
 

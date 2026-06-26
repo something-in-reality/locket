@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use anyhow::{Context, Result, bail};
+use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -298,8 +299,9 @@ pub struct Host {
     /// Users declared by this host's `users/<name>` features.
     pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
-    /// The host's iroh public key, from `hosts/<h>/id.pub` when present.
-    pub endpoint: Option<String>,
+    /// The host's endpoint id: the public half of its iroh key, derived from
+    /// the seed at resolve. Always present — identity is a derived fact.
+    pub endpoint: EndpointId,
     /// Every config module, in merge order (features in declared order), as a
     /// tree-relative subpath into the pinned feature tree (e.g.
     /// `features/security/default.nix`). compose imports the real `.nix`.

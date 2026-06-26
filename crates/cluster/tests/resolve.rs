@@ -5,6 +5,12 @@ use std::fs;
 use std::path::Path;
 
 use cluster::resolve;
+use identity::Seed;
+
+/// A fixture seed; resolve derives each host's endpoint id from it.
+fn seed() -> Seed {
+    Seed::test_only([3u8; 32])
+}
 
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
@@ -57,7 +63,6 @@ fn fixture(root: &Path) {
         "t\n",
     );
     write(root, "hosts/a/facter.json", FACTER);
-    write(root, "hosts/a/id.pub", "0a0a\n");
 }
 
 #[test]
@@ -67,7 +72,7 @@ fn resolve_projects_a_minimal_cluster() {
     fixture(repo.path());
 
     // act
-    let resolved = resolve::resolve(None, Some(repo.path())).expect("resolve");
+    let resolved = resolve::resolve(&seed(), None, Some(repo.path())).expect("resolve");
 
     // assert — the projection is complete and in declared order
     let host = &resolved.lock.hosts["a"];
@@ -129,7 +134,7 @@ fn resolve_refuses_a_feature_that_does_not_exist() {
     );
 
     // act
-    let err = resolve::resolve(None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, Some(repo.path()))
         .err()
         .expect("resolve should refuse");
 
@@ -149,7 +154,7 @@ fn resolve_refuses_a_duplicate_feature() {
     );
 
     // act
-    let err = resolve::resolve(None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, Some(repo.path()))
         .err()
         .expect("resolve should refuse");
 
@@ -169,7 +174,7 @@ fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
     );
 
     // act
-    let err = resolve::resolve(None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, Some(repo.path()))
         .err()
         .expect("resolve should refuse");
 
@@ -189,7 +194,7 @@ fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
     );
 
     // act
-    let err = resolve::resolve(None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, Some(repo.path()))
         .err()
         .expect("resolve should refuse");
 

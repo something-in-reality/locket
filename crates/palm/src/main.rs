@@ -50,6 +50,9 @@ enum Cmd {
         /// Cluster-data repo (defaults to the repo enclosing the cwd).
         #[arg(long)]
         data: Option<PathBuf>,
+        /// Path to the seed — the lock's identity facts are derived from it.
+        #[arg(long)]
+        seed: PathBuf,
     },
 }
 
@@ -69,6 +72,9 @@ fn main() -> Result<()> {
             let seed = Seed::load(&seed)?;
             deploy::reconcile(&seed, cluster, data.as_deref(), &flake)
         }
-        Cmd::Lock { data } => deploy::lock(cluster, data.as_deref()),
+        Cmd::Lock { data, seed } => {
+            let seed = Seed::load(&seed)?;
+            deploy::lock(&seed, cluster, data.as_deref())
+        }
     }
 }
