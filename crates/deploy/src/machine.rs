@@ -10,6 +10,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use identity::Seed;
+use cluster::HostName;
 use cluster::resolve::Resolved;
 
 use crate::effects;
@@ -19,12 +20,12 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     effects::cloud_converge(&resolved)?;
 
     let local = local_host(&resolved);
-    let hosts: Vec<String> = resolved.lock.hosts.keys().cloned().collect();
+    let hosts: Vec<HostName> = resolved.lock.hosts.keys().cloned().collect();
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
-        let outcome = if local.as_deref() == Some(host.as_str()) {
+        let outcome = if local.as_ref() == Some(&host) {
             if resolved.lock.hosts[&host].is_buildable() {
-                converge(seed, &resolved, flake, &host)
+                converge(seed, &resolved, flake, host.as_str())
             } else {
                 Ok("declared, no hardware report — skipped".to_string())
             }
@@ -40,7 +41,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     }
 
     println!("\ndeploy report — cluster `{}`:", resolved.lock.cluster);
-    let width = report.iter().map(|(h, _)| h.len()).max().unwrap_or(0);
+    let width = report.iter().map(|(h, _)| h.as_str().len()).max().unwrap_or(0);
     for (host, line) in &report {
         println!("  {host:width$}  {line}");
     }
@@ -49,7 +50,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
 
 /// The cluster host palm is running on, matched by hostname — the one machine
 /// this pass can converge until the network transport lands.
-fn local_host(resolved: &Resolved) -> Option<String> {
+fn local_host(resolved: &Resolved) -> Option<HostName> {
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
     let name = hostname.trim();
     resolved

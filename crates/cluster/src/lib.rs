@@ -32,8 +32,10 @@ use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
-// Names: parse, don't validate. A name that exists is a name that fits its
-// grammar — the constraint lives in the type, checked at deserialization.
+// Validated string newtypes: parse, don't validate. A value that exists is one
+// that fits its grammar — the constraint lives in the type, checked at
+// deserialization. Names, the tree subpaths, the system double, and the pin's
+// store path and hash all ride this one macro.
 
 fn lower_kebab(s: &str) -> bool {
     !s.is_empty()
@@ -70,7 +72,9 @@ macro_rules! name_type {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
+                // `pad`, not `write_str`, so width and alignment flags apply —
+                // the deploy report lines these up in a column.
+                f.pad(&self.0)
             }
         }
 
@@ -97,6 +101,31 @@ name_type!(
     FeaturePath,
     |s: &str| s.split('/').all(lower_kebab),
     "^[a-z0-9-]+(/[a-z0-9-]+)*$"
+);
+
+name_type!(
+    /// A tree-relative path into the pinned feature tree, e.g.
+    /// `features/security/default.nix`. Relative and `..`-free by construction,
+    /// so it can only ever name a file *within* the pin compose dereferences.
+    Subpath,
+    |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('/')
+            && s.split('/').all(|c| !c.is_empty() && c != "..")
+    },
+    "a relative path with no `..` segments"
+);
+
+name_type!(
+    /// A Nix system double, e.g. `x86_64-linux` or `aarch64-darwin` — the
+    /// `<cpu>-<kernel>` pair a host's hardware report names.
+    System,
+    |s: &str| {
+        s.contains('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    },
+    "<cpu>-<kernel>, e.g. x86_64-linux"
 );
 
 // ---------------------------------------------------------------------------
@@ -229,19 +258,55 @@ impl Manifest {
 // ---------------------------------------------------------------------------
 // Lock: clusters/<c>/lock — facts + a pin; Nix reads it, then the pinned tree.
 
+name_type!(
+    /// A `/nix/store/…` path, as `nix store add` prints it.
+    StorePath,
+    |s: &str| s.starts_with("/nix/store/"),
+    "a /nix/store/… path"
+);
+
+name_type!(
+    /// An SRI NAR hash, as `nix hash path` prints it (`sha256-…`).
+    NarHash,
+    |s: &str| s.starts_with("sha256-") || s.starts_with("sha256:"),
+    "an SRI hash, e.g. sha256-…"
+);
+
 /// A content-addressed pin to the feature tree: a flake.lock `path` node
 /// (`{ type = "path"; path; narHash; }`), the exact attrset `builtins.fetchTree`
 /// consumes. palm copies the tree into the store and records its store path and
 /// recursive NAR hash; compose dereferences the pin with `fetchTree` and imports
 /// the real `.nix` from the result. The lock points at config, never carries it.
+///
+/// The hash is write-only — held to be rendered for `fetchTree` to verify,
+/// never read back — so the fields are private behind `Pin::path`.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum Pin {
-    Path {
-        path: String,
-        #[serde(rename = "narHash")]
-        nar_hash: String,
-    },
+pub struct Pin {
+    #[serde(rename = "type")]
+    kind: PinKind,
+    path: StorePath,
+    #[serde(rename = "narHash")]
+    nar_hash: NarHash,
+}
+
+/// The flake.lock node type. Only `path` exists today; the field pins the
+/// `"type": "path"` discriminator `fetchTree` dispatches on.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PinKind {
+    Path,
+}
+
+impl Pin {
+    /// The pin for a tree: its store path and recursive NAR hash, as the store
+    /// and `nix hash path` produce them.
+    pub fn path(path: StorePath, nar_hash: NarHash) -> Self {
+        Pin {
+            kind: PinKind::Path,
+            path,
+            nar_hash,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -255,7 +320,7 @@ pub struct Lock {
     /// computes the pin and a committed lock always carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
-    pub hosts: BTreeMap<String, Host>,
+    pub hosts: BTreeMap<HostName, Host>,
 }
 
 /// A file placed onto a host: repo-relative `src` lands at the absolute `dst`,
@@ -284,7 +349,7 @@ pub struct User {
     /// Tree-relative subpath to the user's `default.nix` in the pinned feature
     /// tree (e.g. `features/users/dyl/default.nix`). compose imports the real
     /// file by subpath.
-    pub module: String,
+    pub module: Subpath,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -292,10 +357,10 @@ pub struct Host {
     /// From `hosts/<h>/facter.json` — the observed hardware truth.
     /// `None` means the host is not yet buildable: declared and
     /// deployable-to, with no hardware report observed yet.
-    pub system: Option<String>,
+    pub system: Option<System>,
     /// The complete feature list: the cluster baseline followed by this
     /// host's declared features. The interpreter receives it verbatim.
-    pub features: Vec<String>,
+    pub features: Vec<FeaturePath>,
     /// Users declared by this host's `users/<name>` features.
     pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
@@ -305,7 +370,7 @@ pub struct Host {
     /// Every config module, in merge order (features in declared order), as a
     /// tree-relative subpath into the pinned feature tree (e.g.
     /// `features/security/default.nix`). compose imports the real `.nix`.
-    pub modules: Vec<String>,
+    pub modules: Vec<Subpath>,
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the
     /// absolute path from `/` (owned by root). Owner is the tree, never

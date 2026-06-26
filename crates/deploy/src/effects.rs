@@ -133,9 +133,9 @@ pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
     for sub in ["features", "hosts"] {
         copy_pinnable(&root.join(sub), &tmp.path().join(sub))?;
     }
-    let path = store_add(tmp.path(), "features")?;
-    let nar_hash = nar_hash(tmp.path())?;
-    Ok(cluster::Pin::Path { path, nar_hash })
+    let path = cluster::StorePath::try_from(store_add(tmp.path(), "features")?)?;
+    let hash = cluster::NarHash::try_from(nar_hash(tmp.path())?)?;
+    Ok(cluster::Pin::path(path, hash))
 }
 
 /// Copy `src` into `dst` excluding `.secret` files — nothing secret rides the

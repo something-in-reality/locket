@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{File, Host, Lock, Manifest, User};
+use crate::{File, FeaturePath, Host, Lock, Manifest, Subpath, System, User};
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Seed;
 use walkdir::WalkDir;
@@ -65,7 +65,7 @@ pub fn resolve(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Resul
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
         hosts.insert(
-            host.to_string(),
+            host.clone(),
             resolve_host(seed, &root, host.as_str(), decl, &manifest.cluster.baseline)?,
         );
     }
@@ -122,28 +122,28 @@ fn resolve_host(
     // defaults and the network organ, all declared as data in
     // `[cluster] baseline`), then this host's own features. The interpreter
     // receives this list verbatim; palm injects no feature by name.
-    let features: Vec<String> = baseline
+    let features: Vec<FeaturePath> = baseline
         .iter()
         .chain(decl.features.iter())
-        .map(|f| f.to_string())
+        .cloned()
         .collect();
     for f in &features {
-        if !root.join("features").join(f).is_dir() {
+        if !root.join("features").join(f.as_str()).is_dir() {
             bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
         }
     }
 
     let report = facter_of(&host_dir).with_context(|| format!("host `{host}`"))?;
-    let system = report
-        .as_ref()
-        .map(|r| {
-            r["system"]
+    let system = match report.as_ref() {
+        Some(r) => {
+            let double = r["system"]
                 .as_str()
-                .map(String::from)
                 .context("facter.json has no `system` field")
-        })
-        .transpose()
-        .with_context(|| format!("host `{host}`"))?;
+                .with_context(|| format!("host `{host}`"))?;
+            Some(System::try_from(double.to_string()).with_context(|| format!("host `{host}`"))?)
+        }
+        None => None,
+    };
 
     let endpoint = identity::node_id(seed, host)?;
 
@@ -170,12 +170,12 @@ fn resolve_host(
 /// placement tree is a config module, recorded as a subpath into the feature
 /// tree; a `users/<name>` feature's `default.nix` is its user module instead.
 /// compose imports the real `.nix` from the pin — no file is read here.
-fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<String>, Vec<User>)> {
+fn enumerate_modules(root: &Path, features: &[FeaturePath]) -> Result<(Vec<Subpath>, Vec<User>)> {
     let mut modules = Vec::new();
     let mut users = Vec::new();
     for f in features {
-        let dir = root.join("features").join(f);
-        let user_module = match f.strip_prefix("users/") {
+        let dir = root.join("features").join(f.as_str());
+        let user_module = match f.as_str().strip_prefix("users/") {
             Some(user) => {
                 let default_nix = dir.join("default.nix");
                 if !default_nix.is_file() {
@@ -183,7 +183,7 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<String>, V
                 }
                 users.push(User {
                     name: user.to_string(),
-                    module: rel(root, &default_nix)?,
+                    module: subpath(root, &default_nix)?,
                 });
                 Some(default_nix)
             }
@@ -193,7 +193,7 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<String>, V
             if user_module.as_deref() == Some(p.as_path()) {
                 continue;
             }
-            modules.push(rel(root, &p)?);
+            modules.push(subpath(root, &p)?);
         }
     }
     Ok((modules, users))
@@ -205,7 +205,7 @@ fn enumerate_modules(root: &Path, features: &[String]) -> Result<(Vec<String>, V
 /// at the absolute path from `/`, owned by root. Owner is never declared — it
 /// is the tree. A `.secret` is skipped here: it is a deploy-time delivery,
 /// never a committed store symlink.
-fn place_files(root: &Path, features: &[String], users: &[User]) -> Result<Vec<File>> {
+fn place_files(root: &Path, features: &[FeaturePath], users: &[User]) -> Result<Vec<File>> {
     let humans: Vec<String> = users
         .iter()
         .map(|u| u.name.clone())
@@ -213,14 +213,14 @@ fn place_files(root: &Path, features: &[String], users: &[User]) -> Result<Vec<F
         .collect();
     let mut out = Vec::new();
     for f in features {
-        let unit = root.join("features").join(f);
+        let unit = root.join("features").join(f.as_str());
         for p in walk(&unit)? {
             if p.extension().is_some_and(|x| x == "secret") {
                 continue;
             }
             match tree_of(&unit, &p) {
                 Some(("home", sub)) => {
-                    let targets = match f.strip_prefix("users/") {
+                    let targets = match f.as_str().strip_prefix("users/") {
                         Some(user) => vec![user.to_string()],
                         None => humans.clone(),
                     };
@@ -346,6 +346,12 @@ pub fn rel(root: &Path, p: &Path) -> Result<String> {
         .with_context(|| format!("{} lies outside the repo", p.display()))?
         .to_string_lossy()
         .into_owned())
+}
+
+/// `rel` as a validated `Subpath` into the pinned tree — relative and
+/// `..`-free, so it can only ever name a file within the pin.
+fn subpath(root: &Path, p: &Path) -> Result<Subpath> {
+    Subpath::try_from(rel(root, p)?)
 }
 
 fn repo_root(data: Option<&Path>) -> Result<PathBuf> {

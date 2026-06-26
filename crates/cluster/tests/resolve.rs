@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use cluster::resolve;
+use cluster::{FeaturePath, System, resolve};
 use identity::Seed;
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
@@ -76,9 +76,9 @@ fn resolve_projects_a_minimal_cluster() {
 
     // assert — the projection is complete and in declared order
     let host = &resolved.lock.hosts["a"];
-    assert_eq!(host.system.as_deref(), Some("aarch64-linux"));
+    assert_eq!(host.system.as_ref().map(System::as_str), Some("aarch64-linux"));
     assert_eq!(
-        host.features,
+        host.features.iter().map(FeaturePath::as_str).collect::<Vec<_>>(),
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 

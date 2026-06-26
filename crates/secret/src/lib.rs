@@ -17,14 +17,14 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Seed;
-use cluster::File;
+use cluster::{File, FeaturePath};
 use cluster::resolve::{placed_home, placed_root, rel, tree_of, walk};
 
 /// Decrypt every `.secret` the host's features carry and write the plaintext to
 /// its tree-derived destination on the local host. `humans` are the host's
 /// non-root users: a `home/` secret is delivered to each, a `root/` secret
 /// once at `/`. The seed is the sole decryptor; the host decrypts nothing.
-pub fn deliver(seed: &Seed, root: &Path, features: &[String], humans: &[String]) -> Result<()> {
+pub fn deliver(seed: &Seed, root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<()> {
     let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
         .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
     for f in placements(root, features, humans)? {
@@ -42,10 +42,10 @@ pub fn deliver(seed: &Seed, root: &Path, features: &[String], humans: &[String])
 /// path implies with `.secret` dropped, owned by the tree. Reuses the
 /// non-secret placement primitives, so secret and config placement cannot
 /// drift — the tree is the one source of destination and owner.
-fn placements(root: &Path, features: &[String], humans: &[String]) -> Result<Vec<File>> {
+fn placements(root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<Vec<File>> {
     let mut out = Vec::new();
     for f in features {
-        let unit = root.join("features").join(f);
+        let unit = root.join("features").join(f.as_str());
         for p in walk(&unit)? {
             if p.extension().is_none_or(|x| x != "secret") {
                 continue;
@@ -57,7 +57,7 @@ fn placements(root: &Path, features: &[String], humans: &[String]) -> Result<Vec
             let src = rel(root, &p)?;
             match tree {
                 "home" => {
-                    let targets = match f.strip_prefix("users/") {
+                    let targets = match f.as_str().strip_prefix("users/") {
                         Some(user) => vec![user.to_string()],
                         None => humans.to_vec(),
                     };
