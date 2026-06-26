@@ -3,7 +3,7 @@
 # palm hands Nix two content-addressed things: the lock (the `data` input) and,
 # inside it, a `pin` to the feature tree. This file reads facts from the lock
 # and imports the real config `.nix` from the pinned tree. A host's hardware is
-# its own hosts/<h>/hardware.nix, imported from the same pin.
+# its own hosts/<host>/hardware.nix, imported from the same pin.
 {
   lib,
   nixpkgs,
@@ -62,10 +62,10 @@ let
   };
 
   # Hosts with a hardware report are buildable; the rest are declared only.
-  buildable = lib.filterAttrs (_: h: h.system != null) lock.hosts;
+  buildable = lib.filterAttrs (_: host: host.system != null) lock.hosts;
 
   mkHost =
-    name: h:
+    name: host:
     nixpkgs.lib.nixosSystem {
       modules = [
         disko.nixosModules.disko
@@ -73,10 +73,10 @@ let
         (tree + "/hosts/${name}/hardware.nix")
         {
           networking.hostName = name;
-          nixpkgs.hostPlatform = h.system;
+          nixpkgs.hostPlatform = host.system;
           # palm's native binaries join pkgs for this host's arch, so features
           # reach them as ordinary packages (pkgs.irohd, pkgs.iroh-relay).
-          nixpkgs.overlays = [ (_: _: packagesFor h.system) ];
+          nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
           # system != null ⟺ the report exists (its only source)
           hardware.facter.reportPath = tree + "/hosts/${name}/facter.json";
         }
@@ -90,12 +90,12 @@ let
           }
         )
       ]
-      ++ map (sub: route (import (tree + "/${sub}"))) h.modules
-      ++ map (u: userModule u.name (import (tree + "/${u.module}"))) h.users
+      ++ map (sub: route (import (tree + "/${sub}"))) host.modules
+      ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
       # Per-host feature settings, fed into the schema each feature declares as
       # `options.settings.<feature>` (typed and validated there).
-      ++ lib.optional (h.settings != { }) { config.settings = h.settings; }
-      ++ lib.optional ((h.files or [ ]) != [ ]) (placeModule h.files);
+      ++ lib.optional (host.settings != { }) { config.settings = host.settings; }
+      ++ lib.optional ((host.files or [ ]) != [ ]) (placeModule host.files);
     };
 in
 {
