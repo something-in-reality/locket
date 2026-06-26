@@ -33,7 +33,7 @@ pub struct Roster {
 
 impl Roster {
     /// Builds a roster from `(name, endpoint-id)` pairs as they appear in
-    /// the lock and in palmd's config.
+    /// the lock and in irohd's config.
     pub fn parse<'a>(
         peers: impl IntoIterator<Item = (&'a str, &'a str)>,
         relay: Option<&str>,

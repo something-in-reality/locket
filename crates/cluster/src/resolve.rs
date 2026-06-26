@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{File, Host, Lock, Manifest, Module, User};
+use crate::{File, Host, Lock, Manifest, User};
 use anyhow::{Context, Result, anyhow, bail};
 
 pub struct Resolved {
@@ -39,6 +39,18 @@ impl Resolved {
             self.path.display()
         );
     }
+
+    /// Complete the lock with the feature-tree pin — computed by the impure
+    /// edge after minting — re-rendering so the committed JSON carries it.
+    /// resolve stays pure; this is where the pin lands.
+    pub fn set_pin(&mut self, pin: crate::Pin) -> Result<()> {
+        self.lock.pin = Some(pin);
+        self.rendered = self.lock.to_json()?;
+        self.changed = fs::read_to_string(&self.path)
+            .map(|old| old != self.rendered)
+            .unwrap_or(true);
+        Ok(())
+    }
 }
 
 pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
@@ -68,6 +80,9 @@ pub fn resolve(cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
     let lock = Lock {
         cluster: name.clone(),
         relay_url,
+        // resolve is pure; the impure edge computes the pin after minting and
+        // completes the lock before commit.
+        pin: None,
         hosts,
     };
 
@@ -153,13 +168,14 @@ fn resolve_host(
 }
 
 /// A feature's contents in declared order: bare markers collected as package
-/// names, config modules inlined as text, and the users found along the way. A
-/// users/<name> feature's default.nix is its user module; its other files are
-/// ordinary modules. Classified here so the interpreter never reads the repo.
+/// names, config modules recorded as subpaths into the feature tree, and the
+/// users found along the way. A users/<name> feature's default.nix is its user
+/// module; its other files are ordinary modules. Text is read only to classify
+/// bare-vs-config; the value kept is the subpath compose imports.
 fn enumerate_modules(
     root: &Path,
     features: &[String],
-) -> Result<(Vec<String>, Vec<Module>, Vec<User>)> {
+) -> Result<(Vec<String>, Vec<String>, Vec<User>)> {
     let mut packages = Vec::new();
     let mut modules = Vec::new();
     let mut users = Vec::new();
@@ -171,11 +187,9 @@ fn enumerate_modules(
                 if !default_nix.is_file() {
                     bail!("feature `{f}` declares no user (missing default.nix)");
                 }
-                let text = fs::read_to_string(&default_nix)
-                    .with_context(|| format!("reading user module for `{f}`"))?;
                 users.push(User {
                     name: user.to_string(),
-                    module: Module(text),
+                    module: rel(root, &default_nix)?,
                 });
                 Some(default_nix)
             }
@@ -186,13 +200,15 @@ fn enumerate_modules(
                 continue;
             }
             // A bare marker is a package, installed by name; any other module
-            // carries configuration and is inlined as text.
+            // carries configuration — recorded as a subpath into the pinned
+            // tree, where compose imports the real file. The text is read only
+            // to classify bare-vs-config.
             let text = fs::read_to_string(&p)
                 .with_context(|| format!("reading module {}", p.display()))?;
             if is_bare(&text) {
                 packages.push(package_name(&p)?);
             } else {
-                modules.push(Module(text));
+                modules.push(rel(root, &p)?);
             }
         }
     }

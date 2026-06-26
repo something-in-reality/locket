@@ -18,9 +18,9 @@
 //! nixosConfigurations                      (closures)
 //! ```
 //!
-//! The lock is *complete*: every config module and home file is enumerated
-//! here, so the Nix side never discovers anything — it interprets exactly what
-//! it is handed.
+//! The lock is *facts + a pin*: identity, the feature projection, placements,
+//! and a content-addressed pin to the feature tree. Config stays as real
+//! `.nix` in that tree; the lock points at it by subpath, never inlines it.
 
 pub mod resolve;
 
@@ -226,7 +226,22 @@ impl Manifest {
 }
 
 // ---------------------------------------------------------------------------
-// Lock: clusters/<c>/lock, fully explicit, the only thing Nix reads.
+// Lock: clusters/<c>/lock — facts + a pin; Nix reads it, then the pinned tree.
+
+/// A content-addressed pin to the feature tree: a flake.lock `path` node
+/// (`{ type = "path"; path; narHash; }`), the exact attrset `builtins.fetchTree`
+/// consumes. palm copies the tree into the store and records its store path and
+/// recursive NAR hash; compose dereferences the pin with `fetchTree` and imports
+/// the real `.nix` from the result. The lock points at config, never carries it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Pin {
+    Path {
+        path: String,
+        #[serde(rename = "narHash")]
+        nar_hash: String,
+    },
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lock {
@@ -234,6 +249,11 @@ pub struct Lock {
     /// URL of the cluster's relay, derived from the `relay` feature's
     /// settings on whichever host declares it. None until a relay exists.
     pub relay_url: Option<String>,
+    /// Content-addressed pin to the feature tree (`features/` + `hosts/`).
+    /// `None` only in the pre-author draft `resolve` produces; the impure edge
+    /// computes the pin and a committed lock always carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
     pub hosts: BTreeMap<String, Host>,
 }
 
@@ -255,24 +275,15 @@ pub struct File {
     pub dirs: Vec<String>,
 }
 
-/// A configuration module, inlined as Nix text — the lock *owns* the module
-/// rather than pointing at the repo, and the interpreter imports the text
-/// without reading anything else. A module is a `{ pkgs, lib, … }: { … }`
-/// fragment whose top-level keys are the routing classes (`system` every OS,
-/// `nixos` Linux). Bare package markers are not modules: they collect into the
-/// host's `packages` list, where a name installs `pkgs.<name>`.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Module(pub String);
-
 /// A user on a host, declared by a `users/<name>` feature whose
 /// `default.nix` carries `user = {…}`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct User {
     pub name: String,
-    /// The user's declaration module, inlined as Nix text like any other —
-    /// the lock owns it, not a path into the repo.
-    pub module: Module,
+    /// Tree-relative subpath to the user's `default.nix` in the pinned feature
+    /// tree (e.g. `features/users/dyl/default.nix`). compose imports the real
+    /// file; the lock points, never inlines.
+    pub module: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -293,9 +304,11 @@ pub struct Host {
     /// features, collected into one list. The interpreter installs each as
     /// `pkgs.<name>` in `environment.systemPackages`.
     pub packages: Vec<String>,
-    /// Every config module, in merge order (features in declared order),
-    /// inlined as Nix text — the lock carries the modules, not paths to them.
-    pub modules: Vec<Module>,
+    /// Every config module, in merge order (features in declared order), as a
+    /// tree-relative subpath into the pinned feature tree (e.g.
+    /// `features/security/default.nix`). compose imports the real `.nix`; the
+    /// lock points, it no longer inlines.
+    pub modules: Vec<String>,
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the
     /// absolute path from `/` (owned by root). Owner is the tree, never

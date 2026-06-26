@@ -1,4 +1,4 @@
-# The native host plane: the daemon every buildable host runs (palmd), the
+# The native host plane: the daemon every buildable host runs (irohd), the
 # deploy tool (palm), and the cluster relay binary. All build from the
 # workspace through palm's shared crane toolchain (nix/toolchain.nix).
 { ... }:
@@ -30,11 +30,11 @@
       packages = {
         # The host daemon: the native layer (iroh) every buildable
         # host runs.
-        palmd = craneLib.buildPackage (
+        irohd = craneLib.buildPackage (
           args
           // {
-            pname = "palmd";
-            cargoExtraArgs = "-p palmd";
+            pname = "irohd";
+            cargoExtraArgs = "-p irohd";
             doCheck = false;
           }
         );

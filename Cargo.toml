@@ -7,7 +7,7 @@ members = [
   "crates/secret",
   "crates/deploy",
   "crates/network",
-  "crates/palmd",
+  "crates/irohd",
   "crates/palm",
 ]
 default-members = [
@@ -17,7 +17,7 @@ default-members = [
   "crates/secret",
   "crates/deploy",
   "crates/network",
-  "crates/palmd",
+  "crates/irohd",
   "crates/palm",
 ]
 

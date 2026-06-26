@@ -6,7 +6,7 @@
 //! remote hosts await the network transport that lands with the log.
 //!
 //! Observing the fleet and converging continuously from the log are deferred
-//! (§5): both belong on the log, where palmd writes and an app reads, not as a
+//! (§5): both belong on the log, where irohd writes and an app reads, not as a
 //! second control channel beside deploy.
 
 use std::path::PathBuf;

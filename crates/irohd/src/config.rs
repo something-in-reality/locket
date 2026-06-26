@@ -1,5 +1,5 @@
-//! palmd's configuration, rendered by the `runtime` feature from the lock.
-//! palmd reads this one file and discovers nothing else; repo semantics live
+//! irohd's configuration, rendered by the `runtime` feature from the lock.
+//! irohd reads this one file and discovers nothing else; repo semantics live
 //! in palm.
 
 use std::path::{Path, PathBuf};

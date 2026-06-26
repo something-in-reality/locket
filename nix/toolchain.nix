@@ -1,5 +1,5 @@
 # palm's native build foundation: the rust toolchain, crane setup, dev shell,
-# and workspace checks every native crate (palmd, palm, the relay) builds
+# and workspace checks every native crate (irohd, palm, the relay) builds
 # through. host.nix consumes `config.palmBuild`.
 #
 # The function argument captures palm's own inputs; the module wires them.

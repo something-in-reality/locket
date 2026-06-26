@@ -793,6 +793,7 @@ dependencies = [
  "cluster",
  "identity",
  "secret",
+ "tempfile",
 ]
 
 [[package]]
@@ -2055,6 +2056,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "irohd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "network",
+ "serde",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2732,19 +2746,6 @@ dependencies = [
  "clap",
  "deploy",
  "identity",
-]
-
-[[package]]
-name = "palmd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "network",
- "serde",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

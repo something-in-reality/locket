@@ -2,7 +2,7 @@
 # it on every invocation) and produces machines from it.
 #
 # The flake is one module per job, each with a clean edge: nix/toolchain.nix
-# (palm's native build foundation), nix/host.nix (palmd + palm + the relay
+# (palm's native build foundation), nix/host.nix (irohd + palm + the relay
 # binary), nix/fleet.nix (the nixosConfigurations), nix/image.nix (the cloud
 # seed image). This file declares inputs and wires those modules together.
 {

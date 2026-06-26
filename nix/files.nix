@@ -1,6 +1,7 @@
-# File placement: palm resolved every file to an absolute dst, owner, group
-# and the ancestor dirs to create — so this file decides no destinations.
-{ lib, root }:
+# File placement: palm resolved every file to an absolute dst, owner, group and
+# the ancestor dirs to create — so this file decides no destinations. The file
+# content is the symlink target in the pinned feature tree.
+{ lib, tree }:
 let
   # The dirs a set of files needs, each owned by its principal.
   dirRules =
@@ -12,6 +13,6 @@ in
   # the tree's principal.
   placeModule = files: {
     systemd.tmpfiles.rules =
-      dirRules files ++ map (p: "L+ ${p.dst} - - - - ${root + "/${p.src}"}") files;
+      dirRules files ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
   };
 }

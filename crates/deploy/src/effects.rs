@@ -11,18 +11,14 @@ use anyhow::{Context, Result, bail};
 use identity::{self, Seed};
 use cluster::resolve::Resolved;
 
-/// Persist the resolved lock: write `clusters/<c>/lock` and add it to the git
-/// index, where pure flake evaluation reads from.
+/// Persist the resolved lock: write `clusters/<c>/lock`. Nix reads it through a
+/// content-addressed store path palm hands the build, never through git.
 pub fn commit_lock(resolved: &Resolved) -> Result<()> {
     if !resolved.changed {
         return Ok(());
     }
     fs::write(&resolved.path, &resolved.rendered)
-        .with_context(|| format!("writing {}", resolved.path.display()))?;
-    git_add(
-        &resolved.root,
-        &format!("clusters/{}/lock", resolved.lock.cluster),
-    )
+        .with_context(|| format!("writing {}", resolved.path.display()))
 }
 
 /// Render the cluster's cloud resources to `clusters/<c>/cloud/main.tf.json`
@@ -45,7 +41,6 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
-    git_add(&resolved.root, &rel)?;
     println!("cloud resources rendered → {}", path.display());
     Ok(())
 }
@@ -69,7 +64,6 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
     if !gitignore.is_file() {
         fs::write(&gitignore, ".terraform/\n")
             .with_context(|| format!("writing {}", gitignore.display()))?;
-        git_add(&resolved.root, &format!("{base}/.gitignore"))?;
     }
     run_visible(
         Command::new("tofu")
@@ -83,11 +77,6 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
             .args(["apply", "-input=false", "-auto-approve"]),
         "tofu apply",
     )?;
-    for leaf in ["terraform.tfstate", ".terraform.lock.hcl"] {
-        if dir.join(leaf).is_file() {
-            git_add(&resolved.root, &format!("{base}/{leaf}"))?;
-        }
-    }
     println!("cloud: converged");
     Ok(())
 }
@@ -105,34 +94,23 @@ pub fn mint_identities(resolved: &Resolved, seed: &Seed) -> Result<bool> {
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         fs::write(&path, identity::id_pub(seed, host)?)
             .with_context(|| format!("writing {}", path.display()))?;
-        git_add(&resolved.root, &format!("hosts/{host}/id.pub"))?;
         println!("minted identity for `{host}` → {}", path.display());
         minted = true;
     }
     Ok(minted)
 }
 
-fn git_add(root: &Path, rel: &str) -> Result<()> {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["add", rel])
-        .status()
-        .with_context(|| format!("running git add {rel}"))?;
-    if !status.success() {
-        bail!("git add {rel} exited with {status}");
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Deploy effects. Every subprocess inherits stderr so long builds and
 // installs stay visible; stdout is captured only where it carries a value.
 
-/// Builds one attribute of a host's configuration against the live data
-/// tree. Both repos are git worktrees, so plain paths give dirty-tree
-/// flake semantics: tracked files, no commit required.
-pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<PathBuf> {
+/// Build one attribute of a host's configuration. The lock reaches Nix through
+/// a content-addressed store path: palm ingests a minimal directory holding
+/// only the lock (never the cluster dir, which carries tofu state) and points
+/// the `data` input at it — no git-add dance, nothing secret in the input.
+/// compose reads the lock from `data` and the feature tree from the lock's pin.
+pub fn nix_build(flake: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf> {
+    let data = store_add_lock(lock)?;
     let installable = format!(
         "{}#nixosConfigurations.{host}.config.system.build.{attr}",
         flake.display()
@@ -142,7 +120,7 @@ pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<Pa
         .args(["build", "--no-link", "--print-out-paths", &installable])
         .arg("--override-input")
         .arg("data")
-        .arg(data)
+        .arg(format!("path:{data}"))
         .stderr(Stdio::inherit())
         .output()
         .context("running nix build")?;
@@ -153,9 +131,92 @@ pub fn nix_build(flake: &Path, data: &Path, host: &str, attr: &str) -> Result<Pa
     Ok(PathBuf::from(path.trim()))
 }
 
+/// Ingest a minimal directory holding only the lock into the store, returning
+/// its path — the `data` flake input. Only the lock enters the world-readable
+/// store, never the cluster dir's tofu state.
+fn store_add_lock(lock: &Path) -> Result<String> {
+    let tmp = tempfile::tempdir().context("tempdir for the lock input")?;
+    fs::copy(lock, tmp.path().join("lock"))
+        .with_context(|| format!("staging lock {}", lock.display()))?;
+    store_add(tmp.path(), "cluster")
+}
+
+/// Pin the feature tree: copy `features/` and `hosts/` into a tempdir (dropping
+/// `.secret` files — nothing secret rides the world-readable store), ingest it
+/// content-addressed, and return its store path and NAR hash as the lock's pin.
+/// compose dereferences this with `builtins.fetchTree`. Reproducible: identical
+/// content yields the identical pin, so re-running re-adds the same path.
+pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
+    let tmp = tempfile::tempdir().context("tempdir for the feature-tree pin")?;
+    for sub in ["features", "hosts"] {
+        copy_pinnable(&root.join(sub), &tmp.path().join(sub))?;
+    }
+    let path = store_add(tmp.path(), "features")?;
+    let nar_hash = nar_hash(tmp.path())?;
+    Ok(cluster::Pin::Path { path, nar_hash })
+}
+
+/// Recursive copy excluding `.secret` files. Contents and the directory shape
+/// are preserved; mtimes are not, and the NAR hash ignores them, so the pin
+/// stays stable across runs.
+fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
+    if !src.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
+    for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_pinnable(&from, &to)?;
+        } else if from.extension().is_some_and(|x| x == "secret") {
+            continue;
+        } else {
+            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// `nix store add` a path content-addressed (recursive NAR, deterministic on
+/// content), returning the resulting store path.
+fn store_add(path: &Path, name: &str) -> Result<String> {
+    let out = Command::new("nix")
+        .args(["store", "add", "--name", name])
+        .arg(path)
+        .stderr(Stdio::inherit())
+        .output()
+        .context("running nix store add")?;
+    if !out.status.success() {
+        bail!("nix store add exited with {}", out.status);
+    }
+    Ok(String::from_utf8(out.stdout)
+        .context("nix store add output")?
+        .trim()
+        .to_string())
+}
+
+/// The recursive NAR hash of a path, SRI-encoded — exactly what `fetchTree`
+/// verifies against the pin.
+fn nar_hash(path: &Path) -> Result<String> {
+    let out = Command::new("nix")
+        .args(["hash", "path"])
+        .arg(path)
+        .output()
+        .context("running nix hash path")?;
+    if !out.status.success() {
+        bail!("nix hash path exited with {}", out.status);
+    }
+    Ok(String::from_utf8(out.stdout)
+        .context("nix hash path output")?
+        .trim()
+        .to_string())
+}
+
 /// Where deploy places the iroh key, root-owned outside the store; the runtime
-/// feature hands it to palmd through systemd credentials.
-const KEY_PATH: &str = "/var/lib/palmd/iroh.key";
+/// feature hands it to irohd through systemd credentials.
+const KEY_PATH: &str = "/var/lib/irohd/iroh.key";
 
 /// The generation the local machine is running, by observation. `None` when
 /// the question can't be answered (not a NixOS system).

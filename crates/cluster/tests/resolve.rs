@@ -30,7 +30,7 @@ fn fixture(root: &Path) {
         features = ["dev", "users/dyl"]
         "#,
     );
-    // Baseline features carry configuration — inlined as their own text.
+    // Baseline features carry configuration — recorded as subpaths into the pin.
     for implied in ["nix", "runtime", "network"] {
         write(
             root,
@@ -77,7 +77,7 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Bare markers are packages (by name); config modules are inlined text.
+    // Bare markers are packages (by name); config modules are subpaths into the pin.
     // helix is the one package; the three baseline features are config modules.
     assert_eq!(host.packages, ["helix"]);
     assert_eq!(host.modules.len(), 3);

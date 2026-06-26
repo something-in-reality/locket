@@ -15,13 +15,17 @@ mod machine;
 
 /// Author the cluster: the generative half of a pass that writes the data
 /// repo. Mints any missing host identities, re-resolving once when minting
-/// changed the inputs so the committed lock carries the new keys, then writes
-/// and stages the lock and the cloud render.
+/// changed the inputs so the committed lock carries the new keys, pins the
+/// feature tree, then writes the lock and the cloud render.
 fn author(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
     let mut resolved = resolve::resolve(cluster, data)?;
     if effects::mint_identities(&resolved, seed)? {
         resolved = resolve::resolve(cluster, data)?;
     }
+    // The pin covers the post-mint tree (id.pub now under hosts/), so it is
+    // taken after minting and completes the lock before it is committed.
+    let pin = effects::pin_tree(&resolved.root)?;
+    resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
     effects::commit_cloud(&resolved)?;
     Ok(resolved)
@@ -45,7 +49,9 @@ pub fn reconcile(
 /// manifest and generates the lock. The one way to refresh the committed lock
 /// outside a full pass; mints nothing, so identities must already exist.
 pub fn lock(cluster: Option<&str>, data: Option<&Path>) -> Result<()> {
-    let resolved = resolve::resolve(cluster, data)?;
+    let mut resolved = resolve::resolve(cluster, data)?;
+    let pin = effects::pin_tree(&resolved.root)?;
+    resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
     resolved.report();
     Ok(())

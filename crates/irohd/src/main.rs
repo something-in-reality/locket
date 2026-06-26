@@ -14,7 +14,7 @@ async fn main() -> Result<()> {
 
     let path = std::env::args_os()
         .nth(1)
-        .context("usage: palmd <config.toml>")?;
+        .context("usage: irohd <config.toml>")?;
     let config = Config::load(Path::new(&path))?;
     let secret = network::load_secret_key(&config.key)?;
     let roster = config.roster()?;

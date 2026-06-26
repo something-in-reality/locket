@@ -86,8 +86,8 @@ pub fn id_pub(seed: &Seed, host: &str) -> Result<String> {
     Ok(format!("{}\n", key.public()))
 }
 
-/// The delivered key file body (`/var/lib/palmd/iroh.key`): the host's iroh
-/// secret as 64 hex characters. Deploy writes it; palmd reads it.
+/// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
+/// secret as 64 hex characters. Deploy writes it; irohd reads it.
 pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
     use std::fmt::Write;
     let key = iroh_key(&host_root(seed, host)?)?;
