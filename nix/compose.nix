@@ -66,11 +66,10 @@ let
   mkHost =
     name: h:
     nixpkgs.lib.nixosSystem {
-      specialArgs = {
-        lock012 = lock;
-        hostName012 = name;
-        settings012 = h.settings;
-        palm012 = palmFor h.system;
+      specialArgs.palm = {
+        inherit lock;
+        host = name;
+        packages = palmFor h.system;
       };
       modules = [
         disko.nixosModules.disko
@@ -85,6 +84,9 @@ let
       ]
       ++ map (sub: route (import (tree + "/${sub}"))) h.modules
       ++ map (u: userModule u.name (import (tree + "/${u.module}"))) h.users
+      # Per-host feature settings, fed into the schema each feature declares as
+      # `options.settings.<feature>` (typed and validated there).
+      ++ lib.optional (h.settings != { }) { config.settings = h.settings; }
       ++ lib.optional ((h.files or [ ]) != [ ]) (placeModule h.files);
     };
 in
