@@ -10,3 +10,4 @@ identity.workspace = true
 secret.workspace = true
 anyhow.workspace = true
 tempfile.workspace = true
+walkdir.workspace = true

@@ -282,7 +282,7 @@ pub struct User {
     pub name: String,
     /// Tree-relative subpath to the user's `default.nix` in the pinned feature
     /// tree (e.g. `features/users/dyl/default.nix`). compose imports the real
-    /// file; the lock points, never inlines.
+    /// file by subpath.
     pub module: String,
 }
 
@@ -302,8 +302,7 @@ pub struct Host {
     pub endpoint: Option<String>,
     /// Every config module, in merge order (features in declared order), as a
     /// tree-relative subpath into the pinned feature tree (e.g.
-    /// `features/security/default.nix`). compose imports the real `.nix`; the
-    /// lock points, it no longer inlines.
+    /// `features/security/default.nix`). compose imports the real `.nix`.
     pub modules: Vec<String>,
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the

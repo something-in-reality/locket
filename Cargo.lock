@@ -495,6 +495,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "walkdir",
 ]
 
 [[package]]
@@ -794,6 +795,7 @@ dependencies = [
  "identity",
  "secret",
  "tempfile",
+ "walkdir",
 ]
 
 [[package]]
@@ -2487,9 +2489,6 @@ dependencies = [
  "anyhow",
  "iroh",
  "iroh-mdns-address-lookup",
- "serde",
- "serde_json",
- "tokio",
  "tracing",
 ]
 

@@ -2,9 +2,8 @@
 #
 # palm hands Nix two content-addressed things: the lock (the `data` input) and,
 # inside it, a `pin` to the feature tree. This file reads facts from the lock
-# and imports the real config `.nix` from the pinned tree — it no longer
-# interprets inlined text. A host's hardware is its own hosts/<h>/hardware.nix,
-# imported from the same pin.
+# and imports the real config `.nix` from the pinned tree. A host's hardware is
+# its own hosts/<h>/hardware.nix, imported from the same pin.
 {
   lib,
   nixpkgs,
@@ -20,11 +19,46 @@ let
   # store path. compose imports the real `.nix` from it.
   tree = (builtins.fetchTree lock.pin).outPath;
 
-  # modules.nix/users.nix are thin class-routers over already-imported real
-  # modules — system. (every OS) and nixos. (Linux). No text is interpreted.
-  route = import ./modules.nix { inherit lib; };
-  userModule = import ./users.nix { inherit lib; };
-  inherit (import ./files.nix { inherit lib tree; }) placeModule;
+  # Route an imported module's class fragments into the module system —
+  # `system.` (every OS), `nixos.` (Linux); a fragment may itself be a module
+  # function. Unclassed keys are a feature-authoring error, caught here.
+  route =
+    raw:
+    { pkgs, ... }@args:
+    let
+      v = if lib.isFunction raw then raw args else raw;
+      apply = frag: if lib.isFunction frag then frag args else frag;
+      unclassed = lib.filter (k: !(lib.elem k [ "system" "nixos" ])) (lib.attrNames v);
+    in
+    if unclassed != [ ] then
+      throw "a module has unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
+    else
+      lib.recursiveUpdate (apply (v.system or { })) (apply (v.nixos or { }));
+
+  # Render a `users/<name>` feature's `user = {…}` declaration into the module
+  # system; declaring a shell enables its program.
+  userModule =
+    name: decl:
+    { pkgs, ... }:
+    let
+      cfg = decl.user or { };
+      shell = lib.optionalAttrs (cfg ? shell) { shell = pkgs.${cfg.shell}; };
+    in
+    {
+      users.users.${name} =
+        builtins.removeAttrs cfg [ "shell" ]
+        // shell
+        // lib.optionalAttrs (name != "root") { isNormalUser = true; };
+    }
+    // lib.optionalAttrs (cfg ? shell) { programs.${cfg.shell}.enable = true; };
+
+  # Symlink each placed file from the pinned tree to its dst, creating the
+  # ancestor dirs owned by the file's principal.
+  placeModule = files: {
+    systemd.tmpfiles.rules =
+      lib.unique (lib.concatMap (p: map (d: "d ${d} 0755 ${p.owner} ${p.group} -") p.dirs) files)
+      ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
+  };
 
   # Hosts with a hardware report are buildable; the rest are declared only.
   buildable = lib.filterAttrs (_: h: h.system != null) lock.hosts;

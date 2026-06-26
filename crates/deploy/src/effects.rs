@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use walkdir::WalkDir;
 
 use identity::{self, Seed};
 use cluster::resolve::Resolved;
@@ -107,7 +108,7 @@ pub fn mint_identities(resolved: &Resolved, seed: &Seed) -> Result<bool> {
 /// Build one attribute of a host's configuration. The lock reaches Nix through
 /// a content-addressed store path: palm ingests a minimal directory holding
 /// only the lock (never the cluster dir, which carries tofu state) and points
-/// the `data` input at it — no git-add dance, nothing secret in the input.
+/// the `data` input at it — nothing secret in the input.
 /// compose reads the lock from `data` and the feature tree from the lock's pin.
 pub fn nix_build(flake: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf> {
     let data = store_add_lock(lock)?;
@@ -156,24 +157,22 @@ pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
     Ok(cluster::Pin::Path { path, nar_hash })
 }
 
-/// Recursive copy excluding `.secret` files. Contents and the directory shape
-/// are preserved; mtimes are not, and the NAR hash ignores them, so the pin
-/// stays stable across runs.
+/// Copy `src` into `dst` excluding `.secret` files — nothing secret rides the
+/// world-readable store. Structure and contents are preserved; mtimes are not,
+/// and the NAR hash ignores them, so the pin stays stable across runs.
 fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
     if !src.exists() {
         return Ok(());
     }
-    fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
-    for entry in fs::read_dir(src).with_context(|| format!("reading {}", src.display()))? {
-        let entry = entry?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            copy_pinnable(&from, &to)?;
-        } else if from.extension().is_some_and(|x| x == "secret") {
-            continue;
-        } else {
-            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+    for entry in WalkDir::new(src).sort_by_file_name() {
+        let entry = entry.with_context(|| format!("walking {}", src.display()))?;
+        let to = dst.join(entry.path().strip_prefix(src).expect("walkdir path under src"));
+        let is_secret = entry.path().extension().is_some_and(|x| x == "secret");
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;
+        } else if !is_secret {
+            fs::copy(entry.path(), &to)
+                .with_context(|| format!("copying {}", entry.path().display()))?;
         }
     }
     Ok(())

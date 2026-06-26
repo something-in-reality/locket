@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{File, Host, Lock, Manifest, User};
 use anyhow::{Context, Result, anyhow, bail};
+use walkdir::WalkDir;
 
 pub struct Resolved {
     pub lock: Lock,
@@ -327,24 +328,18 @@ pub fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
     Some((tree, comps.as_path().to_string_lossy().into_owned()))
 }
 
-/// Deterministic recursive walk of a tree (sorted at every level), every file
-/// path returned. The reader's module and placement enumerations are built on
-/// it.
+/// Every file under a tree, in deterministic order (sorted per directory) — the
+/// module and placement enumerations are built on it.
 pub fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .collect::<std::io::Result<_>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let p = e.path();
-        if p.is_dir() {
-            out.extend(walk(&p)?);
-        } else {
-            out.push(p);
-        }
-    }
-    Ok(out)
+    WalkDir::new(dir)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(|e| match e {
+            Ok(e) if e.file_type().is_file() => Some(Ok(e.into_path())),
+            Ok(_) => None,
+            Err(e) => Some(Err(anyhow::Error::new(e).context(format!("walking {}", dir.display())))),
+        })
+        .collect()
 }
 
 pub fn rel(root: &Path, p: &Path) -> Result<String> {
