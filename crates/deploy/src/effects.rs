@@ -86,36 +86,57 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
 // Deploy effects. Every subprocess inherits stderr so long builds and
 // installs stay visible; stdout is captured only where it carries a value.
 
-/// Build one attribute of a host's configuration. The lock reaches Nix through
-/// a content-addressed store path: palm ingests a minimal directory holding
-/// only the lock (never the cluster dir, which carries tofu state) and points
-/// the `data` input at it — nothing secret in the input.
-/// compose reads the lock from `data` and the feature tree from the lock's pin.
-pub fn nix_build(flake: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf> {
-    let data = store_add_lock(lock)?;
-    let installable = format!(
-        "{}#nixosConfigurations.{host}.config.system.build.{attr}",
-        flake.display()
+/// Build one attribute of a host's configuration. palm's flake exposes the
+/// interpreter as a function — `lib.composeLock : lock -> nixosConfigurations`,
+/// coupled to no cluster repo — and this applies it to *this* cluster's lock.
+/// Two content-addressed inputs reach Nix, never the cluster dir (which carries
+/// tofu state): the lock, ingested holding nothing but itself, and the freshly
+/// re-materialised feature tree. palm injects the tree's store path into the
+/// lock's pin, completing the `fetchTree` node compose dereferences — so the
+/// build never depends on a store path the GC may have reclaimed.
+pub fn nix_build(
+    flake: &Path,
+    root: &Path,
+    lock: &Path,
+    host: &str,
+    attr: &str,
+) -> Result<PathBuf> {
+    let lock_store = store_add_lock(lock)?;
+    let tree = materialize_tree(root)?;
+    // Read the committed lock, inject the materialised tree path into its pin
+    // (the lock itself holds only the hash), and apply the interpreter.
+    // `--impure`: `getFlake` reads the working palm tree, `fetchTree` the
+    // injected path — which it accepts only if it hashes to the pinned narHash.
+    let expr = format!(
+        "let p = builtins.getFlake \"path:{flake}\"; \
+         lock = builtins.fromJSON (builtins.readFile \"{lock_store}/lock\"); \
+         pinned = lock // {{ pin = lock.pin // {{ path = \"{tree}\"; }}; }}; \
+         in (p.lib.composeLock pinned).\"{host}\".config.system.build.{attr}",
+        flake = flake.display(),
     );
-    println!("building {installable}");
+    println!("building {host}.config.system.build.{attr}");
     let out = Command::new("nix")
-        .args(["build", "--no-link", "--print-out-paths", &installable])
-        .arg("--override-input")
-        .arg("data")
-        .arg(format!("path:{data}"))
+        .args([
+            "build",
+            "--no-link",
+            "--print-out-paths",
+            "--impure",
+            "--expr",
+            &expr,
+        ])
         .stderr(Stdio::inherit())
         .output()
         .context("running nix build")?;
     if !out.status.success() {
-        bail!("nix build {installable} exited with {}", out.status);
+        bail!("nix build {host}.{attr} exited with {}", out.status);
     }
     let path = String::from_utf8(out.stdout).context("nix build output")?;
     Ok(PathBuf::from(path.trim()))
 }
 
 /// Ingest a minimal directory holding only the lock into the store, returning
-/// its path — the `data` flake input. Only the lock enters the world-readable
-/// store, never the cluster dir's tofu state.
+/// its path; `nix_build` reads the lock back from there. Only the lock enters
+/// the world-readable store, never the cluster dir's tofu state.
 fn store_add_lock(lock: &Path) -> Result<String> {
     let tmp = tempfile::tempdir().context("tempdir for the lock input")?;
     fs::copy(lock, tmp.path().join("lock"))
@@ -123,19 +144,40 @@ fn store_add_lock(lock: &Path) -> Result<String> {
     store_add(tmp.path(), "cluster")
 }
 
-/// Pin the feature tree: copy `features/` and `hosts/` into a tempdir (dropping
-/// `.secret` files — nothing secret rides the world-readable store), ingest it
-/// content-addressed, and return its store path and NAR hash as the lock's pin.
-/// compose dereferences this with `builtins.fetchTree`. Reproducible: identical
-/// content yields the identical pin, so re-running re-adds the same path.
+/// Pin the feature tree: stage `features/` + `hosts/` (dropping `.secret`
+/// files — nothing secret rides the world-readable store) and record the
+/// recursive NAR hash of that content as the lock's pin. No store path is
+/// recorded: identical content yields the identical hash, so palm
+/// re-materialises the tree at build (`materialize_tree`) rather than commit a
+/// store path the GC may later reclaim. compose verifies the materialised tree
+/// against this hash with `builtins.fetchTree`.
 pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
-    let tmp = tempfile::tempdir().context("tempdir for the feature-tree pin")?;
+    let staged = stage_pinnable(root)?;
+    let hash = cluster::NarHash::try_from(nar_hash(staged.path())?)?;
+    Ok(cluster::Pin::of(hash))
+}
+
+/// Re-materialise the pinned feature tree into the store at build time and
+/// return its content-addressed path. `pin_tree` committed only the hash, so no
+/// store path is ever stranded by GC — this regenerates it from source on
+/// demand. `nix_build` injects this path into the lock's pin; `fetchTree`
+/// refuses it unless its NAR hash matches the lock's, so a source that drifted
+/// since the lock fails the build loudly rather than building something stale.
+fn materialize_tree(root: &Path) -> Result<cluster::StorePath> {
+    let staged = stage_pinnable(root)?;
+    cluster::StorePath::try_from(store_add(staged.path(), "features")?)
+}
+
+/// Stage the pinnable tree into a tempdir: copy `features/` and `hosts/`,
+/// dropping `.secret` files. The shared front of `pin_tree` (which hashes it)
+/// and `materialize_tree` (which ingests it) — one definition of what the pin
+/// covers.
+fn stage_pinnable(root: &Path) -> Result<tempfile::TempDir> {
+    let tmp = tempfile::tempdir().context("tempdir for the feature tree")?;
     for sub in ["features", "hosts"] {
         copy_pinnable(&root.join(sub), &tmp.path().join(sub))?;
     }
-    let path = cluster::StorePath::try_from(store_add(tmp.path(), "features")?)?;
-    let hash = cluster::NarHash::try_from(nar_hash(tmp.path())?)?;
-    Ok(cluster::Pin::path(path, hash))
+    Ok(tmp)
 }
 
 /// Copy `src` into `dst` excluding `.secret` files — nothing secret rides the

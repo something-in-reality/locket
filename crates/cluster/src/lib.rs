@@ -272,19 +272,22 @@ name_type!(
     "an SRI hash, e.g. sha256-…"
 );
 
-/// A content-addressed pin to the feature tree: a flake.lock `path` node
-/// (`{ type = "path"; path; narHash; }`), the exact attrset `builtins.fetchTree`
-/// consumes. palm copies the tree into the store and records its store path and
-/// recursive NAR hash; compose dereferences the pin with `fetchTree` and imports
-/// the real `.nix` from the result. The lock points at config, never carries it.
+/// A content-addressed pin to the feature tree: the recursive NAR hash of the
+/// pinnable tree, shaped as the integrity half of a flake.lock `path` node
+/// (`{ type = "path"; narHash; }`). The committed lock holds *only* the hash —
+/// never a `/nix/store` path, which is machine-local and garbage-collectable,
+/// so a committed lock that named one could not be rebuilt after a GC. At build
+/// time palm re-materialises the tree from source and injects its store path,
+/// completing the node `builtins.fetchTree` consumes; fetchTree verifies the
+/// materialised tree against this hash. Identical content yields the identical
+/// hash, so the pin is reproducible: palm regenerates the store path on demand.
 ///
 /// The hash is write-only — held to be rendered for `fetchTree` to verify,
-/// never read back — so the fields are private behind `Pin::path`.
+/// never read back — so the field is private behind `Pin::of`.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
     #[serde(rename = "type")]
     kind: PinKind,
-    path: StorePath,
     #[serde(rename = "narHash")]
     nar_hash: NarHash,
 }
@@ -298,12 +301,12 @@ enum PinKind {
 }
 
 impl Pin {
-    /// The pin for a tree: its store path and recursive NAR hash, as the store
-    /// and `nix hash path` produce them.
-    pub fn path(path: StorePath, nar_hash: NarHash) -> Self {
+    /// The pin for a tree: its recursive NAR hash, as `nix hash path` produces
+    /// it. The store path is not recorded — palm re-derives it at build from the
+    /// same content, so it need not (and must not) live in the committed lock.
+    pub fn of(nar_hash: NarHash) -> Self {
         Pin {
             kind: PinKind::Path,
-            path,
             nar_hash,
         }
     }

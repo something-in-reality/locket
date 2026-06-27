@@ -15,22 +15,6 @@
         "type": "github"
       }
     },
-    "data": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1781189128,
-        "narHash": "sha256-uuuUphlgXJ21eWBhjNkf9zotaPNPOB2AvJ3E3+MAtnI=",
-        "ref": "refs/heads/module-framework",
-        "rev": "3bb2d45a63b64ae33f3ed129b6bbbddc40742982",
-        "revCount": 133,
-        "type": "git",
-        "url": "file:///home/dyl/infra"
-      },
-      "original": {
-        "type": "git",
-        "url": "file:///home/dyl/infra"
-      }
-    },
     "disko": {
       "inputs": {
         "nixpkgs": [
@@ -90,7 +74,6 @@
     "root": {
       "inputs": {
         "crane": "crane",
-        "data": "data",
         "disko": "disko",
         "flake-parts": "flake-parts",
         "nixpkgs": "nixpkgs",

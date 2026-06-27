@@ -1,9 +1,11 @@
 # The one interpreter: clusters/<c>/lock → nixosConfigurations.
 #
-# palm hands Nix two content-addressed things: the lock (the `data` input) and,
-# inside it, a `pin` to the feature tree. This file reads facts from the lock
-# and imports the real config `.nix` from the pinned tree. A host's hardware is
-# its own hosts/<host>/hardware.nix, imported from the same pin.
+# palm applies this (through `lib.composeLock`) to a lock it has just written
+# and a feature tree it has re-materialised: the lock carries the facts and a
+# `pin` (the tree's content hash), and palm injects the tree's store path into
+# that pin. This file reads the facts and imports the real config `.nix` from
+# the pinned tree, which `fetchTree` checks against the pin. A host's hardware
+# is its own hosts/<host>/hardware.nix, imported from the same pin.
 {
   lib,
   nixpkgs,
@@ -15,9 +17,10 @@
   packagesFor,
 }:
 let
-  # The feature tree, located and integrity-checked by its pin (a flake.lock
-  # `path` node): fetchTree verifies the NAR hash and returns the realized
-  # store path. compose imports the real `.nix` from it.
+  # The feature tree: palm injects its store path into the pin, and fetchTree
+  # checks that path against the pin's NAR hash before returning the realized
+  # store path — a tree that drifted from the lock fails here. compose imports
+  # the real `.nix` from the result.
   tree = (builtins.fetchTree lock.pin).outPath;
 
   # Route an imported module's class fragments into the module system —

@@ -1,10 +1,12 @@
-# palm — the tool. Reads a cluster-data repo (the `data` input; the CLI wires
-# it on every invocation) and produces machines from it.
+# palm — the tool. It builds itself (the native binaries) and exposes the
+# cluster interpreter as a function, `lib.composeLock : lock -> machines`. The
+# flake is coupled to no cluster repo: the CLI applies composeLock to a lock it
+# has just written, on every invocation.
 #
 # The flake is one module per job, each with a clean edge: nix/toolchain.nix
 # (palm's native build foundation), nix/host.nix (irohd + palm + the relay
-# binary), nix/fleet.nix (the nixosConfigurations), nix/image.nix (the cloud
-# seed image). This file declares inputs and wires those modules together.
+# binary), nix/fleet.nix (composeLock, the interpreter), nix/image.nix (the
+# cloud seed image). This file declares inputs and wires those modules together.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -31,13 +33,6 @@
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    # The cluster-data repo this palm builds from; the CLI wires the real
-    # location on every invocation.
-    data = {
-      url = "git+file:///home/dyl/infra";
-      flake = false;
     };
   };
 

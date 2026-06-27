@@ -65,7 +65,7 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
 /// build hash differs from the running generation — equal hashes *are*
 /// convergence — deliver the key and activate.
 fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Result<String> {
-    let toplevel = effects::nix_build(flake, &resolved.path, host, "toplevel")?;
+    let toplevel = effects::nix_build(flake, &resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
         effects::deliver_key(seed, host)?;
