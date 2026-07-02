@@ -84,3 +84,49 @@ async fn carry(endpoint: Endpoint, mut tcp: TcpStream, to: EndpointAddr) -> Resu
     tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // The full path a log client's bytes take: loopback TCP → iroh bidi
+    // stream → loopback TCP, with an echo standing in for the broker.
+    #[tokio::test]
+    async fn bytes_round_trip_through_the_tunnel() -> Result<()> {
+        let echo = TcpListener::bind("127.0.0.1:0").await?;
+        let broker = echo.local_addr()?;
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = echo.accept().await {
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = tcp.split();
+                    tokio::io::copy(&mut rd, &mut wr).await.ok();
+                });
+            }
+        });
+
+        let server = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await?;
+        let router = serve(server.clone(), broker);
+        let to = server.addr();
+
+        let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let local = listener.local_addr()?;
+        tokio::spawn(run(client, listener, to));
+
+        let mut tcp = TcpStream::connect(local).await?;
+        tcp.write_all(b"over the log").await?;
+        let mut buf = [0u8; 12];
+        tcp.read_exact(&mut buf).await?;
+        assert_eq!(&buf, b"over the log");
+
+        router.shutdown().await?;
+        Ok(())
+    }
+}
