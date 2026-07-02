@@ -219,34 +219,45 @@ pub fn current_generation() -> Option<PathBuf> {
 
 /// Deliver the host's iroh key to `KEY_PATH`, root-owned, outside the store.
 pub fn deliver_key(seed: &Seed, cluster: &str, host: &str) -> Result<()> {
-    install_keyfile(&identity::key_file(seed, cluster, host)?, KEY_PATH)
+    pipe_into(
+        escalate("install").args(["-D", "-m", "600", "/dev/stdin", KEY_PATH]),
+        &identity::key_file(seed, cluster, host)?,
+        "installing key file",
+    )
 }
 
-fn install_keyfile(body: &str, path: &str) -> Result<()> {
-    pipe_into(
-        Command::new("sudo").args(["install", "-D", "-m", "600", "/dev/stdin", path]),
-        body,
-        "installing key file",
+/// palm runs as the operator and escalates; palmd is already root.
+fn escalate(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    if unsafe { libc::geteuid() } == 0 {
+        Command::new(program)
+    } else {
+        let mut cmd = Command::new("sudo");
+        cmd.arg(program);
+        cmd
+    }
+}
+
+/// Ensure `path` is present in the local store, substituting when it isn't.
+pub fn realise(path: &Path) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    run_visible(
+        Command::new("nix-store").arg("--realise").arg(path),
+        "realising the closure",
     )
 }
 
 /// Sets the system profile and switches into the new configuration.
 pub fn activate(toplevel: &Path) -> Result<()> {
     run_visible(
-        Command::new("sudo")
-            .args([
-                "nix-env",
-                "--profile",
-                "/nix/var/nix/profiles/system",
-                "--set",
-            ])
+        escalate("nix-env")
+            .args(["--profile", "/nix/var/nix/profiles/system", "--set"])
             .arg(toplevel),
         "setting system profile",
     )?;
     run_visible(
-        Command::new("sudo")
-            .arg(toplevel.join("bin/switch-to-configuration"))
-            .arg("switch"),
+        escalate(toplevel.join("bin/switch-to-configuration")).arg("switch"),
         "switch-to-configuration",
     )
 }

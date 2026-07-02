@@ -21,13 +21,14 @@
 
 pub mod cloud;
 pub mod deploy;
+pub mod effects;
 pub mod identity;
 pub mod lock;
 pub mod manifest;
+pub mod protocol;
 pub mod resolve;
 pub mod secret;
 
-mod effects;
 mod machine;
 
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};

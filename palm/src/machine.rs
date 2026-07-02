@@ -1,13 +1,14 @@
-//! `palm deploy`: converge the local host toward the declared cluster — build,
-//! deliver the key, activate when the closure changed. Remote hosts are
-//! reported and skipped until the network transport lands.
+//! `palm deploy`: converge the local host directly, then publish each built
+//! closure as a deploy instruction for palmd. Hosts palm cannot build for
+//! await the builder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use crate::identity::Seed;
 use crate::manifest::HostName;
+use crate::protocol::{self, Deploy};
 use crate::resolve::Resolved;
 use crate::{effects, secret};
 
@@ -18,9 +19,13 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     let local = local_host(&resolved);
     let hosts: Vec<HostName> = resolved.lock.hosts.keys().cloned().collect();
     let mut report = Vec::with_capacity(hosts.len());
+    let mut built = Vec::new();
     for host in hosts {
         let outcome = if local.as_ref() == Some(&host) {
-            converge(seed, &resolved, flake, host.as_str())
+            converge(seed, &resolved, flake, host.as_str()).map(|(line, toplevel)| {
+                built.push((host.clone(), toplevel));
+                line
+            })
         } else {
             Ok("remote — awaiting network transport".to_string())
         };
@@ -32,6 +37,8 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
         report.push((host, line));
     }
 
+    publish_deploys(&built)?;
+
     println!("\ndeploy report — cluster `{}`:", resolved.lock.cluster);
     let width = report
         .iter()
@@ -42,6 +49,33 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
         println!("  {host:width$}  {line}");
     }
     Ok(())
+}
+
+/// Publish each built closure as a deploy instruction — the record palmd
+/// acts on. An unreachable log is reported, not fatal: the direct converge
+/// already happened, and palm may run where no log exists yet.
+fn publish_deploys(built: &[(HostName, PathBuf)]) -> Result<()> {
+    if built.is_empty() {
+        return Ok(());
+    }
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let log = match log::Log::open(log::LOCAL).await {
+            Ok(log) => log,
+            Err(e) => {
+                println!("log unreachable — no deploy published ({e:#})");
+                return Ok(());
+            }
+        };
+        for (host, toplevel) in built {
+            let deploy = Deploy {
+                host: host.as_str().to_string(),
+                closure: toplevel.display().to_string(),
+            };
+            log.publish(protocol::DEPLOY, &deploy).await?;
+            println!("{host}: deploy published");
+        }
+        Ok(())
+    })
 }
 
 /// Build host closures without touching any machine. `host` scopes to one —
@@ -83,7 +117,12 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Result<String> {
+fn converge(
+    seed: &Seed,
+    resolved: &Resolved,
+    flake: &Path,
+    host: &str,
+) -> Result<(String, PathBuf)> {
     let toplevel = effects::nix_build(flake, &resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
@@ -99,14 +138,15 @@ fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Resul
         .filter(|n| n != "root")
         .collect();
     secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
-    Ok(if switched {
+    let line = if switched {
         format!("switched → {} (secrets delivered)", short(&toplevel))
     } else {
         format!(
             "converged — unchanged ({}); secrets delivered",
             short(&toplevel)
         )
-    })
+    };
+    Ok((line, toplevel))
 }
 
 fn short(store_path: &Path) -> String {

@@ -44,6 +44,15 @@
           }
         );
 
+        palmd = craneLib.buildPackage (
+          args
+          // {
+            pname = "palmd";
+            cargoExtraArgs = "-p palmd";
+            doCheck = false;
+          }
+        );
+
         iroh-relay = craneLib.buildPackage {
           pname = "iroh-relay";
           version = irohRelayVersion;

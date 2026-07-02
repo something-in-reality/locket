@@ -3949,10 +3949,14 @@ dependencies = [
  "hex",
  "hkdf",
  "iroh-base",
+ "libc",
+ "log 0.1.0",
+ "prost",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml 0.9.12+spec-1.1.0",
  "walkdir",
  "x25519-dalek",
@@ -3965,6 +3969,19 @@ dependencies = [
  "anyhow",
  "clap",
  "palm",
+]
+
+[[package]]
+name = "palmd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "log 0.1.0",
+ "palm",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

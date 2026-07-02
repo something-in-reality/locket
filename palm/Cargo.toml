@@ -10,10 +10,14 @@ bech32.workspace = true
 hex.workspace = true
 hkdf.workspace = true
 iroh-base.workspace = true
+libc = "0.2"
+log = { path = "../log" }
+prost = "0.14"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 x25519-dalek.workspace = true
