@@ -59,7 +59,7 @@ fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Resul
     let toplevel = effects::nix_build(flake, &resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
-        effects::deliver_key(seed, host)?;
+        effects::deliver_key(seed, &resolved.lock.cluster, host)?;
         effects::activate(&toplevel)?;
     }
     // Secrets delivered every pass — a `.secret` can change without the closure changing.

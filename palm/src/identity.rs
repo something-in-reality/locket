@@ -62,15 +62,17 @@ fn derive(ikm: &[u8], info: &str) -> Result<[u8; 32]> {
     Ok(okm)
 }
 
-/// The host's identity root: the single node all of its protocol keys derive from.
-pub fn host_root(seed: &Seed, host: &str) -> Result<[u8; 32]> {
-    derive(&seed.0, &format!("host/{host}"))
+/// The host's identity root: the single node all of its protocol keys derive
+/// from. Salted with the cluster — a host name is scoped to its cluster, so
+/// two clusters under one seed never share an identity.
+pub fn host_root(seed: &Seed, cluster: &str, host: &str) -> Result<[u8; 32]> {
+    derive(&seed.0, &format!("cluster/{cluster}/host/{host}"))
 }
 
-/// The cluster secret root: `.secret` files are encrypted at rest to a
-/// recipient derived from here, so the seed-holder — and only it — opens them
-/// to reseal per host. Its label sits outside the `host/` namespace, so no
-/// host name can collide with it.
+/// The secret root: `.secret` files are encrypted at rest to a recipient
+/// derived from here, so the seed-holder — and only it — opens them to reseal
+/// per host. Seed-scoped, not cluster-scoped: features (and their sealed
+/// secrets) are shared across clusters; client separation is a separate seed.
 pub fn secret_root(seed: &Seed) -> Result<[u8; 32]> {
     derive(&seed.0, "secret")
 }
@@ -82,16 +84,16 @@ pub fn iroh_key(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
 }
 
 /// The host's endpoint id: the public half of its derived iroh key, the
-/// address the network dials. Pure in `(seed, host)`, so the lock carries it
-/// as a derived fact — never a committed file.
-pub fn node_id(seed: &Seed, host: &str) -> Result<EndpointId> {
-    Ok(iroh_key(&host_root(seed, host)?)?.public())
+/// address the network dials. Pure in `(seed, cluster, host)`, so the lock
+/// carries it as a derived fact — never a committed file.
+pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
+    Ok(iroh_key(&host_root(seed, cluster, host)?)?.public())
 }
 
 /// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
 /// secret as 64 hex characters. Deploy writes it; irohd reads it.
-pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
-    let key = iroh_key(&host_root(seed, host)?)?;
+pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<String> {
+    let key = iroh_key(&host_root(seed, cluster, host)?)?;
     Ok(format!("{}\n", hex::encode(key.to_bytes())))
 }
 
@@ -136,15 +138,22 @@ mod tests {
 
     #[test]
     fn derivation_is_deterministic() {
-        let a = node_id(&seed(), "dev-vm").unwrap();
-        let b = node_id(&seed(), "dev-vm").unwrap();
+        let a = node_id(&seed(), "dev", "dev-vm").unwrap();
+        let b = node_id(&seed(), "dev", "dev-vm").unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn hosts_get_distinct_identities() {
-        let a = node_id(&seed(), "dev-vm").unwrap();
-        let b = node_id(&seed(), "vm").unwrap();
+        let a = node_id(&seed(), "dev", "dev-vm").unwrap();
+        let b = node_id(&seed(), "dev", "vm").unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn clusters_get_distinct_identities() {
+        let a = node_id(&seed(), "dev", "server").unwrap();
+        let b = node_id(&seed(), "prod", "server").unwrap();
         assert_ne!(a, b);
     }
 
@@ -152,22 +161,22 @@ mod tests {
     fn secret_is_no_host() {
         let secret = secret_root(&seed()).unwrap();
         for host in ["secret", "dev-vm"] {
-            assert_ne!(secret, host_root(&seed(), host).unwrap());
+            assert_ne!(secret, host_root(&seed(), "dev", host).unwrap());
         }
     }
 
     #[test]
     fn keys_differ_from_roots() {
-        let root = host_root(&seed(), "dev-vm").unwrap();
+        let root = host_root(&seed(), "dev", "dev-vm").unwrap();
         let key = iroh_key(&root).unwrap();
         assert_ne!(root, key.to_bytes());
     }
 
     #[test]
     fn key_file_encodes_the_secret() {
-        let text = key_file(&seed(), "dev-vm").unwrap();
+        let text = key_file(&seed(), "dev", "dev-vm").unwrap();
         let bytes: [u8; 32] = hex::decode(text.trim()).unwrap().try_into().unwrap();
-        let key = iroh_key(&host_root(&seed(), "dev-vm").unwrap()).unwrap();
+        let key = iroh_key(&host_root(&seed(), "dev", "dev-vm").unwrap()).unwrap();
         assert_eq!(bytes, key.to_bytes());
     }
 }

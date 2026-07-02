@@ -218,8 +218,8 @@ pub fn current_generation() -> Option<PathBuf> {
 }
 
 /// Deliver the host's iroh key to `KEY_PATH`, root-owned, outside the store.
-pub fn deliver_key(seed: &Seed, host: &str) -> Result<()> {
-    install_keyfile(&identity::key_file(seed, host)?, KEY_PATH)
+pub fn deliver_key(seed: &Seed, cluster: &str, host: &str) -> Result<()> {
+    install_keyfile(&identity::key_file(seed, cluster, host)?, KEY_PATH)
 }
 
 fn install_keyfile(body: &str, path: &str) -> Result<()> {

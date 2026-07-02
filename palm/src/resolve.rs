@@ -60,7 +60,14 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
     for (host, decl) in &manifest.hosts {
         hosts.insert(
             host.clone(),
-            resolve_host(seed, &root, host.as_str(), decl, &manifest.cluster.baseline)?,
+            resolve_host(
+                seed,
+                &root,
+                &name,
+                host.as_str(),
+                decl,
+                &manifest.cluster.baseline,
+            )?,
         );
     }
 
@@ -101,6 +108,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 fn resolve_host(
     seed: &Seed,
     root: &Path,
+    cluster: &str,
     host: &str,
     decl: &ManifestHost,
     baseline: &[FeaturePath],
@@ -120,7 +128,7 @@ fn resolve_host(
     let system = decl.system;
     let platform = decl.platform().with_context(|| format!("host `{host}`"))?;
 
-    let endpoint = identity::node_id(seed, host)?;
+    let endpoint = identity::node_id(seed, cluster, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
     let files = place_files(root, &features, &users)?;
