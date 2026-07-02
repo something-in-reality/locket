@@ -26,7 +26,12 @@ use crate::resolve::{placed_home, placed_root, rel, tree_of, walk};
 /// its tree-derived destination on the local host. `humans` are the host's
 /// non-root users: a `home/` secret is delivered to each, a `root/` secret
 /// once at `/`. The seed is the sole decryptor; the host decrypts nothing.
-pub fn deliver(seed: &Seed, root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<()> {
+pub fn deliver(
+    seed: &Seed,
+    root: &Path,
+    features: &[FeaturePath],
+    humans: &[String],
+) -> Result<()> {
     let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
         .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
     for f in placements(root, features, humans)? {
@@ -100,7 +105,16 @@ fn write_secret(plain: &[u8], f: &File) -> Result<()> {
     }
     let mut child = Command::new("sudo")
         .args([
-            "install", "-D", "-m", "600", "-o", &f.owner, "-g", &f.group, "/dev/stdin", &f.dst,
+            "install",
+            "-D",
+            "-m",
+            "600",
+            "-o",
+            &f.owner,
+            "-g",
+            &f.group,
+            "/dev/stdin",
+            &f.dst,
         ])
         .stdin(Stdio::piped())
         .spawn()
@@ -111,7 +125,11 @@ fn write_secret(plain: &[u8], f: &File) -> Result<()> {
         .context("secret install: no stdin")?
         .write_all(plain)
         .context("writing secret plaintext")?;
-    if !child.wait().context("waiting for secret install")?.success() {
+    if !child
+        .wait()
+        .context("waiting for secret install")?
+        .success()
+    {
         bail!("installing secret to {} failed", f.dst);
     }
     Ok(())
