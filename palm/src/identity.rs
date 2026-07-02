@@ -1,9 +1,6 @@
 //! Identity derivation: one seed → per-host roots → per-protocol keys.
-//!
-//! All derivation happens here, on the machine that runs deploy. Hosts receive
-//! ready protocol key files at deploy and perform no identity cryptography.
-//! Derivation is deterministic: the same seed and host name always yield
-//! the same keys, so deploy carries no key database.
+//! Derivation is deterministic; hosts receive ready key files at deploy and
+//! perform no cryptography themselves.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,9 +20,7 @@ const SALT: &[u8] = b"012/identity/v0";
 
 pub struct Seed([u8; 32]);
 
-/// The home directory. The seed and derived key material hang off it;
-/// resolving `HOME` lives here so every caller fails the same way when it is
-/// unset.
+/// `$HOME` as a `PathBuf`; all callers fail uniformly when it is unset.
 pub fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(
         std::env::var_os("HOME").context("HOME is unset")?,
@@ -59,7 +54,6 @@ impl Seed {
     }
 }
 
-/// One derivation step: HKDF-SHA256(salt, ikm) expanded under `info`.
 fn derive(ikm: &[u8], info: &str) -> Result<[u8; 32]> {
     let mut okm = [0u8; 32];
     Hkdf::<Sha256>::new(Some(SALT), ikm)
@@ -101,9 +95,6 @@ pub fn key_file(seed: &Seed, host: &str) -> Result<String> {
     Ok(format!("{}\n", hex::encode(key.to_bytes())))
 }
 
-/// A secrets scalar, derived at `key/secrets` under a root — an X25519
-/// key in age's encoding. Minted now: the protocol (sealed foreign
-/// secrets) has landed.
 fn secrets_scalar(root: &[u8; 32]) -> Result<[u8; 32]> {
     derive(root, "key/secrets")
 }

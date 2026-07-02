@@ -33,7 +33,7 @@ fn fixture(root: &Path) {
         features = ["dev", "users/dyl"]
         "#,
     );
-    // Baseline features carry configuration — recorded as subpaths into the pin.
+    // Baseline features — each becomes a module subpath in the lock.
     for implied in ["nix", "runtime", "network"] {
         write(
             root,
@@ -41,16 +41,11 @@ fn fixture(root: &Path) {
             "{ nixos = { }; }\n",
         );
     }
-    // A bare module: an empty file installs pkgs.helix and nothing else.
     write(root, "features/dev/helix.nix", "");
-    // A grouped feature: dev places this dotfile under a `git/` subdir for
-    // every human account — the home tree sits below the feature root, as in
-    // the real data repo (features/dev/git/home/...).
+    // Grouped feature: home tree sits below a feature subdir (features/dev/git/home/…).
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
-    // A root secret on a baseline feature, grouped under `nix/`: skipped here
-    // (deploy-time delivery), never placed into the lock.
+    // A .secret on a baseline feature: skipped at resolve, delivered at deploy.
     write(root, "features/nix/root/run/secrets/token.secret", "tok\n");
-    // A root config file: placed at the absolute path from /, root-owned.
     write(root, "features/nix/root/etc/foo.conf", "x\n");
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
     write(root, "features/users/dyl/home/.config/git/identity", "[]\n");
@@ -70,9 +65,9 @@ fn resolve_projects_a_minimal_cluster() {
     // act
     let resolved = resolve::resolve(&seed(), None, repo.path()).expect("resolve");
 
-    // assert — the projection is complete and in declared order
+    // assert
     let host = &resolved.lock.hosts["a"];
-    // The declared arch is the system's only source; no cloud ⇒ metal.
+    // arch is declared, not read; no cloud ⇒ metal.
     assert_eq!(host.system.as_str(), "aarch64-linux");
     assert_eq!(host.platform, Platform::Metal);
     assert_eq!(
@@ -83,14 +78,11 @@ fn resolve_projects_a_minimal_cluster() {
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
-    // Every `.nix` outside a placement tree is a config module, by subpath:
-    // the three baseline default.nix plus dev's helix.nix.
+    // 4 modules: three baseline default.nix plus dev/helix.nix.
     assert_eq!(host.modules.len(), 4);
 
-    // Home files resolve to absolute, user-owned destinations: the user's own
-    // dotfile, and the grouped dev dotfile placed for that human.
-    // Two home files (user-owned) and one root file (root-owned); the two
-    // `.secret` files carry no lock entry — a secret is a deploy-time delivery.
+    // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
+    // .secret files excluded — deploy-time delivery, not lock entries.
     assert_eq!(host.files.len(), 3);
     let identity = host
         .files
@@ -103,7 +95,6 @@ fn resolve_projects_a_minimal_cluster() {
         identity.dirs,
         ["/home/dyl/.config", "/home/dyl/.config/git"]
     );
-    // The grouped dev dotfile: tree found below `git/`, placed at the home root.
     let gitconfig = host
         .files
         .iter()
@@ -111,8 +102,7 @@ fn resolve_projects_a_minimal_cluster() {
         .expect("grouped dev home file");
     assert_eq!(gitconfig.owner, "dyl");
 
-    // The root config file: absolute path from /, root-owned; the pre-existing
-    // top-level dir (/etc) is not created.
+    // /etc pre-exists — dirs is empty.
     let foo = host
         .files
         .iter()

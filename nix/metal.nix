@@ -1,8 +1,7 @@
-# The metal platform: palm's one disk rule and boot contract, the same for
-# every bare machine. The install image formats the disk present (GPT: ESP +
-# root) and stamps these partlabels; a composed system mounts by them, so no
-# device path or per-host hardware appears anywhere in config. initrd carries
-# the installer's broad module set — hardware binds at boot, not in the repo.
+# The metal platform: one disk rule for every bare machine. The installer stamps
+# GPT partlabels (ESP + root); composed systems mount by them — no device path
+# or per-host hardware in config. initrd carries a broad module set; hardware
+# binds at boot.
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;

@@ -24,10 +24,8 @@ pub fn commit_lock(resolved: &Resolved) -> Result<()> {
         .with_context(|| format!("writing {}", resolved.path.display()))
 }
 
-/// Render the cluster's cloud resources to `clusters/<c>/cloud/main.tf.json`
-/// when any host declares a cloud existence — the cloud state lives inside the
-/// cluster it belongs to. `tofu apply` interprets the artifact; provider tokens
-/// come from the environment, never the repo.
+/// Write `clusters/<c>/cloud/main.tf.json`; no-op when no host is cloud-declared.
+/// Provider tokens come from the environment, never the repo.
 pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
     let Some(rendered) = cloud::render_tofu(&resolved.manifest)? else {
         return Ok(());
@@ -48,9 +46,8 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
     Ok(())
 }
 
-/// Cloud resources converge before machines do: apply the rendered
-/// resources. An unset provider token reports and does nothing; hosts
-/// deploy fine without a provider.
+/// Apply cloud resources; called before host convergence. Unset
+/// `DIGITALOCEAN_TOKEN` is tolerated — hosts deploy fine without it.
 pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
     let base = format!("clusters/{}/cloud", resolved.lock.cluster);
     let dir = resolved.root.join(&base);
@@ -85,17 +82,12 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Deploy effects. Every subprocess inherits stderr so long builds and
-// installs stay visible; stdout is captured only where it carries a value.
+// Deploy subprocesses: stderr inherited throughout, stdout captured only
+// where it carries a value.
 
-/// Build one attribute of a host's configuration. palm's flake exposes the
-/// interpreter as a function — `lib.composeLock : lock -> nixosConfigurations`,
-/// coupled to no cluster repo — and this applies it to *this* cluster's lock.
-/// Two content-addressed inputs reach Nix, never the cluster dir (which carries
-/// tofu state): the lock, ingested holding nothing but itself, and the freshly
-/// re-materialised feature tree. palm injects the tree's store path into the
-/// lock's pin, completing the `fetchTree` node compose dereferences — so the
-/// build never depends on a store path the GC may have reclaimed.
+/// Build one attribute of a host's configuration via `lib.composeLock`.
+/// Two content-addressed inputs reach Nix: the lock and the re-materialised
+/// feature tree — never the cluster dir, which carries tofu state.
 pub fn nix_build(
     flake: &Path,
     root: &Path,
@@ -105,10 +97,8 @@ pub fn nix_build(
 ) -> Result<PathBuf> {
     let lock_store = store_add_lock(lock)?;
     let tree = materialize_tree(root)?;
-    // Read the committed lock, inject the materialised tree path into its pin
-    // (the lock itself holds only the hash), and apply the interpreter.
-    // `--impure`: `getFlake` reads the working palm tree, `fetchTree` the
-    // injected path — which it accepts only if it hashes to the pinned narHash.
+    // --impure: getFlake reads the working palm flake, fetchTree accepts the
+    // injected tree path only if it hashes to the pinned narHash.
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
          lock = builtins.fromJSON (builtins.readFile \"{lock_store}/lock\"); \
@@ -136,9 +126,7 @@ pub fn nix_build(
     Ok(PathBuf::from(path.trim()))
 }
 
-/// Ingest a minimal directory holding only the lock into the store, returning
-/// its path; `nix_build` reads the lock back from there. Only the lock enters
-/// the world-readable store, never the cluster dir's tofu state.
+// Only the lock enters the store, never the cluster dir's tofu state.
 fn store_add_lock(lock: &Path) -> Result<String> {
     let tmp = tempfile::tempdir().context("tempdir for the lock input")?;
     fs::copy(lock, tmp.path().join("lock"))
@@ -146,43 +134,26 @@ fn store_add_lock(lock: &Path) -> Result<String> {
     store_add(tmp.path(), "cluster")
 }
 
-/// Pin the feature tree: stage `features/` (dropping `.secret` files —
-/// nothing secret rides the world-readable store) and record the
-/// recursive NAR hash of that content as the lock's pin. No store path is
-/// recorded: identical content yields the identical hash, so palm
-/// re-materialises the tree at build (`materialize_tree`) rather than commit a
-/// store path the GC may later reclaim. compose verifies the materialised tree
-/// against this hash with `builtins.fetchTree`.
+/// Hash the feature tree into a lock pin — no store path recorded, only the
+/// NAR hash. `.secret` files are excluded: nothing secret rides the store.
+/// compose re-materialises the tree at build and `fetchTree` verifies it.
 pub fn pin_tree(root: &Path) -> Result<Pin> {
     let staged = stage_pinnable(root)?;
     let hash = NarHash::try_from(nar_hash(staged.path())?)?;
     Ok(Pin::of(hash))
 }
 
-/// Re-materialise the pinned feature tree into the store at build time and
-/// return its content-addressed path. `pin_tree` committed only the hash, so no
-/// store path is ever stranded by GC — this regenerates it from source on
-/// demand. `nix_build` injects this path into the lock's pin; `fetchTree`
-/// refuses it unless its NAR hash matches the lock's, so a source that drifted
-/// since the lock fails the build loudly rather than building something stale.
 fn materialize_tree(root: &Path) -> Result<StorePath> {
     let staged = stage_pinnable(root)?;
     StorePath::try_from(store_add(staged.path(), "features")?)
 }
 
-/// Stage the pinnable tree into a tempdir: copy `features/`, dropping
-/// `.secret` files. The shared front of `pin_tree` (which hashes it) and
-/// `materialize_tree` (which ingests it) — one definition of what the pin
-/// covers.
 fn stage_pinnable(root: &Path) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("tempdir for the feature tree")?;
     copy_pinnable(&root.join("features"), &tmp.path().join("features"))?;
     Ok(tmp)
 }
 
-/// Copy `src` into `dst` excluding `.secret` files — nothing secret rides the
-/// world-readable store. Structure and contents are preserved; mtimes are not,
-/// and the NAR hash ignores them, so the pin stays stable across runs.
 fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
     if !src.exists() {
         return Ok(());
@@ -206,8 +177,6 @@ fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `nix store add` a path content-addressed (recursive NAR, deterministic on
-/// content), returning the resulting store path.
 fn store_add(path: &Path, name: &str) -> Result<String> {
     let out = Command::new("nix")
         .args(["store", "add", "--name", name])
@@ -224,8 +193,6 @@ fn store_add(path: &Path, name: &str) -> Result<String> {
         .to_string())
 }
 
-/// The recursive NAR hash of a path, SRI-encoded — exactly what `fetchTree`
-/// verifies against the pin.
 fn nar_hash(path: &Path) -> Result<String> {
     let out = Command::new("nix")
         .args(["hash", "path"])
@@ -241,8 +208,7 @@ fn nar_hash(path: &Path) -> Result<String> {
         .to_string())
 }
 
-/// Where deploy places the iroh key, root-owned outside the store; the runtime
-/// feature hands it to irohd through systemd credentials.
+// The runtime feature delivers this path to irohd via systemd credentials.
 const KEY_PATH: &str = "/var/lib/irohd/iroh.key";
 
 /// The generation the local machine is running, by observation. `None` when
@@ -251,7 +217,7 @@ pub fn current_generation() -> Option<PathBuf> {
     std::fs::read_link("/run/current-system").ok()
 }
 
-/// Delivers the host's iroh identity key, root-owned, outside the store.
+/// Deliver the host's iroh key to `KEY_PATH`, root-owned, outside the store.
 pub fn deliver_key(seed: &Seed, host: &str) -> Result<()> {
     install_keyfile(&identity::key_file(seed, host)?, KEY_PATH)
 }
@@ -285,10 +251,8 @@ pub fn activate(toplevel: &Path) -> Result<()> {
     )
 }
 
-/// Runs a subprocess to completion with stdout/stderr inherited — long
-/// builds and installs stay visible — bailing on a nonzero exit. deploy is
-/// the impure-edge runner shared by deploy's nix and tofu calls, rather
-/// than keep a second copy of the same nine lines.
+/// Run a subprocess to completion with stdout/stderr inherited, bailing on a
+/// nonzero exit.
 pub fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
         .stdout(Stdio::inherit())

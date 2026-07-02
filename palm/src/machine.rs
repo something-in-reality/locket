@@ -1,10 +1,6 @@
-//! `palm deploy` — converge the local host toward the declared cluster.
-//!
-//! A host is converged only when palm runs on it: build, and when the build
-//! differs from the running generation, deliver the key and activate. Remote
-//! hosts await the network hot-switch transport, which lands with the log; until
-//! then they are reported and skipped. One pass, no retries: the report is one
-//! observation of the cluster settling toward the manifest.
+//! `palm deploy`: converge the local host toward the declared cluster — build,
+//! deliver the key, activate when the closure changed. Remote hosts are
+//! reported and skipped until the network transport lands.
 
 use std::path::Path;
 
@@ -48,8 +44,6 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The cluster host palm is running on, matched by hostname — the one machine
-/// this pass can converge until the network transport lands.
 fn local_host(resolved: &Resolved) -> Option<HostName> {
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
     let name = hostname.trim();
@@ -61,9 +55,6 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-/// The local host converging toward the declared cluster: build, and when the
-/// build hash differs from the running generation — equal hashes *are*
-/// convergence — deliver the key and activate.
 fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Result<String> {
     let toplevel = effects::nix_build(flake, &resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
@@ -71,9 +62,7 @@ fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Resul
         effects::deliver_key(seed, host)?;
         effects::activate(&toplevel)?;
     }
-    // Secrets are delivered every pass, independent of the closure: a `.secret`
-    // can change without the system changing. The seed decrypts; the host's
-    // users decide who a `home/` secret lands for.
+    // Secrets delivered every pass — a `.secret` can change without the closure changing.
     let entry = &resolved.lock.hosts[host];
     let humans: Vec<String> = entry
         .users

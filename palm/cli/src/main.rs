@@ -1,13 +1,6 @@
-//! palm — the tool. Reads a cluster-data repo and acts on it: `deploy`
-//! converges the cluster toward its declaration.
-//!
-//! `deploy` is the break-glass pass — one pass, no retries — run by hand
-//! against a local data tree. It converges the host palm runs on directly;
-//! remote hosts await the network transport that lands with the log.
-//!
-//! Observing the fleet and converging continuously from the log are deferred
-//! (§5): both belong on the log, where irohd writes and an app reads, not as a
-//! second control channel beside deploy.
+//! palm — reads a cluster-data repo and acts on it. `lock` resolves and writes
+//! the cluster lock; `deploy` authors the lock and converges every host toward
+//! the declared cluster.
 
 use std::path::PathBuf;
 

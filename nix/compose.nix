@@ -1,12 +1,6 @@
-# The one interpreter: clusters/<c>/lock → nixosConfigurations.
-#
-# palm applies this (through `lib.composeLock`) to a lock it has just written
-# and a feature tree it has re-materialised: the lock carries the facts and a
-# `pin` (the tree's content hash), and palm injects the tree's store path into
-# that pin. This file reads the facts and imports the real config `.nix` from
-# the pinned tree, which `fetchTree` checks against the pin. A host's machine
-# story is its platform module — palm's disk rule and boot contract on metal,
-# the provider's image contract in the cloud — named by the lock.
+# The one interpreter: lock → nixosConfigurations. palm injects the feature
+# tree's store path into the pin; fetchTree verifies it. A host's machine
+# story is its platform module, named by the lock.
 {
   lib,
   nixpkgs,
@@ -17,15 +11,10 @@
   packagesFor,
 }:
 let
-  # The feature tree: palm injects its store path into the pin, and fetchTree
-  # checks that path against the pin's NAR hash before returning the realized
-  # store path — a tree that drifted from the lock fails here. compose imports
-  # the real `.nix` from the result.
+  # fetchTree verifies the tree against the pin's NAR hash; a drifted tree fails here.
   tree = (builtins.fetchTree lock.pin).outPath;
 
-  # Route an imported module's class fragments into the module system —
-  # `system.` (every OS), `nixos.` (Linux); a fragment may itself be a module
-  # function. Unclassed keys are a feature-authoring error, caught here.
+  # Route class fragments: system. (every OS), nixos. (Linux). Unclassed keys fail loudly.
   route =
     raw:
     { pkgs, ... }@args:
@@ -45,8 +34,7 @@ let
     else
       lib.recursiveUpdate (apply (v.system or { })) (apply (v.nixos or { }));
 
-  # Render a `users/<name>` feature's `user = {…}` declaration into the module
-  # system; declaring a shell enables its program.
+  # Render a `users/<name>` feature's `user = {…}` into the module system; a declared shell enables its program.
   userModule =
     name: decl:
     { pkgs, ... }:
@@ -70,8 +58,7 @@ let
       ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
   };
 
-  # The platform module a lock entry names: palm decided at resolve, compose
-  # only maps the name. An unknown platform fails the attr lookup loudly.
+  # Platform module named by the lock; unknown platform fails the attr lookup loudly.
   platforms = {
     metal = ./metal.nix;
     digitalocean = "${nixpkgs}/nixos/modules/virtualisation/digital-ocean-config.nix";
@@ -85,8 +72,7 @@ let
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.system;
-          # palm's native binaries join pkgs for this host's arch, so features
-          # reach them as ordinary packages (pkgs.irohd, pkgs.iroh-relay).
+          # palm's binaries join pkgs so features reach them as pkgs.irohd, pkgs.iroh-relay.
           nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
         }
         # The resolved cluster facts, read-only: palm derived and validated them

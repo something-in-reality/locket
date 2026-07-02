@@ -1,8 +1,6 @@
-# palm's native build foundation: the rust toolchain, crane setup, dev shell,
-# and workspace checks every native crate (irohd, palm, the relay) builds
-# through. host.nix consumes `config.palmBuild`.
-#
-# The function argument captures palm's own inputs; the module wires them.
+# palm's native build foundation: toolchain, crane, dev shell, and workspace
+# checks. host.nix consumes `config.palmBuild`. The outer function captures
+# palm's inputs; the inner is the flake-parts module.
 {
   rust-overlay,
   crane,

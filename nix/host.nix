@@ -8,13 +8,10 @@
     let
       inherit (config.palmBuild) craneLib args;
 
-      # The relay is the iroh-relay binary with its `server` feature — a build
-      # cargo cannot request from the workspace (features can't be set on a
-      # transitive dep), so it is fetched and built as its own crate. The
-      # version comes from the lock that already pins iroh-relay (a dep of the
-      # iroh client), so relay and client cannot drift. The hash is the one
-      # irreducible literal: fetchCrate hashes the unpacked source, distinct
-      # from the lock's .crate-tarball checksum, so it cannot be derived from it.
+      # iroh-relay needs --features server, which cargo can't set on a transitive dep.
+      # The version comes from Cargo.lock (iroh already pins it), so relay and client
+      # can't drift. The hash is irreducible: fetchCrate hashes unpacked source, which
+      # differs from the lock's tarball checksum.
       irohRelayVersion =
         let
           lock = builtins.fromTOML (builtins.readFile ../Cargo.lock);
@@ -28,8 +25,6 @@
     in
     {
       packages = {
-        # The host daemon: the native layer (iroh) every buildable
-        # host runs.
         irohd = craneLib.buildPackage (
           args
           // {
@@ -39,8 +34,7 @@
           }
         );
 
-        # palm: the deploy tool — deploy a cluster. The palm-cli package
-        # produces the `palm` binary over the palm library.
+        # palm binary; the crate is palm-cli.
         palm = craneLib.buildPackage (
           args
           // {
@@ -50,8 +44,6 @@
           }
         );
 
-        # The cluster relay: the iroh-relay binary at the version the lock pins
-        # for the iroh client (see irohRelaySrc), built with its server feature.
         iroh-relay = craneLib.buildPackage {
           pname = "iroh-relay";
           version = irohRelayVersion;

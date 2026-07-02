@@ -1,9 +1,5 @@
-# The interpreter, exposed as a flake function: `lib.composeLock` takes a lock
-# (facts + a content-pin to the feature tree) and returns nixosConfigurations,
-# one per buildable host. palm's flake is thus coupled to no cluster repo — the
-# CLI applies composeLock to the lock it has just written. packagesFor builds
-# palm's own native packages (irohd, the relay) for a host's architecture, so
-# palm never cross-compiles.
+# `lib.composeLock`: takes a lock and returns nixosConfigurations. packagesFor
+# supplies palm's native binaries at the host's architecture — no cross-compile.
 {
   inputs,
   withSystem,

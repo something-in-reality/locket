@@ -1,19 +1,13 @@
-//! Cloud resources, rendered: `[hosts.<h>.cloud]` declarations become
-//! OpenTofu JSON (`clusters/<c>/cloud/main.tf.json` in the data repo —
-//! generated, committed, never hand-edited; tofu's native JSON syntax, no
-//! HCL). The cloud state lives inside the cluster it provisions.
-//!
-//! The render covers existence only: the machine, its size and region, and
-//! the relay's DNS record following the machine's address.
+//! Cloud resources rendered to OpenTofu JSON (`clusters/<c>/cloud/main.tf.json`);
+//! generated, committed, never hand-edited. Covers existence only: machines,
+//! their size/region, and the relay's DNS record.
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::manifest::Manifest;
 
-/// The seed image cloud machines are born from: NixOS carrying the platform's
-/// own integration (`packages.digitalocean-image`), pinned like the
-/// toolchain — bumps are explicit diffs.
+// Pinned seed image; bumps are explicit diffs.
 const SEED_IMAGE: &str =
     "https://github.com/012-dev/images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
 

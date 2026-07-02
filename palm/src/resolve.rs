@@ -1,8 +1,5 @@
 //! The one reader: walk the repo, validate the declarations, resolve the lock.
-//!
-//! This module is pure — it reads the repo and returns the resolved lock;
-//! `effects` applies it. Validation happens here, against the declarations, so
-//! evaluation downstream starts from a cluster already known to be coherent.
+//! Pure — `effects` applies what this returns.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,9 +37,8 @@ impl Resolved {
         );
     }
 
-    /// Complete the lock with the feature-tree pin — computed by the impure
-    /// edge after minting — re-rendering so the committed JSON carries it.
-    /// resolve stays pure; this is where the pin lands.
+    /// Set the feature-tree pin and re-render; the impure edge calls this after
+    /// computing the content hash. resolve is pure — this is where the pin lands.
     pub fn set_pin(&mut self, pin: Pin) -> Result<()> {
         self.lock.pin = Some(pin);
         self.rendered = self.lock.to_json()?;
@@ -102,11 +98,6 @@ pub fn resolve(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<Resolv
     })
 }
 
-/// One host's complete projection: the cluster baseline prepended to the
-/// host's declared features, every feature validated against the repo,
-/// identity derived, every config module and home file enumerated. Nothing
-/// about the machine is read from disk — arch is declared, hardware binds on
-/// the target at boot.
 fn resolve_host(
     seed: &Seed,
     root: &Path,
@@ -114,10 +105,7 @@ fn resolve_host(
     decl: &ManifestHost,
     baseline: &[FeaturePath],
 ) -> Result<Host> {
-    // The complete feature list: the cluster baseline first (membership
-    // defaults and the network organ, all declared as data in
-    // `[cluster] baseline`), then this host's own features. The interpreter
-    // receives this list verbatim; palm injects no feature by name.
+    // baseline first, then this host's features; palm injects no feature by name.
     let features: Vec<FeaturePath> = baseline
         .iter()
         .chain(decl.features.iter())
@@ -154,10 +142,6 @@ fn resolve_host(
     })
 }
 
-/// A feature's modules and users in declared order. Every `.nix` outside a
-/// placement tree is a config module, recorded as a subpath into the feature
-/// tree; a `users/<name>` feature's `default.nix` is its user module instead.
-/// compose imports the real `.nix` from the pin — no file is read here.
 fn enumerate_modules(root: &Path, features: &[FeaturePath]) -> Result<(Vec<Subpath>, Vec<User>)> {
     let mut modules = Vec::new();
     let mut users = Vec::new();
@@ -187,12 +171,6 @@ fn enumerate_modules(root: &Path, features: &[FeaturePath]) -> Result<(Vec<Subpa
     Ok((modules, users))
 }
 
-/// Placement: every file under a feature's `home/` or `root/` tree lands on
-/// the host, the tree fixing both destination and owner. A `home/` file lands
-/// under each consuming user's home, owned by that user; a `root/` file lands
-/// at the absolute path from `/`, owned by root. Owner is never declared — it
-/// is the tree. A `.secret` is skipped here: it is a deploy-time delivery,
-/// never a committed store symlink.
 fn place_files(root: &Path, features: &[FeaturePath], users: &[User]) -> Result<Vec<File>> {
     let humans: Vec<String> = users
         .iter()
@@ -224,8 +202,6 @@ fn place_files(root: &Path, features: &[FeaturePath], users: &[User]) -> Result<
     Ok(out)
 }
 
-/// A `home/` file: placed under the user's home, owned by that user; its
-/// ancestor directories made absolute under that home.
 pub fn placed_home(user: &str, src: String, sub: &str) -> File {
     let base = format!("/home/{user}");
     File {
@@ -240,8 +216,6 @@ pub fn placed_home(user: &str, src: String, sub: &str) -> File {
     }
 }
 
-/// A `root/` file: placed at the absolute path from `/`, owned by root. The
-/// top-level directory (/run, /etc, …) pre-exists, so it is not created.
 pub fn placed_root(src: String, sub: &str) -> File {
     File {
         src,
@@ -250,14 +224,12 @@ pub fn placed_root(src: String, sub: &str) -> File {
         group: "root".to_string(),
         dirs: rel_ancestors(sub)
             .into_iter()
-            .skip(1)
+            .skip(1) // the top-level dir (/etc, /run, …) pre-exists
             .map(|d| format!("/{d}"))
             .collect(),
     }
 }
 
-/// Cumulative ancestor directories of a relative path, leaf excluded:
-/// `a/b/c` → `["a", "a/b"]`.
 fn rel_ancestors(rel: &str) -> Vec<String> {
     let parts: Vec<&str> = rel.split('/').collect();
     let mut acc = String::new();
@@ -273,8 +245,6 @@ fn rel_ancestors(rel: &str) -> Vec<String> {
     out
 }
 
-/// All `.nix` files under a unit, sorted, excluding files in a placement tree
-/// (`home/`, `root/`) — those are placed, not imported as modules.
 fn nix_modules(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(walk(dir)?
         .into_iter()
@@ -283,17 +253,11 @@ fn nix_modules(dir: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// The placement trees a feature may carry, each fixing destination and owner.
-/// A file belongs to the *first* of these on its path — outermost wins — so a
-/// `root/` nested inside a `home/` tree is part of that home tree, not a second
-/// placement; the tree a file lands in is unambiguous by construction.
 const TREES: [&str; 2] = ["home", "root"];
 
-/// The tree `p` belongs to and its path within that tree: the first `TREES`
-/// component on the unit-relative path, and everything after it. `None` when
-/// `p` lies under no tree — an ordinary config module. Skipping the components
-/// before the tree lets a feature group its modules (`git/home/…`,
-/// `nix/root/…`) without the grouping directory shadowing the tree.
+/// The placement tree `p` belongs to and its relative path within it; `None`
+/// for non-placement files. Skips components before the tree, so features can
+/// group modules (`git/home/`, `nix/root/`) without shadowing it.
 pub fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
     let rel = p.strip_prefix(unit).ok()?;
     let mut comps = rel.components();
@@ -326,8 +290,6 @@ pub fn rel(root: &Path, p: &Path) -> Result<String> {
         .into_owned())
 }
 
-/// `rel` as a validated `Subpath` into the pinned tree — relative and
-/// `..`-free, so it can only ever name a file within the pin.
 fn subpath(root: &Path, p: &Path) -> Result<Subpath> {
     Subpath::try_from(rel(root, p)?)
 }
@@ -345,10 +307,6 @@ fn repo_root(data: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// A cluster is a directory `clusters/<name>/` holding `cluster.toml` (the
-/// declaration) and `lock` (the generated artifact). Named, the cluster is
-/// looked up directly; unnamed, the sole cluster is taken, and more than one
-/// is an error — palm resolves whole clusters, never half of one.
 fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
     if let Some(n) = name {
         let p = root.join("clusters").join(n).join("cluster.toml");
@@ -418,8 +376,6 @@ mod tests {
 
     #[test]
     fn a_tree_is_found_below_grouping_dirs() {
-        // Real features group modules into subdirs; the placement tree sits a
-        // level (or more) down, not at the feature root.
         let unit = Path::new("/r/features/dev");
         assert_eq!(
             tree_of(unit, &unit.join("git/home/.config/git/config")),
@@ -433,8 +389,6 @@ mod tests {
 
     #[test]
     fn the_outermost_tree_wins() {
-        // A `root/` nested inside a home tree belongs to home, so the file is
-        // placed once (as a home file), never doubled as a root placement.
         let unit = Path::new("/r/features/dev");
         let p = unit.join("home/.config/root/keymap.json");
         assert_eq!(

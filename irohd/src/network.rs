@@ -1,8 +1,6 @@
-//! The 012 network: endpoint construction and the static roster. A host binds its
-//! derived key and joins the network; wide-area addressing comes entirely from
-//! the roster — no lookup service exists; mDNS finds same-LAN peers
-//! opportunistically. There is no host-to-host request channel here:
-//! interaction is the log's, never a side channel.
+//! The 012 network: endpoint construction and the static roster. Wide-area
+//! addressing comes from the roster only — no lookup service. No host-to-host
+//! request channel; interaction is the log's.
 
 use std::path::Path;
 
@@ -13,9 +11,7 @@ use iroh::{RelayMap, RelayMode};
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 
 // ---------------------------------------------------------------------------
-// Roster: the cluster as dialing material. The dialing surface (peers and
-// their addresses) awaits its first protocol consumer; irohd binds and joins
-// but dials no one yet.
+// Roster: the cluster's known peers as dialing material.
 
 /// One peer as the roster declares it: a name and the key the name dials to.
 #[derive(Debug, Clone)]
@@ -87,15 +83,10 @@ impl Roster {
 // ---------------------------------------------------------------------------
 // Endpoint: the one shape every 012 process binds.
 
-/// Binds an endpoint: identity from a derived protocol key, relay from the
-/// roster, mDNS for same-LAN peers. The host joins the network for presence
-/// and outbound dialing; no protocol is accepted here. No lookup service
-/// beyond the local network — wide-area addressing comes entirely from the
-/// roster.
-///
-/// mDNS is opportunistic: networks without multicast (cloud datacenters,
-/// build sandboxes) get an endpoint without it; the roster and relay carry
-/// reachability either way.
+/// Bind an endpoint: identity from the derived key, relay from the roster,
+/// mDNS for same-LAN discovery. No protocol is accepted — presence and
+/// outbound dialing only. mDNS falls back gracefully when multicast is
+/// unavailable (cloud hosts, build sandboxes).
 pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<Endpoint> {
     let builder = || {
         let relay_mode = match relay {

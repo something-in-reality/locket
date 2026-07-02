@@ -1,7 +1,5 @@
-# The seed image: a generic NixOS a fresh cloud host boots from. The provider
-# births the box from this image; it comes up as NixOS and is converged as an
-# ordinary host afterward. Bootstrapping is image-only — there is no SSH path —
-# so this one file is the whole of how a bare machine joins.
+# The seed image for cloud provisioning: a plain NixOS that boots and is then
+# converged as any other host. Bootstrapping is image-only — no SSH path.
 { inputs, ... }:
 {
   perSystem =

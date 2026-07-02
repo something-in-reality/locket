@@ -1,12 +1,7 @@
-# palm — the tool. It builds itself (the native binaries) and exposes the
-# cluster interpreter as a function, `lib.composeLock : lock -> machines`. The
-# flake is coupled to no cluster repo: the CLI applies composeLock to a lock it
-# has just written, on every invocation.
-#
-# The flake is one module per job, each with a clean edge: nix/toolchain.nix
-# (palm's native build foundation), nix/host.nix (irohd + palm + the relay
-# binary), nix/fleet.nix (composeLock, the interpreter), nix/image.nix (the
-# cloud seed image). This file declares inputs and wires those modules together.
+# palm: the CLI binary and `lib.composeLock`, the cluster interpreter.
+# Coupled to no cluster repo — the CLI applies composeLock to a fresh lock on
+# each invocation. One module per job: toolchain.nix, host.nix, fleet.nix,
+# image.nix.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
