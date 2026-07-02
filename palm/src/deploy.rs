@@ -9,8 +9,8 @@ use crate::identity::Seed;
 use crate::resolve::{self, Resolved};
 use crate::{effects, machine};
 
-fn author(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<Resolved> {
-    let mut resolved = resolve::resolve(seed, cluster, data)?;
+fn author(seed: &Seed, cluster: &Path) -> Result<Resolved> {
+    let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
@@ -19,16 +19,16 @@ fn author(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<Resolved> {
 }
 
 /// Author the cluster and drive every host toward it. One break-glass pass.
-pub fn reconcile(seed: &Seed, cluster: Option<&str>, data: &Path, flake: &Path) -> Result<()> {
-    let resolved = author(seed, cluster, data)?;
+pub fn reconcile(seed: &Seed, cluster: &Path, flake: &Path) -> Result<()> {
+    let resolved = author(seed, cluster)?;
     resolved.report();
     machine::run(seed, resolved, flake)
 }
 
 /// Resolve the cluster, pin the tree, and write the lock — no deploy.
 /// Needs the seed because identities are derived, not stored.
-pub fn lock(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<()> {
-    let mut resolved = resolve::resolve(seed, cluster, data)?;
+pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
+    let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;

@@ -38,8 +38,8 @@ integration tests. Run before every commit.
 ## Commands
 
 ```sh
-palm lock   --data ~/infra --seed ~/seed
-palm deploy --data ~/infra --seed ~/seed
+palm lock   --cluster ~/infra/clusters/dev --seed ~/seed.key
+palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 ```
 
 `--seed` is the 32-byte hex root of trust. `palm deploy` authors the lock,

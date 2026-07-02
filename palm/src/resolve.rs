@@ -49,9 +49,9 @@ impl Resolved {
     }
 }
 
-pub fn resolve(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<Resolved> {
-    let root = repo_root(data)?;
-    let (name, manifest_path) = pick_cluster(&root, cluster)?;
+pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
+    let (root, name) = locate(cluster)?;
+    let manifest_path = root.join("clusters").join(&name).join("cluster.toml");
     let text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let manifest = Manifest::parse(&text)?;
@@ -294,54 +294,31 @@ fn subpath(root: &Path, p: &Path) -> Result<Subpath> {
     Subpath::try_from(rel(root, p)?)
 }
 
-fn repo_root(data: &Path) -> Result<PathBuf> {
-    let dir = data
+/// A cluster is `clusters/<name>/` inside its data repo — one path names the
+/// cluster and locates the repo root.
+fn locate(cluster: &Path) -> Result<(PathBuf, String)> {
+    let dir = cluster
         .canonicalize()
-        .with_context(|| format!("resolving {}", data.display()))?;
-    if !dir.join("clusters").is_dir() {
-        bail!(
-            "{} is not a cluster-data repo (no clusters/ directory)",
+        .with_context(|| format!("resolving {}", cluster.display()))?;
+    if !dir.join("cluster.toml").is_file() {
+        bail!("{} holds no cluster.toml", dir.display());
+    }
+    let name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("{} has no name", dir.display()))?;
+    let root = match (
+        dir.parent().and_then(Path::file_name),
+        dir.parent().and_then(Path::parent),
+    ) {
+        (Some(c), Some(root)) if c == "clusters" => root.to_path_buf(),
+        _ => bail!(
+            "{} is not clusters/<name> inside a data repo",
             dir.display()
-        );
-    }
-    Ok(dir)
-}
-
-fn pick_cluster(root: &Path, name: Option<&str>) -> Result<(String, PathBuf)> {
-    if let Some(n) = name {
-        let p = root.join("clusters").join(n).join("cluster.toml");
-        if !p.is_file() {
-            bail!("no such cluster: {}", p.display());
-        }
-        return Ok((n.to_string(), p));
-    }
-    let clusters: Vec<_> = fs::read_dir(root.join("clusters"))?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<Vec<_>, _>>()
-        .context("reading clusters/")?
-        .into_iter()
-        .filter(|p| p.is_dir() && p.join("cluster.toml").is_file())
-        .collect();
-    match clusters.as_slice() {
-        [one] => {
-            let stem = one
-                .file_name()
-                .ok_or_else(|| anyhow!("{} has no name", one.display()))?
-                .to_string_lossy()
-                .into_owned();
-            Ok((stem, one.join("cluster.toml")))
-        }
-        [] => bail!("clusters/ holds no cluster"),
-        many => bail!(
-            "clusters/ holds {} clusters — name one: {}",
-            many.len(),
-            many.iter()
-                .filter_map(|p| p.file_name())
-                .map(|s| s.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join(", ")
         ),
-    }
+    };
+    Ok((root, name))
 }
 
 #[cfg(test)]

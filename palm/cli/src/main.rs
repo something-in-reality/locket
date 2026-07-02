@@ -20,10 +20,6 @@ struct Cli {
     #[arg(long, global = true)]
     flake: Option<PathBuf>,
 
-    /// Cluster name (defaults to the sole cluster in clusters/).
-    #[arg(long, global = true)]
-    cluster: Option<String>,
-
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -32,18 +28,20 @@ struct Cli {
 enum Cmd {
     /// Deploy a cluster: author the lock, then converge every host toward it.
     Deploy {
-        /// Cluster-data repo.
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
         #[arg(long)]
-        data: PathBuf,
+        cluster: PathBuf,
         /// Path to the seed — the one credential a deploy holds.
         #[arg(long)]
         seed: PathBuf,
     },
     /// Resolve the cluster and write its lock, without deploying.
     Lock {
-        /// Cluster-data repo.
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
         #[arg(long)]
-        data: PathBuf,
+        cluster: PathBuf,
         /// Path to the seed — the lock's identity facts are derived from it.
         #[arg(long)]
         seed: PathBuf,
@@ -60,15 +58,14 @@ fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let flake = flake_path(cli.flake)?;
-    let cluster = cli.cluster.as_deref();
     match cli.cmd {
-        Cmd::Deploy { data, seed } => {
+        Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
-            deploy::reconcile(&seed, cluster, &data, &flake)
+            deploy::reconcile(&seed, &cluster, &flake)
         }
-        Cmd::Lock { data, seed } => {
+        Cmd::Lock { cluster, seed } => {
             let seed = Seed::load(&seed)?;
-            deploy::lock(&seed, cluster, &data)
+            deploy::lock(&seed, &cluster)
         }
     }
 }
