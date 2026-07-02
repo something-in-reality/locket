@@ -53,7 +53,7 @@ impl Resolved {
     }
 }
 
-pub fn resolve(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Result<Resolved> {
+pub fn resolve(seed: &Seed, cluster: Option<&str>, data: &Path) -> Result<Resolved> {
     let root = repo_root(data)?;
     let (name, manifest_path) = pick_cluster(&root, cluster)?;
     let text = fs::read_to_string(&manifest_path)
@@ -332,28 +332,17 @@ fn subpath(root: &Path, p: &Path) -> Result<Subpath> {
     Subpath::try_from(rel(root, p)?)
 }
 
-fn repo_root(data: Option<&Path>) -> Result<PathBuf> {
-    if let Some(d) = data {
-        let dir = d
-            .canonicalize()
-            .with_context(|| format!("resolving {}", d.display()))?;
-        if !dir.join("clusters").is_dir() {
-            bail!(
-                "{} is not a cluster-data repo (no clusters/ directory)",
-                dir.display()
-            );
-        }
-        return Ok(dir);
+fn repo_root(data: &Path) -> Result<PathBuf> {
+    let dir = data
+        .canonicalize()
+        .with_context(|| format!("resolving {}", data.display()))?;
+    if !dir.join("clusters").is_dir() {
+        bail!(
+            "{} is not a cluster-data repo (no clusters/ directory)",
+            dir.display()
+        );
     }
-    let mut dir = std::env::current_dir()?;
-    loop {
-        if dir.join("clusters").is_dir() {
-            return Ok(dir);
-        }
-        if !dir.pop() {
-            bail!("not inside a cluster-data repo (no clusters/ directory above the cwd)");
-        }
-    }
+    Ok(dir)
 }
 
 /// A cluster is a directory `clusters/<name>/` holding `cluster.toml` (the

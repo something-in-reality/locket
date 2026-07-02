@@ -39,18 +39,18 @@ struct Cli {
 enum Cmd {
     /// Deploy a cluster: author the lock, then converge every host toward it.
     Deploy {
-        /// Cluster-data repo (defaults to the repo enclosing the cwd).
+        /// Cluster-data repo.
         #[arg(long)]
-        data: Option<PathBuf>,
+        data: PathBuf,
         /// Path to the seed — the one credential a deploy holds.
         #[arg(long)]
         seed: PathBuf,
     },
     /// Resolve the cluster and write its lock, without deploying.
     Lock {
-        /// Cluster-data repo (defaults to the repo enclosing the cwd).
+        /// Cluster-data repo.
         #[arg(long)]
-        data: Option<PathBuf>,
+        data: PathBuf,
         /// Path to the seed — the lock's identity facts are derived from it.
         #[arg(long)]
         seed: PathBuf,
@@ -71,11 +71,11 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Deploy { data, seed } => {
             let seed = Seed::load(&seed)?;
-            deploy::reconcile(&seed, cluster, data.as_deref(), &flake)
+            deploy::reconcile(&seed, cluster, &data, &flake)
         }
         Cmd::Lock { data, seed } => {
             let seed = Seed::load(&seed)?;
-            deploy::lock(&seed, cluster, data.as_deref())
+            deploy::lock(&seed, cluster, &data)
         }
     }
 }

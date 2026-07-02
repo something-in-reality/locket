@@ -68,7 +68,7 @@ fn resolve_projects_a_minimal_cluster() {
     fixture(repo.path());
 
     // act
-    let resolved = resolve::resolve(&seed(), None, Some(repo.path())).expect("resolve");
+    let resolved = resolve::resolve(&seed(), None, repo.path()).expect("resolve");
 
     // assert — the projection is complete and in declared order
     let host = &resolved.lock.hosts["a"];
@@ -135,7 +135,7 @@ fn resolve_refuses_a_feature_that_does_not_exist() {
     );
 
     // act
-    let err = resolve::resolve(&seed(), None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, repo.path())
         .err()
         .expect("resolve should refuse");
 
@@ -155,7 +155,7 @@ fn resolve_refuses_a_duplicate_feature() {
     );
 
     // act
-    let err = resolve::resolve(&seed(), None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, repo.path())
         .err()
         .expect("resolve should refuse");
 
@@ -175,7 +175,7 @@ fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
     );
 
     // act
-    let err = resolve::resolve(&seed(), None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, repo.path())
         .err()
         .expect("resolve should refuse");
 
@@ -195,7 +195,7 @@ fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
     );
 
     // act
-    let err = resolve::resolve(&seed(), None, Some(repo.path()))
+    let err = resolve::resolve(&seed(), None, repo.path())
         .err()
         .expect("resolve should refuse");
 
