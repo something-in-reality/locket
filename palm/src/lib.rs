@@ -18,10 +18,6 @@
 //!        ▼  palm/nix/compose.nix — the one interpreter
 //! nixosConfigurations                      (closures)
 //! ```
-//!
-//! The lock is *facts + a pin*: identity, the feature projection, placements,
-//! and a content-addressed pin to the feature tree. Config stays as real
-//! `.nix` in that tree; the lock points at it by subpath, never inlines it.
 
 pub mod cloud;
 pub mod deploy;

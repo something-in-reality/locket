@@ -58,14 +58,11 @@ fn fixture(root: &Path) {
 
 #[test]
 fn resolve_projects_a_minimal_cluster() {
-    // arrange
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
 
-    // act
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
 
-    // assert
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read; no cloud ⇒ metal.
     assert_eq!(host.system.as_str(), "aarch64-linux");
@@ -115,7 +112,6 @@ fn resolve_projects_a_minimal_cluster() {
 
 #[test]
 fn resolve_refuses_a_feature_that_does_not_exist() {
-    // arrange
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -124,18 +120,15 @@ fn resolve_refuses_a_feature_that_does_not_exist() {
         "[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"ghost\"]\n",
     );
 
-    // act
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    // assert
     assert!(err.to_string().contains("ghost"), "{err:#}");
 }
 
 #[test]
 fn resolve_refuses_a_duplicate_feature() {
-    // arrange
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -144,18 +137,15 @@ fn resolve_refuses_a_duplicate_feature() {
         "[cluster]\nbaseline = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"dev\", \"dev\"]\n",
     );
 
-    // act
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    // assert
     assert!(err.to_string().contains("twice"), "{err:#}");
 }
 
 #[test]
 fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
-    // arrange
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -164,18 +154,15 @@ fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
         "[cluster]\nbaseline = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"nix\"]\n",
     );
 
-    // act
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    // assert
     assert!(err.to_string().contains("baseline"), "{err:#}");
 }
 
 #[test]
 fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
-    // arrange
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -184,11 +171,9 @@ fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
         "[cluster]\nbaseline = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
     );
 
-    // act
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    // assert
     assert!(err.to_string().contains("ghost"), "{err:#}");
 }

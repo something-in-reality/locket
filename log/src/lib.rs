@@ -1,7 +1,5 @@
-//! The log — the one write path and the one source of truth. A thin client
-//! over Iggy: `publish` appends, `consume` tails a topic from a durable
-//! per-consumer offset, `commit` records progress. Every payload is a
-//! protobuf message; `content_type` names it.
+//! The log — the one write path and the one source of truth: a thin client
+//! over Iggy. Every payload is a protobuf message named by its `content_type`.
 //!
 //! The log is a loopback socket on every host ([`LOCAL`]): Iggy itself on the
 //! log host, an irohd tunnel everywhere else. Nothing here networks.
@@ -324,7 +322,6 @@ mod tests {
         assert!(named("deploy").is_ok());
     }
 
-    // Commit then resume: a consumer that committed offset 0 continues at 1.
     #[tokio::test]
     #[ignore = "needs a running iggy-server"]
     async fn commit_then_resume() {
@@ -349,7 +346,6 @@ mod tests {
         assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
     }
 
-    // The full loop against a live log; needs `iggy-server` at LOCAL.
     #[tokio::test]
     #[ignore = "needs a running iggy-server"]
     async fn publish_then_replay() {
