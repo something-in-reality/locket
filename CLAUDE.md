@@ -29,6 +29,13 @@ Delete stale comments on sight — inherited comment style in this codebase is n
 nextest, and the VM integration tests. Commits are brief and technical; commit at checkpoints, push before
 anything risky.
 
+## Gotchas
+
+- A git flake's `inputs.self` excludes untracked files — `git add` new files before `nix flake check`, or the
+  check runs against a tree without them.
+- `nix store add` inside the tool sandbox writes to an overlay the nix daemon cannot see; palm (and anything
+  else that stages store paths) must run unsandboxed.
+
 ## Hard rule
 
 Never run an activation that could break SSH to dev-vm (this box) unless belmont, infra, and fable-context are
