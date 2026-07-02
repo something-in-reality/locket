@@ -1,0 +1,369 @@
+//! The log — the one write path and the one source of truth. A thin client
+//! over Iggy: `publish` appends, `consume` tails a topic from a durable
+//! per-consumer offset, `commit` records progress. Every payload is a
+//! protobuf message; `content_type` names it.
+//!
+//! The log is a loopback socket on every host ([`LOCAL`]): Iggy itself on the
+//! log host, an irohd tunnel everywhere else. Nothing here networks.
+
+use std::collections::{BTreeMap, HashMap};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use async_stream::try_stream;
+use futures::Stream;
+use iggy::prelude::*;
+use tokio::sync::Mutex;
+
+pub const LOCAL: &str = "127.0.0.1:8090";
+
+/// One Iggy stream namespaces the cluster; a topic is one ordered sequence on
+/// a single partition.
+const STREAM: &str = "log";
+const PARTITION_COUNT: u32 = 1;
+const PARTITION_ID: u32 = 0;
+
+/// How many records a poll draws, and how long a drained consumer waits
+/// before polling again.
+const BATCH: u32 = 1000;
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+const CONTENT_TYPE: &str = "content-type";
+
+/// An appended record. Iggy assigns `offset` and `timestamp`; a consumer is a
+/// position in this sequence.
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub topic: String,
+    pub offset: u64,
+    pub timestamp: u64,
+    pub payload: Vec<u8>,
+    pub content_type: Option<String>,
+}
+
+impl Event {
+    /// Whether this event carries an `M`.
+    pub fn is<M: Payload>(&self) -> bool {
+        self.content_type.as_deref() == Some(&content_type::<M>())
+    }
+
+    /// Decode the payload as an `M`; the content type must name it.
+    pub fn decode<M: Payload>(&self) -> Result<M> {
+        let want = content_type::<M>();
+        match self.content_type.as_deref() {
+            Some(ct) if ct == want => {
+                M::decode(self.payload.as_slice()).with_context(|| format!("decoding {want}"))
+            }
+            other => bail!("event at offset {} is {other:?}, not {want}", self.offset),
+        }
+    }
+}
+
+/// A log payload: a protobuf message whose type name rides the event as its
+/// content type — the one encoding for everything on the log.
+pub trait Payload: prost::Message + prost::Name + Default {}
+impl<T: prost::Message + prost::Name + Default> Payload for T {}
+
+fn content_type<M: prost::Name>() -> String {
+    format!("application/x-protobuf; type={}", M::full_name())
+}
+
+/// Where a read begins: the consumer's committed offset, the start of the
+/// topic, or an explicit offset.
+#[derive(Clone, Copy, Debug)]
+pub enum Cursor {
+    Resume,
+    Beginning,
+    At(u64),
+}
+
+/// A handle to the log. Cloning shares one connection and the producer cache.
+#[derive(Clone)]
+pub struct Log {
+    client: Arc<IggyClient>,
+    /// One initialised producer per topic — init is a per-topic cost.
+    producers: Arc<Mutex<HashMap<String, Arc<IggyProducer>>>>,
+}
+
+impl Log {
+    /// Connect to the log at `addr` (typically [`LOCAL`]).
+    pub async fn open(addr: &str) -> Result<Self> {
+        let client = IggyClient::from_connection_string(&format!("iggy://iggy:iggy@{addr}"))
+            .context("iggy connection string")?;
+        client.connect().await.context("connect to the log")?;
+        Ok(Self {
+            client: Arc::new(client),
+            producers: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    /// Append a message to `topic` — the one write path. The topic is created
+    /// on first use.
+    pub async fn publish<M: Payload>(&self, topic: &str, message: &M) -> Result<()> {
+        self.publish_raw(topic, message.encode_to_vec(), Some(&content_type::<M>()))
+            .await
+    }
+
+    /// Append raw bytes; `publish` is the typed front. Kept public for the
+    /// floor that relays foreign payloads (wasi:messaging) verbatim.
+    pub async fn publish_raw(
+        &self,
+        topic: &str,
+        payload: Vec<u8>,
+        content_type: Option<&str>,
+    ) -> Result<()> {
+        let producer = self.producer(topic).await?;
+        let builder = IggyMessage::builder().payload(payload.into());
+        let message = match content_type {
+            Some(ct) => {
+                let mut user = BTreeMap::new();
+                user.insert(
+                    HeaderKey::from_str(CONTENT_TYPE)?,
+                    HeaderValue::from_str(ct)?,
+                );
+                builder.user_headers(user).build()?
+            }
+            None => builder.build()?,
+        };
+        producer.send(vec![message]).await.context("publish")?;
+        Ok(())
+    }
+
+    async fn producer(&self, topic: &str) -> Result<Arc<IggyProducer>> {
+        named(topic)?;
+        let mut cache = self.producers.lock().await;
+        if let Some(producer) = cache.get(topic) {
+            return Ok(producer.clone());
+        }
+        let producer = self
+            .client
+            .producer(STREAM, topic)?
+            .create_stream_if_not_exists()
+            .create_topic_if_not_exists(
+                PARTITION_COUNT,
+                None,
+                IggyExpiry::NeverExpire,
+                MaxTopicSize::Unlimited,
+            )
+            .build();
+        producer.init().await.context("init producer")?;
+        let producer = Arc::new(producer);
+        cache.insert(topic.to_owned(), producer.clone());
+        Ok(producer)
+    }
+
+    /// Read `topic` from `from`, then tail it. Resilient by design: a topic
+    /// with no producer yet, or a transient poll error, reads as "nothing
+    /// yet" — a consumer may start before its producer. `consumer` names the
+    /// durable offset position (the host, for the daemons).
+    pub fn consume(
+        &self,
+        consumer: &str,
+        topic: &str,
+        from: Cursor,
+    ) -> Result<impl Stream<Item = Result<Event>>> {
+        named(topic)?;
+        let stream_id: Identifier = Identifier::named(STREAM)?;
+        let topic_id: Identifier = Identifier::named(topic)?;
+        let consumer = Consumer::new(Identifier::named(consumer)?);
+        let client = self.client.clone();
+        let topic_name = topic.to_owned();
+
+        Ok(try_stream! {
+            let mut next = start_offset(&client, &consumer, &stream_id, &topic_id, from).await;
+            loop {
+                match client
+                    .poll_messages(
+                        &stream_id,
+                        &topic_id,
+                        Some(PARTITION_ID),
+                        &consumer,
+                        &PollingStrategy::offset(next),
+                        BATCH,
+                        false,
+                    )
+                    .await
+                {
+                    Ok(polled) if !polled.messages.is_empty() => {
+                        for m in polled.messages {
+                            next = m.header.offset + 1;
+                            yield event(&topic_name, m);
+                        }
+                    }
+                    Ok(_) => tokio::time::sleep(POLL_INTERVAL).await,
+                    Err(e) => {
+                        tracing::debug!(topic = topic_name, "log not ready: {e}");
+                        tokio::time::sleep(POLL_INTERVAL).await;
+                    }
+                }
+            }
+        })
+    }
+
+    /// Record a consumer's progress: a later [`Cursor::Resume`] continues
+    /// past `offset`. At-least-once delivery is the contract — commit after
+    /// the effect, and make the effect idempotent.
+    pub async fn commit(&self, consumer: &str, topic: &str, offset: u64) -> Result<()> {
+        let consumer = Consumer::new(Identifier::named(consumer)?);
+        self.client
+            .store_consumer_offset(
+                &consumer,
+                &Identifier::named(STREAM)?,
+                &Identifier::named(topic)?,
+                Some(PARTITION_ID),
+                offset,
+            )
+            .await
+            .context("commit consumer offset")?;
+        Ok(())
+    }
+}
+
+/// Reject an all-digit topic: iggy parses it as a numeric id, which would
+/// address a different topic than its name.
+fn named(topic: &str) -> Result<()> {
+    if topic.parse::<u64>().is_ok() {
+        bail!("topic `{topic}` is all-digit; the log addresses topics by name");
+    }
+    Ok(())
+}
+
+async fn start_offset(
+    client: &IggyClient,
+    consumer: &Consumer,
+    stream: &Identifier,
+    topic: &Identifier,
+    from: Cursor,
+) -> u64 {
+    match from {
+        Cursor::Beginning => 0,
+        Cursor::At(offset) => offset,
+        // A consumer with no committed offset is fresh: start at 0.
+        Cursor::Resume => match client
+            .get_consumer_offset(consumer, stream, topic, Some(PARTITION_ID))
+            .await
+        {
+            Ok(Some(committed)) => committed.stored_offset + 1,
+            _ => 0,
+        },
+    }
+}
+
+fn event(topic: &str, m: IggyMessage) -> Event {
+    let mut content_type = None;
+    if let Some(map) = m.user_headers_map().ok().flatten() {
+        for (key, value) in map {
+            // `as_str`, not `to_string` — Display prepends the header kind.
+            if key.as_str().unwrap_or_default() == CONTENT_TYPE {
+                content_type = Some(value.as_str().unwrap_or_default().to_owned());
+            }
+        }
+    }
+    Event {
+        topic: topic.to_owned(),
+        offset: m.header.offset,
+        timestamp: m.header.timestamp,
+        payload: m.payload.to_vec(),
+        content_type,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use prost::Message;
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct Ping {
+        #[prost(string, tag = "1")]
+        host: String,
+        #[prost(uint64, tag = "2")]
+        generation: u64,
+    }
+
+    impl prost::Name for Ping {
+        const NAME: &'static str = "Ping";
+        const PACKAGE: &'static str = "test";
+    }
+
+    #[test]
+    fn typed_roundtrip_carries_the_type() {
+        let ping = Ping {
+            host: "dev-vm".into(),
+            generation: 7,
+        };
+        let event = Event {
+            topic: "t".into(),
+            offset: 3,
+            timestamp: 0,
+            payload: ping.encode_to_vec(),
+            content_type: Some(content_type::<Ping>()),
+        };
+        assert!(event.is::<Ping>());
+        assert_eq!(event.decode::<Ping>().unwrap(), ping);
+    }
+
+    #[test]
+    fn decode_refuses_a_mismatched_type() {
+        let event = Event {
+            topic: "t".into(),
+            offset: 0,
+            timestamp: 0,
+            payload: vec![],
+            content_type: Some("application/json".into()),
+        };
+        assert!(event.decode::<Ping>().is_err());
+    }
+
+    #[test]
+    fn rejects_all_digit_topics() {
+        assert!(named("2024").is_err());
+        assert!(named("deploy").is_ok());
+    }
+
+    // Commit then resume: a consumer that committed offset 0 continues at 1.
+    #[tokio::test]
+    #[ignore = "needs a running iggy-server"]
+    async fn commit_then_resume() {
+        let topic = "resume-test";
+        let log = Log::open(LOCAL).await.unwrap();
+        for generation in [1, 2] {
+            let ping = Ping {
+                host: "a".into(),
+                generation,
+            };
+            log.publish(topic, &ping).await.unwrap();
+        }
+
+        let stream = log.consume("resumer", topic, Cursor::Resume).unwrap();
+        futures::pin_mut!(stream);
+        let first = stream.next().await.unwrap().unwrap();
+        log.commit("resumer", topic, first.offset).await.unwrap();
+
+        let stream = log.consume("resumer", topic, Cursor::Resume).unwrap();
+        futures::pin_mut!(stream);
+        let second = stream.next().await.unwrap().unwrap();
+        assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
+    }
+
+    // The full loop against a live log; needs `iggy-server` at LOCAL.
+    #[tokio::test]
+    #[ignore = "needs a running iggy-server"]
+    async fn publish_then_replay() {
+        let topic = "replay-test";
+        let log = Log::open(LOCAL).await.unwrap();
+        let ping = Ping {
+            host: "a".into(),
+            generation: 1,
+        };
+        log.publish(topic, &ping).await.unwrap();
+
+        let stream = log.consume("t", topic, Cursor::Beginning).unwrap();
+        futures::pin_mut!(stream);
+        let first = stream.next().await.unwrap().unwrap();
+        assert_eq!(first.decode::<Ping>().unwrap(), ping);
+    }
+}

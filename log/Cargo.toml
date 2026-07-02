@@ -1,0 +1,16 @@
+[package]
+name = "log"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-stream = "0.3"
+futures = "0.3"
+iggy = "0.10"
+prost = "0.14"
+tokio.workspace = true
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile.workspace = true
