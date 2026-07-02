@@ -18,9 +18,20 @@ pub struct Config {
     pub key: PathBuf,
     /// The cluster relay; absent until the relay host exists.
     pub relay: Option<String>,
+    /// The cluster log; absent until the log host exists.
+    pub log: Option<LogEntry>,
     /// Every other roster member.
     #[serde(default)]
     pub peers: Vec<PeerEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogEntry {
+    /// The roster name of the host running the broker.
+    pub host: String,
+    /// The loopback socket every log client dials.
+    pub addr: std::net::SocketAddr,
 }
 
 #[derive(Debug, Deserialize)]

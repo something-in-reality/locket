@@ -15,6 +15,7 @@
       packagesFor = system: {
         irohd = withSystem system ({ config, ... }: config.packages.irohd);
         iroh-relay = withSystem system ({ config, ... }: config.packages.iroh-relay);
+        iggy-server = withSystem system ({ config, ... }: config.packages.iggy-server);
       };
     }).nixosConfigurations;
 }

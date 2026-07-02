@@ -1,6 +1,5 @@
 //! The 012 network: endpoint construction and the static roster. Wide-area
-//! addressing comes from the roster only — no lookup service. No host-to-host
-//! request channel; interaction is the log's.
+//! addressing comes from the roster only — no lookup service.
 
 use std::path::Path;
 
@@ -15,7 +14,6 @@ pub use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 
 /// One peer as the roster declares it: a name and the key the name dials to.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct Peer {
     pub name: String,
     pub id: EndpointId,
@@ -26,7 +24,6 @@ pub struct Peer {
 /// knowledge any 012 process has.
 #[derive(Debug, Clone)]
 pub struct Roster {
-    #[allow(dead_code)]
     pub peers: Vec<Peer>,
     pub relay: Option<RelayUrl>,
 }
@@ -60,7 +57,6 @@ impl Roster {
     }
 
     /// The dialable address of a roster peer: its key plus the cluster relay.
-    #[allow(dead_code)]
     pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
         let mut addr = EndpointAddr::new(peer.id);
         if let Some(url) = &self.relay {
@@ -71,7 +67,6 @@ impl Roster {
 
     /// The dialable address of a named peer, or `None` when the roster has no
     /// peer by that name.
-    #[allow(dead_code)]
     pub fn addr_of(&self, name: &str) -> Option<EndpointAddr> {
         self.peers
             .iter()
