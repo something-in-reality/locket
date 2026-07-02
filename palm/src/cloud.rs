@@ -9,7 +9,7 @@
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
-use cluster::Manifest;
+use crate::manifest::Manifest;
 
 /// The seed image cloud machines are born from: NixOS carrying the platform's
 /// own integration (`packages.digitalocean-image`), pinned like the

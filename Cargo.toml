@@ -1,24 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/cluster",
-  "crates/cloud",
-  "crates/identity",
-  "crates/secret",
-  "crates/deploy",
-  "crates/network",
-  "crates/irohd",
-  "crates/palm",
-]
-default-members = [
-  "crates/cluster",
-  "crates/cloud",
-  "crates/identity",
-  "crates/secret",
-  "crates/deploy",
-  "crates/network",
-  "crates/irohd",
-  "crates/palm",
+  "palm",
+  "palm/cli",
+  "irohd",
 ]
 
 [workspace.package]
@@ -31,12 +16,7 @@ version = "0.1.0"
 name = "palm"
 
 [workspace.dependencies]
-cluster = { path = "crates/cluster" }
-cloud = { path = "crates/cloud" }
-identity = { path = "crates/identity" }
-secret = { path = "crates/secret" }
-network = { path = "crates/network" }
-deploy = { path = "crates/deploy" }
+palm = { path = "palm" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"

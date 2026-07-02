@@ -1,10 +1,13 @@
 [package]
-name = "palm"
+name = "palm-cli"
 version = "0.1.0"
 edition.workspace = true
 
+[[bin]]
+name = "palm"
+path = "src/main.rs"
+
 [dependencies]
-deploy.workspace = true
-identity.workspace = true
+palm.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }

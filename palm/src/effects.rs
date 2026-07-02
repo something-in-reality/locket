@@ -9,8 +9,10 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
-use cluster::resolve::Resolved;
-use identity::{self, Seed};
+use crate::cloud;
+use crate::identity::{self, Seed};
+use crate::lock::{NarHash, Pin, StorePath};
+use crate::resolve::Resolved;
 
 /// Persist the resolved lock: write `clusters/<c>/lock`. Nix reads it through a
 /// content-addressed store path palm hands the build, never through git.
@@ -151,10 +153,10 @@ fn store_add_lock(lock: &Path) -> Result<String> {
 /// re-materialises the tree at build (`materialize_tree`) rather than commit a
 /// store path the GC may later reclaim. compose verifies the materialised tree
 /// against this hash with `builtins.fetchTree`.
-pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
+pub fn pin_tree(root: &Path) -> Result<Pin> {
     let staged = stage_pinnable(root)?;
-    let hash = cluster::NarHash::try_from(nar_hash(staged.path())?)?;
-    Ok(cluster::Pin::of(hash))
+    let hash = NarHash::try_from(nar_hash(staged.path())?)?;
+    Ok(Pin::of(hash))
 }
 
 /// Re-materialise the pinned feature tree into the store at build time and
@@ -163,9 +165,9 @@ pub fn pin_tree(root: &Path) -> Result<cluster::Pin> {
 /// demand. `nix_build` injects this path into the lock's pin; `fetchTree`
 /// refuses it unless its NAR hash matches the lock's, so a source that drifted
 /// since the lock fails the build loudly rather than building something stale.
-fn materialize_tree(root: &Path) -> Result<cluster::StorePath> {
+fn materialize_tree(root: &Path) -> Result<StorePath> {
     let staged = stage_pinnable(root)?;
-    cluster::StorePath::try_from(store_add(staged.path(), "features")?)
+    StorePath::try_from(store_add(staged.path(), "features")?)
 }
 
 /// Stage the pinnable tree into a tempdir: copy `features/`, dropping

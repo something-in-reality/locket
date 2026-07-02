@@ -16,9 +16,11 @@ use std::process::{Command, Stdio};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
-use identity::Seed;
-use cluster::{File, FeaturePath};
-use cluster::resolve::{placed_home, placed_root, rel, tree_of, walk};
+
+use crate::identity::{self, Seed};
+use crate::lock::File;
+use crate::manifest::FeaturePath;
+use crate::resolve::{placed_home, placed_root, rel, tree_of, walk};
 
 /// Decrypt every `.secret` the host's features carry and write the plaintext to
 /// its tree-derived destination on the local host. `humans` are the host's

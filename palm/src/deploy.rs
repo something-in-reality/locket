@@ -1,5 +1,5 @@
 //! deploy — palm's deploy core: drive every host toward the declared
-//! cluster. Planning is pure and lives in `cluster`; this crate is the impure
+//! cluster. Planning is pure and lives in `resolve`; this module is the impure
 //! edge (nix, tofu, secret sealing, identity minting) plus the per-host
 //! drive. One pass, no retries — a report is one observation of the cluster
 //! settling toward the manifest.
@@ -7,11 +7,10 @@
 use std::path::Path;
 
 use anyhow::Result;
-use identity::Seed;
-use cluster::resolve::{self, Resolved};
 
-mod effects;
-mod machine;
+use crate::identity::Seed;
+use crate::resolve::{self, Resolved};
+use crate::{effects, machine};
 
 /// Author the cluster: the generative half of a pass that writes the data
 /// repo. Resolves the cluster — host identities are derived from the seed as

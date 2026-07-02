@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{FeaturePath, File, Host, Lock, Manifest, Subpath, User};
+use crate::identity::{self, Seed};
+use crate::lock::{File, Host, Lock, Pin, User};
+use crate::manifest::{FeaturePath, Manifest, ManifestHost, Subpath};
 use anyhow::{Context, Result, anyhow, bail};
-use identity::Seed;
 use walkdir::WalkDir;
 
 pub struct Resolved {
@@ -42,7 +43,7 @@ impl Resolved {
     /// Complete the lock with the feature-tree pin — computed by the impure
     /// edge after minting — re-rendering so the committed JSON carries it.
     /// resolve stays pure; this is where the pin lands.
-    pub fn set_pin(&mut self, pin: crate::Pin) -> Result<()> {
+    pub fn set_pin(&mut self, pin: Pin) -> Result<()> {
         self.lock.pin = Some(pin);
         self.rendered = self.lock.to_json()?;
         self.changed = fs::read_to_string(&self.path)
@@ -110,8 +111,8 @@ fn resolve_host(
     seed: &Seed,
     root: &Path,
     host: &str,
-    decl: &crate::ManifestHost,
-    baseline: &[crate::FeaturePath],
+    decl: &ManifestHost,
+    baseline: &[FeaturePath],
 ) -> Result<Host> {
     // The complete feature list: the cluster baseline first (membership
     // defaults and the network organ, all declared as data in

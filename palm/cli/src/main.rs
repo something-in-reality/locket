@@ -13,7 +13,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use identity::Seed;
+use palm::deploy;
+use palm::identity::{self, Seed};
 
 #[derive(Parser)]
 #[command(

@@ -1,0 +1,142 @@
+//! The lock: `clusters/<c>/lock` — facts + a pin; Nix reads it, then the
+//! pinned tree.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::identity::EndpointId;
+use crate::manifest::{FeaturePath, HostName, Platform, Subpath, System, name_type};
+
+name_type!(
+    /// A `/nix/store/…` path, as `nix store add` prints it.
+    StorePath,
+    |s: &str| s.starts_with("/nix/store/"),
+    "a /nix/store/… path"
+);
+
+name_type!(
+    /// An SRI NAR hash, as `nix hash path` prints it (`sha256-…`).
+    NarHash,
+    |s: &str| s.starts_with("sha256-") || s.starts_with("sha256:"),
+    "an SRI hash, e.g. sha256-…"
+);
+
+/// A content-addressed pin to the feature tree: the recursive NAR hash of the
+/// pinnable tree, shaped as the integrity half of a flake.lock `path` node
+/// (`{ type = "path"; narHash; }`). The committed lock holds *only* the hash —
+/// never a `/nix/store` path, which is machine-local and garbage-collectable,
+/// so a committed lock that named one could not be rebuilt after a GC. At build
+/// time palm re-materialises the tree from source and injects its store path,
+/// completing the node `builtins.fetchTree` consumes; fetchTree verifies the
+/// materialised tree against this hash. Identical content yields the identical
+/// hash, so the pin is reproducible: palm regenerates the store path on demand.
+///
+/// The hash is write-only — held to be rendered for `fetchTree` to verify,
+/// never read back — so the field is private behind `Pin::of`.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    #[serde(rename = "type")]
+    kind: PinKind,
+    #[serde(rename = "narHash")]
+    nar_hash: NarHash,
+}
+
+/// The flake.lock node type. Only `path` exists today; the field pins the
+/// `"type": "path"` discriminator `fetchTree` dispatches on.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PinKind {
+    Path,
+}
+
+impl Pin {
+    /// The pin for a tree: its recursive NAR hash, as `nix hash path` produces
+    /// it. The store path is not recorded — palm re-derives it at build from the
+    /// same content, so it need not (and must not) live in the committed lock.
+    pub fn of(nar_hash: NarHash) -> Self {
+        Pin {
+            kind: PinKind::Path,
+            nar_hash,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Lock {
+    pub cluster: String,
+    /// URL of the cluster's relay, derived from the `relay` feature's
+    /// settings on whichever host declares it. None until a relay exists.
+    pub relay_url: Option<String>,
+    /// Content-addressed pin to the feature tree. `None` only in the
+    /// pre-author draft `resolve` produces; a committed lock always carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
+    pub hosts: BTreeMap<HostName, Host>,
+}
+
+/// A file placed onto a host: repo-relative `src` lands at the absolute `dst`,
+/// owned by `owner:group`, with `dirs` (its ancestor directories, absolute)
+/// created and owned the same. palm resolves destination and ownership from
+/// the tree — a `home/` file under the user's home, a `root/` file at the
+/// absolute path from `/` — so the interpreter places what it is handed and
+/// decides nothing.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    pub src: String,
+    pub dst: String,
+    pub owner: String,
+    pub group: String,
+    /// Ancestor directories to create (absolute), owned like the file.
+    /// Always present — empty when the destination sits at the tree root.
+    #[serde(default)]
+    pub dirs: Vec<String>,
+}
+
+/// A user on a host, declared by a `users/<name>` feature whose
+/// `default.nix` carries `user = {…}`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct User {
+    pub name: String,
+    /// Tree-relative subpath to the user's `default.nix` in the pinned feature
+    /// tree (e.g. `features/users/dyl/default.nix`). compose imports the real
+    /// file by subpath.
+    pub module: Subpath,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Host {
+    pub system: System,
+    pub platform: Platform,
+    /// The complete feature list: the cluster baseline followed by this
+    /// host's declared features. The interpreter receives it verbatim.
+    pub features: Vec<FeaturePath>,
+    /// Users declared by this host's `users/<name>` features.
+    pub users: Vec<User>,
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    /// The host's endpoint id: the public half of its iroh key, derived from
+    /// the seed at resolve. Always present — identity is a derived fact.
+    pub endpoint: EndpointId,
+    /// Every config module, in merge order (features in declared order), as a
+    /// tree-relative subpath into the pinned feature tree (e.g.
+    /// `features/security/default.nix`). compose imports the real `.nix`.
+    pub modules: Vec<Subpath>,
+    /// Files placed onto the host from the store: a feature's `home/` tree for
+    /// each human user (owned by that user), and its `root/` tree at the
+    /// absolute path from `/` (owned by root). Owner is the tree, never
+    /// declared. Secrets are not here — a `.secret` is a deploy-time delivery,
+    /// never a committed artifact nor part of the lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+}
+
+impl Lock {
+    /// Stable, diff-friendly rendering; the lock is committed and never hand
+    /// edited. Nothing in Rust reads the lock back — palm authors it, Nix
+    /// interprets it — so there is no parse-side schema check to keep in sync.
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self).context("serializing the lock")? + "\n")
+    }
+}

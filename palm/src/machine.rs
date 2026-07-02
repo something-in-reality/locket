@@ -9,11 +9,11 @@
 use std::path::Path;
 
 use anyhow::Result;
-use cluster::HostName;
-use cluster::resolve::Resolved;
-use identity::Seed;
 
-use crate::effects;
+use crate::identity::Seed;
+use crate::manifest::HostName;
+use crate::resolve::Resolved;
+use crate::{effects, secret};
 
 pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     // Resources converge before machines do.

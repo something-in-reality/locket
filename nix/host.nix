@@ -39,12 +39,13 @@
           }
         );
 
-        # palm: the deploy tool — deploy a cluster.
+        # palm: the deploy tool — deploy a cluster. The palm-cli package
+        # produces the `palm` binary over the palm library.
         palm = craneLib.buildPackage (
           args
           // {
             pname = "palm";
-            cargoExtraArgs = "-p palm";
+            cargoExtraArgs = "-p palm-cli";
             doCheck = false;
           }
         );

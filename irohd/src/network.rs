@@ -13,10 +13,13 @@ use iroh::{RelayMap, RelayMode};
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, SecretKey};
 
 // ---------------------------------------------------------------------------
-// Roster: the cluster as dialing material.
+// Roster: the cluster as dialing material. The dialing surface (peers and
+// their addresses) awaits its first protocol consumer; irohd binds and joins
+// but dials no one yet.
 
 /// One peer as the roster declares it: a name and the key the name dials to.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Peer {
     pub name: String,
     pub id: EndpointId,
@@ -27,6 +30,7 @@ pub struct Peer {
 /// knowledge any 012 process has.
 #[derive(Debug, Clone)]
 pub struct Roster {
+    #[allow(dead_code)]
     pub peers: Vec<Peer>,
     pub relay: Option<RelayUrl>,
 }
@@ -60,6 +64,7 @@ impl Roster {
     }
 
     /// The dialable address of a roster peer: its key plus the cluster relay.
+    #[allow(dead_code)]
     pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
         let mut addr = EndpointAddr::new(peer.id);
         if let Some(url) = &self.relay {
@@ -70,6 +75,7 @@ impl Roster {
 
     /// The dialable address of a named peer, or `None` when the roster has no
     /// peer by that name.
+    #[allow(dead_code)]
     pub fn addr_of(&self, name: &str) -> Option<EndpointAddr> {
         self.peers
             .iter()
