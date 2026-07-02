@@ -322,10 +322,21 @@ mod tests {
         assert!(named("deploy").is_ok());
     }
 
+    // The broker's state is durable: a fresh topic and consumer per run keep
+    // the live tests repeatable against a deployed log.
+    fn unique(name: &str) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!("{name}-{nanos}")
+    }
+
     #[tokio::test]
     #[ignore = "needs a running iggy-server"]
     async fn commit_then_resume() {
-        let topic = "resume-test";
+        let topic = &unique("resume-test");
+        let consumer = &unique("resumer");
         let log = Log::open(LOCAL).await.unwrap();
         for generation in [1, 2] {
             let ping = Ping {
@@ -335,12 +346,12 @@ mod tests {
             log.publish(topic, &ping).await.unwrap();
         }
 
-        let stream = log.consume("resumer", topic, Cursor::Resume).unwrap();
+        let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
         futures::pin_mut!(stream);
         let first = stream.next().await.unwrap().unwrap();
-        log.commit("resumer", topic, first.offset).await.unwrap();
+        log.commit(consumer, topic, first.offset).await.unwrap();
 
-        let stream = log.consume("resumer", topic, Cursor::Resume).unwrap();
+        let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
         futures::pin_mut!(stream);
         let second = stream.next().await.unwrap().unwrap();
         assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
@@ -349,7 +360,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a running iggy-server"]
     async fn publish_then_replay() {
-        let topic = "replay-test";
+        let topic = &unique("replay-test");
         let log = Log::open(LOCAL).await.unwrap();
         let ping = Ping {
             host: "a".into(),

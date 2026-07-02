@@ -35,3 +35,13 @@ pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
     resolved.report();
     Ok(())
 }
+
+/// Author the lock and build host closures; no machine is touched.
+pub fn build(seed: &Seed, cluster: &Path, flake: &Path, host: Option<&str>) -> Result<()> {
+    let mut resolved = resolve::resolve(seed, cluster)?;
+    let pin = effects::pin_tree(&resolved.root)?;
+    resolved.set_pin(pin)?;
+    effects::commit_lock(&resolved)?;
+    resolved.report();
+    machine::build(&resolved, flake, host)
+}

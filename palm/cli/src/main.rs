@@ -46,6 +46,19 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
+    /// Build host closures without touching any machine.
+    Build {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — the lock's identity facts are derived from it.
+        #[arg(long)]
+        seed: PathBuf,
+        /// Build only this host.
+        #[arg(long)]
+        host: Option<String>,
+    },
 }
 
 fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
@@ -66,6 +79,14 @@ fn main() -> Result<()> {
         Cmd::Lock { cluster, seed } => {
             let seed = Seed::load(&seed)?;
             deploy::lock(&seed, &cluster)
+        }
+        Cmd::Build {
+            cluster,
+            seed,
+            host,
+        } => {
+            let seed = Seed::load(&seed)?;
+            deploy::build(&seed, &cluster, &flake, host.as_deref())
         }
     }
 }

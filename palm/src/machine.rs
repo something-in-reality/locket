@@ -44,6 +44,34 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build host closures without touching any machine. `host` scopes to one —
+/// cross-system hosts fail to build locally until remote builders exist.
+pub fn build(resolved: &Resolved, flake: &Path, host: Option<&str>) -> Result<()> {
+    let mut failed = 0;
+    for name in resolved.lock.hosts.keys() {
+        if host.is_some_and(|h| h != name.as_str()) {
+            continue;
+        }
+        match effects::nix_build(
+            flake,
+            &resolved.root,
+            &resolved.path,
+            name.as_str(),
+            "toplevel",
+        ) {
+            Ok(toplevel) => println!("{name}: {}", toplevel.display()),
+            Err(e) => {
+                failed += 1;
+                println!("{name}: failed — {e:#}");
+            }
+        }
+    }
+    if failed > 0 {
+        anyhow::bail!("{failed} host(s) failed to build");
+    }
+    Ok(())
+}
+
 fn local_host(resolved: &Resolved) -> Option<HostName> {
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
     let name = hostname.trim();
