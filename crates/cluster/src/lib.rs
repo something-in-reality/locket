@@ -9,7 +9,7 @@
 //! Flow, one direction only:
 //!
 //! ```text
-//! clusters/<c>/cluster.toml + hosts/ + features/   (human-written declarations)
+//! clusters/<c>/cluster.toml + features/            (human-written declarations)
 //!        │
 //!        ▼  `palm` — the one reader: walk, validate, derive, enumerate
 //! clusters/<c>/lock                        (generated, committed, never hand-edited)
@@ -116,17 +116,37 @@ name_type!(
     "a relative path with no `..` segments"
 );
 
-name_type!(
-    /// A Nix system double, e.g. `x86_64-linux` or `aarch64-darwin` — the
-    /// `<cpu>-<kernel>` pair a host's hardware report names.
-    System,
-    |s: &str| {
-        s.contains('-')
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    },
-    "<cpu>-<kernel>, e.g. x86_64-linux"
-);
+/// The nix system double a host's closure is built for — the one hardware
+/// decision the manifest carries, known at the moment of action (the machine
+/// bought, the droplet sized). Declared in full: nothing is implicit, and the
+/// set is closed — buying a new kind of machine extends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum System {
+    #[serde(rename = "x86_64-linux")]
+    X86_64Linux,
+    #[serde(rename = "aarch64-linux")]
+    Aarch64Linux,
+}
+
+impl System {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            System::X86_64Linux => "x86_64-linux",
+            System::Aarch64Linux => "aarch64-linux",
+        }
+    }
+}
+
+/// What the machine is, for the interpreter's platform module: bare metal
+/// takes palm's one disk rule and boot contract; a cloud host is born from a
+/// pre-formatted provider image and is never formatted. Derived from the
+/// cloud declaration, never written by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Metal,
+    Digitalocean,
+}
 
 // ---------------------------------------------------------------------------
 // Manifest: clusters/<name>/cluster.toml, exactly as written.
@@ -154,6 +174,9 @@ pub struct ClusterDefaults {
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestHost {
+    /// The system double the machine's closure is built for. Declared, not
+    /// observed: you know it when you act.
+    pub system: System,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
     /// cluster baseline (`[cluster] baseline`) is prepended at resolve time
     /// and must not be repeated here.
@@ -193,6 +216,16 @@ pub struct RelaySettings {
 }
 
 impl ManifestHost {
+    /// The platform the cloud declaration implies; metal when there is none.
+    /// A provider palm cannot render is refused at read time.
+    pub fn platform(&self) -> Result<Platform> {
+        match self.cloud.as_ref().map(|c| c.provider.as_str()) {
+            None => Ok(Platform::Metal),
+            Some("digitalocean") => Ok(Platform::Digitalocean),
+            Some(other) => bail!("unknown cloud provider `{other}`"),
+        }
+    }
+
     /// The relay this host declares, if any, parsed from its settings. A
     /// malformed `[relay]` table is a read-time error, not a silent skip.
     pub fn relay(&self) -> Result<Option<RelaySettings>> {
@@ -357,10 +390,12 @@ pub struct User {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Host {
-    /// From `hosts/<h>/facter.json` — the observed hardware truth.
-    /// `None` means the host is not yet buildable: declared and
-    /// deployable-to, with no hardware report observed yet.
-    pub system: Option<System>,
+    /// The system double the closure is built for, as declared. Always
+    /// present — a declared host is buildable the moment it is named.
+    pub system: System,
+    /// The platform module the interpreter applies: palm's disk rule and
+    /// boot contract on metal, the provider's image contract in the cloud.
+    pub platform: Platform,
     /// The complete feature list: the cluster baseline followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<FeaturePath>,
@@ -381,16 +416,6 @@ pub struct Host {
     /// never a committed artifact nor part of the lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
-}
-
-impl Host {
-    /// A buildable host: one whose hardware report has been observed, so a
-    /// system can be composed for it. `system` is the report's only trace, so
-    /// the distinction is named here rather than re-derived as a bare
-    /// `Option` probe at every call site.
-    pub fn is_buildable(&self) -> bool {
-        self.system.is_some()
-    }
 }
 
 impl Lock {

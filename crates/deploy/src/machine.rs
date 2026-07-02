@@ -9,9 +9,9 @@
 use std::path::Path;
 
 use anyhow::Result;
-use identity::Seed;
 use cluster::HostName;
 use cluster::resolve::Resolved;
+use identity::Seed;
 
 use crate::effects;
 
@@ -24,11 +24,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     let mut report = Vec::with_capacity(hosts.len());
     for host in hosts {
         let outcome = if local.as_ref() == Some(&host) {
-            if resolved.lock.hosts[&host].is_buildable() {
-                converge(seed, &resolved, flake, host.as_str())
-            } else {
-                Ok("declared, no hardware report — skipped".to_string())
-            }
+            converge(seed, &resolved, flake, host.as_str())
         } else {
             Ok("remote — awaiting network transport".to_string())
         };
@@ -41,7 +37,11 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     }
 
     println!("\ndeploy report — cluster `{}`:", resolved.lock.cluster);
-    let width = report.iter().map(|(h, _)| h.as_str().len()).max().unwrap_or(0);
+    let width = report
+        .iter()
+        .map(|(h, _)| h.as_str().len())
+        .max()
+        .unwrap_or(0);
     for (host, line) in &report {
         println!("  {host:width$}  {line}");
     }
@@ -85,7 +85,10 @@ fn converge(seed: &Seed, resolved: &Resolved, flake: &Path, host: &str) -> Resul
     Ok(if switched {
         format!("switched → {} (secrets delivered)", short(&toplevel))
     } else {
-        format!("converged — unchanged ({}); secrets delivered", short(&toplevel))
+        format!(
+            "converged — unchanged ({}); secrets delivered",
+            short(&toplevel)
+        )
     })
 }
 

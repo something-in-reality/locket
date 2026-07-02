@@ -136,6 +136,7 @@ mod tests {
         let manifest = Manifest::parse(
             r#"
             [hosts.digital-ocean-1]
+            system = "x86_64-linux"
             features = ["relay"]
             [hosts.digital-ocean-1.cloud]
             provider = "digitalocean"
@@ -168,6 +169,7 @@ mod tests {
         let manifest = Manifest::parse(
             r#"
             [hosts.dev-vm]
+            system = "x86_64-linux"
             features = []
             "#,
         )

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{File, FeaturePath, Host, Lock, Manifest, Subpath, System, User};
+use crate::{FeaturePath, File, Host, Lock, Manifest, Subpath, User};
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Seed;
 use walkdir::WalkDir;
@@ -26,13 +26,10 @@ pub struct Resolved {
 
 impl Resolved {
     pub fn report(&self) {
-        let buildable = self.lock.hosts.values().filter(|h| h.is_buildable()).count();
         println!(
-            "cluster `{}`: {} hosts ({} buildable, {} pending){} → {}",
+            "cluster `{}`: {} hosts{} → {}",
             self.lock.cluster,
             self.lock.hosts.len(),
-            buildable,
-            self.lock.hosts.len() - buildable,
             if self.changed {
                 ", regenerated"
             } else {
@@ -106,9 +103,9 @@ pub fn resolve(seed: &Seed, cluster: Option<&str>, data: Option<&Path>) -> Resul
 
 /// One host's complete projection: the cluster baseline prepended to the
 /// host's declared features, every feature validated against the repo,
-/// hardware report and identity read, every config module and home file
-/// enumerated. Hardware is the host's own `hardware.nix` — palm models none
-/// of it, so the resolver carries no boot facts.
+/// identity derived, every config module and home file enumerated. Nothing
+/// about the machine is read from disk — arch is declared, hardware binds on
+/// the target at boot.
 fn resolve_host(
     seed: &Seed,
     root: &Path,
@@ -116,8 +113,6 @@ fn resolve_host(
     decl: &crate::ManifestHost,
     baseline: &[crate::FeaturePath],
 ) -> Result<Host> {
-    let host_dir = root.join("hosts").join(host);
-
     // The complete feature list: the cluster baseline first (membership
     // defaults and the network organ, all declared as data in
     // `[cluster] baseline`), then this host's own features. The interpreter
@@ -133,17 +128,8 @@ fn resolve_host(
         }
     }
 
-    let report = facter_of(&host_dir).with_context(|| format!("host `{host}`"))?;
-    let system = match report.as_ref() {
-        Some(r) => {
-            let double = r["system"]
-                .as_str()
-                .context("facter.json has no `system` field")
-                .with_context(|| format!("host `{host}`"))?;
-            Some(System::try_from(double.to_string()).with_context(|| format!("host `{host}`"))?)
-        }
-        None => None,
-    };
+    let system = decl.system;
+    let platform = decl.platform().with_context(|| format!("host `{host}`"))?;
 
     let endpoint = identity::node_id(seed, host)?;
 
@@ -157,6 +143,7 @@ fn resolve_host(
 
     Ok(Host {
         system,
+        platform,
         features,
         users,
         settings,
@@ -285,18 +272,6 @@ fn rel_ancestors(rel: &str) -> Vec<String> {
     out
 }
 
-/// The facter report — the observed hardware truth. A missing report
-/// means the host is not yet buildable.
-fn facter_of(host_dir: &Path) -> Result<Option<serde_json::Value>> {
-    let facter = host_dir.join("facter.json");
-    if !facter.is_file() {
-        return Ok(None);
-    }
-    let report =
-        serde_json::from_str(&fs::read_to_string(&facter)?).context("parsing facter.json")?;
-    Ok(Some(report))
-}
-
 /// All `.nix` files under a unit, sorted, excluding files in a placement tree
 /// (`home/`, `root/`) — those are placed, not imported as modules.
 fn nix_modules(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -336,7 +311,9 @@ pub fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
         .filter_map(|e| match e {
             Ok(e) if e.file_type().is_file() => Some(Ok(e.into_path())),
             Ok(_) => None,
-            Err(e) => Some(Err(anyhow::Error::new(e).context(format!("walking {}", dir.display())))),
+            Err(e) => Some(Err(
+                anyhow::Error::new(e).context(format!("walking {}", dir.display()))
+            )),
         })
         .collect()
 }

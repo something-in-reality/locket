@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
-use identity::{self, Seed};
 use cluster::resolve::Resolved;
+use identity::{self, Seed};
 
 /// Persist the resolved lock: write `clusters/<c>/lock`. Nix reads it through a
 /// content-addressed store path palm hands the build, never through git.
@@ -144,8 +144,8 @@ fn store_add_lock(lock: &Path) -> Result<String> {
     store_add(tmp.path(), "cluster")
 }
 
-/// Pin the feature tree: stage `features/` + `hosts/` (dropping `.secret`
-/// files — nothing secret rides the world-readable store) and record the
+/// Pin the feature tree: stage `features/` (dropping `.secret` files —
+/// nothing secret rides the world-readable store) and record the
 /// recursive NAR hash of that content as the lock's pin. No store path is
 /// recorded: identical content yields the identical hash, so palm
 /// re-materialises the tree at build (`materialize_tree`) rather than commit a
@@ -168,15 +168,13 @@ fn materialize_tree(root: &Path) -> Result<cluster::StorePath> {
     cluster::StorePath::try_from(store_add(staged.path(), "features")?)
 }
 
-/// Stage the pinnable tree into a tempdir: copy `features/` and `hosts/`,
-/// dropping `.secret` files. The shared front of `pin_tree` (which hashes it)
-/// and `materialize_tree` (which ingests it) — one definition of what the pin
+/// Stage the pinnable tree into a tempdir: copy `features/`, dropping
+/// `.secret` files. The shared front of `pin_tree` (which hashes it) and
+/// `materialize_tree` (which ingests it) — one definition of what the pin
 /// covers.
 fn stage_pinnable(root: &Path) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("tempdir for the feature tree")?;
-    for sub in ["features", "hosts"] {
-        copy_pinnable(&root.join(sub), &tmp.path().join(sub))?;
-    }
+    copy_pinnable(&root.join("features"), &tmp.path().join("features"))?;
     Ok(tmp)
 }
 
@@ -189,7 +187,12 @@ fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
     }
     for entry in WalkDir::new(src).sort_by_file_name() {
         let entry = entry.with_context(|| format!("walking {}", src.display()))?;
-        let to = dst.join(entry.path().strip_prefix(src).expect("walkdir path under src"));
+        let to = dst.join(
+            entry
+                .path()
+                .strip_prefix(src)
+                .expect("walkdir path under src"),
+        );
         let is_secret = entry.path().extension().is_some_and(|x| x == "secret");
         if entry.file_type().is_dir() {
             fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;

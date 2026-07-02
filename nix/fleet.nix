@@ -15,7 +15,6 @@
     (import ./compose.nix {
       lib = inputs.nixpkgs.lib;
       nixpkgs = inputs.nixpkgs;
-      disko = inputs.disko;
       inherit lock;
       packagesFor = system: {
         irohd = withSystem system ({ config, ... }: config.packages.irohd);

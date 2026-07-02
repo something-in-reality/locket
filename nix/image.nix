@@ -12,14 +12,9 @@
           system = "x86_64-linux";
           modules = [
             "${inputs.nixpkgs}/nixos/modules/virtualisation/digital-ocean-image.nix"
-            (
-              { pkgs, ... }:
-              {
-                # deploy observes a newborn's hardware before its first converge.
-                environment.systemPackages = [ pkgs.nixos-facter ];
-                system.stateVersion = "25.11";
-              }
-            )
+            {
+              system.stateVersion = "25.11";
+            }
           ];
         }).config.system.build.digitalOceanImage;
     };

@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use cluster::{FeaturePath, System, resolve};
+use cluster::{FeaturePath, Platform, resolve};
 use identity::Seed;
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
@@ -20,10 +20,6 @@ fn write(root: &Path, rel: &str, body: &str) {
     fs::write(path, body).expect("writing fixture file");
 }
 
-/// The host's hardware report. palm reads only `system` from it now —
-/// hardware is the host's own `hardware.nix`, which the lock does not model.
-const FACTER: &str = r#"{ "system": "aarch64-linux" }"#;
-
 fn fixture(root: &Path) {
     write(
         root,
@@ -33,6 +29,7 @@ fn fixture(root: &Path) {
         baseline = ["nix", "runtime", "network"]
 
         [hosts.a]
+        system = "aarch64-linux"
         features = ["dev", "users/dyl"]
         "#,
     );
@@ -62,7 +59,6 @@ fn fixture(root: &Path) {
         "features/users/dyl/home/.config/git/token.secret",
         "t\n",
     );
-    write(root, "hosts/a/facter.json", FACTER);
 }
 
 #[test]
@@ -76,9 +72,14 @@ fn resolve_projects_a_minimal_cluster() {
 
     // assert — the projection is complete and in declared order
     let host = &resolved.lock.hosts["a"];
-    assert_eq!(host.system.as_ref().map(System::as_str), Some("aarch64-linux"));
+    // The declared arch is the system's only source; no cloud ⇒ metal.
+    assert_eq!(host.system.as_str(), "aarch64-linux");
+    assert_eq!(host.platform, Platform::Metal);
     assert_eq!(
-        host.features.iter().map(FeaturePath::as_str).collect::<Vec<_>>(),
+        host.features
+            .iter()
+            .map(FeaturePath::as_str)
+            .collect::<Vec<_>>(),
         ["nix", "runtime", "network", "dev", "users/dyl"]
     );
 
@@ -130,7 +131,7 @@ fn resolve_refuses_a_feature_that_does_not_exist() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[hosts.a]\nfeatures = [\"ghost\"]\n",
+        "[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"ghost\"]\n",
     );
 
     // act
@@ -150,7 +151,7 @@ fn resolve_refuses_a_duplicate_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = []\n[hosts.a]\nfeatures = [\"dev\", \"dev\"]\n",
+        "[cluster]\nbaseline = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"dev\", \"dev\"]\n",
     );
 
     // act
@@ -170,7 +171,7 @@ fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = [\"nix\"]\n[hosts.a]\nfeatures = [\"nix\"]\n",
+        "[cluster]\nbaseline = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"nix\"]\n",
     );
 
     // act
@@ -190,7 +191,7 @@ fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = [\"ghost\"]\n[hosts.a]\nfeatures = [\"users/dyl\"]\n",
+        "[cluster]\nbaseline = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     // act

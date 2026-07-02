@@ -22,7 +22,7 @@ use identity::Seed;
     about = "palm — reads a cluster-data repo and deploys it"
 )]
 struct Cli {
-    /// palm flake the build evaluates against (defaults to ~/palm).
+    /// palm flake the build evaluates against (defaults to ~/belmont).
     #[arg(long, global = true)]
     flake: Option<PathBuf>,
 
@@ -60,7 +60,7 @@ fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(flake) = flake {
         return Ok(flake);
     }
-    Ok(identity::home()?.join("palm"))
+    Ok(identity::home()?.join("belmont"))
 }
 
 fn main() -> Result<()> {

@@ -4,12 +4,12 @@
 # and a feature tree it has re-materialised: the lock carries the facts and a
 # `pin` (the tree's content hash), and palm injects the tree's store path into
 # that pin. This file reads the facts and imports the real config `.nix` from
-# the pinned tree, which `fetchTree` checks against the pin. A host's hardware
-# is its own hosts/<host>/hardware.nix, imported from the same pin.
+# the pinned tree, which `fetchTree` checks against the pin. A host's machine
+# story is its platform module — palm's disk rule and boot contract on metal,
+# the provider's image contract in the cloud — named by the lock.
 {
   lib,
   nixpkgs,
-  disko,
   lock,
   # Builds palm's own native packages ({ irohd, iroh-relay }) for a system;
   # compose adds them to pkgs as an overlay, so features reach them as ordinary
@@ -32,7 +32,13 @@ let
     let
       v = if lib.isFunction raw then raw args else raw;
       apply = frag: if lib.isFunction frag then frag args else frag;
-      unclassed = lib.filter (k: !(lib.elem k [ "system" "nixos" ])) (lib.attrNames v);
+      unclassed = lib.filter (
+        k:
+        !(lib.elem k [
+          "system"
+          "nixos"
+        ])
+      ) (lib.attrNames v);
     in
     if unclassed != [ ] then
       throw "a module has unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
@@ -64,24 +70,24 @@ let
       ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
   };
 
-  # Hosts with a hardware report are buildable; the rest are declared only.
-  buildable = lib.filterAttrs (_: host: host.system != null) lock.hosts;
+  # The platform module a lock entry names: palm decided at resolve, compose
+  # only maps the name. An unknown platform fails the attr lookup loudly.
+  platforms = {
+    metal = ./metal.nix;
+    digitalocean = "${nixpkgs}/nixos/modules/virtualisation/digital-ocean-config.nix";
+  };
 
   mkHost =
     name: host:
     nixpkgs.lib.nixosSystem {
       modules = [
-        disko.nixosModules.disko
-        # The host's own hardware, from the pinned tree; palm models none of it.
-        (tree + "/hosts/${name}/hardware.nix")
+        platforms.${host.platform}
         {
           networking.hostName = name;
           nixpkgs.hostPlatform = host.system;
           # palm's native binaries join pkgs for this host's arch, so features
           # reach them as ordinary packages (pkgs.irohd, pkgs.iroh-relay).
           nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
-          # system != null ⟺ the report exists (its only source)
-          hardware.facter.reportPath = tree + "/hosts/${name}/facter.json";
         }
         # The resolved cluster facts, read-only: palm derived and validated them
         # at resolve, so Nix takes them as-is (freeform) and only reads them.
@@ -102,5 +108,5 @@ let
     };
 in
 {
-  nixosConfigurations = lib.mapAttrs mkHost buildable;
+  nixosConfigurations = lib.mapAttrs mkHost lock.hosts;
 }
