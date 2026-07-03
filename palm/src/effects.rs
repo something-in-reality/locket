@@ -85,26 +85,22 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
 // Deploy subprocesses: stderr inherited throughout, stdout captured only
 // where it carries a value.
 
-/// Build one attribute of a host's configuration via `lib.composeLock`.
-/// Two content-addressed inputs reach Nix: the lock and the re-materialised
-/// feature tree — never the cluster dir, which carries tofu state.
-pub fn nix_build(
-    flake: &Path,
-    root: &Path,
-    lock: &Path,
-    host: &str,
-    attr: &str,
-) -> Result<PathBuf> {
+/// Build one attribute of a host's configuration via the data repo's flake.
+/// Three content-addressed inputs reach Nix: the flake pair (staged alone, so
+/// inputs resolve from flake.lock), the lock, and the re-materialised feature
+/// tree — never the cluster dir, which carries tofu state, and never a
+/// `.secret`.
+pub fn nix_build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf> {
+    let flake = store_add_flake(root)?;
     let lock_store = store_add_lock(lock)?;
     let tree = materialize_tree(root)?;
-    // --impure: getFlake reads the working palm flake, fetchTree accepts the
+    // --impure: getFlake reads the staged flake, fetchTree accepts the
     // injected tree path only if it hashes to the pinned narHash.
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
          lock = builtins.fromJSON (builtins.readFile \"{lock_store}/lock\"); \
          pinned = lock // {{ pin = lock.pin // {{ path = \"{tree}\"; }}; }}; \
          in (p.lib.composeLock pinned).\"{host}\".config.system.build.{attr}",
-        flake = flake.display(),
     );
     println!("building {host}.config.system.build.{attr}");
     let out = Command::new("nix")
@@ -113,6 +109,12 @@ pub fn nix_build(
             "--no-link",
             "--print-out-paths",
             "--impure",
+            // The degenerate builder bounds its own builds; sized for an 11G
+            // VM until the builder role owns this.
+            "--max-jobs",
+            "2",
+            "--cores",
+            "4",
             "--expr",
             &expr,
         ])
@@ -124,6 +126,21 @@ pub fn nix_build(
     }
     let path = String::from_utf8(out.stdout).context("nix build output")?;
     Ok(PathBuf::from(path.trim()))
+}
+
+// Only the flake pair enters the store: evaluation sees the repo's declared
+// inputs (belmont, nixpkgs) via flake.lock, never local state or secrets.
+fn store_add_flake(root: &Path) -> Result<String> {
+    let tmp = tempfile::tempdir().context("tempdir for the flake input")?;
+    for f in ["flake.nix", "flake.lock"] {
+        fs::copy(root.join(f), tmp.path().join(f)).with_context(|| {
+            format!(
+                "staging {f} from {} (a data repo is a flake; `nix flake lock` writes the pin)",
+                root.display()
+            )
+        })?;
+    }
+    store_add(tmp.path(), "flake")
 }
 
 // Only the lock enters the store, never the cluster dir's tofu state.

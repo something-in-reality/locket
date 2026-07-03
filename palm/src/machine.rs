@@ -12,7 +12,7 @@ use crate::protocol::{self, Deploy};
 use crate::resolve::Resolved;
 use crate::{effects, secret};
 
-pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
+pub fn run(seed: &Seed, resolved: Resolved) -> Result<()> {
     // Resources converge before machines do.
     effects::cloud_converge(&resolved)?;
 
@@ -22,7 +22,7 @@ pub fn run(seed: &Seed, resolved: Resolved, flake: &Path) -> Result<()> {
     let mut built = Vec::new();
     for host in hosts {
         let outcome = if local.as_ref() == Some(&host) {
-            converge(seed, &resolved, flake, host.as_str()).map(|(line, toplevel)| {
+            converge(seed, &resolved, host.as_str()).map(|(line, toplevel)| {
                 built.push((host.clone(), toplevel));
                 line
             })
@@ -80,19 +80,13 @@ fn publish_deploys(built: &[(HostName, PathBuf)]) -> Result<()> {
 
 /// Build host closures without touching any machine. `host` scopes to one —
 /// cross-system hosts fail to build locally until remote builders exist.
-pub fn build(resolved: &Resolved, flake: &Path, host: Option<&str>) -> Result<()> {
+pub fn build(resolved: &Resolved, host: Option<&str>) -> Result<()> {
     let mut failed = 0;
     for name in resolved.lock.hosts.keys() {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
         }
-        match effects::nix_build(
-            flake,
-            &resolved.root,
-            &resolved.path,
-            name.as_str(),
-            "toplevel",
-        ) {
+        match effects::nix_build(&resolved.root, &resolved.path, name.as_str(), "toplevel") {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
                 failed += 1;
@@ -117,13 +111,8 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-fn converge(
-    seed: &Seed,
-    resolved: &Resolved,
-    flake: &Path,
-    host: &str,
-) -> Result<(String, PathBuf)> {
-    let toplevel = effects::nix_build(flake, &resolved.root, &resolved.path, host, "toplevel")?;
+fn converge(seed: &Seed, resolved: &Resolved, host: &str) -> Result<(String, PathBuf)> {
+    let toplevel = effects::nix_build(&resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
         effects::deliver_key(seed, &resolved.lock.cluster, host)?;

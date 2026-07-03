@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use palm::deploy;
-use palm::identity::{self, Seed};
+use palm::identity::Seed;
 
 #[derive(Parser)]
 #[command(
@@ -16,10 +16,6 @@ use palm::identity::{self, Seed};
     about = "palm — reads a cluster-data repo and deploys it"
 )]
 struct Cli {
-    /// palm flake the build evaluates against (defaults to ~/belmont).
-    #[arg(long, global = true)]
-    flake: Option<PathBuf>,
-
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -61,20 +57,12 @@ enum Cmd {
     },
 }
 
-fn flake_path(flake: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(flake) = flake {
-        return Ok(flake);
-    }
-    Ok(identity::home()?.join("belmont"))
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let flake = flake_path(cli.flake)?;
     match cli.cmd {
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
-            deploy::reconcile(&seed, &cluster, &flake)
+            deploy::reconcile(&seed, &cluster)
         }
         Cmd::Lock { cluster, seed } => {
             let seed = Seed::load(&seed)?;
@@ -86,7 +74,7 @@ fn main() -> Result<()> {
             host,
         } => {
             let seed = Seed::load(&seed)?;
-            deploy::build(&seed, &cluster, &flake, host.as_deref())
+            deploy::build(&seed, &cluster, host.as_deref())
         }
     }
 }

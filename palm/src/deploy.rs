@@ -19,10 +19,10 @@ fn author(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 }
 
 /// Author the cluster and drive every host toward it. One break-glass pass.
-pub fn reconcile(seed: &Seed, cluster: &Path, flake: &Path) -> Result<()> {
+pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let resolved = author(seed, cluster)?;
     resolved.report();
-    machine::run(seed, resolved, flake)
+    machine::run(seed, resolved)
 }
 
 /// Resolve the cluster, pin the tree, and write the lock — no deploy.
@@ -37,11 +37,11 @@ pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
 }
 
 /// Author the lock and build host closures; no machine is touched.
-pub fn build(seed: &Seed, cluster: &Path, flake: &Path, host: Option<&str>) -> Result<()> {
+pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
     let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
     resolved.report();
-    machine::build(&resolved, flake, host)
+    machine::build(&resolved, host)
 }

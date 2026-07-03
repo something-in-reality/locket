@@ -3,7 +3,7 @@
 //! perform no cryptography themselves.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use hkdf::Hkdf;
@@ -19,13 +19,6 @@ pub use iroh_base::EndpointId;
 const SALT: &[u8] = b"012/identity/v0";
 
 pub struct Seed([u8; 32]);
-
-/// `$HOME` as a `PathBuf`; all callers fail uniformly when it is unset.
-pub fn home() -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("HOME").context("HOME is unset")?,
-    ))
-}
 
 impl Seed {
     /// Fixture constructor for tests; production seeds come from `load`.
