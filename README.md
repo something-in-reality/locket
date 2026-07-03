@@ -20,7 +20,7 @@ flake.nix       wires everything; exposes lib.composeLock
 clusters/<c>/cluster.toml   (human-written)
         │
         ▼  palm lock        resolve → lock
-clusters/<c>/lock           (generated, committed)
+clusters/<c>/cluster.lock           (generated, committed)
         │
         ▼  nix/compose.nix  interpret
 nixosConfigurations         (closures)

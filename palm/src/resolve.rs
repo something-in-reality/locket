@@ -96,7 +96,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         hosts,
     };
 
-    let path = root.join("clusters").join(&name).join("lock");
+    let path = root.join("clusters").join(&name).join("cluster.lock");
     let rendered = lock.to_json()?;
     let changed = fs::read_to_string(&path)
         .map(|old| old != rendered)

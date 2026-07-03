@@ -14,8 +14,8 @@ use crate::identity::{self, Seed};
 use crate::lock::{NarHash, Pin, StorePath};
 use crate::resolve::Resolved;
 
-/// Persist the resolved lock: write `clusters/<c>/lock`. Nix reads it through a
-/// content-addressed store path palm hands the build, never through git.
+/// Persist the resolved lock: write `clusters/<c>/cluster.lock`. Nix reads it
+/// through a content-addressed store path palm hands the build, never git.
 pub fn commit_lock(resolved: &Resolved) -> Result<()> {
     if !resolved.changed {
         return Ok(());
@@ -98,7 +98,7 @@ pub fn nix_build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<Pat
     // injected tree path only if it hashes to the pinned narHash.
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         lock = builtins.fromJSON (builtins.readFile \"{lock_store}/lock\"); \
+         lock = builtins.fromJSON (builtins.readFile \"{lock_store}/cluster.lock\"); \
          pinned = lock // {{ pin = lock.pin // {{ path = \"{tree}\"; }}; }}; \
          in (p.lib.composeLock pinned).\"{host}\".config.system.build.{attr}",
     );
@@ -146,7 +146,7 @@ fn store_add_flake(root: &Path) -> Result<String> {
 // Only the lock enters the store, never the cluster dir's tofu state.
 fn store_add_lock(lock: &Path) -> Result<String> {
     let tmp = tempfile::tempdir().context("tempdir for the lock input")?;
-    fs::copy(lock, tmp.path().join("lock"))
+    fs::copy(lock, tmp.path().join("cluster.lock"))
         .with_context(|| format!("staging lock {}", lock.display()))?;
     store_add(tmp.path(), "cluster")
 }

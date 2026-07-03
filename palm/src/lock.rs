@@ -1,5 +1,5 @@
-//! The lock: `clusters/<c>/lock` — facts + a pin; Nix reads it, then the
-//! pinned tree.
+//! The lock: `clusters/<c>/cluster.lock` — facts + a pin; Nix reads it, then
+//! the pinned tree.
 
 use std::collections::BTreeMap;
 use std::fmt;

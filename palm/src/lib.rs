@@ -13,7 +13,7 @@
 //! clusters/<c>/cluster.toml + features/            (human-written declarations)
 //!        │
 //!        ▼  `palm` — the one reader: walk, validate, derive, enumerate
-//! clusters/<c>/lock                        (generated, committed, never hand-edited)
+//! clusters/<c>/cluster.lock                        (generated, committed, never hand-edited)
 //!        │
 //!        ▼  palm/nix/compose.nix — the one interpreter
 //! nixosConfigurations                      (closures)
