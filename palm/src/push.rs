@@ -47,6 +47,23 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             .to_string(),
     );
 
+    // Remote is truth, so a data repo has exactly one — no upstream config,
+    // no choice of truths.
+    let remotes = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .arg("remote")
+        .output()
+        .context("running git remote")?;
+    if !remotes.status.success() {
+        bail!("git remote exited with {}", remotes.status);
+    }
+    let remotes = String::from_utf8(remotes.stdout).context("git remote output")?;
+    let remotes: Vec<&str> = remotes.split_whitespace().collect();
+    let [remote] = remotes[..] else {
+        bail!("a data repo has exactly one remote — found {remotes:?}");
+    };
+
     // The token reaches git through the environment, never argv or disk.
     let status = Command::new("git")
         .arg("-C")
@@ -56,6 +73,8 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             "credential.helper=!f() { echo username=x-access-token; \
              echo \"password=$PALM_PUSH_TOKEN\"; }; f",
             "push",
+            remote,
+            "HEAD",
         ])
         .env("PALM_PUSH_TOKEN", token.as_str())
         .status()
@@ -63,6 +82,6 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     if !status.success() {
         bail!("git push exited with {status}");
     }
-    println!("pushed — remote is truth");
+    println!("pushed → {remote} — remote is truth");
     Ok(())
 }
