@@ -20,6 +20,9 @@ x86_64-linux)
 esac
 
 if [ "$(uname -m)-linux" != "$system" ] && [ ! -e "/proc/sys/fs/binfmt_misc/qemu-$arch" ]; then
+	if [ ! -f /proc/sys/fs/binfmt_misc/register ]; then
+		sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+	fi
 	qemu="$(nix build --no-link --print-out-paths nixpkgs#qemu-user)/bin/qemu-$arch"
 	# F: the kernel opens the interpreter at registration, so sandboxed
 	# builds can exec it without the store mounted at its path.
