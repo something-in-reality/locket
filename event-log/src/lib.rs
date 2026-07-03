@@ -15,7 +15,7 @@ use futures::Stream;
 use iggy::prelude::*;
 use tokio::sync::Mutex;
 
-pub const LOCAL: &str = "127.0.0.1:8090";
+pub const LOCAL: &str = "127.0.0.1:8012";
 
 /// One Iggy stream namespaces the cluster; a topic is one ordered sequence on
 /// a single partition.
