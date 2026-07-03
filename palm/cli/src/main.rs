@@ -1,6 +1,7 @@
-//! palm — reads a cluster-data repo and acts on it. `lock` resolves and writes
-//! the cluster lock; `deploy` authors the lock and converges every host toward
-//! the declared cluster; `secret` seals plaintext into a `.secret` file.
+//! palm — reads a cluster-data repo and acts on it. `check` validates it
+//! without a seed; `lock` resolves and writes the cluster lock; `deploy`
+//! authors the lock and converges every host toward the declared cluster;
+//! `secret` seals plaintext into a `.secret` file.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -8,7 +9,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
-use palm::{deploy, secret};
+use palm::{deploy, resolve, secret};
 use tracing::level_filters::LevelFilter;
 
 #[derive(Parser)]
@@ -24,6 +25,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Validate a cluster without a seed: manifest, feature dirs, and that the
+    /// committed lock's host set still matches. What a git hook runs.
+    Check {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+    },
     /// Deploy a cluster: author the lock, then converge every host toward it.
     Deploy {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
@@ -86,6 +95,7 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.cmd {
+        Cmd::Check { cluster } => resolve::check(&cluster),
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
             deploy::reconcile(&seed, &cluster)
