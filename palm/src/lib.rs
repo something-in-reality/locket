@@ -29,7 +29,5 @@ pub mod protocol;
 pub mod resolve;
 pub mod secret;
 
-mod machine;
-
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
 pub use manifest::{FeaturePath, HostName, Manifest, Platform, Subpath, System};
