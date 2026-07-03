@@ -69,6 +69,21 @@ fn placements(root: &Path, features: &[FeaturePath], humans: &[String]) -> Resul
     Ok(out)
 }
 
+/// Seal plaintext to the seed's secret recipient — the bytes a `.secret`
+/// file holds at rest. Bytes in, bytes out: no trimming, no framing.
+pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {
+    let recipient = age::x25519::Recipient::from_str(&identity::secret_recipient(seed)?)
+        .map_err(|e| anyhow!("cluster secret recipient: {e}"))?;
+    let mut sealed = Vec::new();
+    let mut w = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+        .map_err(|e| anyhow!("age encryptor: {e}"))?
+        .wrap_output(&mut sealed)
+        .map_err(|e| anyhow!("age wrap: {e}"))?;
+    w.write_all(plain).context("sealing plaintext")?;
+    w.finish().context("finishing seal")?;
+    Ok(sealed)
+}
+
 fn decrypt(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Vec<u8>> {
     let mut plain = Vec::new();
     age::Decryptor::new(sealed)
@@ -134,19 +149,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn delivery_opens_what_the_cluster_key_sealed() {
+    fn delivery_opens_what_seal_sealed() {
         let seed = Seed::test_only([7u8; 32]);
-        let recipient =
-            age::x25519::Recipient::from_str(&identity::secret_recipient(&seed).unwrap())
-                .expect("recipient");
-        let mut sealed = Vec::new();
-        let mut w =
-            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-                .expect("encryptor")
-                .wrap_output(&mut sealed)
-                .expect("wrap");
-        w.write_all(b"dop_v1_secret").expect("write");
-        w.finish().expect("finish");
+        let sealed = seal(&seed, b"dop_v1_secret").expect("seal");
 
         let id = age::x25519::Identity::from_str(&identity::secret_identity(&seed).unwrap())
             .expect("identity");

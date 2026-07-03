@@ -1,13 +1,14 @@
 //! palm — reads a cluster-data repo and acts on it. `lock` resolves and writes
 //! the cluster lock; `deploy` authors the lock and converges every host toward
-//! the declared cluster.
+//! the declared cluster; `secret` seals plaintext into a `.secret` file.
 
+use std::io::Read;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::deploy;
 use palm::identity::Seed;
+use palm::{deploy, secret};
 
 #[derive(Parser)]
 #[command(
@@ -55,6 +56,19 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Seal a secret into a `.secret` file a feature tree can carry.
+    Secret {
+        /// Destination `.secret` file (inside a feature's home/ or root/ tree).
+        #[arg(long)]
+        path: PathBuf,
+        /// The plaintext; read from stdin when omitted — that keeps it out of
+        /// shell history and process listings.
+        #[arg(long)]
+        secret: Option<String>,
+        /// Path to the seed — the sealing recipient derives from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -75,6 +89,34 @@ fn main() -> Result<()> {
         } => {
             let seed = Seed::load(&seed)?;
             deploy::build(&seed, &cluster, host.as_deref())
+        }
+        Cmd::Secret { path, secret, seed } => {
+            let seed = Seed::load(&seed)?;
+            if path.extension().is_none_or(|x| x != "secret") {
+                bail!(
+                    "{} does not end in .secret — only that name is sealed at \
+                     rest and delivered at deploy",
+                    path.display()
+                );
+            }
+            let plain = match secret {
+                Some(s) => s.into_bytes(),
+                None => {
+                    let mut buf = Vec::new();
+                    std::io::stdin()
+                        .read_to_end(&mut buf)
+                        .context("reading plaintext from stdin")?;
+                    buf
+                }
+            };
+            let sealed = secret::seal(&seed, &plain)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            std::fs::write(&path, sealed).with_context(|| format!("writing {}", path.display()))?;
+            println!("sealed → {}", path.display());
+            Ok(())
         }
     }
 }
