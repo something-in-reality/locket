@@ -1,7 +1,6 @@
 # palm: the CLI binary and `lib.composeLock`, the cluster interpreter.
 # Coupled to no cluster repo — the CLI applies composeLock to a fresh lock on
-# each invocation. One module per job: toolchain.nix, host.nix, fleet.nix,
-# image.nix.
+# each invocation. One module per job: toolchain.nix, host.nix, fleet.nix.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -46,7 +45,6 @@
           toolchainModule
           ./nix/host.nix
           ./nix/fleet.nix
-          ./nix/image.nix
         ];
       }
     );
