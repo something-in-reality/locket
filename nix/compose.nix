@@ -84,12 +84,14 @@ let
             config.cluster = lock;
           }
         )
-        # What a palm-managed host *is*: the daemons are injected, not
-        # features — membership is not optional, so it is not declarable.
-        ./daemons/irohd.nix
-        ./daemons/palmd.nix
-        ./daemons/log.nix
-        ./daemons/palm.nix
+        # The cluster plane, rendered onto the host: what membership *is*
+        # (the daemons) and what the cluster's facts name (log, palm).
+        # Injected, not features — membership is not optional, so it is
+        # not declarable.
+        ./cluster/irohd.nix
+        ./cluster/palmd.nix
+        ./cluster/log.nix
+        ./cluster/palm.nix
       ]
       ++ map (sub: route (import (tree + "/${sub}"))) host.modules
       ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
