@@ -11,7 +11,7 @@ hex.workspace = true
 hkdf.workspace = true
 iroh-base.workspace = true
 libc = "0.2"
-log = { path = "../log" }
+event-log = { path = "../event-log" }
 prost = "0.14"
 serde.workspace = true
 serde_json.workspace = true

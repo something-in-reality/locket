@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["palm", "palm/cli", "palmd", "irohd", "log"]
+members = ["palm", "palm/cli", "palmd", "irohd", "event-log"]
 
 [workspace.package]
 edition = "2024"

@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 futures = "0.3"
-log = { path = "../log" }
+event-log = { path = "../event-log" }
 palm.workspace = true
 tokio.workspace = true
 tracing = "0.1"

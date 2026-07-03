@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
-use log::{Cursor, LOCAL, Log};
 use palm::effects;
 use palm::protocol::{self, Deploy, Status};
 

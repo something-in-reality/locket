@@ -59,7 +59,7 @@ fn publish_deploys(built: &[(HostName, PathBuf)]) -> Result<()> {
         return Ok(());
     }
     tokio::runtime::Runtime::new()?.block_on(async {
-        let log = match log::Log::open(log::LOCAL).await {
+        let log = match event_log::Log::open(event_log::LOCAL).await {
             Ok(log) => log,
             Err(e) => {
                 println!("log unreachable — no deploy published ({e:#})");
