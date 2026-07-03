@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail};
+use zeroize::Zeroizing;
 
 use crate::identity::{self, Seed};
 use crate::lock::File;
@@ -84,8 +85,8 @@ pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {
     Ok(sealed)
 }
 
-fn decrypt(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Vec<u8>> {
-    let mut plain = Vec::new();
+fn decrypt(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Zeroizing<Vec<u8>>> {
+    let mut plain = Zeroizing::new(Vec::new());
     age::Decryptor::new(sealed)
         .map_err(|e| anyhow!("reading age header: {e}"))?
         .decrypt(std::iter::once(identity as &dyn age::Identity))
@@ -155,6 +156,6 @@ mod tests {
 
         let id = age::x25519::Identity::from_str(&identity::secret_identity(&seed).unwrap())
             .expect("identity");
-        assert_eq!(decrypt(&sealed, &id).unwrap(), b"dop_v1_secret");
+        assert_eq!(decrypt(&sealed, &id).unwrap().as_slice(), b"dop_v1_secret");
     }
 }

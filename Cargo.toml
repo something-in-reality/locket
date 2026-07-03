@@ -39,3 +39,4 @@ tokio = { version = "1", features = [
 # only in the three binaries.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zeroize = "1"

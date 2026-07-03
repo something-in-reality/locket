@@ -8,6 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow};
 use hkdf::Hkdf;
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
 /// A host's public identity on the network — iroh's endpoint id, the public
 /// half of its derived key. Re-exported so the lock and the resolver speak
@@ -18,13 +19,15 @@ pub use iroh_base::EndpointId;
 /// Changing it rotates every identity in every cluster.
 const SALT: &[u8] = b"012/identity/v0";
 
-pub struct Seed([u8; 32]);
+// Key material zeroes on drop, here and for every derivation below — freed
+// memory carries nothing an attacker could dump.
+pub struct Seed(Zeroizing<[u8; 32]>);
 
 impl Seed {
     /// Fixture constructor for tests; production seeds come from `load`.
     #[doc(hidden)]
     pub fn test_only(bytes: [u8; 32]) -> Self {
-        Seed(bytes)
+        Seed(Zeroizing::new(bytes))
     }
 
     /// Loads the root of trust from `path`: 64 hex characters, file mode 0600.
@@ -43,14 +46,14 @@ impl Seed {
             .with_context(|| format!("{} is not valid hex", path.display()))?
             .try_into()
             .map_err(|b: Vec<u8>| anyhow!("{} is {} bytes, want 32", path.display(), b.len()))?;
-        Ok(Seed(bytes))
+        Ok(Seed(Zeroizing::new(bytes)))
     }
 }
 
-fn derive(ikm: &[u8], info: &str) -> Result<[u8; 32]> {
-    let mut okm = [0u8; 32];
+fn derive(ikm: &[u8], info: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let mut okm = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(SALT), ikm)
-        .expand(info.as_bytes(), &mut okm)
+        .expand(info.as_bytes(), &mut *okm)
         .map_err(|e| anyhow!("hkdf expand for `{info}`: {e}"))?;
     Ok(okm)
 }
@@ -58,67 +61,74 @@ fn derive(ikm: &[u8], info: &str) -> Result<[u8; 32]> {
 /// The host's identity root: the single node all of its protocol keys derive
 /// from. Salted with the cluster — a host name is scoped to its cluster, so
 /// two clusters under one seed never share an identity.
-pub fn host_root(seed: &Seed, cluster: &str, host: &str) -> Result<[u8; 32]> {
-    derive(&seed.0, &format!("cluster/{cluster}/host/{host}"))
+pub fn host_root(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<[u8; 32]>> {
+    derive(seed.0.as_slice(), &format!("cluster/{cluster}/host/{host}"))
 }
 
 /// The secret root: `.secret` files are encrypted at rest to a recipient
 /// derived from here, so the seed-holder — and only it — opens them to reseal
 /// per host. Seed-scoped, not cluster-scoped: features (and their sealed
 /// secrets) are shared across clusters; client separation is a separate seed.
-pub fn secret_root(seed: &Seed) -> Result<[u8; 32]> {
-    derive(&seed.0, "secret")
+pub fn secret_root(seed: &Seed) -> Result<Zeroizing<[u8; 32]>> {
+    derive(seed.0.as_slice(), "secret")
 }
 
 /// The host's iroh key, derived at path `key/iroh` under its root. The public half is the
 /// EndpointId — the address the network dials.
 pub fn iroh_key(root: &[u8; 32]) -> Result<iroh_base::SecretKey> {
-    Ok(iroh_base::SecretKey::from_bytes(&derive(root, "key/iroh")?))
+    let key = derive(root, "key/iroh")?;
+    Ok(iroh_base::SecretKey::from_bytes(&key))
 }
 
 /// The host's endpoint id: the public half of its derived iroh key, the
 /// address the network dials. Pure in `(seed, cluster, host)`, so the lock
 /// carries it as a derived fact — never a committed file.
 pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
-    Ok(iroh_key(&host_root(seed, cluster, host)?)?.public())
+    let root = host_root(seed, cluster, host)?;
+    Ok(iroh_key(&root)?.public())
 }
 
 /// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
 /// secret as 64 hex characters. Deploy writes it; irohd reads it.
-pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<String> {
-    let key = iroh_key(&host_root(seed, cluster, host)?)?;
-    Ok(format!("{}\n", hex::encode(key.to_bytes())))
+pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
+    let root = host_root(seed, cluster, host)?;
+    let key = iroh_key(&root)?;
+    Ok(Zeroizing::new(format!("{}\n", hex::encode(key.to_bytes()))))
 }
 
-fn secrets_scalar(root: &[u8; 32]) -> Result<[u8; 32]> {
+fn secrets_scalar(root: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     derive(root, "key/secrets")
 }
 
-fn age_recipient(scalar: [u8; 32]) -> Result<String> {
-    let secret = x25519_dalek::StaticSecret::from(scalar);
+fn age_recipient(scalar: &[u8; 32]) -> Result<String> {
+    let secret = x25519_dalek::StaticSecret::from(*scalar);
     let public = x25519_dalek::PublicKey::from(&secret);
     let hrp = bech32::Hrp::parse("age").map_err(|e| anyhow!("hrp: {e}"))?;
     bech32::encode::<bech32::Bech32>(hrp, public.as_bytes())
         .map_err(|e| anyhow!("encoding recipient: {e}"))
 }
 
-fn age_identity(scalar: [u8; 32]) -> Result<String> {
+fn age_identity(scalar: &[u8; 32]) -> Result<Zeroizing<String>> {
     let hrp = bech32::Hrp::parse("age-secret-key-").map_err(|e| anyhow!("hrp: {e}"))?;
-    let encoded = bech32::encode::<bech32::Bech32>(hrp, &scalar)
+    let encoded = bech32::encode::<bech32::Bech32>(hrp, scalar)
         .map_err(|e| anyhow!("encoding identity: {e}"))?;
-    Ok(encoded.to_uppercase())
+    Ok(Zeroizing::new(encoded.to_uppercase()))
 }
 
 /// The cluster secret recipient: `.secret` files are encrypted at rest to it,
 /// so plaintext exists only in the seed-holder's memory at deploy.
 pub fn secret_recipient(seed: &Seed) -> Result<String> {
-    age_recipient(secrets_scalar(&secret_root(seed)?)?)
+    let root = secret_root(seed)?;
+    let scalar = secrets_scalar(&root)?;
+    age_recipient(&scalar)
 }
 
 /// The cluster secret identity — the seed-holder opens `.secret` files with it
 /// to reseal per host. Never written to disk.
-pub fn secret_identity(seed: &Seed) -> Result<String> {
-    age_identity(secrets_scalar(&secret_root(seed)?)?)
+pub fn secret_identity(seed: &Seed) -> Result<Zeroizing<String>> {
+    let root = secret_root(seed)?;
+    let scalar = secrets_scalar(&root)?;
+    age_identity(&scalar)
 }
 
 #[cfg(test)]
@@ -126,7 +136,7 @@ mod tests {
     use super::*;
 
     fn seed() -> Seed {
-        Seed([7u8; 32])
+        Seed::test_only([7u8; 32])
     }
 
     #[test]
@@ -154,7 +164,7 @@ mod tests {
     fn secret_is_no_host() {
         let secret = secret_root(&seed()).unwrap();
         for host in ["secret", "dev-vm"] {
-            assert_ne!(secret, host_root(&seed(), "dev", host).unwrap());
+            assert_ne!(*secret, *host_root(&seed(), "dev", host).unwrap());
         }
     }
 
@@ -162,7 +172,7 @@ mod tests {
     fn keys_differ_from_roots() {
         let root = host_root(&seed(), "dev", "dev-vm").unwrap();
         let key = iroh_key(&root).unwrap();
-        assert_ne!(root, key.to_bytes());
+        assert_ne!(*root, key.to_bytes());
     }
 
     #[test]

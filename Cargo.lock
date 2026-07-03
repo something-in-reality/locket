@@ -3961,6 +3961,7 @@ dependencies = [
  "tracing",
  "walkdir",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
@@ -3972,6 +3973,7 @@ dependencies = [
  "palm",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

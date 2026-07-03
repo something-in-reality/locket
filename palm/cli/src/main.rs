@@ -112,9 +112,9 @@ fn main() -> Result<()> {
                 );
             }
             let plain = match secret {
-                Some(s) => s.into_bytes(),
+                Some(s) => zeroize::Zeroizing::new(s.into_bytes()),
                 None => {
-                    let mut buf = Vec::new();
+                    let mut buf = zeroize::Zeroizing::new(Vec::new());
                     std::io::stdin()
                         .read_to_end(&mut buf)
                         .context("reading plaintext from stdin")?;
