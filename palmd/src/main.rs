@@ -10,14 +10,13 @@ use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
 use palm::effects;
 use palm::protocol::{self, Deploy, Status};
-use tracing::level_filters::LevelFilter;
-use tracing::{Instrument, debug, error, info, info_span};
+use tracing::{Instrument, info, info_span, warn};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Journald stamps every line, so no timestamps; ANSI only for a terminal.
+    // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
     let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
+        .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -28,7 +27,7 @@ async fn main() -> Result<()> {
 
     let host = hostname()?;
     let log = Log::open(LOCAL).await?;
-    info!(host = %host, "consuming deploy instructions");
+    info!(host = %host, "consuming deploys");
 
     let stream = log.consume(&host, protocol::DEPLOY, Cursor::Resume)?;
     pin_mut!(stream);
@@ -49,15 +48,15 @@ async fn main() -> Result<()> {
 }
 
 async fn converge_deploy(log: &Log, deploy: &Deploy) -> Result<()> {
-    info!("deploy received");
     let status = converge(deploy);
     if status.ok {
         info!(detail = %status.detail, "converged");
     } else {
-        error!(detail = %status.detail, "converge failed");
+        warn!(detail = %status.detail, "converge failed");
     }
-    log.publish(protocol::STATUS, &status).await?;
-    debug!("status published");
+    log.publish(protocol::STATUS, &status)
+        .await
+        .context("publishing status")?;
     Ok(())
 }
 

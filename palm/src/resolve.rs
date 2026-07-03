@@ -23,6 +23,8 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    /// The product line: what the cluster resolved to. A cluster naming no
+    /// log host is legal and worth saying — no broker, no tunnels.
     pub fn report(&self) {
         println!(
             "cluster `{}`: {} hosts{} → {}",

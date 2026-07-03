@@ -17,24 +17,25 @@ use crate::resolve::{placed_home, placed_root, rel, tree_of, walk};
 
 /// Decrypt every `.secret` the host's features carry and write plaintext to its
 /// tree-derived destination. `humans` are non-root users; a `home/` secret is
-/// delivered to each, a `root/` secret once at `/`.
+/// delivered to each, a `root/` secret once at `/`. Returns the delivered
+/// destinations, so the caller reports the whole delivery as one fact.
 pub fn deliver(
     seed: &Seed,
     root: &Path,
     features: &[FeaturePath],
     humans: &[String],
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
         .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
-    for f in placements(root, features, humans)? {
+    let placements = placements(root, features, humans)?;
+    for f in &placements {
         let sealed =
             std::fs::read(root.join(&f.src)).with_context(|| format!("reading {}", f.src))?;
         let plain = decrypt(&sealed, &identity)
             .with_context(|| format!("{} — is it sealed to the cluster secret key?", f.src))?;
-        write_secret(&plain, &f)?;
-        println!("secret → {} ({}:{})", f.dst, f.owner, f.group);
+        write_secret(&plain, f)?;
     }
-    Ok(())
+    Ok(placements.into_iter().map(|f| f.dst).collect())
 }
 
 // Reuses non-secret placement primitives so secret and config placement share

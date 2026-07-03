@@ -10,7 +10,6 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
 use palm::{deploy, resolve, secret};
-use tracing::level_filters::LevelFilter;
 
 #[derive(Parser)]
 #[command(
@@ -82,9 +81,9 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    // Diagnostics to stderr, default quiet; stdout stays the product report.
+    // stdout is the product report; diagnostics ride stderr, quiet by default.
     let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(LevelFilter::WARN.into())
+        .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
         .from_env_lossy();
     tracing_subscriber::fmt()
         .with_env_filter(filter)

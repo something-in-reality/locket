@@ -1,5 +1,6 @@
 //! deploy — palm's impure edge: nix, tofu, secret sealing, identity minting,
-//! and the per-host drive. One pass, no retries.
+//! and the per-host drive. One pass, no retries. stdout is the product: one
+//! line per fact, streamed as it happens, never repeated.
 
 use std::path::{Path, PathBuf};
 
@@ -29,38 +30,19 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     effects::cloud_converge(&resolved)?;
 
     let local = local_host(&resolved);
-    let hosts: Vec<HostName> = resolved.lock.hosts.keys().cloned().collect();
-    let mut report = Vec::with_capacity(hosts.len());
     let mut built = Vec::new();
-    for host in hosts {
-        let outcome = if local.as_ref() == Some(&host) {
-            converge(seed, &resolved, host.as_str()).map(|(line, toplevel)| {
-                built.push((host.clone(), toplevel));
-                line
-            })
-        } else {
-            Ok("remote — awaiting network transport".to_string())
-        };
-        let line = match outcome {
-            Ok(line) => line,
-            Err(e) => format!("failed — {e:#}"),
-        };
-        println!("{host}: {line}");
-        report.push((host, line));
+    for host in resolved.lock.hosts.keys() {
+        if local.as_ref() != Some(host) {
+            println!("{host}: remote — awaiting network transport");
+            continue;
+        }
+        match converge(seed, &resolved, host.as_str()) {
+            Ok(toplevel) => built.push((host.clone(), toplevel)),
+            Err(e) => println!("{host}: failed — {e:#}"),
+        }
     }
 
-    publish_deploys(&built)?;
-
-    println!("\ndeploy report — cluster `{}`:", resolved.lock.cluster);
-    let width = report
-        .iter()
-        .map(|(h, _)| h.as_str().len())
-        .max()
-        .unwrap_or(0);
-    for (host, line) in &report {
-        println!("  {host:width$}  {line}");
-    }
-    Ok(())
+    publish_deploys(&built)
 }
 
 /// Resolve the cluster, pin the tree, and write the lock — no deploy.
@@ -113,7 +95,7 @@ fn publish_deploys(built: &[(HostName, PathBuf)]) -> Result<()> {
         let log = match event_log::Log::open(event_log::LOCAL).await {
             Ok(log) => log,
             Err(e) => {
-                tracing::warn!(error = %e, "log unreachable, no deploy published");
+                tracing::warn!(error = %e, "log unreachable — no deploy published");
                 return Ok(());
             }
         };
@@ -140,7 +122,7 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-fn converge(seed: &Seed, resolved: &Resolved, host: &str) -> Result<(String, PathBuf)> {
+fn converge(seed: &Seed, resolved: &Resolved, host: &str) -> Result<PathBuf> {
     let toplevel = effects::nix_build(&resolved.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
@@ -155,16 +137,16 @@ fn converge(seed: &Seed, resolved: &Resolved, host: &str) -> Result<(String, Pat
         .map(|a| a.name.clone())
         .filter(|n| n != "root")
         .collect();
-    secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
-    let line = if switched {
-        format!("switched → {} (secrets delivered)", short(&toplevel))
+    let secrets = secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
+    if switched {
+        println!("{host}: switched → {}", short(&toplevel));
     } else {
-        format!(
-            "converged — unchanged ({}); secrets delivered",
-            short(&toplevel)
-        )
-    };
-    Ok((line, toplevel))
+        println!("{host}: converged — unchanged ({})", short(&toplevel));
+    }
+    if !secrets.is_empty() {
+        println!("{host}: secrets → {}", secrets.join(", "));
+    }
+    Ok(toplevel)
 }
 
 fn short(store_path: &Path) -> String {

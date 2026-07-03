@@ -8,14 +8,13 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use config::Config;
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::level_filters::LevelFilter;
-use tracing::{debug, info};
+use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Journald stamps every line, so no timestamps; ANSI only for a terminal.
+    // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
     let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
+        .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -30,7 +29,6 @@ async fn main() -> Result<()> {
     let config = Config::load(Path::new(&path))?;
     let secret = network::load_secret_key(&config.key)?;
     let roster = config.roster()?;
-    debug!(host = %config.host, peers = roster.peers.len(), "config loaded");
 
     let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
     info!(host = %config.host, id = %endpoint.id(), "joined the network");

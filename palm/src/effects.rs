@@ -42,7 +42,6 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
-    println!("cloud resources rendered → {}", path.display());
     Ok(())
 }
 
@@ -91,6 +90,7 @@ pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
 /// tree — never the cluster dir, which carries tofu state, and never a
 /// `.secret`.
 pub fn nix_build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf> {
+    println!("building {host}.{attr}");
     let flake = store_add_flake(root)?;
     let lock_store = store_add_lock(lock)?;
     let tree = materialize_tree(root)?;
@@ -102,7 +102,6 @@ pub fn nix_build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<Pat
          pinned = lock // {{ pin = lock.pin // {{ path = \"{tree}\"; }}; }}; \
          in (p.lib.composeLock pinned).\"{host}\".config.system.build.{attr}",
     );
-    println!("building {host}.config.system.build.{attr}");
     let out = Command::new("nix")
         .args([
             "build",
