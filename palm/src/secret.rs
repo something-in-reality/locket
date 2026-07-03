@@ -86,6 +86,13 @@ pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {
     Ok(sealed)
 }
 
+/// Open a sealed `.secret` with the seed — the inverse of [`seal`].
+pub fn open(seed: &Seed, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
+        .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
+    decrypt(sealed, &identity)
+}
+
 fn decrypt(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Zeroizing<Vec<u8>>> {
     let mut plain = Zeroizing::new(Vec::new());
     age::Decryptor::new(sealed)

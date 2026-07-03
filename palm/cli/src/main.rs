@@ -1,7 +1,8 @@
 //! palm — reads a cluster-data repo and acts on it. `check` validates it
 //! without a seed; `lock` resolves and writes the cluster lock; `deploy`
 //! authors the lock and converges every host toward the declared cluster;
-//! `secret` seals plaintext into a `.secret` file.
+//! `enroll` births a host from the installer image; `push` validates and
+//! pushes the repo; `secret` seals plaintext into a `.secret` file.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
-use palm::{deploy, resolve, secret};
+use palm::{deploy, enroll, push, resolve, secret};
 
 #[derive(Parser)]
 #[command(
@@ -65,6 +66,33 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Enroll a newborn host booted from the installer image: build its
+    /// closure, derive its identity, send both over the enrollment stream.
+    Enroll {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — identity is derived, never carried.
+        #[arg(long)]
+        seed: PathBuf,
+        /// The host to enroll, as the manifest declares it.
+        #[arg(long)]
+        host: String,
+        /// The newborn's ephemeral endpoint id, read off its console.
+        #[arg(long)]
+        endpoint: String,
+    },
+    /// Validate every cluster and push the repo with its sealed credential.
+    Push {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — the push credential is sealed to it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
     /// Seal a secret into a `.secret` file a feature tree can carry.
     Secret {
         /// Destination `.secret` file (inside a feature's home/ or root/ tree).
@@ -110,6 +138,19 @@ fn main() -> Result<()> {
         } => {
             let seed = Seed::load(&seed)?;
             deploy::build(&seed, &cluster, host.as_deref())
+        }
+        Cmd::Enroll {
+            cluster,
+            seed,
+            host,
+            endpoint,
+        } => {
+            let seed = Seed::load(&seed)?;
+            enroll::run(&seed, &cluster, &host, &endpoint)
+        }
+        Cmd::Push { cluster, seed } => {
+            let seed = Seed::load(&seed)?;
+            push::run(&seed, &cluster)
         }
         Cmd::Secret { path, secret, seed } => {
             let seed = Seed::load(&seed)?;
