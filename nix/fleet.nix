@@ -13,6 +13,7 @@
       nixpkgs = inputs.nixpkgs;
       inherit lock;
       packagesFor = system: {
+        palm = withSystem system ({ config, ... }: config.packages.palm);
         irohd = withSystem system ({ config, ... }: config.packages.irohd);
         palmd = withSystem system ({ config, ... }: config.packages.palmd);
         iroh-relay = withSystem system ({ config, ... }: config.packages.iroh-relay);
