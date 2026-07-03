@@ -9,7 +9,9 @@ anyhow.workspace = true
 bech32.workspace = true
 hex.workspace = true
 hkdf.workspace = true
+iroh.workspace = true
 iroh-base.workspace = true
+iroh-mdns-address-lookup.workspace = true
 libc = "0.2"
 event-log = { path = "../event-log" }
 prost = "0.14"

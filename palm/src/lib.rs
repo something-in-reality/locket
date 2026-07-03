@@ -22,10 +22,12 @@
 pub mod cloud;
 pub mod deploy;
 pub mod effects;
+pub mod enroll;
 pub mod identity;
 pub mod lock;
 pub mod manifest;
 pub mod protocol;
+pub mod push;
 pub mod resolve;
 pub mod secret;
 

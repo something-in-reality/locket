@@ -120,6 +120,10 @@ pub struct Host {
     /// Users declared by this host's `users/<name>` features.
     pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
+    /// The whole device enrollment partitions; carried from the manifest for
+    /// `palm enroll`, unread by the interpreter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<String>,
     /// The host's endpoint id: the public half of its iroh key, derived from
     /// the seed at resolve. Always present — identity is a derived fact.
     pub endpoint: EndpointId,

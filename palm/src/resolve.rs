@@ -191,6 +191,7 @@ fn resolve_host(
         features,
         users,
         settings,
+        disk: decl.disk.clone(),
         endpoint,
         modules,
         files,

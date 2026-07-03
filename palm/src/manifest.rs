@@ -164,6 +164,9 @@ pub struct ManifestHost {
     /// The machine's existence as a cloud resource, when a provider owns
     /// it. Rendered to OpenTofu by palm; absent for physical hardware.
     pub cloud: Option<CloudDecl>,
+    /// The whole device enrollment partitions (`/dev/nvme0n1`), per the
+    /// metal contract. Only enrolling metal hosts need one.
+    pub disk: Option<String>,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]

@@ -1,11 +1,14 @@
 //! palmd — the pull half of the deploy plane: consume deploy instructions
-//! from the log, converge the local system, publish the outcome. The seed
-//! never comes here.
+//! from the log, converge the local system, publish the outcome. `--enroll`
+//! is its birth mode, alive only in the installer image. The seed never
+//! comes here.
+
+mod enroll;
 
 use std::io::IsTerminal;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
 use palm::effects;
@@ -24,6 +27,23 @@ async fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .without_time()
         .init();
+
+    let mut args = std::env::args().skip(1);
+    if let Some(flag) = args.next() {
+        if flag != "--enroll" {
+            bail!("unknown argument `{flag}` — palmd runs bare, or with --enroll");
+        }
+        let (mut cluster, mut relay) = (None, None);
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--cluster" => cluster = args.next(),
+                "--relay" => relay = args.next(),
+                other => bail!("unknown enroll argument `{other}`"),
+            }
+        }
+        let cluster = cluster.context("--enroll needs --cluster <name>")?;
+        return enroll::run(&cluster, relay.as_deref()).await;
+    }
 
     let host = hostname()?;
     let log = Log::open(LOCAL).await?;
