@@ -35,6 +35,12 @@ impl Resolved {
             },
             self.path.display()
         );
+        if self.lock.log.is_none() {
+            println!(
+                "cluster `{}` names no log host — no broker, no tunnels",
+                self.lock.cluster
+            );
+        }
     }
 
     /// Set the feature-tree pin and re-render; the impure edge calls this after
@@ -66,7 +72,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
                 &name,
                 host.as_str(),
                 decl,
-                &manifest.cluster.baseline,
+                &manifest.cluster.features,
             )?,
         );
     }
@@ -82,6 +88,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 
     let lock = Lock {
         cluster: name.clone(),
+        log: manifest.cluster.log.clone(),
         relay_url,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.
@@ -111,14 +118,10 @@ fn resolve_host(
     cluster: &str,
     host: &str,
     decl: &ManifestHost,
-    baseline: &[FeaturePath],
+    shared: &[FeaturePath],
 ) -> Result<Host> {
-    // baseline first, then this host's features; palm injects no feature by name.
-    let features: Vec<FeaturePath> = baseline
-        .iter()
-        .chain(decl.features.iter())
-        .cloned()
-        .collect();
+    // cluster features first, then this host's; palm injects no feature by name.
+    let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
     for f in &features {
         if !root.join("features").join(f.as_str()).is_dir() {
             bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");

@@ -64,6 +64,10 @@ impl Pin {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lock {
     pub cluster: String,
+    /// The host that runs the cluster's log; compose injects the broker there
+    /// and points every tunnel at it. Absent: no broker, no tunnels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<HostName>,
     /// URL of the cluster's relay, derived from the `relay` feature's
     /// settings on whichever host declares it. None until a relay exists.
     pub relay_url: Option<String>,
@@ -107,7 +111,7 @@ pub struct User {
 pub struct Host {
     pub system: System,
     pub platform: Platform,
-    /// The complete feature list: the cluster baseline followed by this
+    /// The complete feature list: the cluster features followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<FeaturePath>,
     /// Users declared by this host's `users/<name>` features.

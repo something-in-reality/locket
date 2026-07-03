@@ -127,22 +127,25 @@ pub enum Platform {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Cluster-wide policy. The baseline featureset lives here as data, not
+    /// Cluster-wide policy. The shared featureset lives here as data, not
     /// as names hardcoded in palm — palm injects no feature of its own.
     #[serde(default)]
     pub cluster: ClusterDefaults,
     pub hosts: BTreeMap<HostName, ManifestHost>,
 }
 
-/// `[cluster]` — what holds for every host in the cluster.
+/// `[cluster]` — what holds for the whole cluster.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterDefaults {
-    /// Features every host carries (e.g. `nix`, `network`, `runtime`).
-    /// Resolution prepends these to each host's declared features and
-    /// validates them against the repo like any other feature.
+    /// Features every host carries (e.g. `nix`, `network`). Resolution
+    /// prepends these to each host's declared features and validates them
+    /// against the repo like any other feature.
     #[serde(default)]
-    pub baseline: Vec<FeaturePath>,
+    pub features: Vec<FeaturePath>,
+    /// The host that runs the cluster's log. One per cluster by construction —
+    /// a key can only name one host. Absent: no broker, no tunnels.
+    pub log: Option<HostName>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,7 +153,7 @@ pub struct ManifestHost {
     /// Declared, not observed — known at the moment of action.
     pub system: System,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
-    /// cluster baseline (`[cluster] baseline`) is prepended at resolve time
+    /// cluster features (`[cluster] features`) are prepended at resolve time
     /// and must not be repeated here.
     pub features: Vec<FeaturePath>,
     /// The machine's existence as a cloud resource, when a provider owns
@@ -229,8 +232,13 @@ impl Manifest {
         if self.hosts.is_empty() {
             bail!("cluster declares no hosts");
         }
-        if let Some(dup) = first_duplicate(self.cluster.baseline.iter().map(|f| f.as_str())) {
-            bail!("cluster baseline lists `{dup}` twice");
+        if let Some(dup) = first_duplicate(self.cluster.features.iter().map(|f| f.as_str())) {
+            bail!("cluster features list `{dup}` twice");
+        }
+        if let Some(log) = &self.cluster.log
+            && !self.hosts.contains_key(log.as_str())
+        {
+            bail!("cluster names log host `{log}` but declares no such host");
         }
         for (host, decl) in &self.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {
@@ -246,9 +254,9 @@ impl Manifest {
                 }
             }
             for f in &decl.features {
-                if self.cluster.baseline.contains(f) {
+                if self.cluster.features.contains(f) {
                     bail!(
-                        "host `{host}`: `{f}` is in the cluster baseline — \
+                        "host `{host}`: `{f}` is in the cluster features — \
                          drop it from this host's features"
                     );
                 }

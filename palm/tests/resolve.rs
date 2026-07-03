@@ -26,15 +26,16 @@ fn fixture(root: &Path) {
         "clusters/dev/cluster.toml",
         r#"
         [cluster]
-        baseline = ["nix", "runtime", "network"]
+        features = ["nix", "nixos", "network"]
+        log = "a"
 
         [hosts.a]
         system = "aarch64-linux"
         features = ["dev", "users/dyl"]
         "#,
     );
-    // Baseline features — each becomes a module subpath in the lock.
-    for implied in ["nix", "runtime", "network"] {
+    // Cluster features — each becomes a module subpath in the lock.
+    for implied in ["nix", "nixos", "network"] {
         write(
             root,
             &format!("features/{implied}/default.nix"),
@@ -44,7 +45,7 @@ fn fixture(root: &Path) {
     write(root, "features/dev/helix.nix", "");
     // Grouped feature: home tree sits below a feature subdir (features/dev/git/home/…).
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
-    // A .secret on a baseline feature: skipped at resolve, delivered at deploy.
+    // A .secret on a cluster feature: skipped at resolve, delivered at deploy.
     write(root, "features/nix/root/run/secrets/token.secret", "tok\n");
     write(root, "features/nix/root/etc/foo.conf", "x\n");
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
@@ -63,6 +64,9 @@ fn resolve_projects_a_minimal_cluster() {
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
 
+    // The cluster-total marker rides the lock; compose reads it there.
+    assert_eq!(resolved.lock.log.as_ref().map(|h| h.as_str()), Some("a"));
+
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read; no cloud ⇒ metal.
     assert_eq!(host.system.as_str(), "aarch64-linux");
@@ -72,10 +76,10 @@ fn resolve_projects_a_minimal_cluster() {
             .iter()
             .map(FeaturePath::as_str)
             .collect::<Vec<_>>(),
-        ["nix", "runtime", "network", "dev", "users/dyl"]
+        ["nix", "nixos", "network", "dev", "users/dyl"]
     );
 
-    // 4 modules: three baseline default.nix plus dev/helix.nix.
+    // 4 modules: three cluster default.nix plus dev/helix.nix.
     assert_eq!(host.modules.len(), 4);
 
     // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
@@ -134,7 +138,7 @@ fn resolve_refuses_a_duplicate_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"dev\", \"dev\"]\n",
+        "[cluster]\nfeatures = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"dev\", \"dev\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -145,30 +149,47 @@ fn resolve_refuses_a_duplicate_feature() {
 }
 
 #[test]
-fn resolve_refuses_a_host_redeclaring_a_baseline_feature() {
+fn resolve_refuses_a_host_redeclaring_a_cluster_feature() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"nix\"]\n",
+        "[cluster]\nfeatures = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"nix\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    assert!(err.to_string().contains("baseline"), "{err:#}");
+    assert!(err.to_string().contains("cluster features"), "{err:#}");
 }
 
 #[test]
-fn resolve_refuses_a_baseline_feature_that_does_not_exist() {
+fn resolve_refuses_a_cluster_feature_that_does_not_exist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nbaseline = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
+        "[cluster]\nfeatures = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
+    );
+
+    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
+        .err()
+        .expect("resolve should refuse");
+
+    assert!(err.to_string().contains("ghost"), "{err:#}");
+}
+
+#[test]
+fn resolve_refuses_a_log_host_the_cluster_does_not_declare() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        "[cluster]\nlog = \"ghost\"\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
