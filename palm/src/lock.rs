@@ -68,6 +68,9 @@ pub struct Lock {
     /// and points every tunnel at it. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<HostName>,
+    /// Hosts that carry the palm tool; compose installs it there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palm: Vec<HostName>,
     /// URL of the cluster's relay, derived from the `relay` feature's
     /// settings on whichever host declares it. None until a relay exists.
     pub relay_url: Option<String>,

@@ -90,6 +90,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
     let lock = Lock {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
+        palm: manifest.cluster.palm.clone(),
         relay_url,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.

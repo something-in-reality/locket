@@ -146,6 +146,11 @@ pub struct ClusterDefaults {
     /// The host that runs the cluster's log. One per cluster by construction —
     /// a key can only name one host. Absent: no broker, no tunnels.
     pub log: Option<HostName>,
+    /// Hosts that carry the palm tool — the cluster's operator hosts. palm is
+    /// cluster tooling, not host config, so it is named here and injected by
+    /// compose, never declared as a feature.
+    #[serde(default)]
+    pub palm: Vec<HostName>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,6 +244,14 @@ impl Manifest {
             && !self.hosts.contains_key(log.as_str())
         {
             bail!("cluster names log host `{log}` but declares no such host");
+        }
+        if let Some(dup) = first_duplicate(self.cluster.palm.iter().map(|h| h.as_str())) {
+            bail!("cluster palm list names `{dup}` twice");
+        }
+        for host in &self.cluster.palm {
+            if !self.hosts.contains_key(host.as_str()) {
+                bail!("cluster names palm host `{host}` but declares no such host");
+            }
         }
         for (host, decl) in &self.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {

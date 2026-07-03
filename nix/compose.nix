@@ -89,6 +89,7 @@ let
         ./daemons/irohd.nix
         ./daemons/palmd.nix
         ./daemons/log.nix
+        ./daemons/palm.nix
       ]
       ++ map (sub: route (import (tree + "/${sub}"))) host.modules
       ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
