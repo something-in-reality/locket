@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use tokio::net::{TcpListener, TcpStream};
+use tracing::{Instrument, info, info_span, warn};
 
 use crate::network::{Endpoint, EndpointAddr};
 
@@ -27,17 +28,30 @@ struct Forward {
 
 impl ProtocolHandler for Forward {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        // One bidi stream is one broker connection; the loop ends when the
-        // peer's connection does.
-        while let Ok((send, recv)) = connection.accept_bi().await {
-            let addr = self.addr;
-            tokio::spawn(async move {
-                if let Err(e) = pipe(send, recv, addr).await {
-                    tracing::warn!("log forward: {e:#}");
-                }
-            });
+        let span = info_span!(
+            "tunnel",
+            peer = %connection.remote_id().fmt_short(),
+            alpn = %String::from_utf8_lossy(connection.alpn()),
+        );
+        async move {
+            info!("tunnel up");
+            // One bidi stream is one broker connection; the loop ends when the
+            // peer's connection does.
+            while let Ok((send, recv)) = connection.accept_bi().await {
+                let addr = self.addr;
+                tokio::spawn(
+                    async move {
+                        if let Err(e) = pipe(send, recv, addr).await {
+                            warn!(error = %e, "log forward failed");
+                        }
+                    }
+                    .in_current_span(),
+                );
+            }
+            Ok(())
         }
-        Ok(())
+        .instrument(span)
+        .await
     }
 }
 
@@ -65,24 +79,34 @@ pub async fn run(endpoint: Endpoint, listener: TcpListener, to: EndpointAddr) {
                 let to = to.clone();
                 tokio::spawn(async move {
                     if let Err(e) = carry(endpoint, tcp, to).await {
-                        tracing::warn!("log tunnel: {e:#}");
+                        warn!(error = %e, "log tunnel failed");
                     }
                 });
             }
-            Err(e) => tracing::warn!("log tunnel accept: {e}"),
+            Err(e) => warn!(error = %e, "log tunnel accept failed"),
         }
     }
 }
 
 async fn carry(endpoint: Endpoint, mut tcp: TcpStream, to: EndpointAddr) -> Result<()> {
-    let connection = endpoint
-        .connect(to, ALPN)
-        .await
-        .context("dialing the log host")?;
-    let (send, recv) = connection.open_bi().await.context("opening a stream")?;
-    let mut stream = tokio::io::join(recv, send);
-    tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
-    Ok(())
+    let span = info_span!(
+        "tunnel",
+        peer = %to.id.fmt_short(),
+        alpn = %String::from_utf8_lossy(ALPN),
+    );
+    async move {
+        let connection = endpoint
+            .connect(to, ALPN)
+            .await
+            .context("dialing the log host")?;
+        info!("tunnel up");
+        let (send, recv) = connection.open_bi().await.context("opening a stream")?;
+        let mut stream = tokio::io::join(recv, send);
+        tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
+        Ok(())
+    }
+    .instrument(span)
+    .await
 }
 
 #[cfg(test)]

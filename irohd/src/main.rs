@@ -2,17 +2,27 @@ mod config;
 mod network;
 mod tunnel;
 
+use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use config::Config;
 use tokio::signal::unix::{SignalKind, signal};
+use tracing::level_filters::LevelFilter;
+use tracing::{debug, info};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Journald stamps every line, so no timestamps; ANSI only for a terminal.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .without_time()
+        .init();
 
     let path = std::env::args_os()
         .nth(1)
@@ -20,15 +30,16 @@ async fn main() -> Result<()> {
     let config = Config::load(Path::new(&path))?;
     let secret = network::load_secret_key(&config.key)?;
     let roster = config.roster()?;
+    debug!(host = %config.host, peers = roster.peers.len(), "config loaded");
 
     let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
-    tracing::info!(host = config.host, id = %endpoint.id(), "joined the network");
+    info!(host = %config.host, id = %endpoint.id(), "joined the network");
 
     let mut router = None;
     if let Some(log) = &config.log {
         if log.host == config.host {
             router = Some(tunnel::serve(endpoint.clone(), log.addr));
-            tracing::info!(addr = %log.addr, "serving the log");
+            info!(addr = %log.addr, "serving the log");
         } else {
             let to = roster
                 .addr_of(&log.host)
@@ -37,7 +48,7 @@ async fn main() -> Result<()> {
                 .await
                 .with_context(|| format!("binding the log socket at {}", log.addr))?;
             tokio::spawn(tunnel::run(endpoint.clone(), listener, to));
-            tracing::info!(addr = %log.addr, to = %log.host, "tunnelling the log");
+            info!(addr = %log.addr, to = %log.host, "tunnelling the log");
         }
     }
 

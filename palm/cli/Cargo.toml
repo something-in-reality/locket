@@ -11,3 +11,5 @@ path = "src/main.rs"
 palm.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -35,3 +35,7 @@ tokio = { version = "1", features = [
   "signal",
   "fs",
 ] }
+# Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber
+# only in the three binaries.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

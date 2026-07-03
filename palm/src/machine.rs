@@ -62,7 +62,7 @@ fn publish_deploys(built: &[(HostName, PathBuf)]) -> Result<()> {
         let log = match event_log::Log::open(event_log::LOCAL).await {
             Ok(log) => log,
             Err(e) => {
-                println!("log unreachable — no deploy published ({e:#})");
+                tracing::warn!(error = %e, "log unreachable, no deploy published");
                 return Ok(());
             }
         };

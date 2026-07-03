@@ -3958,6 +3958,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "tracing",
  "walkdir",
  "x25519-dalek",
 ]
@@ -3969,6 +3970,8 @@ dependencies = [
  "anyhow",
  "clap",
  "palm",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 //! from the log, converge the local system, publish the outcome. The seed
 //! never comes here.
 
+use std::io::IsTerminal;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -9,16 +10,25 @@ use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
 use palm::effects;
 use palm::protocol::{self, Deploy, Status};
+use tracing::level_filters::LevelFilter;
+use tracing::{Instrument, debug, error, info, info_span};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Journald stamps every line, so no timestamps; ANSI only for a terminal.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .without_time()
+        .init();
 
     let host = hostname()?;
     let log = Log::open(LOCAL).await?;
-    tracing::info!(host, "consuming deploy instructions");
+    info!(host = %host, "consuming deploy instructions");
 
     let stream = log.consume(&host, protocol::DEPLOY, Cursor::Resume)?;
     pin_mut!(stream);
@@ -27,20 +37,27 @@ async fn main() -> Result<()> {
         if event.is::<Deploy>() {
             let deploy = event.decode::<Deploy>()?;
             if deploy.host == host {
-                let status = converge(&deploy);
-                tracing::info!(
-                    closure = deploy.closure,
-                    ok = status.ok,
-                    "{}",
-                    status.detail
-                );
-                log.publish(protocol::STATUS, &status).await?;
+                let span = info_span!("deploy", host = %deploy.host, closure = %deploy.closure);
+                converge_deploy(&log, &deploy).instrument(span).await?;
             }
         }
         // Commit after the effect: at-least-once, and converging to a closure
         // the host already runs is a no-op.
         log.commit(&host, protocol::DEPLOY, event.offset).await?;
     }
+    Ok(())
+}
+
+async fn converge_deploy(log: &Log, deploy: &Deploy) -> Result<()> {
+    info!("deploy received");
+    let status = converge(deploy);
+    if status.ok {
+        info!(detail = %status.detail, "converged");
+    } else {
+        error!(detail = %status.detail, "converge failed");
+    }
+    log.publish(protocol::STATUS, &status).await?;
+    debug!("status published");
     Ok(())
 }
 

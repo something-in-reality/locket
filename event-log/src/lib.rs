@@ -192,7 +192,7 @@ impl Log {
                     }
                     Ok(_) => tokio::time::sleep(POLL_INTERVAL).await,
                     Err(e) => {
-                        tracing::debug!(topic = topic_name, "log not ready: {e}");
+                        tracing::debug!(topic = %topic_name, error = %e, "log not ready");
                         tokio::time::sleep(POLL_INTERVAL).await;
                     }
                 }

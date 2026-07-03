@@ -9,5 +9,5 @@ futures = "0.3"
 event-log = { path = "../event-log" }
 palm.workspace = true
 tokio.workspace = true
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true

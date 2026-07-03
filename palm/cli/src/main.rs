@@ -2,13 +2,14 @@
 //! the cluster lock; `deploy` authors the lock and converges every host toward
 //! the declared cluster; `secret` seals plaintext into a `.secret` file.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
 use palm::{deploy, secret};
+use tracing::level_filters::LevelFilter;
 
 #[derive(Parser)]
 #[command(
@@ -72,6 +73,17 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Diagnostics to stderr, default quiet; stdout stays the product report.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(LevelFilter::WARN.into())
+        .from_env_lossy();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .without_time()
+        .init();
+
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Deploy { cluster, seed } => {
