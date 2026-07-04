@@ -1,8 +1,8 @@
 # belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
-# nixosConfigurations. `enrollImage`: lock → system → the generic installer
-# ISO — no identity, no secrets, no host name; everything a host *is* arrives
-# at enrollment. packagesFor supplies palm's native binaries at the host's
-# architecture — no cross-compile.
+# nixosConfigurations, with packagesFor supplying palm's native binaries at
+# each host's architecture. `enrollImage`: lock → { for, on } → the generic
+# installer ISO — no identity, no secrets, no host name; everything a host
+# *is* arrives at enrollment.
 {
   inputs,
   withSystem,
@@ -35,15 +35,29 @@ in
       }).nixosConfigurations;
 
     enrollImage =
-      lock: system:
+      lock:
+      {
+        # The system the image boots on, and the system that builds it. When
+        # they differ, palmd cross-compiles natively — rustc does not survive
+        # emulation; everything else substitutes or assembles under it.
+        for,
+        on ? for,
+      }:
+      let
+        palmd =
+          if on == for then
+            withSystem for ({ config, ... }: config.packages.palmd)
+          else
+            withSystem on ({ config, ... }: config.packages."palmd-cross-${for}");
+      in
       (inputs.nixpkgs.lib.nixosSystem {
-        inherit system;
+        system = for;
         modules = [
           "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
           (
             { pkgs, lib, ... }:
             {
-              isoImage.isoName = "enroll-${lock.cluster}-${system}.iso";
+              isoImage.isoName = "enroll-${lock.cluster}-${for}.iso";
               networking.hostName = "newborn";
               # The newborn waits to be told what it is: an ephemeral
               # endpoint, its id on the console, one enrollment per boot.
@@ -63,7 +77,7 @@ in
                 ];
                 serviceConfig = {
                   ExecStart =
-                    "${(packagesFor system).palmd}/bin/palmd --enroll --cluster ${lock.cluster}"
+                    "${palmd}/bin/palmd --enroll --cluster ${lock.cluster}"
                     + lib.optionalString (lock.relay_url or null != null) " --relay ${lock.relay_url}";
                   # The operator reads the endpoint id off the console.
                   StandardOutput = "journal+console";

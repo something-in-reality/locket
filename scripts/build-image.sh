@@ -16,7 +16,7 @@ nix build --impure --refresh \
 	  let infra = builtins.getFlake \"github:012-dev/infra\"; in
 	  infra.lib.enrollImage
 	    (builtins.fromJSON (builtins.readFile \"\${infra}/clusters/$cluster/cluster.lock\"))
-	    \"$system\"
+	    { for = \"$system\"; on = builtins.currentSystem; }
 	"
 
 echo "image -> $(readlink -f "enroll-$cluster-$system")/iso/"

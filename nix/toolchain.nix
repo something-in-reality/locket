@@ -56,11 +56,45 @@
       args = commonArgs // {
         inherit cargoArtifacts;
       };
+
+      # The cross half: the target's codegen under this host's rustc — the
+      # native answer for arches this host cannot execute (rustc dies under
+      # qemu emulation). One entry per foreign system.
+      crossPkgsFor = {
+        "x86_64-linux" = pkgs.pkgsCross.gnu64;
+        "aarch64-linux" = pkgs.pkgsCross.aarch64-multiplatform;
+      };
+      crossFor =
+        targetSystem:
+        let
+          cc = crossPkgsFor.${targetSystem}.stdenv.cc;
+          triple = lib.removeSuffix "-" cc.targetPrefix;
+          snake = builtins.replaceStrings [ "-" ] [ "_" ] triple;
+          toolchainCross = pkgs.rust-bin.stable."1.96.0".minimal.override {
+            targets = [ triple ];
+          };
+          craneCross = (crane.mkLib pkgs).overrideToolchain toolchainCross;
+          base = commonArgs // {
+            CARGO_BUILD_TARGET = triple;
+            "CARGO_TARGET_${lib.toUpper snake}_LINKER" = "${cc}/bin/${cc.targetPrefix}cc";
+            "CC_${snake}" = "${cc}/bin/${cc.targetPrefix}cc";
+            depsBuildBuild = [ cc ];
+          };
+        in
+        {
+          craneLib = craneCross;
+          args = base // {
+            cargoArtifacts = craneCross.buildDepsOnly base;
+          };
+        };
     in
     {
       _module.args.pkgs = pkgs;
 
-      palmBuild = { inherit craneLib args; };
+      palmBuild = {
+        inherit craneLib args;
+        cross = lib.mapAttrs (t: _: crossFor t) (lib.filterAttrs (s: _: s != system) crossPkgsFor);
+      };
 
       devShells.default = pkgs.mkShell {
         packages = [
