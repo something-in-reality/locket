@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
-use palm::{deploy, enroll, push, resolve, secret};
+use palm::{deploy, enroll, push, resolve, secret, ssh};
 
 #[derive(Parser)]
 #[command(
@@ -75,9 +75,17 @@ enum Cmd {
         /// Path to the seed — identity is derived, never carried.
         #[arg(long)]
         seed: PathBuf,
-        /// Where to write the medium file (default: `./enroll-<host>.toml`).
+        /// Where to write the medium image (default: `/tmp/enroll-<host>.img`).
         #[arg(long)]
         medium: Option<PathBuf>,
+    },
+    /// Bridge stdin/stdout to a host's sshd over the mesh — an ssh
+    /// ProxyCommand. Seedless: reads the committed lock, dials no seed.
+    ///
+    /// Usage: ssh -o ProxyCommand='palm ssh clusters/dev/%n' dyl@<host>
+    Ssh {
+        /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`.
+        target: PathBuf,
     },
     /// Validate every cluster and push the repo with its sealed credential.
     Push {
@@ -102,6 +110,22 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
+}
+
+/// `<cluster-dir>/<host>` — one target, the same shape identity derives from.
+fn split_target(target: &std::path::Path) -> Result<(PathBuf, String)> {
+    let host = target
+        .file_name()
+        .and_then(|h| h.to_str())
+        .filter(|h| !h.is_empty())
+        .context("target must end in a host name (<cluster-dir>/<host>)")?
+        .to_string();
+    let cluster = target
+        .parent()
+        .filter(|c| !c.as_os_str().is_empty())
+        .context("target must carry a cluster directory (<cluster-dir>/<host>)")?
+        .to_path_buf();
+    Ok((cluster, host))
 }
 
 fn main() -> Result<()> {
@@ -140,19 +164,13 @@ fn main() -> Result<()> {
             seed,
             medium,
         } => {
-            let host = target
-                .file_name()
-                .and_then(|h| h.to_str())
-                .filter(|h| !h.is_empty())
-                .context("target must end in a host name (<cluster-dir>/<host>)")?
-                .to_string();
-            let cluster = target
-                .parent()
-                .filter(|c| c.as_os_str() != "")
-                .context("target must carry a cluster directory (<cluster-dir>/<host>)")?
-                .to_path_buf();
+            let (cluster, host) = split_target(&target)?;
             let seed = Seed::load(&seed)?;
             enroll::run(&seed, &cluster, &host, medium.as_deref())
+        }
+        Cmd::Ssh { target } => {
+            let (cluster, host) = split_target(&target)?;
+            ssh::run(&cluster, &host)
         }
         Cmd::Push { cluster, seed } => {
             let seed = Seed::load(&seed)?;

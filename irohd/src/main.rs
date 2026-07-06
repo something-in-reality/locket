@@ -1,5 +1,6 @@
 mod config;
 mod network;
+mod ssh;
 mod tunnel;
 
 use std::io::IsTerminal;
@@ -33,10 +34,12 @@ async fn main() -> Result<()> {
     let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
     info!(host = %config.host, id = %endpoint.id(), "joined the network");
 
-    let mut router = None;
+    // Every host carries ssh over the mesh; the log host also carries the
+    // broker. Both ride one router — an endpoint accepts a single ALPN set.
+    let mut forwards = vec![(ssh::ALPN, ssh::ADDR)];
     if let Some(log) = &config.log {
         if log.host == config.host {
-            router = Some(tunnel::serve(endpoint.clone(), log.addr));
+            forwards.push((tunnel::ALPN, log.addr));
             info!(addr = %log.addr, "serving the log");
         } else {
             let to = roster
@@ -49,15 +52,15 @@ async fn main() -> Result<()> {
             info!(addr = %log.addr, to = %log.host, "tunnelling the log");
         }
     }
+    let router = tunnel::serve(endpoint.clone(), forwards);
+    info!(addr = %ssh::ADDR, "serving ssh");
 
     let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
     }
-    if let Some(router) = router {
-        router.shutdown().await.ok();
-    }
+    router.shutdown().await.ok();
     endpoint.close().await;
     Ok(())
 }

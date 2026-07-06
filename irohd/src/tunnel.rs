@@ -1,6 +1,7 @@
-//! The log tunnel: one loopback socket per host, carried over iroh. The log
-//! host's irohd accepts the ALPN and forwards streams to local iggy; every
-//! other irohd listens on loopback and pipes each connection to the log host.
+//! Loopback services carried over iroh. `serve` accepts each ALPN and pipes
+//! every stream to a local socket — ssh to sshd on all hosts, the log to iggy
+//! on the log host. `run`/`carry` are the log's client side: loopback in,
+//! mesh out.
 
 use std::net::SocketAddr;
 
@@ -13,11 +14,18 @@ use crate::network::{Endpoint, EndpointAddr};
 
 pub const ALPN: &[u8] = b"012/log/0";
 
-/// Accept the log ALPN, forwarding each stream to the local broker at `addr`.
-pub fn serve(endpoint: Endpoint, addr: SocketAddr) -> Router {
-    Router::builder(endpoint)
-        .accept(ALPN, Forward { addr })
-        .spawn()
+/// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
+/// socket. One router per endpoint — iroh accepts a single ALPN set — so a host
+/// registers all its mesh-served loopback sockets here at once.
+pub fn serve(
+    endpoint: Endpoint,
+    forwards: impl IntoIterator<Item = (&'static [u8], SocketAddr)>,
+) -> Router {
+    let mut builder = Router::builder(endpoint);
+    for (alpn, addr) in forwards {
+        builder = builder.accept(alpn, Forward { addr });
+    }
+    builder.spawn()
 }
 
 #[derive(Debug, Clone)]
@@ -27,13 +35,13 @@ struct Forward {
 
 impl ProtocolHandler for Forward {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        // One bidi stream is one broker connection; the loop ends when the
+        // One bidi stream is one client connection; the loop ends when the
         // peer's connection does.
         while let Ok((send, recv)) = connection.accept_bi().await {
             let addr = self.addr;
             tokio::spawn(async move {
                 if let Err(e) = pipe(send, recv, addr).await {
-                    tracing::warn!(error = %e, "log forward failed");
+                    tracing::warn!(error = %e, %addr, "forward failed");
                 }
             });
         }
@@ -48,7 +56,7 @@ async fn pipe(
 ) -> Result<()> {
     let mut tcp = TcpStream::connect(addr)
         .await
-        .with_context(|| format!("dialing the broker at {addr}"))?;
+        .with_context(|| format!("dialing {addr}"))?;
     let mut stream = tokio::io::join(recv, send);
     tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
     Ok(())
@@ -106,7 +114,7 @@ mod tests {
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await?;
-        let router = serve(server.clone(), broker);
+        let router = serve(server.clone(), [(ALPN, broker)]);
         let to = server.addr();
 
         let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
