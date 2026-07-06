@@ -7,13 +7,16 @@ pub const DEPLOY: &str = "deploy";
 pub const STATUS: &str = "status";
 
 /// Converge `host` to `closure` — a `/nix/store` toplevel the host can
-/// realise (locally present, or substitutable).
+/// realise (locally present, or substitutable). `rev` records the data-repo
+/// revision the closure was built from; palmd realises by store path.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Deploy {
     #[prost(string, tag = "1")]
     pub host: String,
     #[prost(string, tag = "2")]
     pub closure: String,
+    #[prost(string, tag = "3")]
+    pub rev: String,
 }
 
 impl prost::Name for Deploy {

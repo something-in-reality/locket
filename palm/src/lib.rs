@@ -29,6 +29,7 @@ pub mod manifest;
 pub mod protocol;
 pub mod push;
 pub mod resolve;
+pub mod rev;
 pub mod secret;
 
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};

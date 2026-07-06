@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::identity::{self, Seed};
-use crate::{effects, resolve};
+use crate::{effects, resolve, rev};
 
 pub const ALPN: &[u8] = b"012/enroll/0";
 
@@ -116,7 +116,7 @@ pub async fn dial(
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
 /// wait for the newborn to dial and prove it. One success ends the session.
 pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
-    let resolved = resolve::resolve(seed, cluster)?;
+    let mut resolved = resolve::resolve(seed, cluster)?;
     if !resolved.lock.hosts.contains_key(host) {
         bail!(
             "cluster `{}` declares no host `{host}`",
@@ -124,7 +124,13 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         );
     }
 
-    let toplevel = effects::nix_build(&resolved.root, &resolved.path, host, "toplevel")?;
+    let pushed = rev::pushed(&mut resolved)?;
+    println!(
+        "cluster `{}`: building rev {}",
+        resolved.lock.cluster,
+        rev::short(&pushed.rev)
+    );
+    let toplevel = effects::nix_build(&pushed.root, &pushed.lock, host, "toplevel")?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
     let relay = resolved.lock.relay_url.clone();
