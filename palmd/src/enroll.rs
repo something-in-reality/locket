@@ -70,8 +70,12 @@ async fn read_medium() -> Result<Medium> {
         waited += 2;
     }
     std::fs::create_dir_all("/media/enroll").context("creating /media/enroll")?;
-    sh("mount", &["-o", "ro", &by_label, "/media/enroll"])?;
-    let text = std::fs::read_to_string(format!("/media/enroll/{MEDIUM_FILE}"))
+    let file = format!("/media/enroll/{MEDIUM_FILE}");
+    // Already mounted when systemd restarts the unit after a failed attempt.
+    if !Path::new(&file).exists() {
+        sh("mount", &["-o", "ro", &by_label, "/media/enroll"])?;
+    }
+    let text = std::fs::read_to_string(&file)
         .with_context(|| format!("reading {MEDIUM_FILE} from the medium"))?;
     toml::from_str(&text).context("parsing the medium")
 }
