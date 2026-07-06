@@ -80,13 +80,10 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         );
     }
 
-    // The cluster's relay URL, from whichever host declares the relay
-    // feature; a malformed [relay] table errors here rather than vanishing.
     let relay_url = manifest
-        .hosts
-        .values()
-        .find_map(|d| d.relay().transpose())
-        .transpose()?
+        .cluster
+        .relay
+        .as_ref()
         .map(|r| format!("https://{}", r.domain));
 
     let lock = Lock {
@@ -175,8 +172,6 @@ fn resolve_host(
     let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
 
     let system = decl.system;
-    let platform = decl.platform().with_context(|| format!("host `{host}`"))?;
-
     let endpoint = identity::node_id(seed, cluster, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
@@ -191,7 +186,6 @@ fn resolve_host(
 
     Ok(Host {
         system,
-        platform,
         layout: decl.layout,
         persist,
         features,

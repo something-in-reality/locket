@@ -1,115 +1,62 @@
 //! Cloud resources rendered to OpenTofu JSON (`clusters/<c>/cloud/main.tf.json`);
-//! generated, committed, never hand-edited. Covers existence only: machines,
-//! their size/region, and the relay's DNS record.
+//! generated, committed, never hand-edited. Existence only, and today that is
+//! exactly the relay: the machine, its image, its DNS record. DigitalOcean is
+//! the one provider rendered.
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
 use crate::manifest::Manifest;
 
-// Pinned seed image; bumps are explicit diffs.
-const SEED_IMAGE: &str =
-    "https://github.com/012-dev/images/releases/download/do-seed-v1/nixos-do-seed.qcow2.gz";
-
 /// Renders the cluster's cloud resources to OpenTofu JSON. Returns `None`
-/// when no host declares a cloud existence.
+/// when the cluster declares no relay.
 pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
-    let mut droplets = Map::new();
-    let mut records = Map::new();
-    let mut zones = Map::new();
-
-    for (host, decl) in &manifest.hosts {
-        let Some(cloud) = &decl.cloud else {
-            continue;
-        };
-        if cloud.provider != "digitalocean" {
-            bail!(
-                "host `{host}`: cloud provider `{}` has no renderer yet",
-                cloud.provider
-            );
-        }
-        if manifest.cluster.operator_key.is_none() {
-            bail!(
-                "host `{host}` declares a cloud existence but the cluster has no \
-                 `operator_key` — the provider requires a registered ssh key"
-            );
-        }
-        droplets.insert(
-            host.to_string(),
-            json!({
-                "name": host.to_string(),
-                "image": format!("${{digitalocean_custom_image.seed.id}}"),
-                "size": cloud.size,
-                "region": cloud.region,
-                "ssh_keys": [format!("${{digitalocean_ssh_key.operator.id}}")],
-            }),
-        );
-
-        // A relay host's record follows the machine: the address is a
-        // reference, so a recreated droplet re-points DNS by construction.
-        if let Some(relay) = decl.relay()? {
-            let domain = relay.domain.as_str();
-            let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
-            // tofu identifiers must start with a letter or underscore; a
-            // zone like 012.dev needs the prefix.
-            let label = format!("zone_{}", zone.replace('.', "_"));
-            zones.insert(label.clone(), json!({ "filter": { "name": zone } }));
-            records.insert(
-                host.to_string(),
-                json!({
-                    "zone_id": format!("${{data.cloudflare_zone.{label}.zone_id}}"),
-                    "name": domain,
-                    "type": "A",
-                    "content": format!("${{digitalocean_droplet.{host}.ipv4_address}}"),
-                    "proxied": false,
-                    "ttl": 60,
-                }),
-            );
-        }
-    }
-
-    if droplets.is_empty() {
+    let Some(relay) = &manifest.cluster.relay else {
         return Ok(None);
-    }
+    };
+    let Some(operator_key) = &manifest.cluster.operator_key else {
+        bail!(
+            "the cluster declares a relay but no `operator_key` — the provider \
+             requires a registered ssh key to create a machine"
+        );
+    };
 
-    // Every machine's address is exported; deploy reads it back as the
-    // host's transport target — the address follows the machine.
-    let outputs: Map<String, Value> = droplets
-        .keys()
-        .map(|host| {
-            let value =
-                json!({ "value": format!("${{digitalocean_droplet.{host}.ipv4_address}}") });
-            (host.clone(), value)
-        })
-        .collect();
+    let domain = relay.domain.as_str();
+    let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
+    // tofu identifiers must start with a letter or underscore; a zone like
+    // 012.dev needs the prefix.
+    let label = format!("zone_{}", zone.replace('.', "_"));
 
-    let regions: std::collections::BTreeSet<&str> = manifest
-        .hosts
-        .values()
-        .filter_map(|d| d.cloud.as_ref())
-        .map(|c| c.region.as_str())
-        .collect();
-
-    let mut resource = Map::new();
-    resource.insert(
-        "digitalocean_custom_image".into(),
-        json!({ "seed": {
-            "name": "012-nixos-seed",
-            "url": SEED_IMAGE,
-            "regions": regions,
-        }}),
-    );
-    resource.insert(
-        "digitalocean_ssh_key".into(),
-        json!({ "operator": {
+    let resource = json!({
+        // The image carries the whole machine, so a new image replaces the
+        // machine — the relay's entire converge story.
+        "digitalocean_custom_image": { "relay": {
+            "name": "012-relay",
+            "url": relay.image,
+            "regions": [relay.region],
+        }},
+        "digitalocean_ssh_key": { "operator": {
             "name": "012-operator",
-            "public_key": manifest.cluster.operator_key,
-        }}),
-    );
-    resource.insert("digitalocean_droplet".into(), Value::Object(droplets));
-    if !records.is_empty() {
-        resource.insert("cloudflare_dns_record".into(), Value::Object(records));
-    }
+            "public_key": operator_key,
+        }},
+        "digitalocean_droplet": { "relay": {
+            "name": "relay",
+            "image": "${digitalocean_custom_image.relay.id}",
+            "size": relay.size,
+            "region": relay.region,
+            "ssh_keys": ["${digitalocean_ssh_key.operator.id}"],
+        }},
+        // The record follows the machine: the address is a reference, so a
+        // replaced droplet re-points DNS by construction.
+        "cloudflare_dns_record": { "relay": {
+            "zone_id": format!("${{data.cloudflare_zone.{label}.zone_id}}"),
+            "name": domain,
+            "type": "A",
+            "content": "${digitalocean_droplet.relay.ipv4_address}",
+            "proxied": false,
+            "ttl": 60,
+        }},
+    });
 
     let mut root = Map::new();
     root.insert(
@@ -121,14 +68,15 @@ pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
             }
         }),
     );
-    root.insert("resource".into(), Value::Object(resource));
-    root.insert("output".into(), Value::Object(outputs));
-    if !zones.is_empty() {
-        root.insert(
-            "data".into(),
-            json!({ "cloudflare_zone": Value::Object(zones) }),
-        );
-    }
+    root.insert(
+        "data".into(),
+        json!({ "cloudflare_zone": { label: { "filter": { "name": zone } } } }),
+    );
+    root.insert("resource".into(), resource);
+    root.insert(
+        "output".into(),
+        json!({ "relay": { "value": "${digitalocean_droplet.relay.ipv4_address}" } }),
+    );
 
     Ok(Some(
         serde_json::to_string_pretty(&Value::Object(root))? + "\n",
@@ -140,44 +88,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_droplet_key_and_record() {
+    fn renders_the_relay_existence() {
         let manifest = Manifest::parse(
             r#"
             [cluster]
             operator_key = "ssh-ed25519 AAAAtest operator@test"
-            [hosts.digital-ocean-1]
-            system = "x86_64-linux"
-            features = ["relay"]
-            [hosts.digital-ocean-1.cloud]
-            provider = "digitalocean"
+            [cluster.relay]
+            domain = "relay.012.dev"
             size = "s-1vcpu-2gb"
             region = "syd1"
-            [hosts.digital-ocean-1.relay]
-            domain = "relay.012.dev"
-            contact = "ops@012.dev"
+            image = "https://example.com/relay-v1.qcow2.gz"
+            [hosts.dev-vm]
+            system = "aarch64-linux"
+            features = []
             "#,
         )
         .unwrap();
         let rendered = render_tofu(&manifest).unwrap().unwrap();
         for needle in [
-            "digitalocean_droplet",
-            "s-1vcpu-2gb",
-            "ipv4_address",
-            "relay.012.dev",
-            "cloudflare_dns_record",
-            "\"output\"",
-            "zone_012_dev",
-            "custom_image",
-            "012-nixos-seed",
+            "digitalocean_custom_image",
+            "https://example.com/relay-v1.qcow2.gz",
+            "012-relay",
             "digitalocean_ssh_key",
             "012-operator",
+            "s-1vcpu-2gb",
+            "cloudflare_dns_record",
+            "relay.012.dev",
+            "zone_012_dev",
+            "ipv4_address",
+            "\"output\"",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
     }
 
     #[test]
-    fn no_cloud_no_render() {
+    fn a_relay_without_an_operator_key_refuses() {
+        let manifest = Manifest::parse(
+            r#"
+            [cluster.relay]
+            domain = "relay.012.dev"
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            image = "https://example.com/relay-v1.qcow2.gz"
+            [hosts.dev-vm]
+            system = "aarch64-linux"
+            features = []
+            "#,
+        )
+        .unwrap();
+        assert!(render_tofu(&manifest).is_err());
+    }
+
+    #[test]
+    fn no_relay_no_render() {
         let manifest = Manifest::parse(
             r#"
             [hosts.dev-vm]

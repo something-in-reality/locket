@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::EndpointId;
-use crate::manifest::{FeaturePath, HostName, Layout, Platform, Subpath, System, name_type};
+use crate::manifest::{FeaturePath, HostName, Layout, Subpath, System, name_type};
 
 name_type!(
     /// A `/nix/store/…` path, as `nix store add` prints it.
@@ -138,7 +138,6 @@ pub enum PersistKind {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Host {
     pub system: System,
-    pub platform: Platform,
     pub layout: Layout,
     /// What survives a reboot; empty on flat hosts' locks only by declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

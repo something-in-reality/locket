@@ -112,15 +112,6 @@ impl System {
     }
 }
 
-/// The platform module compose applies: the metal disk rule and boot
-/// contract, or the cloud provider's image contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Platform {
-    Metal,
-    Digitalocean,
-}
-
 /// A metal host's disk layout. `Pool` is the layout — ESP + one pool, tmpfs
 /// root; `Flat` marks hosts born before it and dies when the last is reborn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +161,9 @@ pub struct ClusterDefaults {
     /// key to create a machine. Bootstrap-only: steady-state access rides the
     /// mesh.
     pub operator_key: Option<String>,
+    /// The cluster's relay — substrate below the mesh, declared here because
+    /// it belongs to the cluster, not to any host.
+    pub relay: Option<RelayDecl>,
 }
 
 impl ClusterDefaults {
@@ -194,9 +188,6 @@ pub struct ManifestHost {
     /// cluster features (`[cluster] features`) are prepended at resolve time
     /// and must not be repeated here.
     pub features: Vec<FeaturePath>,
-    /// The machine's existence as a cloud resource, when a provider owns
-    /// it. Rendered to OpenTofu by palm; absent for physical hardware.
-    pub cloud: Option<CloudDecl>,
     /// Declared only as `"flat"` on hosts born before the pool recipe.
     #[serde(default)]
     pub layout: Layout,
@@ -211,51 +202,19 @@ pub struct ManifestHost {
     pub settings: BTreeMap<String, toml::Value>,
 }
 
-/// `[hosts.<h>.cloud]` — what must exist before an OS can: the machine
-/// itself, sized and placed. The image is not declared here; the seed image
-/// is fixed, the provider only guarantees a reachable fresh box.
+/// `[cluster.relay]` — the mesh's pre-mesh rendezvous. Not a host: no
+/// identity, no features, no deploys — substrate, composed by `relayImage`
+/// and converged by machine replacement. This table declares its existence;
+/// the cloud renderer makes it so.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CloudDecl {
-    /// Provider name; `digitalocean` is the one rendered today.
-    pub provider: String,
+pub struct RelayDecl {
+    /// The relay's fully-qualified domain — its A record and ACME hostname.
+    pub domain: String,
     pub size: String,
     pub region: String,
-}
-
-/// The `relay` feature's settings (`[hosts.<h>.relay]`): the cluster's relay
-/// lives on whichever host declares it. One typed shape, parsed from the
-/// untyped settings table once — resolve reads the relay URL from it and
-/// cloud reads the DNS record, neither poking raw string keys (other keys,
-/// e.g. `contact`, are the feature's own and ignored here).
-#[derive(Debug, Deserialize)]
-pub struct RelaySettings {
-    /// The relay's fully-qualified domain, e.g. `relay.012.dev`.
-    pub domain: String,
-    // No `deny_unknown_fields`: the [relay] table also carries the feature's
-    // own keys (contact, …) that this view does not model and must ignore.
-}
-
-impl ManifestHost {
-    /// The platform the cloud declaration implies; metal when there is none.
-    /// A provider palm cannot render is refused at read time.
-    pub fn platform(&self) -> Result<Platform> {
-        match self.cloud.as_ref().map(|c| c.provider.as_str()) {
-            None => Ok(Platform::Metal),
-            Some("digitalocean") => Ok(Platform::Digitalocean),
-            Some(other) => bail!("unknown cloud provider `{other}`"),
-        }
-    }
-
-    /// The relay this host declares, if any, parsed from its settings. A
-    /// malformed `[relay]` table is a read-time error, not a silent skip.
-    pub fn relay(&self) -> Result<Option<RelaySettings>> {
-        self.settings
-            .get("relay")
-            .map(|v| RelaySettings::deserialize(v.clone()))
-            .transpose()
-            .context("parsing the [relay] settings table")
-    }
+    /// URL of a published `relayImage` build — the machine's whole content.
+    pub image: String,
 }
 
 /// The first name that appears twice — a repeated feature would double-place

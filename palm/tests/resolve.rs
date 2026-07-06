@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use palm::identity::Seed;
-use palm::{FeaturePath, Platform, resolve};
+use palm::{FeaturePath, resolve};
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
 fn seed() -> Seed {
@@ -70,7 +70,6 @@ fn resolve_projects_a_minimal_cluster() {
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read; no cloud ⇒ metal.
     assert_eq!(host.system.as_str(), "aarch64-linux");
-    assert_eq!(host.platform, Platform::Metal);
     assert_eq!(
         host.features
             .iter()

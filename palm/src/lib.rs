@@ -35,4 +35,4 @@ pub mod secret;
 pub mod ssh;
 
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
-pub use manifest::{FeaturePath, HostName, Manifest, Platform, Subpath, System};
+pub use manifest::{FeaturePath, HostName, Manifest, Subpath, System};
