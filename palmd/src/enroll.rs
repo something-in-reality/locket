@@ -1,66 +1,79 @@
-//! Enrollment, the newborn side: print an ephemeral endpoint id on the
-//! console, accept exactly one offer, and become the host it names —
-//! partition, import the closure, write the identity, install, reboot.
+//! Enrollment, the newborn side: read the medium the operator wrote, dial
+//! the palm that minted it, prove the token, and become the host it names —
+//! partition the sole free disk, import the closure, write the identity,
+//! install, reboot.
 
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use palm::enroll::{ALPN, Done, Offer, endpoint};
+use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium, dial, endpoint};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tracing::warn;
 
-pub async fn run(cluster: &str, relay: Option<&str>) -> Result<()> {
-    let ep = endpoint(relay, vec![ALPN.to_vec()]).await?;
-    // Console output: the id the operator carries to `palm enroll`.
-    println!("cluster `{cluster}` — enrollment open");
-    println!("endpoint {}", ep.id());
+pub async fn run() -> Result<()> {
+    let medium = read_medium().await?;
     println!(
-        "run: palm enroll --cluster clusters/{cluster} --host <name> --endpoint {}",
-        ep.id()
+        "enrolling as `{}` of cluster `{}` — dialing {}",
+        medium.host, medium.cluster, medium.palm
     );
 
-    while let Some(incoming) = ep.accept().await {
-        let connection = match incoming.await {
-            Ok(c) => c,
-            Err(e) => {
-                warn!(error = %e, "enroll accept failed");
-                continue;
-            }
-        };
-        let (mut send, recv) = match connection.accept_bi().await {
-            Ok(streams) => streams,
-            Err(e) => {
-                warn!(error = %e, "enroll stream failed");
-                continue;
-            }
-        };
-        // The verdict rides the same stream, success or not — the
-        // seed-holder is reading exactly this one.
-        let outcome = enact(recv).await;
-        let verdict = match &outcome {
-            Ok(()) => Done {
-                ok: true,
-                detail: "installed".into(),
-            },
-            Err(e) => Done {
-                ok: false,
-                detail: format!("{e:#}"),
-            },
-        };
-        let mut line = serde_json::to_vec(&verdict)?;
-        line.push(b'\n');
-        send.write_all(&line).await.ok();
-        send.finish().ok();
-        match outcome {
-            Ok(()) => {
-                connection.closed().await;
-                println!("enrolled — rebooting");
-                return reboot();
-            }
-            Err(e) => warn!(error = %e, "enrollment failed — still open"),
+    let ep = endpoint(medium.relay.as_deref(), Vec::new()).await?;
+    let conn = dial(&ep, &medium.palm, medium.relay.as_deref(), ALPN).await?;
+    let (mut send, recv) = conn.open_bi().await.context("opening the enroll stream")?;
+
+    let mut hello = serde_json::to_vec(&Hello {
+        token: medium.token.clone(),
+    })?;
+    hello.push(b'\n');
+    send.write_all(&hello).await.context("sending hello")?;
+
+    // The verdict rides the same stream, success or not — palm is reading
+    // exactly this one.
+    let outcome = enact(recv).await;
+    let verdict = match &outcome {
+        Ok(()) => Done {
+            ok: true,
+            detail: "installed".into(),
+        },
+        Err(e) => Done {
+            ok: false,
+            detail: format!("{e:#}"),
+        },
+    };
+    let mut line = serde_json::to_vec(&verdict)?;
+    line.push(b'\n');
+    send.write_all(&line).await.ok();
+    send.finish().ok();
+    match outcome {
+        Ok(()) => {
+            conn.closed().await;
+            println!("enrolled — rebooting");
+            reboot()
         }
+        // Exit nonzero: systemd restarts the unit and the newborn dials again
+        // with the same still-valid token.
+        Err(e) => Err(e),
     }
-    Ok(())
+}
+
+/// Wait for the medium — a filesystem labeled `012-ENROLL` carrying
+/// `enroll.toml` at its root — then read it.
+async fn read_medium() -> Result<Medium> {
+    let by_label = format!("/dev/disk/by-label/{MEDIUM_LABEL}");
+    let mut waited = 0u64;
+    while !Path::new(&by_label).exists() {
+        if waited.is_multiple_of(30) {
+            println!("waiting for the enroll medium (filesystem labeled {MEDIUM_LABEL})…");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        waited += 2;
+    }
+    std::fs::create_dir_all("/media/enroll").context("creating /media/enroll")?;
+    sh("mount", &["-o", "ro", &by_label, "/media/enroll"])?;
+    let text = std::fs::read_to_string(format!("/media/enroll/{MEDIUM_FILE}"))
+        .with_context(|| format!("reading {MEDIUM_FILE} from the medium"))?;
+    toml::from_str(&text).context("parsing the medium")
 }
 
 /// Become the offered host: partition, import the closure, write the
@@ -71,60 +84,93 @@ async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
     recv.read_line(&mut header)
         .await
         .context("reading the offer")?;
-    let offer: Offer = serde_json::from_str(&header).context("parsing the offer")?;
+    let offer: palm::enroll::Offer = serde_json::from_str(&header).context("parsing the offer")?;
     println!(
-        "offer: host `{}` of cluster `{}` → {} ({})",
-        offer.host, offer.cluster, offer.disk, offer.closure
+        "offer: host `{}` of cluster `{}` ({})",
+        offer.host, offer.cluster, offer.closure
     );
 
-    partition(&offer.disk)?;
+    let disk = target_disk()?;
+    println!("target disk: {disk}");
+    partition(&disk)?;
+    bind_pool()?;
     import(recv).await?;
     write_key(&offer.key)?;
     install(&offer.closure)
 }
 
-/// The metal contract, stamped: GPT partlabels ESP + root; the composed
-/// system mounts by them (nix/metal.nix owns the other side).
+/// The sole disk not in use: every mounted device (the boot medium, the
+/// enroll medium) is excluded; zero or several remainders refuse loudly —
+/// a machine with disks to keep declares its target instead.
+fn target_disk() -> Result<String> {
+    let out = std::process::Command::new("lsblk")
+        .args(["-J", "-o", "NAME,TYPE,RO,MOUNTPOINTS"])
+        .output()
+        .context("running lsblk")?;
+    if !out.status.success() {
+        bail!("lsblk exited with {}", out.status);
+    }
+    let tree: serde_json::Value = serde_json::from_slice(&out.stdout).context("parsing lsblk")?;
+
+    fn in_use(dev: &serde_json::Value) -> bool {
+        let mounted = dev["mountpoints"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|p| !p.is_null()));
+        mounted
+            || dev["children"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(in_use))
+    }
+
+    let candidates: Vec<String> = tree["blockdevices"]
+        .as_array()
+        .context("lsblk shape")?
+        .iter()
+        .filter(|d| d["type"] == "disk" && d["ro"] == false && !in_use(d))
+        .filter_map(|d| d["name"].as_str().map(|n| format!("/dev/{n}")))
+        .collect();
+
+    match candidates.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => bail!("no free disk found — every disk is in use"),
+        many => bail!(
+            "several free disks ({}) — the recipe takes the sole free disk; \
+             detach the extras or declare a target",
+            many.join(", ")
+        ),
+    }
+}
+
+/// Run the baked disko script (destroy, format, mount at /mnt) against the
+/// derived disk: the recipe was rendered with a sentinel device; substitute
+/// the real one.
 fn partition(disk: &str) -> Result<()> {
-    sh("sgdisk", &["--zap-all", disk])?;
-    sh(
-        "sgdisk",
-        &[
-            "-n",
-            "1:0:+1G",
-            "-t",
-            "1:ef00",
-            "-c",
-            "1:disk-main-ESP",
-            disk,
-        ],
-    )?;
-    sh(
-        "sgdisk",
-        &[
-            "-n",
-            "2:0:0",
-            "-t",
-            "2:8300",
-            "-c",
-            "2:disk-main-root",
-            disk,
-        ],
-    )?;
-    sh("udevadm", &["settle"])?;
-    sh("mkfs.vfat", &["/dev/disk/by-partlabel/disk-main-ESP"])?;
-    sh(
-        "mkfs.ext4",
-        &["-F", "/dev/disk/by-partlabel/disk-main-root"],
-    )?;
-    std::fs::create_dir_all("/mnt").context("creating /mnt")?;
-    sh("mount", &["/dev/disk/by-partlabel/disk-main-root", "/mnt"])?;
-    std::fs::create_dir_all("/mnt/boot").context("creating /mnt/boot")?;
-    sh(
-        "mount",
-        &["/dev/disk/by-partlabel/disk-main-ESP", "/mnt/boot"],
-    )?;
-    Ok(())
+    let script = std::env::var("DISKO_SCRIPT").context("DISKO_SCRIPT unset — not the image?")?;
+    let text = std::fs::read_to_string(&script)
+        .with_context(|| format!("reading disko script {script}"))?;
+    let text = text.replace("/dev/012-enroll-target", disk);
+    let run = PathBuf::from("/tmp/disko-run");
+    std::fs::write(&run, text).context("writing the substituted disko script")?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755))
+        .context("marking the disko script executable")?;
+    sh("/tmp/disko-run", &[])
+}
+
+/// The pool's bind targets, exactly as the composed system mounts them:
+/// /nix and /persist live on the pool; the store import must land there,
+/// not on the tmpfs root.
+fn bind_pool() -> Result<()> {
+    for dir in [
+        "/mnt/pool/nix",
+        "/mnt/pool/persist",
+        "/mnt/nix",
+        "/mnt/persist",
+    ] {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {dir}"))?;
+    }
+    sh("mount", &["--bind", "/mnt/pool/nix", "/mnt/nix"])?;
+    sh("mount", &["--bind", "/mnt/pool/persist", "/mnt/persist"])
 }
 
 /// Pipe the NAR export into the target store rooted at /mnt.
@@ -149,10 +195,11 @@ async fn import(mut nar: impl tokio::io::AsyncRead + Unpin) -> Result<()> {
 
 fn write_key(key: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all("/mnt/var/lib/irohd").context("creating /mnt/var/lib/irohd")?;
-    let path = "/mnt/var/lib/irohd/iroh.key";
-    std::fs::write(path, key).context("writing the identity key")?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    let dir = "/mnt/persist/var/lib/irohd";
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {dir}"))?;
+    let path = format!("{dir}/iroh.key");
+    std::fs::write(&path, key).context("writing the identity key")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .context("restricting the identity key")?;
     Ok(())
 }

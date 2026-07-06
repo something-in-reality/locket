@@ -4,6 +4,8 @@
 {
   lib,
   nixpkgs,
+  disko,
+  impermanence,
   lock,
   # Builds palm's own native packages ({ irohd, iroh-relay }) for a system;
   # compose adds them to pkgs as an overlay, so features reach them as ordinary
@@ -58,47 +60,63 @@ let
       ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
   };
 
-  # Platform module named by the lock; unknown platform fails the attr lookup loudly.
-  platforms = {
-    metal = ./metal.nix;
-    digitalocean = "${nixpkgs}/nixos/modules/virtualisation/digital-ocean-config.nix";
-  };
+  # A host's machine story: its platform, and on metal its disk layout.
+  # Unknown values fail the attr lookup loudly.
+  platformModules =
+    host:
+    {
+      metal =
+        {
+          pool = [
+            ./hardware/boot.nix
+            (import ./hardware/pool.nix { inherit disko impermanence; })
+          ];
+          flat = [
+            ./hardware/boot.nix
+            ./hardware/flat.nix
+          ];
+        }
+        .${host.layout};
+      digitalocean = [ "${nixpkgs}/nixos/modules/virtualisation/digital-ocean-config.nix" ];
+    }
+    .${host.platform};
 
   mkHost =
     name: host:
     nixpkgs.lib.nixosSystem {
-      modules = [
-        platforms.${host.platform}
-        {
-          networking.hostName = name;
-          nixpkgs.hostPlatform = host.system;
-          # palm's binaries join pkgs so features reach them as pkgs.irohd, pkgs.iroh-relay.
-          nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
-        }
-        # The resolved cluster facts, read-only: palm derived and validated them
-        # at resolve, so Nix takes them as-is (freeform) and only reads them.
-        (
-          { lib, ... }:
+      modules =
+        platformModules host
+        ++ [
           {
-            options.cluster = lib.mkOption { type = lib.types.anything; };
-            config.cluster = lock;
+            networking.hostName = name;
+            nixpkgs.hostPlatform = host.system;
+            # palm's binaries join pkgs so features reach them as pkgs.irohd, pkgs.iroh-relay.
+            nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
           }
-        )
-        # The cluster plane, rendered onto the host: what membership *is*
-        # (the daemons) and what the cluster's facts name (log, palm).
-        # Injected, not features — membership is not optional, so it is
-        # not declarable.
-        ./cluster/irohd.nix
-        ./cluster/palmd.nix
-        ./cluster/log.nix
-        ./cluster/palm.nix
-      ]
-      ++ map (sub: route (import (tree + "/${sub}"))) host.modules
-      ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
-      # Per-host feature settings, fed into the schema each feature declares as
-      # `options.settings.<feature>` (typed and validated there).
-      ++ lib.optional (host.settings != { }) { config.settings = host.settings; }
-      ++ lib.optional ((host.files or [ ]) != [ ]) (placeModule host.files);
+          # The resolved cluster facts, read-only: palm derived and validated them
+          # at resolve, so Nix takes them as-is (freeform) and only reads them.
+          (
+            { lib, ... }:
+            {
+              options.cluster = lib.mkOption { type = lib.types.anything; };
+              config.cluster = lock;
+            }
+          )
+          # The cluster plane, rendered onto the host: what membership *is*
+          # (the daemons) and what the cluster's facts name (log, palm).
+          # Injected, not features — membership is not optional, so it is
+          # not declarable.
+          ./cluster/irohd.nix
+          ./cluster/palmd.nix
+          ./cluster/log.nix
+          ./cluster/palm.nix
+        ]
+        ++ map (sub: route (import (tree + "/${sub}"))) host.modules
+        ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
+        # Per-host feature settings, fed into the schema each feature declares as
+        # `options.settings.<feature>` (typed and validated there).
+        ++ lib.optional (host.settings != { }) { config.settings = host.settings; }
+        ++ lib.optional ((host.files or [ ]) != [ ]) (placeModule host.files);
     };
 in
 {

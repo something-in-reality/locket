@@ -121,6 +121,16 @@ pub enum Platform {
     Digitalocean,
 }
 
+/// A metal host's disk layout. `Pool` is the layout — ESP + one pool, tmpfs
+/// root; `Flat` marks hosts born before it and dies when the last is reborn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    #[default]
+    Pool,
+    Flat,
+}
+
 // ---------------------------------------------------------------------------
 // Manifest: clusters/<name>/cluster.toml, exactly as written.
 
@@ -164,9 +174,9 @@ pub struct ManifestHost {
     /// The machine's existence as a cloud resource, when a provider owns
     /// it. Rendered to OpenTofu by palm; absent for physical hardware.
     pub cloud: Option<CloudDecl>,
-    /// The whole device enrollment partitions (`/dev/nvme0n1`), per the
-    /// metal contract. Only enrolling metal hosts need one.
-    pub disk: Option<String>,
+    /// Declared only as `"flat"` on hosts born before the pool recipe.
+    #[serde(default)]
+    pub layout: Layout,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]

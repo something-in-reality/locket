@@ -30,19 +30,10 @@ async fn main() -> Result<()> {
 
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
-        if flag != "--enroll" {
-            bail!("unknown argument `{flag}` — palmd runs bare, or with --enroll");
+        if flag != "--enroll" || args.next().is_some() {
+            bail!("palmd runs bare, or with --enroll alone — everything else rides the medium");
         }
-        let (mut cluster, mut relay) = (None, None);
-        while let Some(flag) = args.next() {
-            match flag.as_str() {
-                "--cluster" => cluster = args.next(),
-                "--relay" => relay = args.next(),
-                other => bail!("unknown enroll argument `{other}`"),
-            }
-        }
-        let cluster = cluster.context("--enroll needs --cluster <name>")?;
-        return enroll::run(&cluster, relay.as_deref()).await;
+        return enroll::run().await;
     }
 
     let host = hostname()?;

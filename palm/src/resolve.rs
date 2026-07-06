@@ -188,10 +188,10 @@ fn resolve_host(
     Ok(Host {
         system,
         platform,
+        layout: decl.layout,
         features,
         users,
         settings,
-        disk: decl.disk.clone(),
         endpoint,
         modules,
         files,

@@ -66,22 +66,18 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Enroll a newborn host booted from the installer image: build its
-    /// closure, derive its identity, send both over the enrollment stream.
+    /// Enroll a host: mint a one-time medium, wait for the newborn to dial
+    /// and prove it, then send its identity and closure #1 over one stream.
     Enroll {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
+        /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`
+        /// — the same shape its identity derives from.
+        target: PathBuf,
         /// Path to the seed — identity is derived, never carried.
         #[arg(long)]
         seed: PathBuf,
-        /// The host to enroll, as the manifest declares it.
+        /// Where to write the medium file (default: `./enroll-<host>.toml`).
         #[arg(long)]
-        host: String,
-        /// The newborn's ephemeral endpoint id, read off its console.
-        #[arg(long)]
-        endpoint: String,
+        medium: Option<PathBuf>,
     },
     /// Validate every cluster and push the repo with its sealed credential.
     Push {
@@ -140,13 +136,23 @@ fn main() -> Result<()> {
             deploy::build(&seed, &cluster, host.as_deref())
         }
         Cmd::Enroll {
-            cluster,
+            target,
             seed,
-            host,
-            endpoint,
+            medium,
         } => {
+            let host = target
+                .file_name()
+                .and_then(|h| h.to_str())
+                .filter(|h| !h.is_empty())
+                .context("target must end in a host name (<cluster-dir>/<host>)")?
+                .to_string();
+            let cluster = target
+                .parent()
+                .filter(|c| c.as_os_str() != "")
+                .context("target must carry a cluster directory (<cluster-dir>/<host>)")?
+                .to_path_buf();
             let seed = Seed::load(&seed)?;
-            enroll::run(&seed, &cluster, &host, &endpoint)
+            enroll::run(&seed, &cluster, &host, medium.as_deref())
         }
         Cmd::Push { cluster, seed } => {
             let seed = Seed::load(&seed)?;

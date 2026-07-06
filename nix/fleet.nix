@@ -1,8 +1,8 @@
 # belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
 # nixosConfigurations, with packagesFor supplying palm's native binaries at
-# each host's architecture. `enrollImage`: lock → { for, on } → the generic
-# installer ISO — no identity, no secrets, no host name; everything a host
-# *is* arrives at enrollment.
+# each host's architecture. `enrollImage`: { for, on } → the generic installer
+# ISO — one per architecture, nothing else: no identity, no secrets, no
+# cluster facts; everything a host *is* arrives at enrollment via the medium.
 {
   inputs,
   withSystem,
@@ -31,11 +31,11 @@ in
       (import ./compose.nix {
         lib = inputs.nixpkgs.lib;
         nixpkgs = inputs.nixpkgs;
+        inherit (inputs) disko impermanence;
         inherit lock packagesFor;
       }).nixosConfigurations;
 
     enrollImage =
-      lock:
       {
         # The system the image boots on, and the system that builds it. When
         # they differ, palmd cross-compiles natively — rustc does not survive
@@ -54,13 +54,20 @@ in
         system = for;
         modules = [
           "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
+          # The disk recipe rides as a script, never as config: the ISO keeps
+          # its own mounts, and palmd substitutes the real target device at
+          # enrollment.
+          inputs.disko.nixosModules.disko
+          (import ./hardware/disk.nix "/dev/012-enroll-target")
           (
-            { pkgs, lib, ... }:
+            { pkgs, config, ... }:
             {
-              isoImage.isoName = "enroll-${lock.cluster}-${for}.iso";
+              disko.enableConfig = false;
+              isoImage.isoName = inputs.nixpkgs.lib.mkForce "enroll-${for}.iso";
               networking.hostName = "newborn";
-              # The newborn waits to be told what it is: an ephemeral
-              # endpoint, its id on the console, one enrollment per boot.
+              # The newborn waits to be told what it is: it reads the medium
+              # the operator wrote, dials the palm that minted it, and proves
+              # the token. One enrollment per boot.
               systemd.services.enroll = {
                 description = "012 enrollment";
                 wantedBy = [ "multi-user.target" ];
@@ -68,18 +75,14 @@ in
                 after = [ "network-online.target" ];
                 path = [
                   pkgs.nix
-                  pkgs.gptfdisk
-                  pkgs.dosfstools
-                  pkgs.e2fsprogs
                   pkgs.util-linux
+                  pkgs.e2fsprogs
                   pkgs.nixos-install-tools
                   pkgs.systemd
                 ];
+                environment.DISKO_SCRIPT = config.system.build.diskoScript;
                 serviceConfig = {
-                  ExecStart =
-                    "${palmd}/bin/palmd --enroll --cluster ${lock.cluster}"
-                    + lib.optionalString (lock.relay_url or null != null) " --relay ${lock.relay_url}";
-                  # The operator reads the endpoint id off the console.
+                  ExecStart = "${palmd}/bin/palmd --enroll";
                   StandardOutput = "journal+console";
                   StandardError = "journal+console";
                   Restart = "on-failure";

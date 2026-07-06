@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::EndpointId;
-use crate::manifest::{FeaturePath, HostName, Platform, Subpath, System, name_type};
+use crate::manifest::{FeaturePath, HostName, Layout, Platform, Subpath, System, name_type};
 
 name_type!(
     /// A `/nix/store/…` path, as `nix store add` prints it.
@@ -114,16 +114,13 @@ pub struct User {
 pub struct Host {
     pub system: System,
     pub platform: Platform,
+    pub layout: Layout,
     /// The complete feature list: the cluster features followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<FeaturePath>,
     /// Users declared by this host's `users/<name>` features.
     pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
-    /// The whole device enrollment partitions; carried from the manifest for
-    /// `palm enroll`, unread by the interpreter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<String>,
     /// The host's endpoint id: the public half of its iroh key, derived from
     /// the seed at resolve. Always present — identity is a derived fact.
     pub endpoint: EndpointId,

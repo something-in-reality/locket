@@ -1,31 +1,54 @@
 //! Enrollment: a newborn host receives everything it *is* over one stream —
-//! its identity key, its target disk, and closure #1 as a NAR export. The
-//! operator carries the newborn's ephemeral endpoint id from its console to
-//! `palm enroll`; iroh authenticates the rest. The seed never travels.
+//! its identity key and closure #1 as a NAR export. The operator carries a
+//! one-time token to the newborn on a medium (a FAT filesystem labeled
+//! `012-ENROLL`); the newborn dials the palm that minted it and proves the
+//! token. No console, no eyes; the seed never travels.
 
 use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::identity::{self, Seed};
 use crate::{effects, resolve};
 
 pub const ALPN: &[u8] = b"012/enroll/0";
 
-/// What the seed-holder offers the newborn, as one JSON line; the closure's
-/// NAR export stream follows until the stream finishes. The key rides an
-/// iroh channel encrypted to the endpoint the operator read off the console.
+/// The filesystem label the newborn scans for; the medium file sits at its root.
+pub const MEDIUM_LABEL: &str = "012-ENROLL";
+pub const MEDIUM_FILE: &str = "enroll.toml";
+
+/// What the operator carries to the newborn: which palm to dial and the
+/// one-time proof. Public but single-use — it dies with the palm session
+/// that minted it, so a stale medium authorizes nothing.
+#[derive(Serialize, Deserialize)]
+pub struct Medium {
+    pub cluster: String,
+    pub host: String,
+    /// The minting palm session's endpoint id — whom the newborn dials.
+    pub palm: String,
+    pub token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+}
+
+/// The newborn's first line: proof it holds the medium.
+#[derive(Serialize, Deserialize)]
+pub struct Hello {
+    pub token: String,
+}
+
+/// What palm offers back, as one JSON line; the closure's NAR export stream
+/// follows until the stream finishes.
 #[derive(Serialize, Deserialize)]
 pub struct Offer {
     pub cluster: String,
     pub host: String,
-    /// Whole target device; the newborn partitions it per the metal contract.
-    pub disk: String,
-    /// The host's iroh secret, hex — becomes `/var/lib/irohd/iroh.key`.
+    /// The host's iroh secret, hex — becomes the persisted identity key.
     pub key: String,
     /// The toplevel store path the NAR stream realises.
     pub closure: String,
@@ -39,9 +62,9 @@ pub struct Done {
 }
 
 /// Bind an ephemeral endpoint: relay when the cluster has one, mDNS for the
-/// same-LAN case. Both sides of enrollment bind this shape — the newborn
-/// accepts the enroll ALPN, the seed-holder accepts nothing. Identity is the
-/// connection, not the key, so the key is never stored.
+/// same-LAN case. Both sides of enrollment bind this shape — palm accepts the
+/// enroll ALPN, the newborn accepts nothing and dials. Identity is the token,
+/// not the key, so no key is ever stored.
 pub async fn endpoint(relay: Option<&str>, alpns: Vec<Vec<u8>>) -> Result<Endpoint> {
     let relay = relay
         .map(|url| {
@@ -71,101 +94,183 @@ pub async fn endpoint(relay: Option<&str>, alpns: Vec<Vec<u8>>) -> Result<Endpoi
     }
 }
 
-/// Enroll `host` at the newborn listening on `endpoint`: build closure #1,
-/// derive the host's identity, and send both over the enrollment stream.
-pub fn run(seed: &Seed, cluster: &Path, host: &str, endpoint_id: &str) -> Result<()> {
-    let id: EndpointId = endpoint_id
+/// Dial `id`, taking the relay along when one exists.
+pub async fn dial(
+    ep: &Endpoint,
+    id: &str,
+    relay: Option<&str>,
+    alpn: &[u8],
+) -> Result<iroh::endpoint::Connection> {
+    let id = id
         .parse()
-        .with_context(|| format!("`{endpoint_id}` is not an endpoint id"))?;
+        .with_context(|| format!("`{id}` is not an endpoint id"))?;
+    let mut addr = EndpointAddr::new(id);
+    if let Some(url) = relay {
+        addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
+    }
+    ep.connect(addr, alpn)
+        .await
+        .context("dialing — is the peer on this network?")
+}
 
+/// Enroll `host`: build closure #1, mint the token onto a medium file, then
+/// wait for the newborn to dial and prove it. One success ends the session.
+pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
     let resolved = resolve::resolve(seed, cluster)?;
-    let entry = resolved.lock.hosts.get(host).with_context(|| {
-        format!(
+    if !resolved.lock.hosts.contains_key(host) {
+        bail!(
             "cluster `{}` declares no host `{host}`",
             resolved.lock.cluster
-        )
-    })?;
-    let disk = entry
-        .disk
-        .clone()
-        .with_context(|| format!("host `{host}` declares no disk — enrollment must partition"))?;
+        );
+    }
 
     let toplevel = effects::nix_build(&resolved.root, &resolved.path, host, "toplevel")?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
+    let token = mint_token()?;
+    let relay = resolved.lock.relay_url.clone();
 
     let offer = Offer {
         cluster: resolved.lock.cluster.clone(),
         host: host.to_string(),
-        disk,
         key: key.to_string(),
         closure: toplevel.display().to_string(),
     };
-    let relay = resolved.lock.relay_url.clone();
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_deref(), Vec::new()).await?;
-        let mut addr = EndpointAddr::new(id);
-        if let Some(url) = &relay {
-            addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
-        }
-        println!("{host}: dialing {id}");
-        let conn = ep
-            .connect(addr, ALPN)
-            .await
-            .context("dialing the newborn — is it on this network?")?;
-        let (mut send, mut recv) = conn.open_bi().await.context("opening the enroll stream")?;
+        let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()]).await?;
 
-        let mut header = serde_json::to_vec(&offer)?;
-        header.push(b'\n');
-        send.write_all(&header).await.context("sending the offer")?;
-
-        // The closure as one NAR export: requisites first (-qR is
-        // topological), so the newborn imports in one pass.
-        let paths = std::process::Command::new("nix-store")
-            .args(["-qR"])
-            .arg(&toplevel)
-            .output()
-            .context("running nix-store -qR")?;
-        if !paths.status.success() {
-            bail!("nix-store -qR exited with {}", paths.status);
-        }
-        let mut export = tokio::process::Command::new("nix-store")
-            .arg("--export")
-            .args(String::from_utf8(paths.stdout)?.split_whitespace())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("running nix-store --export")?;
-        let mut nar = export.stdout.take().context("export stdout")?;
-        println!("{host}: streaming closure {}", offer.closure);
-        // A cut stream means the newborn stopped reading to report — its
-        // verdict, not the transport error, is the story then.
-        let streamed = tokio::io::copy(&mut nar, &mut send).await;
-        if streamed.is_ok() {
-            let status = export.wait().await.context("waiting for export")?;
-            if !status.success() {
-                bail!("nix-store --export exited with {status}");
-            }
-            // EOF tells the newborn the closure is whole; it installs, then
-            // speaks.
-            send.finish().context("finishing the stream")?;
-        }
-        let reply = recv
-            .read_to_end(64 * 1024)
-            .await
-            .context("reading the verdict")?;
-        let done: Done = match serde_json::from_slice(&reply) {
-            Ok(done) => done,
-            Err(_) => {
-                streamed.context("streaming the closure")?;
-                bail!("{host}: the newborn sent no verdict");
-            }
+        let medium = Medium {
+            cluster: offer.cluster.clone(),
+            host: host.to_string(),
+            palm: ep.id().to_string(),
+            token: token.clone(),
+            relay: relay.clone(),
         };
-        if !done.ok {
-            bail!("{host}: enrollment failed — {}", done.detail);
+        let medium_path = medium_out
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| format!("enroll-{host}.toml").into());
+        std::fs::write(&medium_path, toml::to_string_pretty(&medium)?)
+            .with_context(|| format!("writing {}", medium_path.display()))?;
+        println!("{host}: medium → {}", medium_path.display());
+        println!(
+            "{host}: place it as /{MEDIUM_FILE} on a filesystem labeled {MEDIUM_LABEL}, \
+             attach to the newborn, boot the enroll image"
+        );
+
+        loop {
+            let incoming = match ep.accept().await {
+                Some(incoming) => incoming,
+                None => bail!("endpoint closed before any newborn dialed"),
+            };
+            let conn = match incoming.await {
+                Ok(conn) => conn,
+                Err(e) => {
+                    tracing::warn!(error = %e, "enroll accept failed");
+                    continue;
+                }
+            };
+            let (send, recv) = match conn.accept_bi().await {
+                Ok(streams) => streams,
+                Err(e) => {
+                    tracing::warn!(error = %e, "enroll stream failed");
+                    continue;
+                }
+            };
+            let mut recv = BufReader::new(recv);
+            let mut line = String::new();
+            recv.read_line(&mut line).await.context("reading hello")?;
+            let hello: Hello = match serde_json::from_str(&line) {
+                Ok(hello) => hello,
+                Err(e) => {
+                    tracing::warn!(error = %e, "malformed hello — closing");
+                    conn.close(1u32.into(), b"malformed hello");
+                    continue;
+                }
+            };
+            if hello.token != token {
+                tracing::warn!("wrong token — closing");
+                conn.close(1u32.into(), b"wrong token");
+                continue;
+            }
+            println!("{host}: newborn dialed in, token proven");
+            match deliver(&offer, &toplevel, send, &mut recv).await {
+                Ok(detail) => {
+                    println!("{host}: enrolled — {detail}");
+                    conn.close(0u32.into(), b"done");
+                    ep.close().await;
+                    let _ = std::fs::remove_file(&medium_path);
+                    return Ok(());
+                }
+                Err(e) => {
+                    println!("{host}: enrollment failed — {e:#}");
+                    println!("{host}: still open — the newborn retries on its own");
+                }
+            }
         }
-        println!("{host}: enrolled — {}", done.detail);
-        conn.close(0u32.into(), b"done");
-        ep.close().await;
-        Ok(())
     })
+}
+
+/// Send the offer line and the closure as one NAR export, then read the
+/// newborn's verdict from the same stream.
+async fn deliver(
+    offer: &Offer,
+    toplevel: &Path,
+    mut send: iroh::endpoint::SendStream,
+    recv: &mut BufReader<iroh::endpoint::RecvStream>,
+) -> Result<String> {
+    let mut header = serde_json::to_vec(offer)?;
+    header.push(b'\n');
+    send.write_all(&header).await.context("sending the offer")?;
+
+    // The closure as one NAR export: requisites first (-qR is topological),
+    // so the newborn imports in one pass.
+    let paths = std::process::Command::new("nix-store")
+        .args(["-qR"])
+        .arg(toplevel)
+        .output()
+        .context("running nix-store -qR")?;
+    if !paths.status.success() {
+        bail!("nix-store -qR exited with {}", paths.status);
+    }
+    let mut export = tokio::process::Command::new("nix-store")
+        .arg("--export")
+        .args(String::from_utf8(paths.stdout)?.split_whitespace())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("running nix-store --export")?;
+    let mut nar = export.stdout.take().context("export stdout")?;
+    println!("{}: streaming closure {}", offer.host, offer.closure);
+    // A cut stream means the newborn stopped reading to report — its verdict,
+    // not the transport error, is the story then.
+    let streamed = tokio::io::copy(&mut nar, &mut send).await;
+    if streamed.is_ok() {
+        let status = export.wait().await.context("waiting for export")?;
+        if !status.success() {
+            bail!("nix-store --export exited with {status}");
+        }
+        // EOF tells the newborn the closure is whole; it installs, then speaks.
+        send.finish().context("finishing the stream")?;
+    }
+    let mut verdict = String::new();
+    recv.read_line(&mut verdict)
+        .await
+        .context("reading the verdict")?;
+    let done: Done = match serde_json::from_str(&verdict) {
+        Ok(done) => done,
+        Err(_) => {
+            streamed.context("streaming the closure")?;
+            bail!("the newborn sent no verdict");
+        }
+    };
+    if !done.ok {
+        bail!("{}", done.detail);
+    }
+    Ok(done.detail)
+}
+
+/// 32 random bytes, hex — single-use, never stored, dies with the session.
+fn mint_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).context("gathering token entropy")?;
+    Ok(hex::encode(bytes))
 }
