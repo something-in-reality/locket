@@ -144,7 +144,10 @@ pub struct Manifest {
     pub hosts: BTreeMap<HostName, ManifestHost>,
 }
 
-/// `[cluster]` — what holds for the whole cluster.
+/// `[cluster]` — what holds for the whole cluster: the shared featureset and
+/// the organs. An organ is a one-per-cluster role a key names onto exactly
+/// one host by construction; compose injects its service there, and nothing
+/// is ever declared as a feature.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterDefaults {
@@ -153,14 +156,30 @@ pub struct ClusterDefaults {
     /// against the repo like any other feature.
     #[serde(default)]
     pub features: Vec<FeaturePath>,
-    /// The host that runs the cluster's log. One per cluster by construction —
-    /// a key can only name one host. Absent: no broker, no tunnels.
+    /// The log's broker. Absent: no broker, no tunnels.
     pub log: Option<HostName>,
-    /// Hosts that carry the palm tool — the cluster's operator hosts. palm is
-    /// cluster tooling, not host config, so it is named here and injected by
-    /// compose, never declared as a feature.
+    /// The nix cache. Absent: hosts substitute from public caches only.
+    pub cache: Option<HostName>,
+    /// The builder — turns locks into signed closures. Absent: whatever host
+    /// palm runs on builds, the degenerate case.
+    pub builder: Option<HostName>,
+    /// Hosts that carry the palm tool — the cluster's operator hosts.
     #[serde(default)]
     pub palm: Vec<HostName>,
+}
+
+impl ClusterDefaults {
+    /// The organs, each with its grammar name — one place to validate and
+    /// one place a future organ is added.
+    pub fn organs(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
+        [
+            ("log", self.log.as_ref()),
+            ("cache", self.cache.as_ref()),
+            ("builder", self.builder.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, host)| host.map(|h| (name, h)))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -258,10 +277,10 @@ impl Manifest {
         if let Some(dup) = first_duplicate(self.cluster.features.iter().map(|f| f.as_str())) {
             bail!("cluster features list `{dup}` twice");
         }
-        if let Some(log) = &self.cluster.log
-            && !self.hosts.contains_key(log.as_str())
-        {
-            bail!("cluster names log host `{log}` but declares no such host");
+        for (organ, host) in self.cluster.organs() {
+            if !self.hosts.contains_key(host.as_str()) {
+                bail!("cluster names {organ} host `{host}` but declares no such host");
+            }
         }
         if let Some(dup) = first_duplicate(self.cluster.palm.iter().map(|h| h.as_str())) {
             bail!("cluster palm list names `{dup}` twice");

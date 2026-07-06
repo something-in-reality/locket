@@ -68,6 +68,13 @@ pub struct Lock {
     /// and points every tunnel at it. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<HostName>,
+    /// The host that runs the nix cache; compose injects it there and points
+    /// every substituter at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<HostName>,
+    /// The host that turns locks into signed closures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<HostName>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
