@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 futures = "0.3"
-event-log = { path = "../event-log" }
+event-log = { path = "../../event-log" }
 iroh.workspace = true
 palm.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,6 @@
 # The native host plane: the daemon every buildable host runs (irohd), the
 # deploy tool (palm), and the cluster relay binary. All build from the
-# workspace through palm's shared crane toolchain (nix/toolchain.nix).
+# workspace through palm's shared crane toolchain (nix/build/toolchain.nix).
 { ... }:
 {
   perSystem =
@@ -19,7 +19,7 @@
       # differs from the lock's tarball checksum.
       irohRelayVersion =
         let
-          lock = builtins.fromTOML (builtins.readFile ../Cargo.lock);
+          lock = builtins.fromTOML (builtins.readFile ../../Cargo.lock);
         in
         (builtins.head (builtins.filter (p: p.name == "iroh-relay") lock.package)).version;
       irohRelaySrc = pkgs.fetchCrate {

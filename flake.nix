@@ -37,7 +37,7 @@
     flake-parts.lib.mkFlake { inherit inputs; } (
       { ... }:
       let
-        toolchainModule = import ./nix/toolchain.nix {
+        toolchainModule = import ./nix/build/toolchain.nix {
           inherit (inputs) rust-overlay crane treefmt-nix;
         };
       in
@@ -50,8 +50,8 @@
 
         imports = [
           toolchainModule
-          ./nix/host.nix
-          ./nix/fleet.nix
+          ./nix/build/host.nix
+          ./nix/interpreter/fleet.nix
         ];
       }
     );
