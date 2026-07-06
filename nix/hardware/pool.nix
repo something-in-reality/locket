@@ -11,11 +11,13 @@
 
   fileSystems."/nix" = {
     device = "/pool/nix";
+    fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
   };
   fileSystems."/persist" = {
     device = "/pool/persist";
+    fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
   };
