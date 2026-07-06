@@ -1,7 +1,7 @@
 //! Loopback services carried over iroh. `serve` accepts each ALPN and pipes
-//! every stream to a local socket — ssh to sshd on all hosts, the log to iggy
-//! on the log host. `run`/`carry` are the log's client side: loopback in,
-//! mesh out.
+//! every stream to a local socket — sshd on every host, a cluster service
+//! (log, cache) where it runs. `run`/`carry` are the client side of any such
+//! service: loopback in, mesh out.
 
 use std::net::SocketAddr;
 

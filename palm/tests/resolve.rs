@@ -68,7 +68,7 @@ fn resolve_projects_a_minimal_cluster() {
     assert_eq!(resolved.lock.log.as_ref().map(|h| h.as_str()), Some("a"));
 
     let host = &resolved.lock.hosts["a"];
-    // arch is declared, not read; no cloud ⇒ metal.
+    // arch is declared, not read.
     assert_eq!(host.system.as_str(), "aarch64-linux");
     assert_eq!(
         host.features

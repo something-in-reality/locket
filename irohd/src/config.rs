@@ -16,7 +16,7 @@ pub struct Config {
     pub host: String,
     /// Path of the host's iroh key file.
     pub key: PathBuf,
-    /// The cluster relay; absent until the relay host exists.
+    /// The cluster relay url; absent until the cluster declares one.
     pub relay: Option<String>,
     /// The cluster log; absent until the log host exists.
     pub log: Option<Service>,

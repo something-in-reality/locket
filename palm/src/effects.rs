@@ -24,8 +24,9 @@ pub fn commit_lock(resolved: &Resolved) -> Result<()> {
         .with_context(|| format!("writing {}", resolved.path.display()))
 }
 
-/// Write `clusters/<c>/cloud/main.tf.json`; no-op when no host is cloud-declared.
-/// Provider tokens come from the environment, never the repo.
+/// Write `clusters/<c>/cloud/main.tf.json`; no-op when the cluster declares
+/// no cloud resources (no relay). Provider tokens come from the environment,
+/// never the repo.
 pub fn commit_cloud(resolved: &Resolved, root: &Path) -> Result<()> {
     let Some(rendered) = cloud::render_tofu(&resolved.manifest)? else {
         return Ok(());
@@ -108,8 +109,8 @@ pub fn nix_build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<Pat
             "--no-link",
             "--print-out-paths",
             "--impure",
-            // The degenerate builder bounds its own builds; sized for an 11G
-            // VM until the builder role owns this.
+            // Bound the build: sized for an 11G VM, the smallest host that
+            // builds today.
             "--max-jobs",
             "2",
             "--cores",

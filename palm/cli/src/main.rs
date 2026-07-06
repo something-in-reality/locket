@@ -1,8 +1,10 @@
 //! palm — reads a cluster-data repo and acts on it. `check` validates it
 //! without a seed; `lock` resolves and writes the cluster lock; `deploy`
-//! authors the lock and converges every host toward the declared cluster;
-//! `enroll` births a host from the installer image; `push` validates and
-//! pushes the repo; `secret` seals plaintext into a `.secret` file.
+//! converges every host toward remote main; `build` builds closures without
+//! touching a machine; `enroll` births a host from the installer image;
+//! `ssh` bridges to a host's sshd over the mesh; `rotate` reseals and
+//! re-locks the repo under a new seed; `push` validates and pushes the repo;
+//! `secret` seals plaintext into a `.secret` file.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -33,7 +35,8 @@ enum Cmd {
         #[arg(long)]
         cluster: PathBuf,
     },
-    /// Deploy a cluster: author the lock, then converge every host toward it.
+    /// Deploy a cluster: converge every host toward remote main — directly,
+    /// or through the builder when the cluster names one.
     Deploy {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.

@@ -167,8 +167,7 @@ pub struct Host {
 
 impl Lock {
     /// Stable, diff-friendly rendering; the lock is committed and never hand
-    /// edited. Nothing in Rust reads the lock back — palm authors it, Nix
-    /// interprets it — so there is no parse-side schema check to keep in sync.
+    /// edited.
     pub fn to_json(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self).context("serializing the lock")? + "\n")
     }

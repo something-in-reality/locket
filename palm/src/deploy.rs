@@ -176,6 +176,9 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
 fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> Result<PathBuf> {
     let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
+    // Content before the switch: a unit the new closure starts may read a
+    // delivered secret in its first breath.
+    deliver_secrets(seed, resolved, host)?;
     if switched {
         effects::deliver_key(seed, &resolved.lock.cluster, host)?;
         effects::activate(&toplevel)?;
@@ -183,7 +186,6 @@ fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> 
     } else {
         println!("{host}: converged — unchanged ({})", short(&toplevel));
     }
-    deliver_secrets(seed, resolved, host)?;
     Ok(toplevel)
 }
 

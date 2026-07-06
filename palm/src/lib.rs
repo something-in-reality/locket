@@ -5,7 +5,8 @@
 //! consumes) plus `resolve`, the one reader that walks the data repo and
 //! resolves the cluster into the lock, form the pure core. `deploy` is the
 //! impure edge: nix, tofu, secret sealing, identity minting, and the per-host
-//! drive.
+//! drive. One library; `palm/cli` (the tool) and `palm/daemon` (palmd, the
+//! pull daemon) are its thin binaries.
 //!
 //! Flow, one direction only:
 //!
