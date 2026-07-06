@@ -30,6 +30,7 @@ pub mod protocol;
 pub mod push;
 pub mod resolve;
 pub mod rev;
+pub mod rotate;
 pub mod secret;
 pub mod ssh;
 

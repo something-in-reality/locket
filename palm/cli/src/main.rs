@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::identity::Seed;
-use palm::{deploy, enroll, push, resolve, secret, ssh};
+use palm::{deploy, enroll, push, resolve, rotate, secret, ssh};
 
 #[derive(Parser)]
 #[command(
@@ -86,6 +86,20 @@ enum Cmd {
     Ssh {
         /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`.
         target: PathBuf,
+    },
+    /// Rotate the seed: reseal every secret and re-lock every cluster under
+    /// the new one. Commit, push, and deploy afterward; hosts palm cannot
+    /// converge directly re-enroll — identity keys never ride the log.
+    Rotate {
+        /// Any cluster directory in the repo; rotation acts on the whole repo.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// The seed being retired.
+        #[arg(long)]
+        seed: PathBuf,
+        /// The seed taking over.
+        #[arg(long)]
+        new_seed: PathBuf,
     },
     /// Validate every cluster and push the repo with its sealed credential.
     Push {
@@ -171,6 +185,15 @@ fn main() -> Result<()> {
         Cmd::Ssh { target } => {
             let (cluster, host) = split_target(&target)?;
             ssh::run(&cluster, &host)
+        }
+        Cmd::Rotate {
+            cluster,
+            seed,
+            new_seed,
+        } => {
+            let old = Seed::load(&seed)?;
+            let new = Seed::load(&new_seed)?;
+            rotate::run(&old, &new, &cluster)
         }
         Cmd::Push { cluster, seed } => {
             let seed = Seed::load(&seed)?;
