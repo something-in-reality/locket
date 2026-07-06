@@ -85,6 +85,24 @@ pub fn cloud_converge(resolved: &Resolved, root: &Path) -> Result<()> {
 // Deploy subprocesses: stderr inherited throughout, stdout captured only
 // where it carries a value.
 
+/// Root `path` at `link`, so the collector cannot eat a closure a session
+/// still holds open. The caller removes the link when the session ends.
+pub fn gc_root(path: &Path, link: &Path) -> Result<()> {
+    let _ = fs::remove_file(link);
+    let status = Command::new("nix-store")
+        .arg("--add-root")
+        .arg(link)
+        .arg("-r")
+        .arg(path)
+        .stdout(Stdio::null())
+        .status()
+        .context("running nix-store --add-root")?;
+    if !status.success() {
+        bail!("nix-store --add-root exited with {status}");
+    }
+    Ok(())
+}
+
 /// Build one attribute of a host's configuration via the data repo's flake.
 /// Three content-addressed inputs reach Nix: the flake pair (staged alone, so
 /// inputs resolve from flake.lock), the lock, and the re-materialised feature

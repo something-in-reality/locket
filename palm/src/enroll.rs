@@ -159,6 +159,10 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         rev::short(&src.rev)
     );
     let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
+    // The session may hold this closure open across long installs and
+    // retries; without a root the collector can eat it mid-stream.
+    let root = std::env::temp_dir().join(format!("enroll-root-{host}"));
+    effects::gc_root(&toplevel, &root)?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
     let relay = resolved.lock.relay_url.clone();
@@ -247,6 +251,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                     conn.close(0u32.into(), b"done");
                     ep.close().await;
                     let _ = std::fs::remove_file(&img_path);
+                    let _ = std::fs::remove_file(&root);
                     return Ok(());
                 }
                 Err(e) => {
