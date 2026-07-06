@@ -152,15 +152,17 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
             token: token.clone(),
             relay: relay.clone(),
         };
-        let medium_path = medium_out
+        let img_path = medium_out
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| format!("enroll-{host}.toml").into());
-        std::fs::write(&medium_path, toml::to_string_pretty(&medium)?)
-            .with_context(|| format!("writing {}", medium_path.display()))?;
-        println!("{host}: medium → {}", medium_path.display());
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("enroll-{host}.img")));
+        medium_image(&medium, &img_path)?;
+        println!("{host}: medium → {}", img_path.display());
         println!(
-            "{host}: place it as /{MEDIUM_FILE} on a filesystem labeled {MEDIUM_LABEL}, \
-             attach to the newborn, boot the enroll image"
+            "{host}: attach it to the newborn (a VM's second drive, or dd to a stick), \
+             boot the enroll image"
+        );
+        println!(
+            "{host}: enrollment wipes the newborn's sole free disk — this session is the consent"
         );
 
         loop {
@@ -204,7 +206,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                     println!("{host}: enrolled — {detail}");
                     conn.close(0u32.into(), b"done");
                     ep.close().await;
-                    let _ = std::fs::remove_file(&medium_path);
+                    let _ = std::fs::remove_file(&img_path);
                     return Ok(());
                 }
                 Err(e) => {
@@ -279,4 +281,49 @@ fn mint_token() -> Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).context("gathering token entropy")?;
     Ok(hex::encode(bytes))
+}
+
+/// The medium as one ready artifact: a FAT volume labeled `012-ENROLL`
+/// carrying `enroll.toml` — attachable to a VM, dd-able to a stick.
+fn medium_image(medium: &Medium, img: &Path) -> Result<()> {
+    let toml = toml::to_string_pretty(medium)?;
+    let tmp = tempfile::tempdir().context("tempdir for the medium")?;
+    let toml_path = tmp.path().join(MEDIUM_FILE);
+    std::fs::write(&toml_path, toml).context("writing the medium file")?;
+
+    let file = std::fs::File::create(img).with_context(|| format!("creating {}", img.display()))?;
+    file.set_len(1 << 20).context("sizing the medium image")?;
+    drop(file);
+    for (cmd, args) in [
+        (
+            "mkfs.vfat",
+            vec![
+                "-n".to_string(),
+                MEDIUM_LABEL.to_string(),
+                img.display().to_string(),
+            ],
+        ),
+        (
+            "mcopy",
+            vec![
+                "-i".to_string(),
+                img.display().to_string(),
+                toml_path.display().to_string(),
+                format!("::{MEDIUM_FILE}"),
+            ],
+        ),
+    ] {
+        let out = std::process::Command::new(cmd)
+            .args(&args)
+            .output()
+            .with_context(|| format!("running {cmd} — palm hosts carry dosfstools and mtools"))?;
+        if !out.status.success() {
+            bail!(
+                "{cmd} exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+    Ok(())
 }

@@ -7,6 +7,11 @@
 }:
 {
   config = lib.mkIf (lib.elem config.networking.hostName (config.cluster.palm or [ ])) {
-    environment.systemPackages = [ pkgs.palm ];
+    # dosfstools + mtools: `palm enroll` builds the FAT enrollment medium.
+    environment.systemPackages = [
+      pkgs.palm
+      pkgs.dosfstools
+      pkgs.mtools
+    ];
   };
 }

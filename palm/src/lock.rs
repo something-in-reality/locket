@@ -110,11 +110,32 @@ pub struct User {
     pub module: Subpath,
 }
 
+/// One thing that survives a reboot on a pool host. Declared directories and
+/// every delivered secret's destination — delivered state must outlive tmpfs.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Persist {
+    pub path: String,
+    pub kind: PersistKind,
+    pub user: String,
+    pub group: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersistKind {
+    Dir,
+    File,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Host {
     pub system: System,
     pub platform: Platform,
     pub layout: Layout,
+    /// What survives a reboot; empty on flat hosts' locks only by declaration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub persist: Vec<Persist>,
     /// The complete feature list: the cluster features followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<FeaturePath>,

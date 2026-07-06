@@ -177,6 +177,11 @@ pub struct ManifestHost {
     /// Declared only as `"flat"` on hosts born before the pool recipe.
     #[serde(default)]
     pub layout: Layout,
+    /// Absolute paths that survive a reboot on a pool host, beyond the
+    /// recipe's base set (e.g. `/home/dyl`). Ownership is derived, not
+    /// declared: a path under a declared user's home belongs to that user.
+    #[serde(default)]
+    pub persist: Vec<String>,
     /// Per-feature argument tables: `[hosts.<h>.<feature>]`. Captured by
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]
@@ -269,6 +274,11 @@ impl Manifest {
         for (host, decl) in &self.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {
                 bail!("host `{host}`: feature `{dup}` is listed twice");
+            }
+            for p in &decl.persist {
+                if !p.starts_with('/') {
+                    bail!("host `{host}`: persist path `{p}` is not absolute");
+                }
             }
             for key in decl.settings.keys() {
                 if !decl.features.iter().any(|f| f.as_str() == key) {

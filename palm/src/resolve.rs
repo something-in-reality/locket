@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::identity::{self, Seed};
-use crate::lock::{File, Host, Lock, Pin, User};
+use crate::lock::{File, Host, Lock, Persist, PersistKind, Pin, User};
 use crate::manifest::{FeaturePath, HostName, Manifest, ManifestHost, Subpath};
 use anyhow::{Context, Result, anyhow, bail};
 use walkdir::WalkDir;
@@ -185,10 +185,13 @@ fn resolve_host(
         other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
     };
 
+    let persist = persist_set(host, &decl.persist, &users, root, &features)?;
+
     Ok(Host {
         system,
         platform,
         layout: decl.layout,
+        persist,
         features,
         users,
         settings,
@@ -196,6 +199,64 @@ fn resolve_host(
         modules,
         files,
     })
+}
+
+/// What survives a reboot: the declared directories, then every delivered
+/// secret's destination — derived, never declared, because a host that
+/// forgets its secrets on reboot is broken by construction. Ownership is
+/// derived too: a path under a declared user's home belongs to that user.
+fn persist_set(
+    host: &str,
+    declared: &[String],
+    users: &[User],
+    root: &Path,
+    features: &[FeaturePath],
+) -> Result<Vec<Persist>> {
+    let mut set = Vec::new();
+    for path in declared {
+        let (user, group, mode) = match path.strip_prefix("/home/") {
+            Some(rest) => {
+                let name = rest.split('/').next().unwrap_or_default();
+                if !users.iter().any(|u| u.name == name) {
+                    bail!(
+                        "host `{host}`: persist path `{path}` names user `{name}`, \
+                         which the host does not declare"
+                    );
+                }
+                (name.to_string(), "users".to_string(), "0700".to_string())
+            }
+            None => ("root".to_string(), "root".to_string(), "0755".to_string()),
+        };
+        set.push(Persist {
+            path: path.clone(),
+            kind: PersistKind::Dir,
+            user,
+            group,
+            mode,
+        });
+    }
+    let humans: Vec<String> = users
+        .iter()
+        .map(|u| u.name.clone())
+        .filter(|n| n != "root")
+        .collect();
+    for f in crate::secret::placements(root, features, &humans)? {
+        // A secret already inside a persisted directory rides that mount.
+        if set
+            .iter()
+            .any(|p| f.dst.starts_with(&format!("{}/", p.path)))
+        {
+            continue;
+        }
+        set.push(Persist {
+            path: f.dst,
+            kind: PersistKind::File,
+            user: f.owner,
+            group: f.group,
+            mode: "0600".to_string(),
+        });
+    }
+    Ok(set)
 }
 
 fn enumerate_modules(root: &Path, features: &[FeaturePath]) -> Result<(Vec<Subpath>, Vec<User>)> {

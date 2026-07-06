@@ -40,7 +40,11 @@ pub fn deliver(
 
 // Reuses non-secret placement primitives so secret and config placement share
 // one model — the tree is the sole source of destination and owner.
-fn placements(root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<Vec<File>> {
+pub(crate) fn placements(
+    root: &Path,
+    features: &[FeaturePath],
+    humans: &[String],
+) -> Result<Vec<File>> {
     let mut out = Vec::new();
     for f in features {
         let unit = root.join("features").join(f.as_str());
