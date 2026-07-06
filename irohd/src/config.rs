@@ -19,18 +19,22 @@ pub struct Config {
     /// The cluster relay; absent until the relay host exists.
     pub relay: Option<String>,
     /// The cluster log; absent until the log host exists.
-    pub log: Option<LogEntry>,
+    pub log: Option<Service>,
+    /// The cluster cache; absent until the cache host exists.
+    pub cache: Option<Service>,
     /// Every other roster member.
     #[serde(default)]
     pub peers: Vec<PeerEntry>,
 }
 
+/// A loopback service fronted on the mesh: served where it runs, carried to
+/// the same loopback address everywhere else.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LogEntry {
-    /// The roster name of the host running the broker.
+pub struct Service {
+    /// The roster name of the host running it.
     pub host: String,
-    /// The loopback socket every log client dials.
+    /// The loopback socket every client dials.
     pub addr: std::net::SocketAddr,
 }
 

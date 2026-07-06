@@ -9,7 +9,7 @@
   ...
 }:
 let
-  addr = import ./addr.nix;
+  addr = (import ./addrs.nix).log;
 in
 lib.mkIf (config.cluster.log or null == config.networking.hostName) {
   systemd.services.iggy = {

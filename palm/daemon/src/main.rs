@@ -3,6 +3,7 @@
 //! is its birth mode, alive only in the installer image. The seed never
 //! comes here.
 
+mod build;
 mod enroll;
 
 use std::io::IsTerminal;
@@ -38,6 +39,19 @@ async fn main() -> Result<()> {
 
     let host = hostname()?;
     let log = Log::open(LOCAL).await?;
+
+    // The builder role rides the same daemon — the plane sets the flag on
+    // the one host the cluster names.
+    if std::env::var_os("PALMD_BUILD").is_some() {
+        let build_log = Log::open(LOCAL).await?;
+        let build_host = host.clone();
+        tokio::spawn(async move {
+            if let Err(e) = build::run(build_log, build_host).await {
+                warn!(error = format!("{e:#}"), "the build loop died");
+            }
+        });
+    }
+
     info!(host = %host, "consuming deploys");
 
     let stream = log.consume(&host, protocol::DEPLOY, Cursor::Resume)?;

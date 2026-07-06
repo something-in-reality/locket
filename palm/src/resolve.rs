@@ -67,6 +67,15 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
+        // Organ state joins the persist set, derived — a cluster fact implies
+        // what must survive on its host.
+        let mut organ_state: Vec<String> = Vec::new();
+        if manifest.cluster.log.as_ref() == Some(host) {
+            organ_state.push("/var/lib/iggy".into());
+        }
+        if manifest.cluster.cache.as_ref().map(|c| &c.host) == Some(host) {
+            organ_state.push("/var/lib/atticd".into());
+        }
         hosts.insert(
             host.clone(),
             resolve_host(
@@ -76,6 +85,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
                 host.as_str(),
                 decl,
                 &manifest.cluster.features,
+                &organ_state,
             )?,
         );
     }
@@ -167,6 +177,7 @@ fn resolve_host(
     host: &str,
     decl: &ManifestHost,
     shared: &[FeaturePath],
+    organ_state: &[String],
 ) -> Result<Host> {
     // cluster features first, then this host's; palm injects no feature by name.
     let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
@@ -182,7 +193,8 @@ fn resolve_host(
         other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
     };
 
-    let persist = persist_set(host, &decl.persist, &users, root, &features)?;
+    let declared: Vec<String> = decl.persist.iter().chain(organ_state).cloned().collect();
+    let persist = persist_set(host, &declared, &users, root, &features)?;
 
     Ok(Host {
         system,

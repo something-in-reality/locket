@@ -56,7 +56,7 @@ pub async fn run() -> Result<()> {
         Ok(()) => {
             conn.closed().await;
             println!("enrolled — rebooting");
-            reboot()
+            reboot().await
         }
         // Exit nonzero: systemd restarts the unit and the newborn dials again
         // with the same still-valid token.
@@ -80,7 +80,7 @@ async fn read_medium() -> Result<Medium> {
     let file = format!("/media/enroll/{MEDIUM_FILE}");
     // Already mounted when systemd restarts the unit after a failed attempt.
     if !Path::new(&file).exists() {
-        sh("mount", &["-o", "ro", &by_label, "/media/enroll"])?;
+        sh("mount", &["-o", "ro", &by_label, "/media/enroll"]).await?;
     }
     let text = std::fs::read_to_string(&file)
         .with_context(|| format!("reading {MEDIUM_FILE} from the medium"))?;
@@ -101,13 +101,29 @@ async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
         offer.host, offer.cluster, offer.closure
     );
 
+    release_mounts().await?;
     let disk = target_disk()?;
     println!("target disk: {disk}");
-    partition(&disk)?;
-    bind_pool()?;
+    partition(&disk).await?;
+    bind_pool().await?;
     import(recv).await?;
     write_key(&offer.key)?;
-    install(&offer.closure)
+    install(&offer.closure).await
+}
+
+/// A prior attempt may have left the target mounted — the verdict can outrun
+/// the transport — so release /mnt before reading the disks as free or busy.
+async fn release_mounts() -> Result<()> {
+    if std::process::Command::new("findmnt")
+        .args(["/mnt"])
+        .stdout(Stdio::null())
+        .status()
+        .context("running findmnt")?
+        .success()
+    {
+        sh("umount", &["-R", "/mnt"]).await?;
+    }
+    Ok(())
 }
 
 /// The sole disk not in use: every mounted device (the boot medium, the
@@ -155,7 +171,7 @@ fn target_disk() -> Result<String> {
 /// Run the baked disko script (destroy, format, mount at /mnt) against the
 /// derived disk: the recipe was rendered with a sentinel device; substitute
 /// the real one.
-fn partition(disk: &str) -> Result<()> {
+async fn partition(disk: &str) -> Result<()> {
     let script = std::env::var("DISKO_SCRIPT").context("DISKO_SCRIPT unset — not the image?")?;
     let text = std::fs::read_to_string(&script)
         .with_context(|| format!("reading disko script {script}"))?;
@@ -165,13 +181,13 @@ fn partition(disk: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755))
         .context("marking the disko script executable")?;
-    sh("/tmp/disko-run", &[])
+    sh("/tmp/disko-run", &[]).await
 }
 
 /// The pool's bind targets, exactly as the composed system mounts them:
 /// /nix and /persist live on the pool; the store import must land there,
 /// not on the tmpfs root.
-fn bind_pool() -> Result<()> {
+async fn bind_pool() -> Result<()> {
     for dir in [
         "/mnt/pool/nix",
         "/mnt/pool/persist",
@@ -180,8 +196,8 @@ fn bind_pool() -> Result<()> {
     ] {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {dir}"))?;
     }
-    sh("mount", &["--bind", "/mnt/pool/nix", "/mnt/nix"])?;
-    sh("mount", &["--bind", "/mnt/pool/persist", "/mnt/persist"])
+    sh("mount", &["--bind", "/mnt/pool/nix", "/mnt/nix"]).await?;
+    sh("mount", &["--bind", "/mnt/pool/persist", "/mnt/persist"]).await
 }
 
 /// Pipe the NAR export into the target store rooted at /mnt.
@@ -215,7 +231,7 @@ fn write_key(key: &str) -> Result<()> {
     Ok(())
 }
 
-fn install(closure: &str) -> Result<()> {
+async fn install(closure: &str) -> Result<()> {
     sh(
         "nixos-install",
         &[
@@ -227,16 +243,18 @@ fn install(closure: &str) -> Result<()> {
             "--no-channel-copy",
         ],
     )
+    .await
 }
 
-fn reboot() -> Result<()> {
-    sh("systemctl", &["reboot"])
+async fn reboot() -> Result<()> {
+    sh("systemctl", &["reboot"]).await
 }
 
-fn sh(program: &str, args: &[&str]) -> Result<()> {
-    let status = std::process::Command::new(program)
+async fn sh(program: &str, args: &[&str]) -> Result<()> {
+    let status = tokio::process::Command::new(program)
         .args(args)
         .status()
+        .await
         .with_context(|| format!("running {program}"))?;
     if !status.success() {
         bail!("{program} {} exited with {status}", args.join(" "));

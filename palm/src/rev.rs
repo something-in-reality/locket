@@ -16,6 +16,8 @@ pub struct Source {
     pub cluster: PathBuf,
     /// The local repo root: tofu state and rendered cloud config live here.
     pub local: PathBuf,
+    /// The remote url — rides a Build so the builder fetches the same truth.
+    pub url: String,
     pub rev: String,
 }
 
@@ -35,6 +37,7 @@ pub fn fetch(cluster: &Path) -> Result<Source> {
         cluster: root.join("clusters").join(&name),
         root,
         local,
+        url: url.trim().to_string(),
         rev,
     })
 }
@@ -45,7 +48,7 @@ pub fn short(rev: &str) -> &str {
 }
 
 /// Fetch `rev` of the remote to the store, returning its path.
-fn prefetch(url: &str, rev: &str) -> Result<PathBuf> {
+pub fn prefetch(url: &str, rev: &str) -> Result<PathBuf> {
     let flake = github_flake(url)?;
     let out = Command::new("nix")
         .args(["flake", "prefetch", "--json"])

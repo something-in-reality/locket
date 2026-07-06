@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::identity::Seed;
 use crate::manifest::HostName;
@@ -32,8 +32,9 @@ fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolved)> {
     Ok((src, resolved))
 }
 
-/// Drive every host toward remote main. One break-glass pass; nothing local
-/// is a source of bytes.
+/// Drive every host toward remote main. With a builder declared, palm's part
+/// is publishing the instruction and delivering what only the seed can open;
+/// without one, the degenerate direct converge.
 pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
 
@@ -43,6 +44,24 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     effects::cloud_converge(&resolved, &src.local)?;
 
     let local = local_host(&resolved);
+
+    if let Some(builder) = resolved.lock.builder.clone() {
+        // The builder cannot ride itself: palm converges it directly, every
+        // other host converges through it. Secrets stay palm's alone — only
+        // the seed opens them — and land before any closure activates.
+        let mut built = Vec::new();
+        if local.as_ref() == Some(&builder) {
+            match converge(seed, &resolved, &src, builder.as_str()) {
+                Ok(toplevel) => built.push((builder.clone(), toplevel)),
+                Err(e) => println!("{builder}: failed — {e:#}"),
+            }
+        } else if let Some(host) = &local {
+            deliver_secrets(seed, &resolved, host.as_str())?;
+        }
+        publish_deploys(&built, &src.rev)?;
+        return publish_build(&src, &resolved);
+    }
+
     let mut built = Vec::new();
     for host in resolved.lock.hosts.keys() {
         if local.as_ref() != Some(host) {
@@ -56,6 +75,26 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     }
 
     publish_deploys(&built, &src.rev)
+}
+
+/// Publish the one instruction a builder cluster needs: build this rev.
+fn publish_build(src: &rev::Source, resolved: &Resolved) -> Result<()> {
+    let build = protocol::Build {
+        cluster: resolved.lock.cluster.clone(),
+        url: src.url.clone(),
+        rev: src.rev.clone(),
+    };
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let log = event_log::Log::open(event_log::LOCAL)
+            .await
+            .context("the log is unreachable — a builder cluster deploys through it")?;
+        log.publish(protocol::BUILD, &build).await?;
+        println!(
+            "build {} published — the builder takes it from here",
+            rev::short(&src.rev)
+        );
+        Ok(())
+    })
 }
 
 /// Author the cluster from the local tree: resolve, pin, write the lock and
@@ -140,8 +179,17 @@ fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> 
     if switched {
         effects::deliver_key(seed, &resolved.lock.cluster, host)?;
         effects::activate(&toplevel)?;
+        println!("{host}: switched → {}", short(&toplevel));
+    } else {
+        println!("{host}: converged — unchanged ({})", short(&toplevel));
     }
-    // Secrets delivered every pass — a `.secret` can change without the closure changing.
+    deliver_secrets(seed, resolved, host)?;
+    Ok(toplevel)
+}
+
+/// Secrets delivered every pass — a `.secret` can change without the closure
+/// changing, and only the seed opens one.
+fn deliver_secrets(seed: &Seed, resolved: &Resolved, host: &str) -> Result<()> {
     let entry = &resolved.lock.hosts[host];
     let humans: Vec<String> = entry
         .users
@@ -150,15 +198,10 @@ fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> 
         .filter(|n| n != "root")
         .collect();
     let secrets = secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
-    if switched {
-        println!("{host}: switched → {}", short(&toplevel));
-    } else {
-        println!("{host}: converged — unchanged ({})", short(&toplevel));
-    }
     if !secrets.is_empty() {
         println!("{host}: secrets → {}", secrets.join(", "));
     }
-    Ok(toplevel)
+    Ok(())
 }
 
 fn short(store_path: &Path) -> String {

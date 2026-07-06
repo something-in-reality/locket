@@ -7,10 +7,11 @@
   ...
 }:
 let
-  addr = import ./addr.nix;
+  addrs = import ./addrs.nix;
   self = config.networking.hostName;
   peers = lib.filterAttrs (name: _: name != self) config.cluster.hosts;
   logHost = config.cluster.log or null;
+  cacheHost = (config.cluster.cache or { }).host or null;
   irohd = {
     host = self;
     key = "/run/credentials/irohd.service/iroh.key";
@@ -25,7 +26,13 @@ let
   // lib.optionalAttrs (logHost != null) {
     log = {
       host = logHost;
-      inherit addr;
+      addr = addrs.log;
+    };
+  }
+  // lib.optionalAttrs (cacheHost != null) {
+    cache = {
+      host = cacheHost;
+      addr = addrs.cache;
     };
   };
   configFile = (pkgs.formats.toml { }).generate "irohd.toml" irohd;

@@ -68,18 +68,19 @@ pub struct Lock {
     /// and points every tunnel at it. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<HostName>,
-    /// The host that runs the nix cache; compose injects it there and points
-    /// every substituter at it.
+    /// The nix cache: its host and, once standup minted it, its signing key.
+    /// Compose injects the service there and points every host's
+    /// substituters at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<HostName>,
+    pub cache: Option<crate::manifest::CacheDecl>,
     /// The host that turns locks into signed closures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<HostName>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
-    /// URL of the cluster's relay, derived from the `relay` feature's
-    /// settings on whichever host declares it. None until a relay exists.
+    /// URL of the cluster's relay, from `[cluster.relay]`. None until a
+    /// relay is declared.
     pub relay_url: Option<String>,
     /// Content-addressed pin to the feature tree. `None` only in the
     /// pre-author draft `resolve` produces; a committed lock always carries it.

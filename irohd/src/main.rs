@@ -34,22 +34,28 @@ async fn main() -> Result<()> {
     let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
     info!(host = %config.host, id = %endpoint.id(), "joined the network");
 
-    // Every host carries ssh over the mesh; the log host also carries the
-    // broker. Both ride one router — an endpoint accepts a single ALPN set.
+    // Every host carries ssh over the mesh; a host running a cluster service
+    // (log, cache) serves its ALPN, every other host carries the same
+    // loopback address to it. All ride one router — an endpoint accepts a
+    // single ALPN set.
     let mut forwards = vec![(ssh::ALPN, ssh::ADDR)];
-    if let Some(log) = &config.log {
-        if log.host == config.host {
-            forwards.push((tunnel::ALPN, log.addr));
-            info!(addr = %log.addr, "serving the log");
+    for (name, alpn, service) in [
+        ("log", tunnel::LOG_ALPN, &config.log),
+        ("cache", tunnel::CACHE_ALPN, &config.cache),
+    ] {
+        let Some(service) = service else { continue };
+        if service.host == config.host {
+            forwards.push((alpn, service.addr));
+            info!(service = name, addr = %service.addr, "serving");
         } else {
             let to = roster
-                .addr_of(&log.host)
-                .with_context(|| format!("log host `{}` is not in the roster", log.host))?;
-            let listener = tokio::net::TcpListener::bind(log.addr)
+                .addr_of(&service.host)
+                .with_context(|| format!("{name} host `{}` is not in the roster", service.host))?;
+            let listener = tokio::net::TcpListener::bind(service.addr)
                 .await
-                .with_context(|| format!("binding the log socket at {}", log.addr))?;
-            tokio::spawn(tunnel::run(endpoint.clone(), listener, to));
-            info!(addr = %log.addr, to = %log.host, "tunnelling the log");
+                .with_context(|| format!("binding the {name} socket at {}", service.addr))?;
+            tokio::spawn(tunnel::run(endpoint.clone(), listener, to, alpn));
+            info!(service = name, addr = %service.addr, to = %service.host, "tunnelling");
         }
     }
     let router = tunnel::serve(endpoint.clone(), forwards);

@@ -150,7 +150,7 @@ pub struct ClusterDefaults {
     /// The log's broker. Absent: no broker, no tunnels.
     pub log: Option<HostName>,
     /// The nix cache. Absent: hosts substitute from public caches only.
-    pub cache: Option<HostName>,
+    pub cache: Option<CacheDecl>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<HostName>,
@@ -172,12 +172,25 @@ impl ClusterDefaults {
     pub fn organs(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
         [
             ("log", self.log.as_ref()),
-            ("cache", self.cache.as_ref()),
+            ("cache", self.cache.as_ref().map(|c| &c.host)),
             ("builder", self.builder.as_ref()),
         ]
         .into_iter()
         .filter_map(|(name, host)| host.map(|h| (name, h)))
     }
+}
+
+/// `[cluster.cache]` — the nix cache organ. The signing key is data the
+/// cache mints at standup (attic generates it per cache), declared here once
+/// it exists so every host's nix trusts the cache's artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheDecl {
+    /// The host running the cache service.
+    pub host: HostName,
+    /// The cache's nix signing public key (`012:…`); absent only between
+    /// standup's two passes.
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

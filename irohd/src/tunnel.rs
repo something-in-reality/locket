@@ -12,7 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::network::{Endpoint, EndpointAddr};
 
-pub const ALPN: &[u8] = b"012/log/0";
+pub const LOG_ALPN: &[u8] = b"012/log/0";
+pub const CACHE_ALPN: &[u8] = b"012/cache/0";
 
 /// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
 /// socket. One router per endpoint — iroh accepts a single ALPN set — so a host
@@ -62,28 +63,33 @@ async fn pipe(
     Ok(())
 }
 
-/// Carry each connection accepted on `listener` to the log host over one
-/// iroh bidi stream. Runs forever; per-connection failures are not fatal —
-/// the broker may be ahead of or behind this host.
-pub async fn run(endpoint: Endpoint, listener: TcpListener, to: EndpointAddr) {
+/// Carry each connection accepted on `listener` to the host serving `alpn`
+/// over one iroh bidi stream. Runs forever; per-connection failures are not
+/// fatal — the service may be ahead of or behind this host.
+pub async fn run(endpoint: Endpoint, listener: TcpListener, to: EndpointAddr, alpn: &'static [u8]) {
     loop {
         if let Ok((tcp, _)) = listener.accept().await {
             let endpoint = endpoint.clone();
             let to = to.clone();
             tokio::spawn(async move {
-                if let Err(e) = carry(endpoint, tcp, to).await {
-                    tracing::warn!(error = %e, "log carry failed");
+                if let Err(e) = carry(endpoint, tcp, to, alpn).await {
+                    tracing::warn!(error = %e, "carry failed");
                 }
             });
         }
     }
 }
 
-async fn carry(endpoint: Endpoint, mut tcp: TcpStream, to: EndpointAddr) -> Result<()> {
+async fn carry(
+    endpoint: Endpoint,
+    mut tcp: TcpStream,
+    to: EndpointAddr,
+    alpn: &'static [u8],
+) -> Result<()> {
     let connection = endpoint
-        .connect(to, ALPN)
+        .connect(to, alpn)
         .await
-        .context("dialing the log host")?;
+        .context("dialing the serving host")?;
     let (send, recv) = connection.open_bi().await.context("opening a stream")?;
     let mut stream = tokio::io::join(recv, send);
     tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
@@ -114,7 +120,7 @@ mod tests {
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await?;
-        let router = serve(server.clone(), [(ALPN, broker)]);
+        let router = serve(server.clone(), [(LOG_ALPN, broker)]);
         let to = server.addr();
 
         let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -123,7 +129,7 @@ mod tests {
             .await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local = listener.local_addr()?;
-        tokio::spawn(run(client, listener, to));
+        tokio::spawn(run(client, listener, to, LOG_ALPN));
 
         let mut tcp = TcpStream::connect(local).await?;
         tcp.write_all(b"over the log").await?;
