@@ -95,6 +95,7 @@ mod tests {
             operator_key = "ssh-ed25519 AAAAtest operator@test"
             [cluster.relay]
             domain = "relay.012.dev"
+            contact = "ops@012.dev"
             size = "s-1vcpu-2gb"
             region = "syd1"
             image = "https://example.com/relay-v1.qcow2.gz"
@@ -128,6 +129,7 @@ mod tests {
             r#"
             [cluster.relay]
             domain = "relay.012.dev"
+            contact = "ops@012.dev"
             size = "s-1vcpu-2gb"
             region = "syd1"
             image = "https://example.com/relay-v1.qcow2.gz"

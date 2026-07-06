@@ -211,6 +211,8 @@ pub struct ManifestHost {
 pub struct RelayDecl {
     /// The relay's fully-qualified domain — its A record and ACME hostname.
     pub domain: String,
+    /// The ACME contact email — LetsEncrypt refuses to issue without one.
+    pub contact: String,
     pub size: String,
     pub region: String,
     /// URL of a published `relayImage` build — the machine's whole content.

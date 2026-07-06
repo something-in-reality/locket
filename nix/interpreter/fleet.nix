@@ -41,6 +41,8 @@ in
       {
         # The relay's public domain — its A record and ACME hostname.
         domain,
+        # The ACME contact email — LetsEncrypt refuses to issue without one.
+        contact,
         # The system it boots on; foreign Rust rides a remote builder.
         for,
       }:
@@ -61,6 +63,7 @@ in
                   https_bind_addr = "[::]:443";
                   cert_mode = "LetsEncrypt";
                   hostname = domain;
+                  inherit contact;
                   cert_dir = "/var/lib/iroh-relay";
                 };
               };

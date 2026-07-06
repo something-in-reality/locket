@@ -23,7 +23,7 @@ nix build --impure --refresh \
 	    infra = builtins.getFlake \"github:012-dev/infra\";
 	    manifest = builtins.fromTOML (builtins.readFile \"\${infra}/clusters/$cluster/cluster.toml\");
 	  in
-	  infra.lib.relayImage { domain = manifest.cluster.relay.domain; for = \"$system\"; }
+	  infra.lib.relayImage { inherit (manifest.cluster.relay) domain contact; for = \"$system\"; }
 	"
 
 echo "image -> $(readlink -f "$out")/"
