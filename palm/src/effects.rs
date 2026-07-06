@@ -183,9 +183,13 @@ fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
                 .expect("walkdir path under src"),
         );
         let is_secret = entry.path().extension().is_some_and(|x| x == "secret");
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&to).with_context(|| format!("creating {}", to.display()))?;
-        } else if !is_secret {
+        // A directory exists only through its files — git's own semantics, so
+        // the pin agrees with any tree derived from a rev.
+        if !entry.file_type().is_dir() && !is_secret {
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
             fs::copy(entry.path(), &to)
                 .with_context(|| format!("copying {}", entry.path().display()))?;
         }
