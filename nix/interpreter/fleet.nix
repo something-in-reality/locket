@@ -77,10 +77,10 @@ in
                 443
               ];
               networking.firewall.allowedUDPPorts = [ 7842 ]; # QUIC address discovery
-              # Open, deliberately: an enrolling newborn dials with an
+              # Open, deliberately: an enrolling installer dials with an
               # ephemeral endpoint id no allowlist can hold, and the relay
               # carries only ciphertext. Membership gating returns when
-              # enrollment mints newborns a derived identity.
+              # enrollment mints installers a derived identity.
               systemd.services.iroh-relay = {
                 description = "iroh relay";
                 wantedBy = [ "multi-user.target" ];

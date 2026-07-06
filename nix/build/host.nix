@@ -87,7 +87,7 @@
         };
       }
       # Foreign palmd for enrollment images: rustc dies under qemu emulation,
-      # so a host builds the newborn's daemon by cross-compiling natively.
+      # so a host builds the installer's daemon by cross-compiling natively.
       // lib.mapAttrs' (
         target: cross:
         lib.nameValuePair "palmd-cross-${target}" (

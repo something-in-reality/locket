@@ -1,6 +1,6 @@
 # The one disk recipe: ESP + a single pool partition; root is tmpfs, so a
 # reboot is a reinstall and drift has nowhere to live. `device` is the whole
-# target disk — derived by the newborn at enrollment (the sole unmounted
+# target disk — derived by the installer at enrollment (the sole unmounted
 # disk), a sentinel at compose time where only the by-partlabel mounts matter.
 device: {
   disko.devices = {
