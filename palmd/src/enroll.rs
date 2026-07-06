@@ -18,7 +18,7 @@ pub async fn run() -> Result<()> {
         medium.host, medium.cluster, medium.palm
     );
 
-    let ep = endpoint(medium.relay.as_deref(), Vec::new()).await?;
+    let ep = endpoint(medium.relay.as_deref(), Vec::new(), None).await?;
     let conn = dial(&ep, &medium.palm, medium.relay.as_deref(), ALPN).await?;
     let (mut send, recv) = conn.open_bi().await.context("opening the enroll stream")?;
 

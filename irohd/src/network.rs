@@ -78,12 +78,17 @@ impl Roster {
 // ---------------------------------------------------------------------------
 // Endpoint: the one shape every 012 process binds.
 
+/// irohd's QUIC socket — fixed so the firewall can name it; the cluster
+/// module opens exactly this and mDNS.
+pub const PORT: u16 = 8012;
+
 /// Bind an endpoint: identity from the derived key, relay from the roster,
-/// mDNS for same-LAN discovery. No protocol is accepted — presence and
-/// outbound dialing only. mDNS falls back gracefully when multicast is
-/// unavailable (cloud hosts, build sandboxes).
+/// mDNS for same-LAN discovery, the fixed port so inbound dials cross the
+/// firewall. No protocol is accepted here — presence and outbound dialing
+/// only. mDNS falls back gracefully when multicast is unavailable (cloud
+/// hosts, build sandboxes).
 pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<Endpoint> {
-    let builder = || {
+    let builder = || -> Result<_> {
         let relay_mode = match relay {
             Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
             None => RelayMode::Disabled,
@@ -91,8 +96,10 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<End
         Endpoint::builder(presets::Minimal)
             .secret_key(secret.clone())
             .relay_mode(relay_mode)
+            .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, PORT))
+            .context("binding the irohd port")
     };
-    match builder()
+    match builder()?
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
         .bind()
         .await
@@ -100,7 +107,7 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<End
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
             tracing::warn!(error = %e, "mdns unavailable — continuing without local discovery");
-            builder().bind().await.context("binding iroh endpoint")
+            builder()?.bind().await.context("binding iroh endpoint")
         }
     }
 }

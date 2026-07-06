@@ -31,6 +31,13 @@ let
   configFile = (pkgs.formats.toml { }).generate "irohd.toml" irohd;
 in
 {
+  # The mesh's two doors: irohd's fixed QUIC socket and mDNS discovery.
+  # Everything else stays closed; every protocol rides these.
+  networking.firewall.allowedUDPPorts = [
+    5353
+    8012
+  ];
+
   systemd.services.irohd = {
     description = "012 host daemon";
     wantedBy = [ "multi-user.target" ];

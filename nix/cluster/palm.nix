@@ -13,5 +13,7 @@
       pkgs.dosfstools
       pkgs.mtools
     ];
+    # The enrollment session accepts on the fixed operator port.
+    networking.firewall.allowedUDPPorts = [ 8013 ];
   };
 }

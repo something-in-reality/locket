@@ -61,27 +61,41 @@ pub struct Done {
     pub detail: String,
 }
 
+/// The operator session's QUIC socket when it accepts (enrollment): fixed so
+/// the firewall on palm hosts can name it. Dial-only sessions bind ephemeral.
+pub const SESSION_PORT: u16 = 8013;
+
 /// Bind an ephemeral endpoint: relay when the cluster has one, mDNS for the
 /// same-LAN case. Both sides of enrollment bind this shape — palm accepts the
-/// enroll ALPN, the newborn accepts nothing and dials. Identity is the token,
-/// not the key, so no key is ever stored.
-pub async fn endpoint(relay: Option<&str>, alpns: Vec<Vec<u8>>) -> Result<Endpoint> {
+/// enroll ALPN on the fixed session port, the newborn accepts nothing and
+/// dials. Identity is the token, not the key, so no key is ever stored.
+pub async fn endpoint(
+    relay: Option<&str>,
+    alpns: Vec<Vec<u8>>,
+    port: Option<u16>,
+) -> Result<Endpoint> {
     let relay = relay
         .map(|url| {
             url.parse::<RelayUrl>()
                 .with_context(|| format!("`{url}` is not a relay url"))
         })
         .transpose()?;
-    let builder = || {
+    let builder = || -> Result<_> {
         let relay_mode = match &relay {
             Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
             None => RelayMode::Disabled,
         };
-        Endpoint::builder(presets::Minimal)
+        let b = Endpoint::builder(presets::Minimal)
             .alpns(alpns.clone())
-            .relay_mode(relay_mode)
+            .relay_mode(relay_mode);
+        Ok(match port {
+            Some(port) => b
+                .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
+                .context("binding the session port")?,
+            None => b,
+        })
     };
-    match builder()
+    match builder()?
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
         .bind()
         .await
@@ -89,7 +103,7 @@ pub async fn endpoint(relay: Option<&str>, alpns: Vec<Vec<u8>>) -> Result<Endpoi
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
             tracing::warn!(error = %e, "mdns unavailable — continuing without local discovery");
-            builder().bind().await.context("binding iroh endpoint")
+            builder()?.bind().await.context("binding iroh endpoint")
         }
     }
 }
@@ -148,7 +162,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     };
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()]).await?;
+        let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
 
         let medium = Medium {
             cluster: offer.cluster.clone(),
