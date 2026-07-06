@@ -27,7 +27,7 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
         .with_context(|| format!("lock names no host `{host}`"))?
         .endpoint
         .to_string();
-    let relay = lock.relay_url.clone();
+    let relay = lock.relay.clone();
 
     tokio::runtime::Runtime::new()?.block_on(async {
         let ep = endpoint(relay.as_deref(), Vec::new(), None).await?;

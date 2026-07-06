@@ -8,8 +8,8 @@ contracts that cross a host boundary.
 ## Layout
 
 ```
-palm/           library + palm/cli (the palm binary) + palm/daemon (palmd, the pull daemon)
-irohd/          the network daemon
+palm/           library + palm/cli (the palm binary) + palm/daemon (012-host, the pull daemon)
+irohd/          the network daemon (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
 nix/            the cluster interpreter (nix/interpreter) and build modules (nix/build)
 flake.nix       wires everything; exposes lib.composeLock
@@ -27,15 +27,17 @@ clusters/<c>/cluster.lock           (generated, committed)
 nixosConfigurations         (closures)
 ```
 
-## Organs
+## Cluster services
 
-`[cluster]` names one-per-cluster roles onto hosts: `log` (the broker),
-`[cluster.cache]` (the nix cache — host + signing key), `builder` (turns
-locks into signed closures; palm publishes a build instruction and sheds
-building, but the builder host itself is always converged directly by palm —
-the builder cannot ride itself). The relay is not a host: `[cluster.relay]`
-declares substrate below the mesh, composed by `relayImage` and converged by
-machine replacement.
+`[cluster]` names one-per-cluster roles onto hosts, each a bare host name:
+`log` (the broker), `cache` (the nix cache), `builder` (turns locks into
+signed closures; palm publishes a build instruction and sheds building, but
+the builder host itself is always converged directly by palm — the builder
+cannot ride itself). Every credential a service reads derives from the seed
+and is delivered — nothing key-shaped is ever declared. The relay is not a
+host: `relay = "default"` borrows n0's public set, `[cluster.relay]`
+declares our own substrate below the mesh, composed by `relayImage` and
+converged by machine replacement.
 
 ## Gate
 
@@ -55,5 +57,5 @@ palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 
 `--seed` is the 32-byte hex root of trust. `palm lock` authors the lock;
 `palm deploy` reads remote main (a stale committed lock refuses), converges
-the local host, and publishes instructions the other hosts' palmd consumes —
-or one build instruction, when the cluster names a builder.
+the local host, and publishes instructions the other hosts' 012-host agents
+consume — or one build instruction, when the cluster names a builder.

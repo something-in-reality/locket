@@ -1,7 +1,7 @@
-//! Enrollment: a newborn host receives everything it *is* over one stream —
+//! Enrollment: an enrolling host receives everything it *is* over one stream —
 //! its identity key and closure #1 as a NAR export. The operator carries a
-//! one-time token to the newborn on a medium (a FAT filesystem labeled
-//! `012-ENROLL`); the newborn dials the palm that minted it and proves the
+//! one-time token to the installer on a medium (a FAT filesystem labeled
+//! `012-ENROLL`); the installer dials the palm that minted it and proves the
 //! token. No console, no eyes; the seed never travels.
 
 use std::path::Path;
@@ -14,25 +14,25 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::identity::{self, Seed};
-use crate::{effects, resolve, rev};
+use crate::{deploy, nix, secret};
 
 pub const ALPN: &[u8] = b"012/enroll/0";
 
-/// The filesystem label the newborn scans for; the medium file sits at its root.
+/// The filesystem label the installer scans for; the medium file sits at its root.
 pub const MEDIUM_LABEL: &str = "012-ENROLL";
 pub const MEDIUM_FILE: &str = "enroll.toml";
 
-/// What the operator carries to the newborn: which palm to dial and the
+/// What the operator carries to the installer: which palm to dial and the
 /// one-time proof. Public but single-use — it dies with the palm session
 /// that minted it, so a stale medium authorizes nothing.
 #[derive(Serialize, Deserialize)]
 pub struct Medium {
     pub cluster: String,
     pub host: String,
-    /// The minting palm session's endpoint id — whom the newborn dials.
+    /// The minting palm session's endpoint id — whom the installer dials.
     pub palm: String,
     pub token: String,
-    /// The session's direct socket addresses — where the newborn dials
+    /// The session's direct socket addresses — where the installer dials
     /// first. Enrollment needs no discovery: the medium says where.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addrs: Vec<std::net::SocketAddr>,
@@ -40,7 +40,7 @@ pub struct Medium {
     pub relay: Option<String>,
 }
 
-/// The newborn's first line: proof it holds the medium.
+/// The installer's first line: proof it holds the medium.
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
     pub token: String,
@@ -56,9 +56,22 @@ pub struct Offer {
     pub key: String,
     /// The toplevel store path the NAR stream realises.
     pub closure: String,
+    /// Root-owned secrets the host is born with — sealed-repo plaintexts and
+    /// derived credentials, so a first boot is a complete one. Home secrets
+    /// wait for the first deploy: their owners' uids don't exist at install.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<Born>,
 }
 
-/// The newborn's verdict, as one JSON line back.
+/// One root-owned file the installer writes into the target, mode 0600.
+#[derive(Serialize, Deserialize)]
+pub struct Born {
+    pub dst: String,
+    /// The plaintext, base64 — it rides only this E2E stream.
+    pub data: String,
+}
+
+/// The installer's verdict, as one JSON line back.
 #[derive(Serialize, Deserialize)]
 pub struct Done {
     pub ok: bool,
@@ -71,22 +84,20 @@ pub const SESSION_PORT: u16 = 8013;
 
 /// Bind an ephemeral endpoint: relay when the cluster has one, mDNS for the
 /// same-LAN case. Both sides of enrollment bind this shape — palm accepts the
-/// enroll ALPN on the fixed session port, the newborn accepts nothing and
+/// enroll ALPN on the fixed session port, the installer accepts nothing and
 /// dials. Identity is the token, not the key, so no key is ever stored.
 pub async fn endpoint(
     relay: Option<&str>,
     alpns: Vec<Vec<u8>>,
     port: Option<u16>,
 ) -> Result<Endpoint> {
-    let relay = relay
-        .map(|url| {
-            url.parse::<RelayUrl>()
-                .with_context(|| format!("`{url}` is not a relay url"))
-        })
-        .transpose()?;
     let builder = || -> Result<_> {
-        let relay_mode = match &relay {
-            Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
+        let relay_mode = match relay {
+            Some("default") => RelayMode::Default,
+            Some(url) => RelayMode::Custom(RelayMap::from(
+                url.parse::<RelayUrl>()
+                    .with_context(|| format!("`{url}` is not a relay url"))?,
+            )),
             None => RelayMode::Disabled,
         };
         let b = Endpoint::builder(presets::Minimal)
@@ -112,8 +123,9 @@ pub async fn endpoint(
     }
 }
 
-/// Dial `id` at its known socket addresses, taking the relay along when one
-/// exists. Empty `addrs` leans on discovery (mDNS, the relay).
+/// Dial `id` at its known socket addresses, taking the relay along when the
+/// cluster owns one (`"default"` names a set, not an address — direct paths
+/// and mDNS carry that case). Empty `addrs` leans on discovery.
 pub async fn dial(
     ep: &Endpoint,
     id: &str,
@@ -128,7 +140,7 @@ pub async fn dial(
     for a in addrs {
         addr = addr.with_ip_addr(*a);
     }
-    if let Some(url) = relay {
+    if let Some(url) = relay.filter(|r| *r != "default") {
         addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
     }
     ep.connect(addr, alpn)
@@ -137,15 +149,9 @@ pub async fn dial(
 }
 
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
-/// wait for the newborn to dial and prove it. One success ends the session.
+/// wait for the installer to dial and prove it. One success ends the session.
 pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
-    let src = rev::fetch(cluster)?;
-    let mut resolved = resolve::resolve(seed, &src.cluster)?;
-    let pin = effects::pin_tree(&resolved.root)?;
-    resolved.set_pin(pin)?;
-    if resolved.changed {
-        bail!("the pushed lock is stale — run `palm lock`, commit, `palm push`");
-    }
+    let (src, resolved) = deploy::source(seed, cluster)?;
     if !resolved.lock.hosts.contains_key(host) {
         bail!(
             "cluster `{}` declares no host `{host}`",
@@ -153,25 +159,21 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         );
     }
 
-    println!(
-        "cluster `{}`: remote main {}",
-        resolved.lock.cluster,
-        rev::short(&src.rev)
-    );
-    let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
+    let toplevel = nix::build(&src.root, &resolved.path, host, "toplevel")?;
     // The session may hold this closure open across long installs and
     // retries; without a root the collector can eat it mid-stream.
     let root = std::env::temp_dir().join(format!("enroll-root-{host}"));
-    effects::gc_root(&toplevel, &root)?;
+    nix::gc_root(&toplevel, &root)?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
-    let relay = resolved.lock.relay_url.clone();
+    let relay = resolved.lock.relay.clone();
 
     let offer = Offer {
         cluster: resolved.lock.cluster.clone(),
         host: host.to_string(),
         key: key.to_string(),
         closure: toplevel.display().to_string(),
+        secrets: born_secrets(seed, &resolved, host)?,
     };
 
     tokio::runtime::Runtime::new()?.block_on(async {
@@ -202,17 +204,17 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         medium_image(&medium, &img_path)?;
         println!("{host}: medium → {}", img_path.display());
         println!(
-            "{host}: attach it to the newborn (a VM's second drive, or dd to a stick), \
+            "{host}: attach it to the installer (a VM's second drive, or dd to a stick), \
              boot the enroll image"
         );
         println!(
-            "{host}: enrollment wipes the newborn's sole free disk — this session is the consent"
+            "{host}: enrollment wipes the installer's sole free disk — this session is the consent"
         );
 
         loop {
             let incoming = match ep.accept().await {
                 Some(incoming) => incoming,
-                None => bail!("endpoint closed before any newborn dialed"),
+                None => bail!("endpoint closed before any installer dialed"),
             };
             let conn = match incoming.await {
                 Ok(conn) => conn,
@@ -244,7 +246,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 conn.close(1u32.into(), b"wrong token");
                 continue;
             }
-            println!("{host}: newborn dialed in, token proven");
+            println!("{host}: installer dialed in, token proven");
             match deliver(&offer, &toplevel, send, &mut recv).await {
                 Ok(detail) => {
                     println!("{host}: enrolled — {detail}");
@@ -256,7 +258,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 }
                 Err(e) => {
                     println!("{host}: enrollment failed — {e:#}");
-                    println!("{host}: still open — the newborn retries on its own");
+                    println!("{host}: still open — the installer retries on its own");
                 }
             }
         }
@@ -264,7 +266,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
 }
 
 /// Send the offer line and the closure as one NAR export, then read the
-/// newborn's verdict from the same stream.
+/// installer's verdict from the same stream.
 async fn deliver(
     offer: &Offer,
     toplevel: &Path,
@@ -276,7 +278,7 @@ async fn deliver(
     send.write_all(&header).await.context("sending the offer")?;
 
     // The closure as one NAR export: requisites first (-qR is topological),
-    // so the newborn imports in one pass.
+    // so the installer imports in one pass.
     let paths = std::process::Command::new("nix-store")
         .args(["-qR"])
         .arg(toplevel)
@@ -293,7 +295,7 @@ async fn deliver(
         .context("running nix-store --export")?;
     let mut nar = export.stdout.take().context("export stdout")?;
     println!("{}: streaming closure {}", offer.host, offer.closure);
-    // A cut stream means the newborn stopped reading to report — its verdict,
+    // A cut stream means the installer stopped reading to report — its verdict,
     // not the transport error, is the story then.
     let streamed = tokio::io::copy(&mut nar, &mut send).await;
     if streamed.is_ok() {
@@ -301,7 +303,7 @@ async fn deliver(
         if !status.success() {
             bail!("nix-store --export exited with {status}");
         }
-        // EOF tells the newborn the closure is whole; it installs, then speaks.
+        // EOF tells the installer the closure is whole; it installs, then speaks.
         send.finish().context("finishing the stream")?;
     }
     let mut verdict = String::new();
@@ -312,13 +314,35 @@ async fn deliver(
         Ok(done) => done,
         Err(_) => {
             streamed.context("streaming the closure")?;
-            bail!("the newborn sent no verdict");
+            bail!("the installer sent no verdict");
         }
     };
     if !done.ok {
         bail!("{}", done.detail);
     }
     Ok(done.detail)
+}
+
+/// What the host is born holding: every root-tree sealed secret's plaintext
+/// and the derived credentials its roles read.
+fn born_secrets(seed: &Seed, resolved: &crate::resolve::Resolved, host: &str) -> Result<Vec<Born>> {
+    use base64::Engine;
+    let b64 = &base64::engine::general_purpose::STANDARD;
+    let entry = &resolved.lock.hosts[host];
+    let mut out = Vec::new();
+    for (dst, plain) in secret::root_payloads(seed, &resolved.root, &entry.features)? {
+        out.push(Born {
+            dst,
+            data: b64.encode(plain.as_slice()),
+        });
+    }
+    for (dst, content) in deploy::derived(seed, resolved, host)? {
+        out.push(Born {
+            dst,
+            data: b64.encode(content.as_bytes()),
+        });
+    }
+    Ok(out)
 }
 
 /// 32 random bytes, hex — single-use, never stored, dies with the session.

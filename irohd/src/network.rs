@@ -25,7 +25,14 @@ pub struct Peer {
 #[derive(Debug, Clone)]
 pub struct Roster {
     pub peers: Vec<Peer>,
-    pub relay: Option<RelayUrl>,
+    pub relay: Option<Relay>,
+}
+
+/// The cluster's relay declaration: n0's public set, or our own machine.
+#[derive(Debug, Clone)]
+pub enum Relay {
+    Default,
+    Owned(RelayUrl),
 }
 
 impl Roster {
@@ -48,18 +55,25 @@ impl Roster {
             })
             .collect::<Result<Vec<_>>>()?;
         let relay = relay
-            .map(|url| {
-                url.parse::<RelayUrl>()
-                    .with_context(|| format!("`{url}` is not a relay url"))
+            .map(|url| -> Result<Relay> {
+                match url {
+                    "default" => Ok(Relay::Default),
+                    url => Ok(Relay::Owned(
+                        url.parse::<RelayUrl>()
+                            .with_context(|| format!("`{url}` is not a relay url"))?,
+                    )),
+                }
             })
             .transpose()?;
         Ok(Roster { peers, relay })
     }
 
     /// The dialable address of a roster peer: its key plus the cluster relay.
+    /// The default set names no single address to attach — those dials lean
+    /// on direct paths and mDNS.
     pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
         let mut addr = EndpointAddr::new(peer.id);
-        if let Some(url) = &self.relay {
+        if let Some(Relay::Owned(url)) = &self.relay {
             addr = addr.with_relay_url(url.clone());
         }
         addr
@@ -87,10 +101,11 @@ pub const PORT: u16 = 8012;
 /// firewall. No protocol is accepted here — presence and outbound dialing
 /// only. mDNS falls back gracefully when multicast is unavailable (cloud
 /// hosts, build sandboxes).
-pub async fn endpoint(secret: SecretKey, relay: Option<&RelayUrl>) -> Result<Endpoint> {
+pub async fn endpoint(secret: SecretKey, relay: Option<&Relay>) -> Result<Endpoint> {
     let builder = || -> Result<_> {
         let relay_mode = match relay {
-            Some(url) => RelayMode::Custom(RelayMap::from(url.clone())),
+            Some(Relay::Default) => RelayMode::Default,
+            Some(Relay::Owned(url)) => RelayMode::Custom(RelayMap::from(url.clone())),
             None => RelayMode::Disabled,
         };
         Endpoint::builder(presets::Minimal)

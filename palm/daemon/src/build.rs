@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures::{StreamExt, pin_mut};
 use palm::protocol::{self, Build, Deploy};
-use palm::{effects, lock::Lock, rev};
+use palm::{lock::Lock, nix, rev};
 use tracing::{info, warn};
 
 /// The cache every builder pushes to; standup creates it under this name.
@@ -55,7 +55,7 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
         .join("cluster.lock");
     for host in lock.hosts.keys() {
         let toplevel = tokio::task::block_in_place(|| -> Result<_> {
-            let toplevel = effects::nix_build(&root, &lock_path, host.as_str(), "toplevel")?;
+            let toplevel = nix::build(&root, &lock_path, host.as_str(), "toplevel")?;
             push(&toplevel)?;
             Ok(toplevel)
         })?;

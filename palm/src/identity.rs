@@ -88,12 +88,42 @@ pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
     Ok(iroh_key(&root)?.public())
 }
 
-/// The delivered key file body (`/var/lib/irohd/iroh.key`): the host's iroh
+/// The delivered key file body (`/var/lib/012-network/iroh.key`): the host's iroh
 /// secret as 64 hex characters. Deploy writes it; irohd reads it.
 pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
     let root = host_root(seed, cluster, host)?;
     let key = iroh_key(&root)?;
     Ok(Zeroizing::new(format!("{}\n", hex::encode(key.to_bytes()))))
+}
+
+/// A cluster role's key material — the cache's secrets, the operator's
+/// provider-registration key. Role keys belong to the cluster, not to any
+/// host, so they survive the role moving hosts.
+pub fn role_key(seed: &Seed, cluster: &str, role: &str) -> Result<Zeroizing<[u8; 32]>> {
+    derive(seed.0.as_slice(), &format!("cluster/{cluster}/role/{role}"))
+}
+
+/// The operator's public ssh key, OpenSSH-encoded — what cloud providers
+/// require registered to create a machine. The private half is never
+/// materialised by anyone: the key exists to satisfy the API and opens
+/// nothing.
+pub fn operator_key(seed: &Seed, cluster: &str) -> Result<String> {
+    use base64::Engine;
+    let scalar = role_key(seed, cluster, "operator/ssh")?;
+    let public = ed25519_dalek::SigningKey::from_bytes(&scalar)
+        .verifying_key()
+        .to_bytes();
+    // RFC 4253 wire format: two length-prefixed strings, the algorithm name
+    // and the raw public key.
+    let mut wire = Vec::new();
+    for field in [b"ssh-ed25519".as_slice(), &public] {
+        wire.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        wire.extend_from_slice(field);
+    }
+    Ok(format!(
+        "ssh-ed25519 {} 012-operator",
+        base64::engine::general_purpose::STANDARD.encode(wire)
+    ))
 }
 
 fn secrets_scalar(root: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {

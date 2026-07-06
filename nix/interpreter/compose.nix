@@ -106,6 +106,7 @@ let
           ./cluster/palmd.nix
           ./cluster/log.nix
           ./cluster/cache.nix
+          ./cluster/builder.nix
           ./cluster/palm.nix
         ]
         ++ map (sub: route (import (tree + "/${sub}"))) host.modules

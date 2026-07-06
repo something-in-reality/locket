@@ -75,6 +75,30 @@ pub(crate) fn placements(
     Ok(out)
 }
 
+/// Every root-tree secret's opened plaintext with its destination — what
+/// enrollment sends so a host is born complete. Home-tree secrets are not
+/// here: their owners' uids exist only on the running system.
+pub fn root_payloads(
+    seed: &Seed,
+    root: &Path,
+    features: &[FeaturePath],
+) -> Result<Vec<(String, Zeroizing<Vec<u8>>)>> {
+    let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
+        .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
+    let mut out = Vec::new();
+    for f in placements(root, features, &[])? {
+        if f.owner != "root" {
+            continue;
+        }
+        let sealed =
+            std::fs::read(root.join(&f.src)).with_context(|| format!("reading {}", f.src))?;
+        let plain = decrypt(&sealed, &identity)
+            .with_context(|| format!("{} — is it sealed to the cluster secret key?", f.src))?;
+        out.push((f.dst, plain));
+    }
+    Ok(out)
+}
+
 /// Seal plaintext to the seed's secret recipient — the bytes a `.secret`
 /// file holds at rest. Bytes in, bytes out: no trimming, no framing.
 pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {

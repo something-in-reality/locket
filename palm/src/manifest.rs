@@ -136,7 +136,7 @@ pub struct Manifest {
 }
 
 /// `[cluster]` — what holds for the whole cluster: the shared featureset and
-/// the organs. An organ is a one-per-cluster role a key names onto exactly
+/// the cluster services. A cluster service is a one-per-cluster role a key names onto exactly
 /// one host by construction; compose injects its service there, and nothing
 /// is ever declared as a feature.
 #[derive(Debug, Default, Deserialize)]
@@ -150,47 +150,33 @@ pub struct ClusterDefaults {
     /// The log's broker. Absent: no broker, no tunnels.
     pub log: Option<HostName>,
     /// The nix cache. Absent: hosts substitute from public caches only.
-    pub cache: Option<CacheDecl>,
+    /// Every cache credential — signing keypair included — derives from the
+    /// seed, so the host name is the whole declaration.
+    pub cache: Option<HostName>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<HostName>,
     /// Hosts that carry the palm tool — the cluster's operator hosts.
     #[serde(default)]
     pub palm: Vec<HostName>,
-    /// The operator's public ssh key — cloud providers require a registered
-    /// key to create a machine. Bootstrap-only: steady-state access rides the
-    /// mesh.
-    pub operator_key: Option<String>,
-    /// The cluster's relay — substrate below the mesh, declared here because
-    /// it belongs to the cluster, not to any host.
-    pub relay: Option<RelayDecl>,
+    /// Where the mesh homes when no direct path exists. `"default"` leans on
+    /// n0's public relays; a table declares our own machine — substrate below
+    /// the mesh, belonging to the cluster, not to any host.
+    pub relay: Option<Relay>,
 }
 
 impl ClusterDefaults {
-    /// The organs, each with its grammar name — one place to validate and
-    /// one place a future organ is added.
-    pub fn organs(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
+    /// The cluster services, each with its grammar name — one place to validate and
+    /// one place a future service is added.
+    pub fn services(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
         [
             ("log", self.log.as_ref()),
-            ("cache", self.cache.as_ref().map(|c| &c.host)),
+            ("cache", self.cache.as_ref()),
             ("builder", self.builder.as_ref()),
         ]
         .into_iter()
         .filter_map(|(name, host)| host.map(|h| (name, h)))
     }
-}
-
-/// `[cluster.cache]` — the nix cache organ. The signing key is data the
-/// cache mints at standup (attic generates it per cache), declared here once
-/// it exists so every host's nix trusts the cache's artifacts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CacheDecl {
-    /// The host running the cache service.
-    pub host: HostName,
-    /// The cache's nix signing public key (`012:…`); absent only between
-    /// standup's two passes.
-    pub key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,6 +201,17 @@ pub struct ManifestHost {
     pub settings: BTreeMap<String, toml::Value>,
 }
 
+/// The `relay` declaration: one word for borrowed substrate, a table for
+/// owned. The sovereignty choice stays visible in the manifest.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Relay {
+    /// `relay = "default"` — n0's public relays.
+    Named(String),
+    /// `[cluster.relay]` — our own machine.
+    Owned(RelayDecl),
+}
+
 /// `[cluster.relay]` — the mesh's pre-mesh rendezvous. Not a host: no
 /// identity, no features, no deploys — substrate, composed by `relayImage`
 /// and converged by machine replacement. This table declares its existence;
@@ -224,12 +221,22 @@ pub struct ManifestHost {
 pub struct RelayDecl {
     /// The relay's fully-qualified domain — its A record and ACME hostname.
     pub domain: String,
-    /// The ACME contact email — LetsEncrypt refuses to issue without one.
-    pub contact: String,
+    /// The ACME contact email — iroh-relay's LetsEncrypt integration refuses
+    /// to run without one. Defaults to `admin@<domain>`.
+    pub contact: Option<String>,
     pub size: String,
     pub region: String,
     /// URL of a published `relayImage` build — the machine's whole content.
     pub image: String,
+}
+
+impl RelayDecl {
+    /// The ACME contact: declared, or the domain's own admin address.
+    pub fn contact(&self) -> String {
+        self.contact
+            .clone()
+            .unwrap_or_else(|| format!("admin@{}", self.domain))
+    }
 }
 
 /// The first name that appears twice — a repeated feature would double-place
@@ -255,10 +262,15 @@ impl Manifest {
         if let Some(dup) = first_duplicate(self.cluster.features.iter().map(|f| f.as_str())) {
             bail!("cluster features list `{dup}` twice");
         }
-        for (organ, host) in self.cluster.organs() {
+        for (service, host) in self.cluster.services() {
             if !self.hosts.contains_key(host.as_str()) {
-                bail!("cluster names {organ} host `{host}` but declares no such host");
+                bail!("cluster names {service} host `{host}` but declares no such host");
             }
+        }
+        if let Some(Relay::Named(name)) = &self.cluster.relay
+            && name != "default"
+        {
+            bail!("relay = \"{name}\" — the one named relay set is \"default\" (n0's)");
         }
         if let Some(dup) = first_duplicate(self.cluster.palm.iter().map(|h| h.as_str())) {
             bail!("cluster palm list names `{dup}` twice");

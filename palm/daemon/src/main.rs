@@ -1,6 +1,6 @@
 //! palmd — the pull half of the deploy plane: consume deploy instructions
 //! from the log, converge the local system, publish the outcome. `--enroll`
-//! is its birth mode, alive only in the installer image. The seed never
+//! is its enrollment mode, alive only in the installer image. The seed never
 //! comes here.
 
 mod build;
@@ -12,8 +12,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
-use palm::effects;
 use palm::protocol::{self, Deploy, Status};
+use palm::{activate, nix};
 use tracing::{Instrument, info, info_span, warn};
 
 #[tokio::main]
@@ -110,10 +110,10 @@ fn converge(deploy: &Deploy) -> Status {
 }
 
 fn apply(toplevel: &Path) -> Result<String> {
-    if effects::current_generation().as_deref() == Some(toplevel) {
+    if activate::current_generation().as_deref() == Some(toplevel) {
         return Ok("already current".into());
     }
-    effects::realise(toplevel)?;
-    effects::activate(toplevel)?;
+    nix::realise(toplevel)?;
+    activate::activate(toplevel)?;
     Ok("switched".into())
 }

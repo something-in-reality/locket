@@ -1,6 +1,6 @@
-//! deploy — palm's impure edge: nix, tofu, secret sealing, identity minting,
-//! and the per-host drive. One pass, no retries. stdout is the product: one
-//! line per fact, streamed as it happens, never repeated.
+//! deploy — the per-host drive: build, deliver, switch, publish. One pass,
+//! no retries. stdout is the product: one line per fact, streamed as it
+//! happens, never repeated.
 
 use std::path::{Path, PathBuf};
 
@@ -10,15 +10,15 @@ use crate::identity::Seed;
 use crate::manifest::HostName;
 use crate::protocol::{self, Deploy};
 use crate::resolve::{self, Resolved};
-use crate::{effects, rev, secret};
+use crate::{activate, cache, cloud, nix, rev, secret};
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
 /// clone contributes nothing but the pointer. A rev whose committed lock no
 /// longer matches its own manifest refuses.
-fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolved)> {
+pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolved)> {
     let src = rev::fetch(cluster)?;
     let mut resolved = resolve::resolve(seed, &src.cluster)?;
-    let pin = effects::pin_tree(&resolved.root)?;
+    let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     if resolved.changed {
         bail!("the pushed lock is stale — run `palm lock`, commit, `palm push`");
@@ -40,8 +40,8 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
 
     // Resources converge before machines do; the rendered cloud config is a
     // materialisation of the rev, the state beside it machine-local.
-    effects::commit_cloud(&resolved, &src.local)?;
-    effects::cloud_converge(&resolved, &src.local)?;
+    cloud::commit(seed, &resolved, &src.local)?;
+    cloud::converge(&resolved, &src.local)?;
 
     let local = local_host(&resolved);
 
@@ -56,8 +56,9 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
                 Err(e) => println!("{builder}: failed — {e:#}"),
             }
         } else if let Some(host) = &local {
-            deliver_secrets(seed, &resolved, host.as_str())?;
+            deliver(seed, &resolved, host.as_str())?;
         }
+        ensure_cache(seed, &resolved);
         publish_deploys(&built, &src.rev)?;
         return publish_build(&src, &resolved);
     }
@@ -73,6 +74,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
             Err(e) => println!("{host}: failed — {e:#}"),
         }
     }
+    ensure_cache(seed, &resolved);
 
     publish_deploys(&built, &src.rev)
 }
@@ -102,10 +104,10 @@ fn publish_build(src: &rev::Source, resolved: &Resolved) -> Result<()> {
 /// reads remote main.
 pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
     let mut resolved = resolve::resolve(seed, cluster)?;
-    let pin = effects::pin_tree(&resolved.root)?;
+    let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
-    effects::commit_lock(&resolved)?;
-    effects::commit_cloud(&resolved, &resolved.root)?;
+    resolved.commit()?;
+    cloud::commit(seed, &resolved, &resolved.root)?;
     resolved.report();
     Ok(())
 }
@@ -120,7 +122,7 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
         }
-        match effects::nix_build(&src.root, &resolved.path, name.as_str(), "toplevel") {
+        match nix::build(&src.root, &resolved.path, name.as_str(), "toplevel") {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
                 failed += 1;
@@ -174,14 +176,14 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
 }
 
 fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> Result<PathBuf> {
-    let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
-    let switched = effects::current_generation().as_deref() != Some(&toplevel);
+    let toplevel = nix::build(&src.root, &resolved.path, host, "toplevel")?;
+    let switched = activate::current_generation().as_deref() != Some(&toplevel);
     // Content before the switch: a unit the new closure starts may read a
     // delivered secret in its first breath.
-    deliver_secrets(seed, resolved, host)?;
+    deliver(seed, resolved, host)?;
     if switched {
-        effects::deliver_key(seed, &resolved.lock.cluster, host)?;
-        effects::activate(&toplevel)?;
+        activate::deliver_key(seed, &resolved.lock.cluster, host)?;
+        activate::activate(&toplevel)?;
         println!("{host}: switched → {}", short(&toplevel));
     } else {
         println!("{host}: converged — unchanged ({})", short(&toplevel));
@@ -189,9 +191,10 @@ fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> 
     Ok(toplevel)
 }
 
-/// Secrets delivered every pass — a `.secret` can change without the closure
-/// changing, and only the seed opens one.
-fn deliver_secrets(seed: &Seed, resolved: &Resolved, host: &str) -> Result<()> {
+/// Everything only the seed can produce, delivered every pass: sealed
+/// `.secret` plaintexts and the derived credentials the host's cluster
+/// services read. A `.secret` can change without the closure changing.
+fn deliver(seed: &Seed, resolved: &Resolved, host: &str) -> Result<()> {
     let entry = &resolved.lock.hosts[host];
     let humans: Vec<String> = entry
         .users
@@ -199,11 +202,50 @@ fn deliver_secrets(seed: &Seed, resolved: &Resolved, host: &str) -> Result<()> {
         .map(|a| a.name.clone())
         .filter(|n| n != "root")
         .collect();
-    let secrets = secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
-    if !secrets.is_empty() {
-        println!("{host}: secrets → {}", secrets.join(", "));
+    let mut delivered = secret::deliver(seed, &resolved.root, &entry.features, &humans)?;
+    for (dst, content) in derived(seed, resolved, host)? {
+        activate::install(&dst, content.as_bytes())?;
+        delivered.push(dst);
+    }
+    if !delivered.is_empty() {
+        println!("{host}: secrets → {}", delivered.join(", "));
     }
     Ok(())
+}
+
+/// The derived credentials `host`'s roles read, as `(destination, content)`.
+pub(crate) fn derived(
+    seed: &Seed,
+    resolved: &Resolved,
+    host: &str,
+) -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
+    let cluster = &resolved.lock.cluster;
+    let mut out = Vec::new();
+    if resolved.lock.cache.as_ref().map(|c| c.host.as_str()) == Some(host) {
+        out.push((
+            "/var/lib/secrets/attic-env".to_string(),
+            cache::env_file(seed, cluster)?,
+        ));
+    }
+    if resolved.lock.builder.as_ref().map(|b| b.as_str()) == Some(host) {
+        out.push((
+            "/var/lib/secrets/attic-push.token".to_string(),
+            cache::push_token(seed, cluster)?,
+        ));
+    }
+    Ok(out)
+}
+
+/// Best-effort every pass: the cache converges to the derived facts once its
+/// host listens. Failure is a report, not a stop — hosts converge fine while
+/// the cache catches up.
+fn ensure_cache(seed: &Seed, resolved: &Resolved) {
+    if resolved.lock.cache.is_none() {
+        return;
+    }
+    if let Err(e) = cache::ensure(seed, &resolved.lock.cluster) {
+        println!("cache: not ensured — {e:#}");
+    }
 }
 
 fn short(store_path: &Path) -> String {

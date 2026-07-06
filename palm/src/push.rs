@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use zeroize::Zeroizing;
 
 use crate::identity::Seed;
-use crate::{effects, resolve, secret};
+use crate::{nix, resolve, secret};
 
 /// The sealed push credential at the repo root: one token, explicit, opened
 /// only for the moment of the push. Each request carries exactly one
@@ -18,7 +18,7 @@ const REMOTE_SECRET: &str = "remote.secret";
 
 pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let mut resolved = resolve::resolve(seed, cluster)?;
-    let pin = effects::pin_tree(&resolved.root)?;
+    let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     if resolved.changed {
         bail!("cluster.lock is stale — `palm lock`, commit, then push");
@@ -47,22 +47,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             .to_string(),
     );
 
-    // Remote is truth, so a data repo has exactly one — no upstream config,
-    // no choice of truths.
-    let remotes = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .arg("remote")
-        .output()
-        .context("running git remote")?;
-    if !remotes.status.success() {
-        bail!("git remote exited with {}", remotes.status);
-    }
-    let remotes = String::from_utf8(remotes.stdout).context("git remote output")?;
-    let remotes: Vec<&str> = remotes.split_whitespace().collect();
-    let [remote] = remotes[..] else {
-        bail!("a data repo has exactly one remote — found {remotes:?}");
-    };
+    let remote = crate::rev::remote(&root)?;
 
     // The token reaches git through the environment, never argv or disk.
     let status = Command::new("git")
@@ -73,7 +58,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             "credential.helper=!f() { echo username=x-access-token; \
              echo \"password=$PALM_PUSH_TOKEN\"; }; f",
             "push",
-            remote,
+            &remote,
             "HEAD",
         ])
         .env("PALM_PUSH_TOKEN", token.as_str())

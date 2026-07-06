@@ -13,3 +13,7 @@ toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[[bin]]
+name = "012-network"
+path = "src/main.rs"

@@ -33,12 +33,10 @@ in
     hideMounts = true;
     directories = [
       "/var/lib/nixos"
-      "/var/lib/irohd"
+      # The identity key's home — every member holds one.
+      "/var/lib/012-network"
       "/var/lib/systemd"
       "/var/log"
-      # The log's stream directory. Central until `flat` dies — a feature can
-      # only declare persistence once every host carries the option.
-      "/var/lib/iggy"
     ]
     ++ map (p: {
       directory = p.path;

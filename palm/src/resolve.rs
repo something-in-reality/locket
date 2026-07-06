@@ -1,13 +1,13 @@
 //! The one reader: walk the repo, validate the declarations, resolve the lock.
-//! Pure — `effects` applies what this returns.
+//! Pure but for `Resolved::commit`, the one write it owns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::identity::{self, Seed};
-use crate::lock::{File, Host, Lock, Persist, PersistKind, Pin, User};
-use crate::manifest::{FeaturePath, HostName, Manifest, ManifestHost, Subpath};
+use crate::lock::{Cache, File, Host, Lock, Persist, PersistKind, Pin, User};
+use crate::manifest::{FeaturePath, HostName, Manifest, ManifestHost, Relay, Subpath};
 use anyhow::{Context, Result, anyhow, bail};
 use walkdir::WalkDir;
 
@@ -55,6 +55,16 @@ impl Resolved {
             .unwrap_or(true);
         Ok(())
     }
+
+    /// Persist the lock: write `clusters/<c>/cluster.lock`. Nix reads it
+    /// through a content-addressed store path palm hands the build, never git.
+    pub fn commit(&self) -> Result<()> {
+        if !self.changed {
+            return Ok(());
+        }
+        fs::write(&self.path, &self.rendered)
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
 }
 
 pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
@@ -67,14 +77,22 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
-        // Organ state joins the persist set, derived — a cluster fact implies
-        // what must survive on its host.
-        let mut organ_state: Vec<String> = Vec::new();
+        // Cluster-service state joins the persist set, derived — a cluster
+        // fact implies what must survive on its host.
+        let mut service_state: Vec<String> = Vec::new();
         if manifest.cluster.log.as_ref() == Some(host) {
-            organ_state.push("/var/lib/iggy".into());
+            service_state.push("/var/lib/012-log".into());
         }
-        if manifest.cluster.cache.as_ref().map(|c| &c.host) == Some(host) {
-            organ_state.push("/var/lib/atticd".into());
+        if manifest.cluster.cache.as_ref() == Some(host) {
+            service_state.push("/var/lib/atticd".into());
+        }
+        // Derived credentials land under /var/lib/secrets and must outlive
+        // tmpfs like any delivered secret.
+        if [&manifest.cluster.cache, &manifest.cluster.builder]
+            .iter()
+            .any(|role| role.as_ref() == Some(host))
+        {
+            service_state.push("/var/lib/secrets".into());
         }
         hosts.insert(
             host.clone(),
@@ -85,24 +103,34 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
                 host.as_str(),
                 decl,
                 &manifest.cluster.features,
-                &organ_state,
+                &service_state,
             )?,
         );
     }
 
-    let relay_url = manifest
+    let relay = manifest.cluster.relay.as_ref().map(|r| match r {
+        Relay::Named(name) => name.clone(),
+        Relay::Owned(decl) => format!("https://{}", decl.domain),
+    });
+    let cache = manifest
         .cluster
-        .relay
-        .as_ref()
-        .map(|r| format!("https://{}", r.domain));
+        .cache
+        .clone()
+        .map(|host| -> Result<_> {
+            Ok(Cache {
+                host,
+                key: crate::cache::public_key(seed, &name)?,
+            })
+        })
+        .transpose()?;
 
     let lock = Lock {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
-        cache: manifest.cluster.cache.clone(),
+        cache,
         builder: manifest.cluster.builder.clone(),
         palm: manifest.cluster.palm.clone(),
-        relay_url,
+        relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.
         pin: None,
@@ -177,7 +205,7 @@ fn resolve_host(
     host: &str,
     decl: &ManifestHost,
     shared: &[FeaturePath],
-    organ_state: &[String],
+    service_state: &[String],
 ) -> Result<Host> {
     // cluster features first, then this host's; palm injects no feature by name.
     let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
@@ -193,7 +221,7 @@ fn resolve_host(
         other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
     };
 
-    let declared: Vec<String> = decl.persist.iter().chain(organ_state).cloned().collect();
+    let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
     let persist = persist_set(host, &declared, &users, root, &features)?;
 
     Ok(Host {

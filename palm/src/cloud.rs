@@ -1,25 +1,85 @@
-//! Cloud resources rendered to OpenTofu JSON (`clusters/<c>/cloud/main.tf.json`);
-//! generated, committed, never hand-edited. Existence only, and today that is
-//! exactly the relay: the machine, its image, its DNS record. DigitalOcean is
-//! the one provider rendered.
+//! Cloud resources: rendered to OpenTofu JSON (`clusters/<c>/cloud/main.tf.json`)
+//! and applied. Existence only, and today that is exactly the relay: the
+//! machine, its image, its DNS record. DigitalOcean is the one provider
+//! rendered.
 
-use anyhow::{Result, bail};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
-use crate::manifest::Manifest;
+use crate::identity::{self, Seed};
+use crate::manifest::{Manifest, Relay};
+use crate::proc;
+use crate::resolve::Resolved;
+
+/// Write `clusters/<c>/cloud/main.tf.json`; no-op when the cluster declares
+/// no owned relay. Provider tokens come from the environment, never the repo.
+pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<()> {
+    let Some(rendered) = render(seed, &resolved.manifest, &resolved.lock.cluster)? else {
+        return Ok(());
+    };
+    let rel = format!("clusters/{}/cloud/main.tf.json", resolved.lock.cluster);
+    let path = root.join(&rel);
+    if fs::read_to_string(&path)
+        .map(|old| old == rendered)
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// Apply cloud resources; called before host convergence. Unset
+/// `DIGITALOCEAN_TOKEN` is tolerated — hosts deploy fine without it.
+pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
+    let base = format!("clusters/{}/cloud", resolved.lock.cluster);
+    let dir = root.join(&base);
+    if !dir.join("main.tf.json").is_file() {
+        return Ok(());
+    }
+    if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
+        println!("cloud: resources declared but DIGITALOCEAN_TOKEN is unset — not converged");
+        return Ok(());
+    }
+    // tofu's working files: the provider lock is part of the declaration
+    // (committed); the plugin dir is machine-local.
+    let gitignore = dir.join(".gitignore");
+    if !gitignore.is_file() {
+        fs::write(&gitignore, ".terraform/\n")
+            .with_context(|| format!("writing {}", gitignore.display()))?;
+    }
+    proc::run_visible(
+        Command::new("tofu")
+            .current_dir(&dir)
+            .args(["init", "-input=false"]),
+        "tofu init",
+    )?;
+    proc::run_visible(
+        Command::new("tofu")
+            .current_dir(&dir)
+            .args(["apply", "-input=false", "-auto-approve"]),
+        "tofu apply",
+    )?;
+    println!("cloud: converged");
+    Ok(())
+}
 
 /// Renders the cluster's cloud resources to OpenTofu JSON. Returns `None`
-/// when the cluster declares no relay.
-pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
-    let Some(relay) = &manifest.cluster.relay else {
+/// when the cluster owns no relay.
+fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<String>> {
+    let Some(Relay::Owned(relay)) = &manifest.cluster.relay else {
         return Ok(None);
     };
-    let Some(operator_key) = &manifest.cluster.operator_key else {
-        bail!(
-            "the cluster declares a relay but no `operator_key` — the provider \
-             requires a registered ssh key to create a machine"
-        );
-    };
+    // The provider refuses keyless machine creation; the registered key is a
+    // derived fact whose private half never exists. It opens nothing.
+    let operator_key = identity::operator_key(seed, cluster)?;
 
     let domain = relay.domain.as_str();
     let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
@@ -87,15 +147,16 @@ pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
 mod tests {
     use super::*;
 
+    fn seed() -> Seed {
+        Seed::test_only([7u8; 32])
+    }
+
     #[test]
     fn renders_the_relay_existence() {
         let manifest = Manifest::parse(
             r#"
-            [cluster]
-            operator_key = "ssh-ed25519 AAAAtest operator@test"
             [cluster.relay]
             domain = "relay.012.dev"
-            contact = "ops@012.dev"
             size = "s-1vcpu-2gb"
             region = "syd1"
             image = "https://example.com/relay-v1.qcow2.gz"
@@ -105,12 +166,13 @@ mod tests {
             "#,
         )
         .unwrap();
-        let rendered = render_tofu(&manifest).unwrap().unwrap();
+        let rendered = render(&seed(), &manifest, "dev").unwrap().unwrap();
         for needle in [
             "digitalocean_custom_image",
             "https://example.com/relay-v1.qcow2.gz",
             "012-relay",
             "digitalocean_ssh_key",
+            "ssh-ed25519 ",
             "012-operator",
             "s-1vcpu-2gb",
             "cloudflare_dns_record",
@@ -124,22 +186,18 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_without_an_operator_key_refuses() {
+    fn a_default_relay_renders_nothing() {
         let manifest = Manifest::parse(
             r#"
-            [cluster.relay]
-            domain = "relay.012.dev"
-            contact = "ops@012.dev"
-            size = "s-1vcpu-2gb"
-            region = "syd1"
-            image = "https://example.com/relay-v1.qcow2.gz"
+            [cluster]
+            relay = "default"
             [hosts.dev-vm]
             system = "aarch64-linux"
             features = []
             "#,
         )
         .unwrap();
-        assert!(render_tofu(&manifest).is_err());
+        assert!(render(&seed(), &manifest, "dev").unwrap().is_none());
     }
 
     #[test]
@@ -152,6 +210,6 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(render_tofu(&manifest).unwrap().is_none());
+        assert!(render(&seed(), &manifest, "dev").unwrap().is_none());
     }
 }

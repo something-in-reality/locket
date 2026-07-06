@@ -20,13 +20,16 @@
 //! nixosConfigurations                      (closures)
 //! ```
 
+pub mod activate;
+pub mod cache;
 pub mod cloud;
 pub mod deploy;
-pub mod effects;
 pub mod enroll;
 pub mod identity;
 pub mod lock;
 pub mod manifest;
+pub mod nix;
+mod proc;
 pub mod protocol;
 pub mod push;
 pub mod resolve;

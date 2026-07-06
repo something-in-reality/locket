@@ -67,8 +67,8 @@ pub fn prefetch(url: &str, rev: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-// Remote is truth, so a data repo has exactly one — no choice of truths.
-fn remote(root: &Path) -> Result<String> {
+/// Remote is truth, so a data repo has exactly one — no choice of truths.
+pub(crate) fn remote(root: &Path) -> Result<String> {
     let out = git(root, &["remote"])?;
     let remotes: Vec<&str> = out.split_whitespace().collect();
     match remotes[..] {

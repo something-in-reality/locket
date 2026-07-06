@@ -1,4 +1,4 @@
-//! Enrollment, the newborn side: read the medium the operator wrote, dial
+//! Enrollment, the installer side: read the medium the operator wrote, dial
 //! the palm that minted it, prove the token, and become the host it names —
 //! partition the sole free disk, import the closure, write the identity,
 //! install, reboot.
@@ -58,7 +58,7 @@ pub async fn run() -> Result<()> {
             println!("enrolled — rebooting");
             reboot().await
         }
-        // Exit nonzero: systemd restarts the unit and the newborn dials again
+        // Exit nonzero: systemd restarts the unit and the installer dials again
         // with the same still-valid token.
         Err(e) => Err(e),
     }
@@ -108,6 +108,7 @@ async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
     bind_pool().await?;
     import(recv).await?;
     write_key(&offer.key)?;
+    write_secrets(&offer.secrets)?;
     install(&offer.closure).await
 }
 
@@ -221,13 +222,34 @@ async fn import(mut nar: impl tokio::io::AsyncRead + Unpin) -> Result<()> {
 }
 
 fn write_key(key: &str) -> Result<()> {
+    write_born("/var/lib/012-network/iroh.key", key.as_bytes()).context("the identity key")
+}
+
+/// The secrets the host is born with, at their persisted destinations.
+fn write_secrets(secrets: &[palm::enroll::Born]) -> Result<()> {
+    use base64::Engine;
+    for s in secrets {
+        let plain = base64::engine::general_purpose::STANDARD
+            .decode(&s.data)
+            .with_context(|| format!("decoding the secret for {}", s.dst))?;
+        write_born(&s.dst, &plain).with_context(|| s.dst.clone())?;
+        println!("born with {}", s.dst);
+    }
+    Ok(())
+}
+
+/// Root-owned, 0600, under the persist tree — where the composed system's
+/// bind mounts will present it at `dst`.
+fn write_born(dst: &str, content: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let dir = "/mnt/persist/var/lib/irohd";
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {dir}"))?;
-    let path = format!("{dir}/iroh.key");
-    std::fs::write(&path, key).context("writing the identity key")?;
+    let path = format!("/mnt/persist{dst}");
+    let dir = Path::new(&path)
+        .parent()
+        .with_context(|| format!("{dst} has no parent"))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::write(&path, content).with_context(|| format!("writing {path}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-        .context("restricting the identity key")?;
+        .with_context(|| format!("restricting {path}"))?;
     Ok(())
 }
 

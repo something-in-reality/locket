@@ -68,25 +68,35 @@ pub struct Lock {
     /// and points every tunnel at it. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<HostName>,
-    /// The nix cache: its host and, once standup minted it, its signing key.
+    /// The nix cache: its host and its signing public key. The key is a
+    /// derived fact — computed from the seed at resolve, never declared.
     /// Compose injects the service there and points every host's
     /// substituters at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<crate::manifest::CacheDecl>,
+    pub cache: Option<Cache>,
     /// The host that turns locks into signed closures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<HostName>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
-    /// URL of the cluster's relay, from `[cluster.relay]`. None until a
-    /// relay is declared.
-    pub relay_url: Option<String>,
+    /// Where the mesh homes: `"default"` (n0's public relays) or the owned
+    /// relay's url. None: direct paths and mDNS only.
+    pub relay: Option<String>,
     /// Content-addressed pin to the feature tree. `None` only in the
     /// pre-author draft `resolve` produces; a committed lock always carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
     pub hosts: BTreeMap<HostName, Host>,
+}
+
+/// The cache as the lock carries it. Both halves derive from declarations:
+/// the host from `[cluster] cache`, the key from the seed.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Cache {
+    pub host: HostName,
+    /// The cache's nix signing public key (`012:…`).
+    pub key: String,
 }
 
 /// A file placed onto a host: repo-relative `src` lands at the absolute `dst`,

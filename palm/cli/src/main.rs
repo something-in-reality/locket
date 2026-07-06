@@ -1,7 +1,7 @@
 //! palm — reads a cluster-data repo and acts on it. `check` validates it
 //! without a seed; `lock` resolves and writes the cluster lock; `deploy`
 //! converges every host toward remote main; `build` builds closures without
-//! touching a machine; `enroll` births a host from the installer image;
+//! touching a machine; `enroll` provisions a host from the installer image;
 //! `ssh` bridges to a host's sshd over the mesh; `rotate` reseals and
 //! re-locks the repo under a new seed; `push` validates and pushes the repo;
 //! `secret` seals plaintext into a `.secret` file.
@@ -69,7 +69,7 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Enroll a host: mint a one-time medium, wait for the newborn to dial
+    /// Enroll a host: mint a one-time medium, wait for the installer to dial
     /// and prove it, then send its identity and closure #1 over one stream.
     Enroll {
         /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`

@@ -41,8 +41,9 @@ in
       {
         # The relay's public domain — its A record and ACME hostname.
         domain,
-        # The ACME contact email — LetsEncrypt refuses to issue without one.
-        contact,
+        # The ACME contact email — iroh-relay's LetsEncrypt integration
+        # refuses to run without one.
+        contact ? "admin@${domain}",
         # The system it boots on; foreign Rust rides a remote builder.
         for,
       }:
@@ -129,8 +130,8 @@ in
             {
               disko.enableConfig = false;
               isoImage.isoName = inputs.nixpkgs.lib.mkForce "enroll-${for}.iso";
-              networking.hostName = "newborn";
-              # The newborn waits to be told what it is: it reads the medium
+              networking.hostName = "installer";
+              # The installer waits to be told what it is: it reads the medium
               # the operator wrote, dials the palm that minted it, and proves
               # the token. One enrollment per boot.
               systemd.services.enroll = {
@@ -147,7 +148,7 @@ in
                 ];
                 environment.DISKO_SCRIPT = config.system.build.diskoScript;
                 serviceConfig = {
-                  ExecStart = "${palmd}/bin/palmd --enroll";
+                  ExecStart = "${palmd}/bin/012-host --enroll";
                   StandardOutput = "journal+console";
                   StandardError = "journal+console";
                   Restart = "on-failure";
