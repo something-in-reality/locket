@@ -1,6 +1,6 @@
-//! irohd's configuration, rendered by the `runtime` feature from the lock.
-//! irohd reads this one file and discovers nothing else; repo semantics live
-//! in palm.
+//! 012-network's configuration, rendered by the cluster plane from the lock.
+//! The daemon reads this one file and discovers nothing else; repo semantics
+//! live in palm.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,8 @@ pub struct Config {
     pub host: String,
     /// Path of the host's iroh key file.
     pub key: PathBuf,
-    /// The cluster relay url; absent until the cluster declares one.
+    /// Where the mesh homes: `"default"` (n0's public relays) or the owned
+    /// relay's url. Absent until the cluster declares one.
     pub relay: Option<String>,
     /// The cluster log; absent until the log host exists.
     pub log: Option<Service>,

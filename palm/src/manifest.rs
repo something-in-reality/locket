@@ -272,6 +272,11 @@ impl Manifest {
         {
             bail!("relay = \"{name}\" — the one named relay set is \"default\" (n0's)");
         }
+        // The relay is substrate, never a member; the name is reserved so no
+        // host can shadow it.
+        if self.hosts.contains_key("relay") {
+            bail!("`relay` is not a host name — the relay is substrate, declared under [cluster]");
+        }
         if let Some(dup) = first_duplicate(self.cluster.palm.iter().map(|h| h.as_str())) {
             bail!("cluster palm list names `{dup}` twice");
         }

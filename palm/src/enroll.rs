@@ -362,6 +362,11 @@ fn medium_image(medium: &Medium, img: &Path) -> Result<()> {
 
     let file = std::fs::File::create(img).with_context(|| format!("creating {}", img.display()))?;
     file.set_len(1 << 20).context("sizing the medium image")?;
+    // The token is a bearer credential; the image doesn't get to be
+    // world-readable for the session's lifetime.
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .context("restricting the medium image")?;
     drop(file);
     for (cmd, args) in [
         (
