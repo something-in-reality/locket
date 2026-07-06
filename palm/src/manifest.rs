@@ -166,6 +166,10 @@ pub struct ClusterDefaults {
     /// Hosts that carry the palm tool — the cluster's operator hosts.
     #[serde(default)]
     pub palm: Vec<HostName>,
+    /// The operator's public ssh key — cloud providers require a registered
+    /// key to create a machine. Bootstrap-only: steady-state access rides the
+    /// mesh.
+    pub operator_key: Option<String>,
 }
 
 impl ClusterDefaults {

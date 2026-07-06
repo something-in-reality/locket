@@ -28,6 +28,12 @@ pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
                 cloud.provider
             );
         }
+        if manifest.cluster.operator_key.is_none() {
+            bail!(
+                "host `{host}` declares a cloud existence but the cluster has no \
+                 `operator_key` — the provider requires a registered ssh key"
+            );
+        }
         droplets.insert(
             host.to_string(),
             json!({
@@ -35,6 +41,7 @@ pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
                 "image": format!("${{digitalocean_custom_image.seed.id}}"),
                 "size": cloud.size,
                 "region": cloud.region,
+                "ssh_keys": [format!("${{digitalocean_ssh_key.operator.id}}")],
             }),
         );
 
@@ -92,6 +99,13 @@ pub fn render_tofu(manifest: &Manifest) -> Result<Option<String>> {
             "regions": regions,
         }}),
     );
+    resource.insert(
+        "digitalocean_ssh_key".into(),
+        json!({ "operator": {
+            "name": "012-operator",
+            "public_key": manifest.cluster.operator_key,
+        }}),
+    );
     resource.insert("digitalocean_droplet".into(), Value::Object(droplets));
     if !records.is_empty() {
         resource.insert("cloudflare_dns_record".into(), Value::Object(records));
@@ -129,6 +143,8 @@ mod tests {
     fn renders_droplet_key_and_record() {
         let manifest = Manifest::parse(
             r#"
+            [cluster]
+            operator_key = "ssh-ed25519 AAAAtest operator@test"
             [hosts.digital-ocean-1]
             system = "x86_64-linux"
             features = ["relay"]
@@ -153,6 +169,8 @@ mod tests {
             "zone_012_dev",
             "custom_image",
             "012-nixos-seed",
+            "digitalocean_ssh_key",
+            "012-operator",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
