@@ -1,43 +1,42 @@
-//! The pushed rev: a deploy builds what is pushed, by construction. Preflight
-//! refuses a dirty or unpushed worktree; `pushed` fetches the rev to the store
-//! as the build root.
+//! The remote main: deploys build what is pushed, by construction. The local
+//! clone is a pointer — remote url, cluster name, tofu state — never a source
+//! of bytes; `fetch` brings the pushed rev to the store as the build root.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::effects;
-use crate::resolve::Resolved;
+use crate::resolve;
 
-/// The build root: the pushed rev in the store, the lock committed inside it,
-/// and the rev itself.
-pub struct Pushed {
+pub struct Source {
+    /// The pushed rev's tree in the store — the build root.
     pub root: PathBuf,
-    pub lock: PathBuf,
+    /// `clusters/<name>` inside it — what resolve reads.
+    pub cluster: PathBuf,
+    /// The local repo root: tofu state and rendered cloud config live here.
+    pub local: PathBuf,
     pub rev: String,
 }
 
-/// Preflight, pin, and prefetch the pushed rev. Refuses a dirty or unpushed
-/// worktree, or a lock that no longer matches the freshly-resolved one — a
-/// deploy evaluates what is pushed, never the working tree.
-pub fn pushed(resolved: &mut Resolved) -> Result<Pushed> {
-    let rev = preflight(&resolved.root)?;
-    let pin = effects::pin_tree(&resolved.root)?;
-    resolved.set_pin(pin)?;
-    let root = prefetch(&resolved.root, &rev)?;
-    let lock = root.join(
-        resolved
-            .path
-            .strip_prefix(&resolved.root)
-            .context("lock path lies outside the repo root")?,
-    );
-    let committed = std::fs::read_to_string(&lock)
-        .with_context(|| format!("reading the committed lock {}", lock.display()))?;
-    if committed != resolved.rendered {
-        bail!("lock is stale — run `palm lock`, commit, `palm push`");
-    }
-    Ok(Pushed { root, lock, rev })
+/// Fetch the remote main of the data repo the local clone points at.
+pub fn fetch(cluster: &Path) -> Result<Source> {
+    let (local, name) = resolve::locate(cluster)?;
+    let remote = remote(&local)?;
+    let url = git(&local, &["remote", "get-url", &remote])?;
+    let ls = git(&local, &["ls-remote", &remote, "refs/heads/main"])?;
+    let rev = ls
+        .split_whitespace()
+        .next()
+        .context("the remote has no main branch")?
+        .to_string();
+    let root = prefetch(url.trim(), &rev)?;
+    Ok(Source {
+        cluster: root.join("clusters").join(&name),
+        root,
+        local,
+        rev,
+    })
 }
 
 /// The rev's short form for the product line.
@@ -45,24 +44,9 @@ pub fn short(rev: &str) -> &str {
     rev.get(..7).unwrap_or(rev)
 }
 
-/// A clean worktree whose HEAD is the pushed `main`, returning that rev.
-fn preflight(root: &Path) -> Result<String> {
-    let remote = remote(root)?;
-    if !git(root, &["status", "--porcelain"])?.trim().is_empty() {
-        bail!("worktree is dirty — commit and `palm push` first");
-    }
-    let head = git(root, &["rev-parse", "HEAD"])?.trim().to_string();
-    let ls = git(root, &["ls-remote", &remote, "refs/heads/main"])?;
-    if ls.split_whitespace().next() != Some(head.as_str()) {
-        bail!("HEAD is not pushed — run `palm push`");
-    }
-    Ok(head)
-}
-
-/// Fetch `rev` of the repo's remote to the store, returning its path.
-fn prefetch(root: &Path, rev: &str) -> Result<PathBuf> {
-    let url = git(root, &["remote", "get-url", &remote(root)?])?;
-    let flake = github_flake(url.trim())?;
+/// Fetch `rev` of the remote to the store, returning its path.
+fn prefetch(url: &str, rev: &str) -> Result<PathBuf> {
+    let flake = github_flake(url)?;
     let out = Command::new("nix")
         .args(["flake", "prefetch", "--json"])
         .arg(format!("{flake}?rev={rev}"))

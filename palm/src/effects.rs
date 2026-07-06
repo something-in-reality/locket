@@ -26,12 +26,12 @@ pub fn commit_lock(resolved: &Resolved) -> Result<()> {
 
 /// Write `clusters/<c>/cloud/main.tf.json`; no-op when no host is cloud-declared.
 /// Provider tokens come from the environment, never the repo.
-pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
+pub fn commit_cloud(resolved: &Resolved, root: &Path) -> Result<()> {
     let Some(rendered) = cloud::render_tofu(&resolved.manifest)? else {
         return Ok(());
     };
     let rel = format!("clusters/{}/cloud/main.tf.json", resolved.lock.cluster);
-    let path = resolved.root.join(&rel);
+    let path = root.join(&rel);
     if fs::read_to_string(&path)
         .map(|old| old == rendered)
         .unwrap_or(false)
@@ -47,9 +47,9 @@ pub fn commit_cloud(resolved: &Resolved) -> Result<()> {
 
 /// Apply cloud resources; called before host convergence. Unset
 /// `DIGITALOCEAN_TOKEN` is tolerated — hosts deploy fine without it.
-pub fn cloud_converge(resolved: &Resolved) -> Result<()> {
+pub fn cloud_converge(resolved: &Resolved, root: &Path) -> Result<()> {
     let base = format!("clusters/{}/cloud", resolved.lock.cluster);
-    let dir = resolved.root.join(&base);
+    let dir = root.join(&base);
     if !dir.join("main.tf.json").is_file() {
         return Ok(());
     }

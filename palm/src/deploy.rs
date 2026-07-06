@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::identity::Seed;
 use crate::manifest::HostName;
@@ -12,21 +12,35 @@ use crate::protocol::{self, Deploy};
 use crate::resolve::{self, Resolved};
 use crate::{effects, rev, secret};
 
-/// Drive every host toward the pushed rev. One break-glass pass; the closures
-/// are built from what is pushed, never the working tree.
-pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
-    let mut resolved = resolve::resolve(seed, cluster)?;
-    let pushed = rev::pushed(&mut resolved)?;
-    resolved.report();
+/// Fetch remote main and resolve the cluster from inside the rev — the local
+/// clone contributes nothing but the pointer. A rev whose committed lock no
+/// longer matches its own manifest refuses.
+fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolved)> {
+    let src = rev::fetch(cluster)?;
+    let mut resolved = resolve::resolve(seed, &src.cluster)?;
+    let pin = effects::pin_tree(&resolved.root)?;
+    resolved.set_pin(pin)?;
+    if resolved.changed {
+        bail!("the pushed lock is stale — run `palm lock`, commit, `palm push`");
+    }
     println!(
-        "cluster `{}`: building rev {}",
+        "cluster `{}`: remote main {} — {} hosts",
         resolved.lock.cluster,
-        rev::short(&pushed.rev)
+        rev::short(&src.rev),
+        resolved.lock.hosts.len(),
     );
+    Ok((src, resolved))
+}
 
-    // Resources converge before machines do.
-    effects::commit_cloud(&resolved)?;
-    effects::cloud_converge(&resolved)?;
+/// Drive every host toward remote main. One break-glass pass; nothing local
+/// is a source of bytes.
+pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
+    let (src, resolved) = source(seed, cluster)?;
+
+    // Resources converge before machines do; the rendered cloud config is a
+    // materialisation of the rev, the state beside it machine-local.
+    effects::commit_cloud(&resolved, &src.local)?;
+    effects::cloud_converge(&resolved, &src.local)?;
 
     let local = local_host(&resolved);
     let mut built = Vec::new();
@@ -35,44 +49,39 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
             println!("{host}: remote — awaiting network transport");
             continue;
         }
-        match converge(seed, &resolved, &pushed, host.as_str()) {
+        match converge(seed, &resolved, &src, host.as_str()) {
             Ok(toplevel) => built.push((host.clone(), toplevel)),
             Err(e) => println!("{host}: failed — {e:#}"),
         }
     }
 
-    publish_deploys(&built, &pushed.rev)
+    publish_deploys(&built, &src.rev)
 }
 
-/// Resolve the cluster, pin the tree, and write the lock — no deploy.
-/// Needs the seed because identities are derived, not stored.
+/// Author the cluster from the local tree: resolve, pin, write the lock and
+/// the cloud config. The one verb that writes the repo — everything else
+/// reads remote main.
 pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
     let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = effects::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     effects::commit_lock(&resolved)?;
+    effects::commit_cloud(&resolved, &resolved.root)?;
     resolved.report();
     Ok(())
 }
 
-/// Build host closures from the pushed rev; no machine is touched. `host`
+/// Build host closures from remote main; no machine is touched. `host`
 /// scopes to one — cross-system hosts fail to build locally until remote
 /// builders exist.
 pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
-    let mut resolved = resolve::resolve(seed, cluster)?;
-    let pushed = rev::pushed(&mut resolved)?;
-    resolved.report();
-    println!(
-        "cluster `{}`: building rev {}",
-        resolved.lock.cluster,
-        rev::short(&pushed.rev)
-    );
+    let (src, resolved) = source(seed, cluster)?;
     let mut failed = 0;
     for name in resolved.lock.hosts.keys() {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
         }
-        match effects::nix_build(&pushed.root, &pushed.lock, name.as_str(), "toplevel") {
+        match effects::nix_build(&src.root, &resolved.path, name.as_str(), "toplevel") {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
                 failed += 1;
@@ -125,8 +134,8 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-fn converge(seed: &Seed, resolved: &Resolved, pushed: &rev::Pushed, host: &str) -> Result<PathBuf> {
-    let toplevel = effects::nix_build(&pushed.root, &pushed.lock, host, "toplevel")?;
+fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> Result<PathBuf> {
+    let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
     let switched = effects::current_generation().as_deref() != Some(&toplevel);
     if switched {
         effects::deliver_key(seed, &resolved.lock.cluster, host)?;

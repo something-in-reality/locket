@@ -116,7 +116,13 @@ pub async fn dial(
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
 /// wait for the newborn to dial and prove it. One success ends the session.
 pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
-    let mut resolved = resolve::resolve(seed, cluster)?;
+    let src = rev::fetch(cluster)?;
+    let mut resolved = resolve::resolve(seed, &src.cluster)?;
+    let pin = effects::pin_tree(&resolved.root)?;
+    resolved.set_pin(pin)?;
+    if resolved.changed {
+        bail!("the pushed lock is stale — run `palm lock`, commit, `palm push`");
+    }
     if !resolved.lock.hosts.contains_key(host) {
         bail!(
             "cluster `{}` declares no host `{host}`",
@@ -124,13 +130,12 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         );
     }
 
-    let pushed = rev::pushed(&mut resolved)?;
     println!(
-        "cluster `{}`: building rev {}",
+        "cluster `{}`: remote main {}",
         resolved.lock.cluster,
-        rev::short(&pushed.rev)
+        rev::short(&src.rev)
     );
-    let toplevel = effects::nix_build(&pushed.root, &pushed.lock, host, "toplevel")?;
+    let toplevel = effects::nix_build(&src.root, &resolved.path, host, "toplevel")?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
     let relay = resolved.lock.relay_url.clone();

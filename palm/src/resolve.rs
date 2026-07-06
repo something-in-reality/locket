@@ -413,7 +413,7 @@ fn subpath(root: &Path, p: &Path) -> Result<Subpath> {
 
 /// A cluster is `clusters/<name>/` inside its data repo — one path names the
 /// cluster and locates the repo root.
-fn locate(cluster: &Path) -> Result<(PathBuf, String)> {
+pub(crate) fn locate(cluster: &Path) -> Result<(PathBuf, String)> {
     let dir = cluster
         .canonicalize()
         .with_context(|| format!("resolving {}", cluster.display()))?;
