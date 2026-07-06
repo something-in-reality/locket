@@ -19,7 +19,14 @@ pub async fn run() -> Result<()> {
     );
 
     let ep = endpoint(medium.relay.as_deref(), Vec::new(), None).await?;
-    let conn = dial(&ep, &medium.palm, medium.relay.as_deref(), ALPN).await?;
+    let conn = dial(
+        &ep,
+        &medium.palm,
+        &medium.addrs,
+        medium.relay.as_deref(),
+        ALPN,
+    )
+    .await?;
     let (mut send, recv) = conn.open_bi().await.context("opening the enroll stream")?;
 
     let mut hello = serde_json::to_vec(&Hello {

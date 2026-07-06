@@ -32,6 +32,10 @@ pub struct Medium {
     /// The minting palm session's endpoint id — whom the newborn dials.
     pub palm: String,
     pub token: String,
+    /// The session's direct socket addresses — where the newborn dials
+    /// first. Enrollment needs no discovery: the medium says where.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<std::net::SocketAddr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
 }
@@ -108,10 +112,12 @@ pub async fn endpoint(
     }
 }
 
-/// Dial `id`, taking the relay along when one exists.
+/// Dial `id` at its known socket addresses, taking the relay along when one
+/// exists. Empty `addrs` leans on discovery (mDNS, the relay).
 pub async fn dial(
     ep: &Endpoint,
     id: &str,
+    addrs: &[std::net::SocketAddr],
     relay: Option<&str>,
     alpn: &[u8],
 ) -> Result<iroh::endpoint::Connection> {
@@ -119,6 +125,9 @@ pub async fn dial(
         .parse()
         .with_context(|| format!("`{id}` is not an endpoint id"))?;
     let mut addr = EndpointAddr::new(id);
+    for a in addrs {
+        addr = addr.with_ip_addr(*a);
+    }
     if let Some(url) = relay {
         addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
     }
@@ -164,11 +173,23 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     tokio::runtime::Runtime::new()?.block_on(async {
         let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
 
+        // The bind is instant; seeing one's own interfaces isn't. The medium
+        // must say where to dial, so wait the beat that takes.
+        let mut addrs: Vec<std::net::SocketAddr> = Vec::new();
+        for _ in 0..20 {
+            addrs = ep.addr().ip_addrs().copied().collect();
+            if !addrs.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+
         let medium = Medium {
             cluster: offer.cluster.clone(),
             host: host.to_string(),
             palm: ep.id().to_string(),
             token: token.clone(),
+            addrs,
             relay: relay.clone(),
         };
         let img_path = medium_out
