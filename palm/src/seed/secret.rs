@@ -10,10 +10,10 @@ use std::str::FromStr;
 use anyhow::{Context, Result, anyhow, bail};
 use zeroize::Zeroizing;
 
-use crate::identity::{self, Seed};
 use crate::lock::File;
-use crate::manifest::FeaturePath;
-use crate::resolve::{placed_home, placed_root, rel, tree_of, walk};
+use crate::lock::manifest::FeaturePath;
+use crate::lock::resolve::{placed_home, placed_root, rel, tree_of, walk};
+use crate::seed::identity::{self, Seed};
 
 /// Decrypt every `.secret` the host's features carry and write plaintext to its
 /// tree-derived destination. `humans` are non-root users; a `home/` secret is

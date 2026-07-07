@@ -17,8 +17,8 @@ use serde_json::json;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::identity::{Seed, role_key};
 use crate::proc;
+use crate::seed::identity::{Seed, role_key};
 
 /// The one cache a cluster runs; `ensure` creates it under this name and
 /// every artifact signature carries it.

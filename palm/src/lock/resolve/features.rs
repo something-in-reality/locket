@@ -4,8 +4,8 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
+use crate::lock::manifest::{FeaturePath, Subpath};
 use crate::lock::{File, User};
-use crate::manifest::{FeaturePath, Subpath};
 
 use super::tree::{nix_modules, rel, subpath, tree_of, walk};
 

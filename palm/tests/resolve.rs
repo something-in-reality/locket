@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use palm::identity::Seed;
-use palm::{FeaturePath, resolve};
+use palm::Seed;
+use palm::{FeaturePath, lock::resolve};
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
 fn seed() -> Seed {

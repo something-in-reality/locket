@@ -7,8 +7,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures::{StreamExt, pin_mut};
-use palm::protocol::{self, Build, Deploy};
-use palm::{cache, lock::Lock, nix, remote};
+use palm::converge::protocol::{self, Build, Deploy};
+use palm::converge::{cache, nix};
+use palm::lock::Lock;
+use palm::repo::remote;
 use tracing::{info, warn};
 
 /// The builder's push credential, delivered by palm every deploy.

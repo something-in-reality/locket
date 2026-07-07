@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::identity::{self, Seed};
 use crate::proc;
+use crate::seed::identity::{self, Seed};
 
 /// The runtime feature hands this path to the network daemon via systemd
 /// credentials.

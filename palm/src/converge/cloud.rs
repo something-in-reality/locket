@@ -10,10 +10,10 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
-use crate::identity::{self, Seed};
-use crate::manifest::{Manifest, Relay};
+use crate::lock::manifest::{Manifest, Relay};
+use crate::lock::resolve::Resolved;
 use crate::proc;
-use crate::resolve::Resolved;
+use crate::seed::identity::{self, Seed};
 
 /// Write `clusters/<c>/cloud/main.tf.json`. With an owned relay, the relay's
 /// resources; with none but a cloud dir already present, the empty config so

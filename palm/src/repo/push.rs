@@ -8,8 +8,10 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use zeroize::Zeroizing;
 
-use crate::identity::Seed;
-use crate::{deploy, resolve, secret};
+use crate::Seed;
+use crate::converge::deploy;
+use crate::lock::resolve;
+use crate::seed::secret;
 
 /// The sealed push credential at the repo root: one token, explicit, opened
 /// only for the moment of the push. Each request carries exactly one
@@ -50,7 +52,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             .to_string(),
     );
 
-    let remote = crate::remote::remote(&root)?;
+    let remote = crate::repo::remote::remote(&root)?;
 
     // The token reaches git through the environment, never argv or disk.
     let status = Command::new("git")

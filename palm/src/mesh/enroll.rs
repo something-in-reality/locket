@@ -11,9 +11,10 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::identity::{self, Seed};
+use crate::converge::{deploy, nix};
 use crate::mesh::{Relay, endpoint};
-use crate::{deploy, nix, secret};
+use crate::seed::identity::{self, Seed};
+use crate::seed::secret;
 
 pub const ALPN: &[u8] = b"012/enroll/0";
 
@@ -263,7 +264,7 @@ async fn deliver(
 /// and the derived credentials its roles read.
 fn born_secrets(
     seed: &Seed,
-    resolved: &crate::resolve::Resolved,
+    resolved: &crate::lock::resolve::Resolved,
     host: &str,
 ) -> Result<Vec<Delivered>> {
     use base64::Engine;

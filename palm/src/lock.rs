@@ -1,5 +1,11 @@
-//! The lock: `clusters/<c>/cluster.lock` — facts + a pin; Nix reads it, then
-//! the pinned tree.
+//! lock: manifest in, lock out — the pure core and its one reader.
+//!
+//! The lock itself is `clusters/<c>/cluster.lock` — facts + a pin; Nix reads
+//! it, then the pinned tree. `manifest` is what a human writes, `resolve`
+//! projects it into the lock.
+
+pub mod manifest;
+pub mod resolve;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -7,8 +13,8 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::identity::EndpointId;
-use crate::manifest::{FeaturePath, HostName, Subpath, System, name_type};
+use crate::lock::manifest::{FeaturePath, HostName, Subpath, System, name_type};
+use crate::seed::identity::EndpointId;
 
 name_type!(
     /// A `/nix/store/…` path, as `nix store add` prints it.

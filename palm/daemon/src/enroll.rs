@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium};
+use palm::mesh::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium};
 use palm::mesh::{Relay, dial, endpoint};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -90,7 +90,8 @@ async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
     recv.read_line(&mut header)
         .await
         .context("reading the offer")?;
-    let offer: palm::enroll::Offer = serde_json::from_str(&header).context("parsing the offer")?;
+    let offer: palm::mesh::enroll::Offer =
+        serde_json::from_str(&header).context("parsing the offer")?;
     println!(
         "offer: host `{}` of cluster `{}` ({})",
         offer.host, offer.cluster, offer.closure
@@ -220,7 +221,7 @@ fn write_key(key: &str) -> Result<()> {
 }
 
 /// The secrets the host is born with, at their persisted destinations.
-fn write_secrets(secrets: &[palm::enroll::Delivered]) -> Result<()> {
+fn write_secrets(secrets: &[palm::mesh::enroll::Delivered]) -> Result<()> {
     use base64::Engine;
     for s in secrets {
         let plain = base64::engine::general_purpose::STANDARD

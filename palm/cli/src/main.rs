@@ -7,8 +7,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::identity::Seed;
-use palm::{deploy, enroll, push, resolve, rotate, secret, ssh};
+use palm::Seed;
+use palm::converge::deploy;
+use palm::lock::resolve;
+use palm::mesh::{enroll, ssh};
+use palm::repo::push;
+use palm::seed::{rotate, secret};
 
 #[derive(Parser)]
 #[command(

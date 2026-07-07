@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::resolve;
+use crate::lock::resolve;
 
 pub struct Source {
     /// The pushed rev's tree in the store — the build root.

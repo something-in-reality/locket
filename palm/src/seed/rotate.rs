@@ -9,8 +9,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
-use crate::identity::Seed;
-use crate::{deploy, resolve, secret};
+use crate::Seed;
+use crate::converge::deploy;
+use crate::lock::resolve;
+use crate::seed::secret;
 
 /// Rotate the repo the cluster dir points at: reseal, then re-lock. The
 /// caller commits and pushes; nothing here touches git or any machine.
@@ -59,7 +61,7 @@ fn reseal(old: &Seed, new: &Seed, root: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::Seed;
+    use crate::Seed;
 
     #[test]
     fn reseal_moves_custody_to_the_new_seed() -> Result<()> {

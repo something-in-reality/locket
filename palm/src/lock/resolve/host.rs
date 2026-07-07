@@ -4,9 +4,9 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::identity::{self, Seed};
+use crate::lock::manifest::{FeaturePath, ManifestHost};
 use crate::lock::{Host, Persist, PersistKind, User};
-use crate::manifest::{FeaturePath, ManifestHost};
+use crate::seed::identity::{self, Seed};
 
 use super::features::{enumerate_modules, place_files};
 
@@ -87,7 +87,7 @@ fn persist_set(
         .map(|u| u.name.clone())
         .filter(|n| n != "root")
         .collect();
-    for f in crate::secret::placements(root, features, &humans)? {
+    for f in crate::seed::secret::placements(root, features, &humans)? {
         // A secret already inside a persisted directory rides that mount.
         if set
             .iter()

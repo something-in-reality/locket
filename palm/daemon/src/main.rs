@@ -12,8 +12,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use event_log::{Cursor, LOCAL, Log};
 use futures::{StreamExt, pin_mut};
-use palm::protocol::{self, Deploy, Status};
-use palm::{activate, nix};
+use palm::converge::protocol::{self, Deploy, Status};
+use palm::converge::{activate, nix};
 use tracing::{Instrument, info, info_span, warn};
 
 #[tokio::main]

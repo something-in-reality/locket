@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::identity::Seed;
+use crate::Seed;
+use crate::lock::manifest::{Manifest, Relay};
 use crate::lock::{Cache, Lock, Pin};
-use crate::manifest::{Manifest, Relay};
 
 mod check;
 mod features;
@@ -138,7 +138,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         .map(|host| -> Result<_> {
             Ok(Cache {
                 host,
-                key: crate::cache::public_key(seed, &name)?,
+                key: crate::converge::cache::public_key(seed, &name)?,
             })
         })
         .transpose()?;

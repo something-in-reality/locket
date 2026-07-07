@@ -22,33 +22,23 @@
 //!
 //! Modules are grouped in dependency order: each group uses only groups above it.
 
-// vocabulary — the terms everything else speaks
-pub mod identity;
-pub mod manifest;
-pub mod mesh;
-mod proc;
-pub mod protocol;
-
-// the artifact — what declarations become
+// lock: manifest in, lock out — the pure core and its one reader.
 pub mod lock;
 
-// the reader
-pub mod resolve;
+// seed: the seed, its keys, its secrets.
+pub mod seed;
 
-// the edges — store, secrets, remote, cloud, machine, mesh doors
-pub mod activate;
-pub mod cache;
-pub mod cloud;
-pub mod enroll;
-pub mod nix;
-pub mod remote;
-pub mod secret;
-pub mod ssh;
+// repo: remote main is truth.
+pub mod repo;
 
-// the drivers — the verbs
-pub mod deploy;
-pub mod push;
-pub mod rotate;
+// converge: build, deliver, switch.
+pub mod converge;
 
+// mesh: dial, enroll, bridge.
+pub mod mesh;
+
+mod proc;
+
+pub use lock::manifest::{FeaturePath, HostName, Manifest, Subpath, System};
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
-pub use manifest::{FeaturePath, HostName, Manifest, Subpath, System};
+pub use seed::identity::Seed;

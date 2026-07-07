@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::identity::Seed;
-use crate::manifest::HostName;
-use crate::protocol::{self, Deploy};
-use crate::resolve::{self, Resolved};
-use crate::{activate, cache, cloud, nix, remote, secret};
+use crate::Seed;
+use crate::converge::protocol::{self, Deploy};
+use crate::converge::{activate, cache, cloud, nix};
+use crate::lock::manifest::HostName;
+use crate::lock::resolve::{self, Resolved};
+use crate::repo::remote;
+use crate::seed::secret;
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
 /// clone contributes nothing but the pointer. A rev whose committed lock no

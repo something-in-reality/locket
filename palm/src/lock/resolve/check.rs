@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::manifest::{HostName, Manifest};
+use crate::lock::manifest::{HostName, Manifest};
 
 use super::locate;
 

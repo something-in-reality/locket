@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
-use crate::manifest::Subpath;
+use crate::lock::manifest::Subpath;
 
 pub(super) fn nix_modules(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(walk(dir)?

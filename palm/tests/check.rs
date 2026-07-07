@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use palm::resolve;
+use palm::lock::resolve;
 
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
