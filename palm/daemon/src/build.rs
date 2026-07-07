@@ -54,10 +54,10 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
         .join(&build.cluster)
         .join("cluster.lock");
     for host in lock.hosts.keys() {
-        let toplevel = tokio::task::block_in_place(|| -> Result<_> {
+        let (toplevel, pushed) = tokio::task::block_in_place(|| -> Result<_> {
             let toplevel = nix::build(&root, &lock_path, host.as_str(), "toplevel")?;
-            push(&toplevel)?;
-            Ok(toplevel)
+            let pushed = push(&toplevel)?;
+            Ok((toplevel, pushed))
         })?;
         log.publish(
             protocol::DEPLOY,
@@ -68,13 +68,14 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
             },
         )
         .await?;
-        info!(host = %host, closure = %toplevel.display(), "built, pushed, published");
+        info!(host = %host, pushed, closure = %toplevel.display(), "built, pushed, published");
     }
     Ok(())
 }
 
-/// Push a closure to the cache, reading the delivered push token.
-fn push(toplevel: &Path) -> Result<()> {
+/// Push a closure to the cache, reading the delivered push token; returns the
+/// number of paths uploaded.
+fn push(toplevel: &Path) -> Result<usize> {
     let token = std::fs::read_to_string(PUSH_TOKEN)
         .with_context(|| format!("reading {PUSH_TOKEN}"))?;
     cache::push(token.trim(), toplevel)

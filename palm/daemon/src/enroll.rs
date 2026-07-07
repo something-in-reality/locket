@@ -66,7 +66,7 @@ async fn read_medium() -> Result<Medium> {
     let mut waited = 0u64;
     while !Path::new(&by_label).exists() {
         if waited.is_multiple_of(30) {
-            println!("waiting for the enroll medium (filesystem labeled {MEDIUM_LABEL})…");
+            println!("waiting for enroll medium: filesystem labeled {MEDIUM_LABEL}");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         waited += 2;

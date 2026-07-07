@@ -201,8 +201,8 @@ pub struct ManifestHost {
     pub settings: BTreeMap<String, toml::Value>,
 }
 
-/// The `relay` declaration: one word for borrowed substrate, a table for
-/// owned. The sovereignty choice stays visible in the manifest.
+/// The `relay` declaration: one word for a borrowed relay, a table for an
+/// owned one.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Relay {

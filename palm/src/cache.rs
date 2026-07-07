@@ -156,18 +156,21 @@ fn mint(
 /// Header naming the byte length of the narinfo at the head of an upload body.
 const NAR_INFO_PREAMBLE_SIZE: &str = "X-Attic-Nar-Info-Preamble-Size";
 
-/// Push `toplevel` and its whole closure to the cluster cache. `token` is the
-/// builder's push credential. Paths already present are skipped; each missing
-/// path's NAR streams straight from `nix-store --dump` into the PUT body.
-pub fn push(token: &str, toplevel: &Path) -> Result<()> {
+/// Push `toplevel` and its whole closure to the cluster cache, returning the
+/// number of paths uploaded. `token` is the builder's push credential. Paths
+/// already present are skipped; each missing path's NAR streams straight from
+/// `nix-store --dump` into the PUT body.
+pub fn push(token: &str, toplevel: &Path) -> Result<usize> {
     let infos = path_infos(toplevel)?;
     let missing = missing_paths(token, &infos)?;
+    let mut pushed = 0;
     for info in &infos {
         if missing.contains(&info.store_hash) {
             upload(token, info)?;
+            pushed += 1;
         }
     }
-    Ok(())
+    Ok(pushed)
 }
 
 /// One store path's upload metadata, in attic's shape: the server validates
@@ -278,7 +281,6 @@ fn upload(token: &str, info: &Info) -> Result<()> {
             if !status.success() {
                 bail!("nix-store --dump exited with {status}");
             }
-            println!("pushed {}", info.path);
             Ok(())
         }
         Err(e) => Err(anyhow!("uploading {}: {e}", info.path)),

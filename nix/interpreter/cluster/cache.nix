@@ -21,8 +21,9 @@ lib.mkIf (cache != null) (
       };
     }
     (lib.mkIf (cache.host == config.networking.hostName) {
-      # The unit keeps its upstream name: the nixpkgs module owns it, and a
-      # wrapper would buy a name at the cost of a fork.
+      # The nixpkgs module owns the unit name; the alias answers to the 012-
+      # role every other service carries, without forking the module.
+      systemd.services.atticd.aliases = [ "012-cache.service" ];
       services.atticd = {
         enable = true;
         environmentFile = "/var/lib/secrets/attic-env";
