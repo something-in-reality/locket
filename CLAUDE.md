@@ -33,8 +33,7 @@ standard unix vocabulary.
 ## Gates
 
 `nix flake check` is the single gate before any commit: fmt (rust + nix via treefmt), clippy `-D warnings`,
-nextest, and the VM integration tests. Commits are brief and technical; commit at checkpoints, push before
-anything risky.
+nextest. Commits are brief and technical; commit at checkpoints, push before anything risky.
 
 ## Hard rule
 

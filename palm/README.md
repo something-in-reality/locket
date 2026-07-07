@@ -35,5 +35,5 @@ Groups in dependency order — each uses only groups above it.
 
 ## The verbs
 
-Author (`secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`),
+Author (`new`, `secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`),
 maintain (`rotate`). Each verb's contract is its `--help`.
