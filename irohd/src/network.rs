@@ -68,21 +68,15 @@ impl Roster {
         Ok(Roster { peers, relay })
     }
 
-    /// The dialable address of a roster peer: its key plus the cluster relay
-    /// — the owned one, or the whole default set (the peer is homed on one
-    /// of them, and iroh tries each).
+    /// The dialable address of a roster peer: its key, plus the owned relay
+    /// when the cluster has one. Under the default set, n0's discovery
+    /// resolves the peer's home — no relay guess rides the address.
     pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
-        let mut addr = EndpointAddr::new(peer.id);
+        let addr = EndpointAddr::new(peer.id);
         match &self.relay {
-            Some(Relay::Owned(url)) => addr = addr.with_relay_url(url.clone()),
-            Some(Relay::Default) => {
-                for url in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
-                    addr = addr.with_relay_url(url);
-                }
-            }
-            None => {}
+            Some(Relay::Owned(url)) => addr.with_relay_url(url.clone()),
+            _ => addr,
         }
-        addr
     }
 
     /// The dialable address of a named peer, or `None` when the roster has no
@@ -104,21 +98,22 @@ pub const PORT: u16 = 8012;
 
 /// Bind an endpoint: identity from the derived key, relay from the roster,
 /// mDNS for same-LAN discovery, the fixed port so inbound dials cross the
-/// firewall. No protocol is accepted here — presence and outbound dialing
-/// only. mDNS falls back gracefully when multicast is unavailable (cloud
-/// hosts, build sandboxes).
+/// firewall. `"default"` takes iroh's whole n0 preset — publish and resolve
+/// through n0's discovery; an owned relay stays minimal, nothing published.
+/// No protocol is accepted here — presence and outbound dialing only. mDNS
+/// falls back gracefully when multicast is unavailable (cloud hosts, build
+/// sandboxes).
 pub async fn endpoint(secret: SecretKey, relay: Option<&Relay>) -> Result<Endpoint> {
     let builder = || -> Result<_> {
-        let relay_mode = match relay {
-            Some(Relay::Default) => RelayMode::Default,
-            Some(Relay::Owned(url)) => RelayMode::Custom(RelayMap::from(url.clone())),
-            None => RelayMode::Disabled,
-        };
-        Endpoint::builder(presets::Minimal)
-            .secret_key(secret.clone())
-            .relay_mode(relay_mode)
-            .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, PORT))
-            .context("binding the irohd port")
+        match relay {
+            Some(Relay::Default) => Endpoint::builder(presets::N0),
+            Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
+            None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+        }
+        .secret_key(secret.clone())
+        .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, PORT))
+        .context("binding the irohd port")
     };
     match builder()?
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())

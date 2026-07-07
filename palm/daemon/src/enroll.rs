@@ -221,7 +221,7 @@ fn write_key(key: &str) -> Result<()> {
 }
 
 /// The secrets the host is born with, at their persisted destinations.
-fn write_secrets(secrets: &[palm::enroll::Born]) -> Result<()> {
+fn write_secrets(secrets: &[palm::enroll::Delivered]) -> Result<()> {
     use base64::Engine;
     for s in secrets {
         let plain = base64::engine::general_purpose::STANDARD

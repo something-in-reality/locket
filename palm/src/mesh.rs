@@ -32,39 +32,36 @@ impl Relay {
         s.map(Relay::parse).transpose()
     }
 
-    fn mode(relay: Option<&Relay>) -> RelayMode {
-        match relay {
-            Some(Relay::Default) => RelayMode::Default,
-            Some(Relay::Owned(url)) => RelayMode::Custom(RelayMap::from(url.clone())),
-            None => RelayMode::Disabled,
-        }
-    }
-
-    /// Attach the relay to a dial address: the owned relay is one url; the
-    /// default set is all of n0's, and iroh tries each — the peer homes on one.
+    /// Attach the relay to a dial address. Only the owned relay is an
+    /// address; under the default set, n0's discovery resolves the peer's
+    /// home — dials carry no relay guess.
     fn attach(&self, addr: EndpointAddr) -> EndpointAddr {
         match self {
             Relay::Owned(url) => addr.with_relay_url(url.clone()),
-            Relay::Default => iroh::defaults::prod::default_relay_map()
-                .urls::<Vec<_>>()
-                .into_iter()
-                .fold(addr, |addr, url| addr.with_relay_url(url)),
+            Relay::Default => addr,
         }
     }
 }
 
 /// Bind an ephemeral endpoint: the given relay, mDNS for the same-LAN case.
-/// `port` fixes the socket when set (a session that accepts); otherwise
-/// ephemeral. mDNS falls back gracefully where multicast is unavailable.
+/// `"default"` takes iroh's whole n0 preset — publish and resolve through
+/// n0's discovery; that is what leaning on n0 means. An owned relay stays
+/// minimal: nothing published anywhere. `port` fixes the socket when set
+/// (a session that accepts); otherwise ephemeral. mDNS falls back gracefully
+/// where multicast is unavailable.
 pub async fn endpoint(
     relay: Option<&Relay>,
     alpns: Vec<Vec<u8>>,
     port: Option<u16>,
 ) -> Result<Endpoint> {
     let builder = || -> Result<_> {
-        let b = Endpoint::builder(presets::Minimal)
-            .alpns(alpns.clone())
-            .relay_mode(Relay::mode(relay));
+        let b = match relay {
+            Some(Relay::Default) => Endpoint::builder(presets::N0),
+            Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
+            None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+        }
+        .alpns(alpns.clone());
         Ok(match port {
             Some(port) => b
                 .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))

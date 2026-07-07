@@ -59,12 +59,12 @@ pub struct Offer {
     /// derived credentials, so a first boot is a complete one. Home secrets
     /// wait for the first deploy: their owners' uids don't exist at install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<Born>,
+    pub secrets: Vec<Delivered>,
 }
 
 /// One root-owned file the installer writes into the target, mode 0600.
 #[derive(Serialize, Deserialize)]
-pub struct Born {
+pub struct Delivered {
     pub dst: String,
     /// The plaintext, base64 — it rides only this E2E stream.
     pub data: String,
@@ -260,19 +260,23 @@ async fn deliver(
 
 /// What the host is born holding: every root-tree sealed secret's plaintext
 /// and the derived credentials its roles read.
-fn born_secrets(seed: &Seed, resolved: &crate::resolve::Resolved, host: &str) -> Result<Vec<Born>> {
+fn born_secrets(
+    seed: &Seed,
+    resolved: &crate::resolve::Resolved,
+    host: &str,
+) -> Result<Vec<Delivered>> {
     use base64::Engine;
     let b64 = &base64::engine::general_purpose::STANDARD;
     let entry = &resolved.lock.hosts[host];
     let mut out = Vec::new();
     for (dst, plain) in secret::root_payloads(seed, &resolved.root, &entry.features)? {
-        out.push(Born {
+        out.push(Delivered {
             dst,
             data: b64.encode(plain.as_slice()),
         });
     }
     for (dst, content) in deploy::derived(seed, resolved, host)? {
-        out.push(Born {
+        out.push(Delivered {
             dst,
             data: b64.encode(content.as_bytes()),
         });
