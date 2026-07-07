@@ -8,11 +8,11 @@ use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures::{StreamExt, pin_mut};
 use palm::protocol::{self, Build, Deploy};
-use palm::{lock::Lock, nix, rev};
+use palm::{cache, lock::Lock, nix, rev};
 use tracing::{info, warn};
 
-/// The cache every builder pushes to; standup creates it under this name.
-const CACHE: &str = "012";
+/// The builder's push credential, delivered by palm every deploy.
+const PUSH_TOKEN: &str = "/var/lib/secrets/attic-push.token";
 
 pub async fn run(log: Log, host: String) -> Result<()> {
     let consumer = format!("{host}-builder");
@@ -73,16 +73,9 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
     Ok(())
 }
 
-/// Push a closure to the cache. The endpoint is the local carry — the bytes
-/// ride the mesh through irohd like everything else.
+/// Push a closure to the cache, reading the delivered push token.
 fn push(toplevel: &Path) -> Result<()> {
-    let status = std::process::Command::new("attic")
-        .args(["push", CACHE])
-        .arg(toplevel)
-        .status()
-        .context("running attic push — the builder host carries the client")?;
-    if !status.success() {
-        anyhow::bail!("attic push exited with {status}");
-    }
-    Ok(())
+    let token = std::fs::read_to_string(PUSH_TOKEN)
+        .with_context(|| format!("reading {PUSH_TOKEN}"))?;
+    cache::push(token.trim(), toplevel)
 }
