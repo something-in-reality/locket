@@ -1,10 +1,6 @@
-//! palm — reads a cluster-data repo and acts on it. `check` validates it
-//! without a seed; `lock` resolves and writes the cluster lock; `deploy`
-//! converges every host toward remote main; `build` builds closures without
-//! touching a machine; `enroll` provisions a host from the installer image;
-//! `ssh` bridges to a host's sshd over the mesh; `rotate` reseals and
-//! re-locks the repo under a new seed; `push` validates and pushes the repo;
-//! `secret` seals plaintext into a `.secret` file.
+//! palm — the operator's tool over a cluster-data repo: author the lock, ship
+//! it to remote main, and stand hosts up on the mesh. One binary; each
+//! subcommand is one verb of that workflow.
 
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -18,7 +14,14 @@ use palm::{deploy, enroll, push, resolve, rotate, secret, ssh};
 #[command(
     name = "palm",
     version,
-    about = "palm — reads a cluster-data repo and deploys it"
+    about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
+    long_about = "palm reads a cluster-data repo and acts on it.\n\n\
+        Author:  lock, secret, check — write the lock and seal secrets locally.\n\
+        Ship:    push, build, deploy — validate, push, and converge remote main.\n\
+        Operate: enroll, ssh        — provision a host, and reach its shell.\n\
+        Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
+        Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
+        need none."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -27,26 +30,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Validate a cluster without a seed: manifest, feature dirs, and that the
-    /// committed lock's host set still matches. What a git hook runs.
-    Check {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-    },
-    /// Deploy a cluster: converge every host toward remote main — directly,
-    /// or through the builder when the cluster names one.
-    Deploy {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the one credential a deploy holds.
-        #[arg(long)]
-        seed: PathBuf,
-    },
-    /// Resolve the cluster and write its lock, without deploying.
+    /// Author the cluster lock from the local tree (writes the lock and cloud config).
     Lock {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -56,7 +40,37 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Build host closures without touching any machine.
+    /// Seal plaintext into a `.secret` a feature tree carries.
+    Secret {
+        /// Destination `.secret` file (inside a feature's home/ or root/ tree).
+        #[arg(long)]
+        path: PathBuf,
+        /// The plaintext; read from stdin when omitted — that keeps it out of
+        /// shell history and process listings.
+        #[arg(long)]
+        secret: Option<String>,
+        /// Path to the seed — the sealing recipient derives from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Validate a cluster without a seed — what a git hook runs.
+    Check {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+    },
+    /// Validate every cluster and push the repo with its sealed credential.
+    Push {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — the push credential is sealed to it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Build host closures from remote main, touching no machine.
     Build {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -69,8 +83,20 @@ enum Cmd {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Enroll a host: mint a one-time medium, wait for the installer to dial
-    /// and prove it, then send its identity and closure #1 over one stream.
+    /// Converge every host toward remote main — directly, or via the builder.
+    Deploy {
+        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
+        /// derives from it.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — the one credential a deploy holds.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Provision a host from the installer image over one mesh stream.
+    ///
+    /// Mints a one-time medium, waits for the installer to dial and prove it,
+    /// then sends the host's identity and closure #1.
     Enroll {
         /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`
         /// — the same shape its identity derives from.
@@ -82,17 +108,18 @@ enum Cmd {
         #[arg(long)]
         medium: Option<PathBuf>,
     },
-    /// Bridge stdin/stdout to a host's sshd over the mesh — an ssh
-    /// ProxyCommand. Seedless: reads the committed lock, dials no seed.
+    /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
     ///
+    /// Seedless: reads the committed lock.
     /// Usage: ssh -o ProxyCommand='palm ssh clusters/dev/%n' dyl@<host>
     Ssh {
         /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`.
         target: PathBuf,
     },
-    /// Rotate the seed: reseal every secret and re-lock every cluster under
-    /// the new one. Commit, push, and deploy afterward; hosts palm cannot
-    /// converge directly re-enroll — identity keys never ride the log.
+    /// Reseal every secret and re-lock every cluster under a new seed.
+    ///
+    /// Commit, push, and deploy afterward; hosts palm cannot converge directly
+    /// re-enroll — identity keys never ride the log.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
         #[arg(long)]
@@ -103,29 +130,6 @@ enum Cmd {
         /// The seed taking over.
         #[arg(long)]
         new_seed: PathBuf,
-    },
-    /// Validate every cluster and push the repo with its sealed credential.
-    Push {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the push credential is sealed to it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
-    /// Seal a secret into a `.secret` file a feature tree can carry.
-    Secret {
-        /// Destination `.secret` file (inside a feature's home/ or root/ tree).
-        #[arg(long)]
-        path: PathBuf,
-        /// The plaintext; read from stdin when omitted — that keeps it out of
-        /// shell history and process listings.
-        #[arg(long)]
-        secret: Option<String>,
-        /// Path to the seed — the sealing recipient derives from it.
-        #[arg(long)]
-        seed: PathBuf,
     },
 }
 
