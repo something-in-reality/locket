@@ -20,21 +20,21 @@
 //! nixosConfigurations                      (closures)
 //! ```
 
-// pure core
+// authoring: manifest in, lock out
 pub mod lock;
 pub mod manifest;
 pub mod resolve;
 
-// custody
+// custody: the seed, its keys, its secrets
 pub mod identity;
 pub mod rotate;
 pub mod secret;
 
-// remote main is truth
+// shipping: remote main is truth
 pub mod push;
 pub mod remote;
 
-// the plane — the per-host drive
+// converging: build, deliver, switch
 pub mod activate;
 pub mod cache;
 pub mod cloud;
@@ -42,7 +42,7 @@ pub mod deploy;
 pub mod nix;
 pub mod protocol;
 
-// mesh
+// the mesh: dial, enroll, bridge
 pub mod enroll;
 pub mod mesh;
 pub mod ssh;
