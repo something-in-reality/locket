@@ -175,13 +175,9 @@ fn builder_table_threads_jobs_and_cores_into_the_lock() {
     );
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert_eq!(
-        resolved.lock.builder.as_ref().map(|h| h.as_str()),
-        Some("a")
-    );
-    assert_eq!(resolved.lock.builder_jobs, Some(8));
+    let builder = resolved.lock.builder.as_ref().expect("builder");
+    assert_eq!(builder.host.as_str(), "a");
     assert_eq!(resolved.lock.jobs(), 8);
-    assert_eq!(resolved.lock.builder_cores, Some(4));
     assert_eq!(resolved.lock.cores(), 4);
 }
 
@@ -204,10 +200,28 @@ fn builder_string_defaults_jobs_to_two_and_cores_to_zero() {
     );
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert_eq!(resolved.lock.builder_jobs, Some(2));
     assert_eq!(resolved.lock.jobs(), 2);
-    assert_eq!(resolved.lock.builder_cores, Some(0));
     assert_eq!(resolved.lock.cores(), 0);
+}
+
+#[test]
+fn a_lock_that_predates_the_builder_table_still_parses() {
+    let lock: palm::Lock = serde_json::from_str(
+        r#"{
+            "cluster": "dev",
+            "builder": "a",
+            "builder_jobs": 8,
+            "relay": null,
+            "hosts": {}
+        }"#,
+    )
+    .expect("parse");
+    let builder = lock.builder.as_ref().expect("builder");
+    assert_eq!(builder.host.as_str(), "a");
+    // The flat knob fields left the schema: the old rev rebuilds with the
+    // defaults, and the next push re-authors the table form.
+    assert_eq!(lock.jobs(), 2);
+    assert_eq!(lock.cores(), 0);
 }
 
 #[test]

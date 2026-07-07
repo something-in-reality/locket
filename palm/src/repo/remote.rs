@@ -77,15 +77,29 @@ pub(crate) fn remote(root: &Path) -> Result<String> {
     }
 }
 
+/// The url push writes to: https derived from the remote's slug, never the
+/// remote's own transport — the sealed token is the repo's one push
+/// credential, and it rides https by construction. An ssh remote would push
+/// as whatever the ambient agent holds, not as the repo.
+pub(crate) fn push_url(root: &Path) -> Result<String> {
+    let remote = remote(root)?;
+    let url = git(root, &["remote", "get-url", &remote])?;
+    Ok(format!("https://github.com/{}.git", github_slug(url.trim())?))
+}
+
 /// `https://github.com/OWNER/REPO(.git)` or `git@github.com:OWNER/REPO(.git)`
 /// → the `github:OWNER/REPO` flake ref nix resolves.
 fn github_flake(url: &str) -> Result<String> {
+    Ok(format!("github:{}", github_slug(url)?))
+}
+
+/// The `OWNER/REPO` slug of a github remote url, either transport.
+fn github_slug(url: &str) -> Result<&str> {
     let slug = url
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("git@github.com:"))
         .with_context(|| format!("{url} is not a github remote"))?;
-    let slug = slug.strip_suffix(".git").unwrap_or(slug);
-    Ok(format!("github:{slug}"))
+    Ok(slug.strip_suffix(".git").unwrap_or(slug))
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -120,5 +134,15 @@ mod tests {
             "github:012-dev/infra"
         );
         assert!(github_flake("https://gitlab.com/012-dev/infra.git").is_err());
+    }
+
+    #[test]
+    fn the_slug_drops_transport_and_suffix() {
+        for url in [
+            "git@github.com:012-dev/infra.git",
+            "https://github.com/012-dev/infra",
+        ] {
+            assert_eq!(super::github_slug(url).unwrap(), "012-dev/infra");
+        }
     }
 }

@@ -9,7 +9,7 @@
   ...
 }:
 let
-  builder = config.cluster.builder or null == config.networking.hostName;
+  builder = config.cluster.builder.host or null == config.networking.hostName;
 in
 {
   # Root, no sandbox: its whole job is switching the system. Its log

@@ -63,18 +63,23 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             .to_string(),
     );
 
-    let remote = crate::repo::remote::remote(&root)?;
+    let url = crate::repo::remote::push_url(&root)?;
 
-    // The token reaches git through the environment, never argv or disk.
+    // Exactly one credential, by construction: the empty helper clears the
+    // ambient list (system/global helpers would otherwise answer first), the
+    // url is https so no ssh agent is consulted, and the token reaches git
+    // through the environment, never argv or disk.
     let status = Command::new("git")
         .arg("-C")
         .arg(&root)
         .args([
             "-c",
+            "credential.helper=",
+            "-c",
             "credential.helper=!f() { echo username=x-access-token; \
              echo \"password=$PALM_PUSH_TOKEN\"; }; f",
             "push",
-            &remote,
+            &url,
             "HEAD:refs/heads/main",
         ])
         .env("PALM_PUSH_TOKEN", token.as_str())
@@ -83,7 +88,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     if !status.success() {
         bail!("git push exited with {status}");
     }
-    println!("pushed → {remote} — remote is truth");
+    println!("pushed → {url} — remote is truth");
     Ok(())
 }
 

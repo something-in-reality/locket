@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::Seed;
-use crate::lock::manifest::{Manifest, Relay};
+use crate::lock::manifest::{Builder, Manifest, Relay};
 use crate::lock::{App, Cache, Lock, Pin};
 
 mod check;
@@ -163,9 +163,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
             .data
             .as_ref()
             .and_then(|d| d.database.clone()),
-        builder: manifest.cluster.builder.as_ref().map(|b| b.host().clone()),
-        builder_jobs: manifest.cluster.builder.as_ref().map(|b| b.jobs()),
-        builder_cores: manifest.cluster.builder.as_ref().map(|b| b.cores()),
+        builder: manifest.cluster.builder.as_ref().map(Builder::decl),
         palm: manifest.cluster.palm.clone(),
         object_hosts: object.map(|o| o.hosts().to_vec()).unwrap_or_default(),
         object_grace_days: object.map(|o| o.grace_days()),

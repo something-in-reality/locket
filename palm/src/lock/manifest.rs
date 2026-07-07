@@ -75,6 +75,13 @@ name_type!(
 );
 
 name_type!(
+    /// An app's name — the same grammar as a host's, its own meaning.
+    AppName,
+    lower_kebab,
+    "^[a-z0-9-]+$"
+);
+
+name_type!(
     /// A feature path under `features/`, e.g. `dev` or `users/dyl`.
     FeaturePath,
     |s: &str| s.split('/').all(lower_kebab),
@@ -123,10 +130,10 @@ pub struct Manifest {
     #[serde(default)]
     pub cluster: ClusterDefaults,
     pub hosts: BTreeMap<HostName, ManifestHost>,
-    /// `[apps.<name>]` — apps placed onto hosts. Keyed by app name, which
-    /// rides the host-name grammar. Empty when the cluster declares none.
+    /// `[apps.<name>]` — apps placed onto hosts. Empty when the cluster
+    /// declares none.
     #[serde(default)]
-    pub apps: BTreeMap<HostName, ManifestApp>,
+    pub apps: BTreeMap<AppName, ManifestApp>,
 }
 
 /// `[apps.<name>]` — one app placed onto hosts. v0 vocabulary: a flake ref and
@@ -286,7 +293,8 @@ pub enum Builder {
 }
 
 /// `[cluster.builder]` — the builder host and the knobs its builds run under.
-#[derive(Debug, Deserialize)]
+/// The lock carries this table verbatim: one shape, defaults in one place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuilderDecl {
     pub host: HostName,
@@ -300,11 +308,11 @@ pub struct BuilderDecl {
     pub cores: u32,
 }
 
-fn default_jobs() -> u32 {
+pub(crate) fn default_jobs() -> u32 {
     2
 }
 
-fn default_cores() -> u32 {
+pub(crate) fn default_cores() -> u32 {
     0
 }
 
@@ -316,19 +324,15 @@ impl Builder {
         }
     }
 
-    /// nix `--max-jobs` for this builder's builds; the string form defaults.
-    pub fn jobs(&self) -> u32 {
+    /// The declaration as one table; the string form takes the default knobs.
+    pub fn decl(&self) -> BuilderDecl {
         match self {
-            Builder::Host(_) => default_jobs(),
-            Builder::Table(t) => t.jobs,
-        }
-    }
-
-    /// nix `--cores` for this builder's builds; the string form defaults.
-    pub fn cores(&self) -> u32 {
-        match self {
-            Builder::Host(_) => default_cores(),
-            Builder::Table(t) => t.cores,
+            Builder::Host(h) => BuilderDecl {
+                host: h.clone(),
+                jobs: default_jobs(),
+                cores: default_cores(),
+            },
+            Builder::Table(t) => t.clone(),
         }
     }
 }

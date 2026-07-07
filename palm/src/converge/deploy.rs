@@ -53,7 +53,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
 
     let local = local_host(&resolved);
 
-    if let Some(builder) = resolved.lock.builder.clone() {
+    if let Some(builder) = resolved.lock.builder.as_ref().map(|b| b.host.clone()) {
         // The builder cannot ride itself: palm converges it directly, every
         // other host converges through it. Secrets stay palm's alone — only
         // the seed opens them — and land before any closure activates.
@@ -97,15 +97,16 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     converged(&failed)
 }
 
-/// reconcile's honest exit: the loop lets every healthy host through, then the
-/// pass fails naming the hosts that did not converge. Print-and-continue keeps
-/// one failure from stranding the rest — this keeps the exit from lying.
-fn converged(failed: &[HostName]) -> Result<()> {
+/// The plane's one failure policy: per-host isolation with an honest exit.
+/// Every site that walks the roster — reconcile, build, the daemon's builder —
+/// catches each host's failure, reports it, and continues, so one broken host
+/// never strands the rest; the pass then ends here, nonzero and naming them.
+pub fn converged(failed: &[HostName]) -> Result<()> {
     if failed.is_empty() {
         return Ok(());
     }
     bail!(
-        "{} host(s) failed to converge: {}",
+        "{} host(s) failed: {}",
         failed.len(),
         failed
             .iter()
@@ -174,7 +175,7 @@ pub fn lock(seed: &Seed, cluster: &Path) -> Result<Vec<PathBuf>> {
 /// builders exist.
 pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
-    let mut failed = 0;
+    let mut failed = Vec::new();
     for name in resolved.lock.hosts.keys() {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
@@ -189,15 +190,12 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
         ) {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
-                failed += 1;
                 println!("{name}: failed — {e:#}");
+                failed.push(name.clone());
             }
         }
     }
-    if failed > 0 {
-        anyhow::bail!("{failed} host(s) failed to build");
-    }
-    Ok(())
+    converged(&failed)
 }
 
 /// Publish each built closure as a deploy instruction — the record palm-daemon
@@ -309,7 +307,7 @@ pub(crate) fn derived(
             cache::env_file(seed, cluster)?,
         ));
     }
-    if resolved.lock.builder.as_ref().map(|b| b.as_str()) == Some(host) {
+    if resolved.lock.builder.as_ref().map(|b| b.host.as_str()) == Some(host) {
         out.push((
             "/var/lib/secrets/attic-push.token".to_string(),
             cache::push_token(seed, cluster)?,

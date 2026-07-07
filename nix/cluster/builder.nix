@@ -12,6 +12,6 @@ let
     lib.filter (s: s != own) (lib.mapAttrsToList (_: host: host.system) config.cluster.hosts)
   );
 in
-lib.mkIf (config.cluster.builder or null == config.networking.hostName) {
+lib.mkIf (config.cluster.builder.host or null == config.networking.hostName) {
   boot.binfmt.emulatedSystems = foreign;
 }

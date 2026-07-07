@@ -7,8 +7,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures::{StreamExt, pin_mut};
+use palm::HostName;
 use palm::converge::protocol::{self, Build, Deploy};
-use palm::converge::{cache, nix};
+use palm::converge::{cache, deploy, nix};
 use palm::lock::Lock;
 use palm::repo::remote;
 use tracing::{info, warn};
@@ -55,30 +56,50 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
         .join("clusters")
         .join(&build.cluster)
         .join("cluster.lock");
+    // The plane's failure policy (deploy::converged): each host is caught and
+    // reported, the rest keep converging, the pass fails naming the casualties.
+    let mut failed = Vec::new();
     for host in lock.hosts.keys() {
-        let (toplevel, pushed) = tokio::task::block_in_place(|| -> Result<_> {
-            let toplevel = nix::build(
-                &root,
-                &lock_path,
-                host.as_str(),
-                "toplevel",
-                lock.jobs(),
-                lock.cores(),
-            )?;
-            let pushed = push(&toplevel)?;
-            Ok((toplevel, pushed))
-        })?;
-        log.publish(
-            protocol::DEPLOY,
-            &Deploy {
-                host: host.as_str().to_string(),
-                closure: toplevel.display().to_string(),
-                rev: build.rev.clone(),
-            },
-        )
-        .await?;
-        info!(host = %host, pushed, closure = %toplevel.display(), "built, pushed, published");
+        if let Err(e) = enact_host(log, &root, &lock_path, &lock, host, &build.rev).await {
+            warn!(host = %host, error = format!("{e:#}"), "failed");
+            failed.push(host.clone());
+        }
     }
+    deploy::converged(&failed)
+}
+
+/// One host's build-and-publish: build the closure, push it to the cache,
+/// publish its deploy instruction.
+async fn enact_host(
+    log: &Log,
+    root: &Path,
+    lock_path: &Path,
+    lock: &Lock,
+    host: &HostName,
+    rev: &str,
+) -> Result<()> {
+    let (toplevel, pushed) = tokio::task::block_in_place(|| -> Result<_> {
+        let toplevel = nix::build(
+            root,
+            lock_path,
+            host.as_str(),
+            "toplevel",
+            lock.jobs(),
+            lock.cores(),
+        )?;
+        let pushed = push(&toplevel)?;
+        Ok((toplevel, pushed))
+    })?;
+    log.publish(
+        protocol::DEPLOY,
+        &Deploy {
+            host: host.as_str().to_string(),
+            closure: toplevel.display().to_string(),
+            rev: rev.to_string(),
+        },
+    )
+    .await?;
+    info!(host = %host, pushed, closure = %toplevel.display(), "built, pushed, published");
     Ok(())
 }
 

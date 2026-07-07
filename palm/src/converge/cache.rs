@@ -50,7 +50,8 @@ pub fn public_key(seed: &Seed, cluster: &str) -> Result<String> {
 
 /// The builder's push credential (`/var/lib/secrets/attic-push.token`):
 /// pull and push on the cluster cache, nothing else. Minted fresh every
-/// delivery — rotation is the next deploy.
+/// delivery, but attic has no revocation — a leaked token stays valid until
+/// its `exp`, so the 90-day validity is the whole exposure bound.
 pub fn push_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
     mint(
         seed,

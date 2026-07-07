@@ -13,7 +13,9 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::lock::manifest::{CloudDecl, FeaturePath, HostName, Subpath, System, name_type};
+use crate::lock::manifest::{
+    AppName, Builder, BuilderDecl, CloudDecl, FeaturePath, HostName, Subpath, System, name_type,
+};
 use crate::seed::identity::EndpointId;
 
 name_type!(
@@ -84,18 +86,16 @@ pub struct Lock {
     /// there and every host reaches it over the mesh. Absent: no database.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<HostName>,
-    /// The host that turns locks into signed closures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builder: Option<HostName>,
-    /// nix `--max-jobs` for the builder's builds. Absent when no builder is
-    /// named and in locks that predate the knob; `Lock::jobs` supplies the
-    /// default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builder_jobs: Option<u32>,
-    /// nix `--cores` for the builder's builds. Absent when no builder is named
-    /// and in locks that predate the knob; `Lock::cores` supplies the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builder_cores: Option<u32>,
+    /// The host that turns locks into signed closures, with the knobs its
+    /// builds run under — the manifest's builder table, carried verbatim.
+    /// Absent: no builder, the degenerate direct converge. Locks that predate
+    /// the table carry a bare host string; the knobs then default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "builder_compat"
+    )]
+    pub builder: Option<BuilderDecl>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
@@ -118,7 +118,7 @@ pub struct Lock {
     /// placement is locked now; rev-pinning and wiring ride the build session.
     /// Empty: no apps.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub apps: BTreeMap<HostName, App>,
+    pub apps: BTreeMap<AppName, App>,
     pub hosts: BTreeMap<HostName, Host>,
 }
 
@@ -218,17 +218,28 @@ pub struct Host {
     pub files: Vec<File>,
 }
 
+/// Committed locks predate the builder table: they carry the builder as a
+/// bare host string beside flat knob fields. Pushed revs are immutable, so
+/// the string form parses forever (knobs default); push re-authors the table.
+fn builder_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BuilderDecl>, D::Error> {
+    Ok(Option::<Builder>::deserialize(d)?.as_ref().map(Builder::decl))
+}
+
 impl Lock {
-    /// nix `--max-jobs` for this cluster's builds, defaulting to 2 when the
-    /// lock names no builder or predates the knob.
+    /// nix `--max-jobs` for this cluster's builds; the builder's declared
+    /// default when the lock names none.
     pub fn jobs(&self) -> u32 {
-        self.builder_jobs.unwrap_or(2)
+        self.builder
+            .as_ref()
+            .map_or_else(manifest::default_jobs, |b| b.jobs)
     }
 
-    /// nix `--cores` for this cluster's builds, defaulting to 0 (the whole
-    /// machine per job) when the lock names no builder or predates the knob.
+    /// nix `--cores` for this cluster's builds; the builder's declared
+    /// default when the lock names none.
     pub fn cores(&self) -> u32 {
-        self.builder_cores.unwrap_or(0)
+        self.builder
+            .as_ref()
+            .map_or_else(manifest::default_cores, |b| b.cores)
     }
 
     /// Stable, diff-friendly rendering; the lock is committed and never hand
