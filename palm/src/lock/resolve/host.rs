@@ -33,11 +33,18 @@ pub(super) fn resolve_host(
         other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
     };
 
-    let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
-    let persist = persist_set(host, &declared, &users, root, &features)?;
+    // A cloud member's disk is stateful — everything persists by construction,
+    // and the pool recipe that consumes persist facts is not composed there.
+    let persist = if decl.cloud.is_some() {
+        Vec::new()
+    } else {
+        let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
+        persist_set(host, &declared, &users, root, &features)?
+    };
 
     Ok(Host {
         system,
+        cloud: decl.cloud.clone(),
         persist,
         features,
         users,

@@ -116,6 +116,43 @@ fn resolve_projects_a_minimal_cluster() {
 }
 
 #[test]
+fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+        log = "worker"
+
+        [cluster.cloud]
+        image = "https://example.com/member-v1.qcow2.gz"
+
+        [hosts.worker]
+        system = "x86_64-linux"
+        features = ["users/dyl"]
+
+        [hosts.worker.cloud]
+        size = "s-1vcpu-2gb"
+        region = "syd1"
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    let host = &resolved.lock.hosts["worker"];
+    let cloud = host.cloud.as_ref().expect("the cloud fact rides the lock");
+    assert_eq!(cloud.size, "s-1vcpu-2gb");
+    assert_eq!(cloud.region, "syd1");
+    // A stateful disk persists everything: no persist fact exists, not even
+    // the log service's state or the secret destinations metal would derive.
+    assert!(host.persist.is_empty());
+    // The rendered lock carries the fact for compose to read.
+    assert!(resolved.rendered.contains("\"cloud\""));
+}
+
+#[test]
 fn builder_table_threads_jobs_and_cores_into_the_lock() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());

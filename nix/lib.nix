@@ -1,10 +1,10 @@
 # belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
 # nixosConfigurations (compose.nix), with packagesFor supplying palm's native
-# binaries at each host's architecture. Beside it, the substrate images —
-# machines that are not members: `enrollImage` (substrate/enroll.nix), the
-# generic installer ISO, and `relayImage` (substrate/relay.nix), the mesh's
-# pre-mesh rendezvous. This module only wires them; the images live in
-# substrate/.
+# binaries at each host's architecture. Beside it, the boot images:
+# `enrollImage` (substrate/enroll.nix), the generic installer ISO;
+# `memberImage` (substrate/member.nix), its cloud sibling a droplet enrolls
+# from; and `relayImage` (substrate/relay.nix), the mesh's pre-mesh
+# rendezvous. This module only wires them; the images live in substrate/.
 {
   inputs,
   withSystem,
@@ -41,6 +41,7 @@ in
       }).nixosConfigurations;
 
     enrollImage = import ./substrate/enroll.nix { inherit inputs withSystem; };
+    memberImage = import ./substrate/member.nix { inherit inputs withSystem; };
     relayImage = import ./substrate/relay.nix { inherit inputs withSystem; };
   };
 }

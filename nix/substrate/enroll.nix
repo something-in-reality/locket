@@ -23,7 +23,7 @@ in
     # its own mounts, and palm-daemon substitutes the real target device at
     # enrollment.
     inputs.disko.nixosModules.disko
-    (import ../hardware/disk.nix "/dev/012-enroll-target")
+    (import ../hardware/metal/disk.nix "/dev/012-enroll-target")
     (
       { pkgs, config, ... }:
       {
@@ -47,7 +47,7 @@ in
           ];
           environment.DISKO_SCRIPT = config.system.build.diskoScript;
           serviceConfig = {
-            ExecStart = "${palm-daemon}/bin/012-palm-daemon --enroll";
+            ExecStart = "${palm-daemon}/bin/012-palm-daemon --enroll disk";
             StandardOutput = "journal+console";
             StandardError = "journal+console";
             Restart = "on-failure";

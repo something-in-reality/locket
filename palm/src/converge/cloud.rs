@@ -1,16 +1,16 @@
 //! Cloud resources: rendered to OpenTofu JSON (`clusters/<c>/cloud/main.tf.json`)
-//! and applied. Existence only, and today that is exactly the relay: the
-//! machine, its image, its DNS record. DigitalOcean is the one provider
-//! rendered.
+//! and applied. Existence only: the relay (machine, image, DNS record) and
+//! the member droplets — cloud hosts whose disk the provider supplies.
+//! DigitalOcean is the one provider rendered.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::lock::manifest::{Manifest, Relay};
+use crate::lock::manifest::{CloudDecl, Manifest, Relay};
 use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
@@ -80,17 +80,49 @@ fn providers() -> Value {
 /// Apply cloud resources; called before host convergence. Unset
 /// `DIGITALOCEAN_TOKEN` is tolerated — hosts deploy fine without it.
 pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
-    let base = format!("clusters/{}/cloud", resolved.lock.cluster);
-    let dir = root.join(&base);
-    if !dir.join("main.tf.json").is_file() {
+    let Some(dir) = rendered_dir(resolved, root) else {
         return Ok(());
-    }
+    };
     if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
         println!("cloud: resources declared but DIGITALOCEAN_TOKEN is unset — not converged");
         return Ok(());
     }
-    // tofu's working files: the provider lock is part of the declaration
-    // (committed); the plugin dir is machine-local.
+    apply(&dir, &[], &[])?;
+    println!("cloud: converged");
+    Ok(())
+}
+
+/// Ensure `host`'s droplet exists and boots with `user_data` — the enroll
+/// medium. Enroll's step, never deploy's: the payload is session-scoped.
+/// Replacement is the mechanism — a cloud re-enroll is a fresh droplet, as a
+/// metal re-enroll is a wiped disk.
+pub fn provision(resolved: &Resolved, root: &Path, host: &str, user_data: &str) -> Result<()> {
+    let dir = rendered_dir(resolved, root)
+        .with_context(|| format!("no cloud render for cluster `{}`", resolved.lock.cluster))?;
+    if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
+        bail!("DIGITALOCEAN_TOKEN is unset — enrolling a cloud member creates its droplet");
+    }
+    let (droplet, var) = member(host);
+    // The medium rides the environment, not argv: it carries the one-time
+    // token, and argv is world-readable for the process's lifetime.
+    apply(
+        &dir,
+        &[format!("-replace=digitalocean_droplet.{droplet}")],
+        &[(format!("TF_VAR_{var}"), user_data.to_string())],
+    )
+}
+
+/// The cloud dir when a render exists there, with tofu's working files
+/// arranged: the provider lock is part of the declaration (committed); the
+/// plugin dir is machine-local.
+fn rendered_dir(resolved: &Resolved, root: &Path) -> Option<PathBuf> {
+    let dir = root.join(format!("clusters/{}/cloud", resolved.lock.cluster));
+    dir.join("main.tf.json").is_file().then_some(dir)
+}
+
+/// `tofu init` then `tofu apply` in `dir`, with apply's extra arguments and
+/// environment.
+fn apply(dir: &Path, extra: &[String], envs: &[(String, String)]) -> Result<()> {
     let gitignore = dir.join(".gitignore");
     if !gitignore.is_file() {
         fs::write(&gitignore, ".terraform/\n")
@@ -98,78 +130,155 @@ pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
     }
     proc::run_visible(
         Command::new("tofu")
-            .current_dir(&dir)
+            .current_dir(dir)
             .args(["init", "-input=false"]),
         "tofu init",
     )?;
-    proc::run_visible(
-        Command::new("tofu")
-            .current_dir(&dir)
-            .args(["apply", "-input=false", "-auto-approve"]),
-        "tofu apply",
-    )?;
-    println!("cloud: converged");
-    Ok(())
+    let mut apply = Command::new("tofu");
+    apply
+        .current_dir(dir)
+        .args(["apply", "-input=false", "-auto-approve"])
+        .args(extra);
+    for (k, v) in envs {
+        apply.env(k, v);
+    }
+    proc::run_visible(&mut apply, "tofu apply")
+}
+
+/// The tofu name of `host`'s droplet resource and its user_data variable.
+fn member(host: &str) -> (String, String) {
+    (format!("member_{host}"), format!("member_{host}_user_data"))
 }
 
 /// Renders the cluster's cloud resources to OpenTofu JSON. Returns `None`
-/// when the cluster owns no relay.
+/// when the cluster owns no relay and declares no cloud member.
 fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<String>> {
-    let Some(Relay::Owned(relay)) = &manifest.cluster.relay else {
-        return Ok(None);
+    let relay = match &manifest.cluster.relay {
+        Some(Relay::Owned(decl)) => Some(decl),
+        _ => None,
     };
+    let members: Vec<(&str, &CloudDecl)> = manifest
+        .hosts
+        .iter()
+        .filter_map(|(h, d)| d.cloud.as_ref().map(|c| (h.as_str(), c)))
+        .collect();
+    if relay.is_none() && members.is_empty() {
+        return Ok(None);
+    }
+
     // The provider refuses keyless machine creation; the registered key is a
     // derived fact whose private half never exists. It opens nothing.
     let operator_key = identity::operator_key(seed, cluster)?;
-
-    let domain = relay.domain.as_str();
-    let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
-    // tofu identifiers must start with a letter or underscore; a zone like
-    // 012.dev needs the prefix.
-    let label = format!("zone_{}", zone.replace('.', "_"));
-
-    let resource = json!({
-        // The image carries the whole machine, so a new image replaces the
-        // machine — the relay's entire converge story.
-        "digitalocean_custom_image": { "relay": {
-            "name": "012-relay",
-            "url": relay.image,
-            "regions": [relay.region],
-        }},
-        "digitalocean_ssh_key": { "operator": {
+    let mut resource = Map::new();
+    resource.insert(
+        "digitalocean_ssh_key".into(),
+        json!({ "operator": {
             "name": "012-operator",
             "public_key": operator_key,
-        }},
-        "digitalocean_droplet": { "relay": {
-            "name": "relay",
-            "image": "${digitalocean_custom_image.relay.id}",
-            "size": relay.size,
-            "region": relay.region,
-            "ssh_keys": ["${digitalocean_ssh_key.operator.id}"],
-        }},
-        // The record follows the machine: the address is a reference, so a
-        // replaced droplet re-points DNS by construction.
-        "cloudflare_dns_record": { "relay": {
-            "zone_id": format!("${{data.cloudflare_zone.{label}.zone_id}}"),
-            "name": domain,
-            "type": "A",
-            "content": "${digitalocean_droplet.relay.ipv4_address}",
-            "proxied": false,
-            "ttl": 60,
-        }},
-    });
-
+        }}),
+    );
+    let mut images = Map::new();
+    let mut droplets = Map::new();
     let mut root = Map::new();
     root.insert("terraform".into(), providers());
-    root.insert(
-        "data".into(),
-        json!({ "cloudflare_zone": { label: { "filter": { "name": zone } } } }),
-    );
-    root.insert("resource".into(), resource);
-    root.insert(
-        "output".into(),
-        json!({ "relay": { "value": "${digitalocean_droplet.relay.ipv4_address}" } }),
-    );
+
+    if let Some(relay) = relay {
+        let domain = relay.domain.as_str();
+        let zone = domain.split('.').skip(1).collect::<Vec<_>>().join(".");
+        // tofu identifiers must start with a letter or underscore; a zone
+        // like 012.dev needs the prefix.
+        let label = format!("zone_{}", zone.replace('.', "_"));
+        // The image carries the whole machine, so a new image replaces the
+        // machine — the relay's entire converge story.
+        images.insert(
+            "relay".into(),
+            json!({
+                "name": "012-relay",
+                "url": relay.image,
+                "regions": [relay.region],
+            }),
+        );
+        droplets.insert(
+            "relay".into(),
+            json!({
+                "name": "relay",
+                "image": "${digitalocean_custom_image.relay.id}",
+                "size": relay.size,
+                "region": relay.region,
+                "ssh_keys": ["${digitalocean_ssh_key.operator.id}"],
+            }),
+        );
+        // The record follows the machine: the address is a reference, so a
+        // replaced droplet re-points DNS by construction.
+        resource.insert(
+            "cloudflare_dns_record".into(),
+            json!({ "relay": {
+                "zone_id": format!("${{data.cloudflare_zone.{label}.zone_id}}"),
+                "name": domain,
+                "type": "A",
+                "content": "${digitalocean_droplet.relay.ipv4_address}",
+                "proxied": false,
+                "ttl": 60,
+            }}),
+        );
+        root.insert(
+            "data".into(),
+            json!({ "cloudflare_zone": { label: { "filter": { "name": zone } } } }),
+        );
+        root.insert(
+            "output".into(),
+            json!({ "relay": { "value": "${digitalocean_droplet.relay.ipv4_address}" } }),
+        );
+    }
+
+    if !members.is_empty() {
+        // Validated at parse: a cloud member requires the cluster image.
+        let image = &manifest
+            .cluster
+            .cloud
+            .as_ref()
+            .context("[cluster.cloud] names no member image")?
+            .image;
+        let mut regions: Vec<&str> = members.iter().map(|(_, c)| c.region.as_str()).collect();
+        regions.sort_unstable();
+        regions.dedup();
+        images.insert(
+            "member".into(),
+            json!({
+                "name": "012-member",
+                "url": image,
+                "regions": regions,
+            }),
+        );
+        let mut variables = Map::new();
+        for (host, decl) in &members {
+            let (droplet, var) = member(host);
+            // The medium is session-scoped: enroll supplies the variable and
+            // replaces the droplet; every other apply sees the default and
+            // ignore_changes keeps the standing machine standing.
+            variables.insert(
+                var.clone(),
+                json!({ "type": "string", "default": "", "sensitive": true }),
+            );
+            droplets.insert(
+                droplet,
+                json!({
+                    "name": host,
+                    "image": "${digitalocean_custom_image.member.id}",
+                    "size": decl.size,
+                    "region": decl.region,
+                    "ssh_keys": ["${digitalocean_ssh_key.operator.id}"],
+                    "user_data": format!("${{var.{var}}}"),
+                    "lifecycle": { "ignore_changes": ["user_data"] },
+                }),
+            );
+        }
+        root.insert("variable".into(), Value::Object(variables));
+    }
+
+    resource.insert("digitalocean_custom_image".into(), Value::Object(images));
+    resource.insert("digitalocean_droplet".into(), Value::Object(droplets));
+    root.insert("resource".into(), Value::Object(resource));
 
     Ok(Some(
         serde_json::to_string_pretty(&Value::Object(root))? + "\n",
@@ -213,6 +322,77 @@ mod tests {
             "zone_012_dev",
             "ipv4_address",
             "\"output\"",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}");
+        }
+    }
+
+    #[test]
+    fn renders_member_droplets() {
+        let manifest = Manifest::parse(
+            r#"
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            [hosts.worker.cloud]
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            "#,
+        )
+        .unwrap();
+        let rendered = render(&seed(), &manifest, "dev").unwrap().unwrap();
+        for needle in [
+            "digitalocean_custom_image",
+            "012-member",
+            "https://example.com/member-v1.qcow2.gz",
+            "member_worker",
+            "${var.member_worker_user_data}",
+            // The committed render carries no medium: enroll supplies the
+            // variable; drift on it never replaces the machine.
+            "\"default\": \"\"",
+            "\"sensitive\": true",
+            "ignore_changes",
+            "digitalocean_ssh_key",
+            "012-operator",
+            "s-1vcpu-2gb",
+            "syd1",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}");
+        }
+        // No relay: no DNS record, no output.
+        assert!(!rendered.contains("cloudflare_dns_record"));
+        assert!(!rendered.contains("\"output\""));
+    }
+
+    #[test]
+    fn relay_and_members_render_side_by_side() {
+        let manifest = Manifest::parse(
+            r#"
+            [cluster.relay]
+            domain = "relay.012.dev"
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            image = "https://example.com/relay-v1.qcow2.gz"
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            [hosts.worker.cloud]
+            size = "s-2vcpu-4gb"
+            region = "sgp1"
+            "#,
+        )
+        .unwrap();
+        let rendered = render(&seed(), &manifest, "dev").unwrap().unwrap();
+        for needle in [
+            "012-relay",
+            "cloudflare_dns_record",
+            "012-member",
+            "member_worker",
+            "sgp1",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }

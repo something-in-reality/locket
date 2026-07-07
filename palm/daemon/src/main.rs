@@ -31,10 +31,16 @@ async fn main() -> Result<()> {
 
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
+        let carrier = args.next();
         if flag != "--enroll" || args.next().is_some() {
-            bail!("palm-daemon runs bare or with --enroll alone");
+            bail!("palm-daemon runs bare or with --enroll <disk|metadata>");
         }
-        return enroll::run().await;
+        // The carrier is the image's word, never probed: the installer ISO
+        // says disk, the cloud member image says metadata.
+        let carrier: enroll::Carrier = carrier
+            .context("--enroll names the image's carrier: disk or metadata")?
+            .parse()?;
+        return enroll::run(carrier).await;
     }
 
     let host = hostname()?;

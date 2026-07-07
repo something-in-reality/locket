@@ -1,8 +1,9 @@
 //! Enrollment: an enrolling host receives everything it *is* over one stream —
-//! its identity key and closure #1 as a NAR export. The operator carries a
-//! one-time token to the installer on a medium (a FAT filesystem labeled
-//! `012-ENROLL`); the installer dials the palm that minted it and proves the
-//! token. No console, no eyes; the seed never travels.
+//! its identity key and closure #1 as a NAR export. A one-time token reaches
+//! the installer on a medium — a FAT filesystem labeled `012-ENROLL` on
+//! metal, the droplet's user_data on a cloud member; the installer dials the
+//! palm that minted it and proves the token. No console, no eyes; the seed
+//! never travels.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -11,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::converge::{deploy, nix};
+use crate::converge::{cloud, deploy, nix};
 use crate::mesh::{Relay, endpoint};
 use crate::seed::identity::{self, Seed};
 use crate::seed::secret;
@@ -92,6 +93,9 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
             resolved.lock.cluster
         );
     }
+    if resolved.manifest.hosts[host].cloud.is_some() && medium_out.is_some() {
+        bail!("--medium is the disk carrier's flag — `{host}`'s medium rides its droplet");
+    }
 
     let toplevel = nix::build(
         &src.root,
@@ -141,13 +145,14 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 .map(|u| u.to_string())
                 .or(relay_decl),
         };
-        let img_path = medium_out
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::temp_dir().join(format!("enroll-{host}.img")));
-        medium_image(&medium, &img_path)?;
-        println!("{host}: medium → {}", img_path.display());
-        println!("{host}: attach the medium to the installer, boot the enroll image");
-        println!("{host}: enrollment wipes the installer's sole free disk");
+        // Two clearly distinct carriers, dispatched once on the declaration;
+        // only the session (token, stream, verdict) is shared.
+        let img_path = if resolved.manifest.hosts[host].cloud.is_some() {
+            place_on_droplet(seed, &resolved, &src.local, host, &medium)?;
+            None
+        } else {
+            Some(place_on_disk(&medium, medium_out, host)?)
+        };
 
         loop {
             let incoming = match ep.accept().await {
@@ -190,7 +195,9 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                     println!("{host}: enrolled — {detail}");
                     conn.close(0u32.into(), b"done");
                     ep.close().await;
-                    let _ = std::fs::remove_file(&img_path);
+                    if let Some(img) = &img_path {
+                        let _ = std::fs::remove_file(img);
+                    }
                     let _ = std::fs::remove_file(&root);
                     return Ok(());
                 }
@@ -285,6 +292,38 @@ fn born_secrets(
         });
     }
     Ok(out)
+}
+
+/// The disk carrier: mint the medium as a labeled image the operator
+/// attaches to the installer; returns its path so success burns it.
+fn place_on_disk(
+    medium: &Medium,
+    medium_out: Option<&Path>,
+    host: &str,
+) -> Result<std::path::PathBuf> {
+    let img = medium_out
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("enroll-{host}.img")));
+    medium_image(medium, &img)?;
+    println!("{host}: medium → {}", img.display());
+    println!("{host}: attach the medium to the installer, boot the enroll image");
+    println!("{host}: enrollment wipes the installer's sole free disk");
+    Ok(img)
+}
+
+/// The cloud carrier: the machine and its medium arrive together — the
+/// droplet is created (or replaced) with the medium as its user_data.
+fn place_on_droplet(
+    seed: &Seed,
+    resolved: &crate::lock::resolve::Resolved,
+    local: &Path,
+    host: &str,
+    medium: &Medium,
+) -> Result<()> {
+    cloud::commit(seed, resolved, local)?;
+    cloud::provision(resolved, local, host, &toml::to_string_pretty(medium)?)?;
+    println!("{host}: droplet provisioned — the medium rides its user_data");
+    Ok(())
 }
 
 /// 32 random bytes, hex — single-use, never stored, dies with the session.
