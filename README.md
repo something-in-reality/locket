@@ -22,8 +22,8 @@ Each crate carries a short README; `palm/README.md` is the module index.
 ```
 clusters/<c>/cluster.toml   (human-written)
         │
-        ▼  palm lock        resolve → lock
-clusters/<c>/cluster.lock           (generated, committed)
+        ▼  palm push        resolve → lock → remote main
+clusters/<c>/cluster.lock           (generated, committed by palm)
         │
         ▼  nix/compose.nix  interpret
 nixosConfigurations         (closures)
@@ -35,7 +35,9 @@ nixosConfigurations         (closures)
 `log` (the broker), `cache` (the nix cache), `builder` (turns locks into
 signed closures; palm publishes a build instruction and sheds building, but
 the builder host itself is always converged directly by palm — the builder
-cannot ride itself). Every credential a service reads derives from the seed
+cannot ride itself). `builder` also takes a table — `[cluster.builder]` with
+`host` and `jobs` (nix max-jobs, default 2; each job takes the machine's
+cores). Every credential a service reads derives from the seed
 and is delivered — nothing key-shaped is ever declared. The builder pushes
 its closures to the cache over attic's HTTP API — no client on the host. The
 relay is not a host: `relay = "default"` borrows n0's public set,
@@ -56,14 +58,16 @@ integration tests. Run before every commit.
 ## Commands
 
 ```sh
-palm lock   --cluster ~/infra/clusters/dev --seed ~/seed.key
+palm push   --cluster ~/infra/clusters/dev --seed ~/seed.key
 palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 ```
 
-`--seed` is the 32-byte hex root of trust. `palm lock` authors the lock;
-`palm deploy` reads remote main (a stale committed lock refuses), converges
-the local host, and publishes instructions the other hosts' 012-palm-daemon
-agents consume — or one build instruction, when the cluster names a builder.
+`--seed` is the 32-byte hex root of trust. `palm push` re-authors every
+cluster's lock and cloud config, commits what it wrote (palm's one
+auto-commit), and pushes — lock freshness is by construction. `palm deploy`
+reads remote main, converges the local host, and publishes instructions the
+other hosts' 012-palm-daemon agents consume — or one build instruction, when
+the cluster names a builder.
 
 ## ssh
 

@@ -14,7 +14,7 @@ binary) and `daemon/` (`012-palm-daemon`, the pull daemon) are its thin binaries
 | `secret` | `.secret` files: age-sealed at rest, opened by palm at deploy |
 | `rotate` | reseal every secret and re-lock every cluster under a new seed |
 | `remote` | remote main is truth: the local clone is a pointer, never a source of bytes |
-| `push` | the repo's quasi-CI: prove the lock fresh, validate every cluster, push |
+| `push` | the repo's quasi-CI: re-author every lock, commit the delta, push |
 | `nix` | the store edge: build closures, pin the feature tree |
 | `cache` | the cluster cache: derived credentials, the ensure step, HTTP push |
 | `deploy` | the per-host drive: build, deliver, switch, publish |
@@ -28,5 +28,5 @@ binary) and `daemon/` (`012-palm-daemon`, the pull daemon) are its thin binaries
 
 ## The verbs
 
-Author (`lock`, `secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`),
+Author (`secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`),
 maintain (`rotate`). Each verb's contract is its `--help`.
