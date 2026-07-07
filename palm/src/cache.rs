@@ -82,7 +82,7 @@ pub fn ensure(seed: &Seed, cluster: &str) -> Result<()> {
     let exists = match ureq::get(&url).set("Authorization", &auth).call() {
         Ok(_) => true,
         Err(ureq::Error::Status(404, _)) => false,
-        Err(e) => return Err(anyhow!(e).context("reaching the cache — is its host converged?")),
+        Err(e) => return Err(anyhow!(e).context("reaching the cache")),
     };
     let (req, body) = if exists {
         // PATCH converges keypair and visibility; the rest keeps its value.

@@ -157,8 +157,7 @@ fn target_disk() -> Result<String> {
         [one] => Ok(one.clone()),
         [] => bail!("no free disk found — every disk is in use"),
         many => bail!(
-            "several free disks ({}) — the recipe takes the sole free disk; \
-             detach the extras or declare a target",
+            "several free disks ({}) — enrollment takes the sole free disk",
             many.join(", ")
         ),
     }

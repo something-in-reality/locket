@@ -21,7 +21,7 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Res
     let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     if resolved.changed {
-        bail!("the pushed lock is stale — run `palm lock`, commit, `palm push`");
+        bail!("pushed lock is stale — palm push re-authors it");
     }
     println!(
         "cluster `{}`: remote main {} — {} hosts",

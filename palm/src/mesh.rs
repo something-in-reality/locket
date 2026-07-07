@@ -76,7 +76,7 @@ pub async fn endpoint(
     {
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
-            tracing::warn!(error = %e, "mdns unavailable — continuing without local discovery");
+            tracing::warn!(error = %e, "mdns unavailable — no local discovery");
             builder()?.bind().await.context("binding iroh endpoint")
         }
     }

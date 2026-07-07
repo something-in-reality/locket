@@ -204,8 +204,7 @@ fn main() -> Result<()> {
             let seed = Seed::load(&seed)?;
             if path.extension().is_none_or(|x| x != "secret") {
                 bail!(
-                    "{} does not end in .secret — only that name is sealed at \
-                     rest and delivered at deploy",
+                    "{} does not end in .secret — only .secret is sealed and delivered",
                     path.display()
                 );
             }

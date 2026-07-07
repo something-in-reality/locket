@@ -32,9 +32,7 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
         if flag != "--enroll" || args.next().is_some() {
-            bail!(
-                "palm-daemon runs bare, or with --enroll alone — everything else rides the medium"
-            );
+            bail!("palm-daemon runs bare or with --enroll alone");
         }
         return enroll::run().await;
     }

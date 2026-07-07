@@ -144,13 +144,8 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
             .unwrap_or_else(|| std::env::temp_dir().join(format!("enroll-{host}.img")));
         medium_image(&medium, &img_path)?;
         println!("{host}: medium → {}", img_path.display());
-        println!(
-            "{host}: attach it to the installer (a VM's second drive, or dd to a stick), \
-             boot the enroll image"
-        );
-        println!(
-            "{host}: enrollment wipes the installer's sole free disk — this session is the consent"
-        );
+        println!("{host}: attach the medium to the installer, boot the enroll image");
+        println!("{host}: enrollment wipes the installer's sole free disk");
 
         loop {
             let incoming = match ep.accept().await {
@@ -199,7 +194,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 }
                 Err(e) => {
                     println!("{host}: enrollment failed — {e:#}");
-                    println!("{host}: still open — the installer retries on its own");
+                    println!("{host}: still open — the installer retries");
                 }
             }
         }

@@ -29,7 +29,7 @@ pub fn run(old: &Seed, new: &Seed, cluster: &Path) -> Result<()> {
             deploy::lock(new, &dir)?;
         }
     }
-    println!("rotated — commit, `palm push`, then deploy each host with the new seed");
+    println!("rotated — commit, push, then deploy each host");
     Ok(())
 }
 
