@@ -61,7 +61,7 @@ let
 
   # A host's machine story: metal, by definition of membership — its boot
   # contract and the pool disk recipe. (Substrate machines — the relay — are
-  # composed in fleet.nix, not here.)
+  # composed in substrate/relay.nix, not here.)
   hardwareModules = [
     ./hardware/boot.nix
     (import ./hardware/pool.nix { inherit disko impermanence; })

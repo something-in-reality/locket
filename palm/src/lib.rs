@@ -16,7 +16,7 @@
 //!        ▼  `palm` — the one reader: walk, validate, derive, enumerate
 //! clusters/<c>/cluster.lock                        (generated, committed, never hand-edited)
 //!        │
-//!        ▼  nix/interpreter/compose.nix — the one interpreter
+//!        ▼  nix/compose.nix — the one interpreter
 //! nixosConfigurations                      (closures)
 //! ```
 
