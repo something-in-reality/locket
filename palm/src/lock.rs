@@ -13,7 +13,7 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::lock::manifest::{FeaturePath, HostName, Subpath, System, name_type};
+use crate::lock::manifest::{CloudDecl, FeaturePath, HostName, Subpath, System, name_type};
 use crate::seed::identity::EndpointId;
 
 name_type!(
@@ -176,7 +176,12 @@ pub enum PersistKind {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Host {
     pub system: System,
-    /// What survives a reboot, beyond the pool recipe's base set.
+    /// Present: the host is a cloud member. Compose derives the machine
+    /// story from it — the provider's disk layout instead of the pool recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudDecl>,
+    /// What survives a reboot, beyond the pool recipe's base set. Empty on a
+    /// cloud member — a stateful disk persists everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub persist: Vec<Persist>,
     /// The complete feature list: the cluster features followed by this

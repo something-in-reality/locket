@@ -156,6 +156,9 @@ pub struct ClusterDefaults {
     /// n0's public relays; a table declares our own machine — substrate below
     /// the mesh, belonging to the cluster, not to any host.
     pub relay: Option<Relay>,
+    /// What every cloud member shares: the published member image. Required
+    /// when any host declares `[hosts.<h>.cloud]`.
+    pub cloud: Option<CloudDefaults>,
 }
 
 impl ClusterDefaults {
@@ -180,6 +183,10 @@ impl ClusterDefaults {
 pub struct ManifestHost {
     /// Declared, not observed — known at the moment of action.
     pub system: System,
+    /// Present: the host is a cloud member — a DigitalOcean droplet whose
+    /// disk the provider supplies. Same identity, same roster, same deploys;
+    /// only the disk story and the enroll carrier differ.
+    pub cloud: Option<CloudDecl>,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
     /// cluster features (`[cluster] features`) are prepended at resolve time
     /// and must not be repeated here.
@@ -231,6 +238,24 @@ impl RelayDecl {
             .clone()
             .unwrap_or_else(|| format!("admin@{}", self.domain))
     }
+}
+
+/// `[hosts.<h>.cloud]` — the host's droplet, DigitalOcean implicit. The
+/// table grows a `provider` key when a second provider exists, not before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudDecl {
+    pub size: String,
+    pub region: String,
+}
+
+/// `[cluster.cloud]` — the cloud members' shared facts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudDefaults {
+    /// URL of a published `memberImage` build — the generic droplet every
+    /// cloud member boots to enroll. No identity, no cluster facts.
+    pub image: String,
 }
 
 /// The `builder` declaration: one word names the host, a table names it with
@@ -371,6 +396,12 @@ impl Manifest {
         if let Some(dup) = first_duplicate(self.cluster.features.iter().map(|f| f.as_str())) {
             bail!("cluster features list `{dup}` twice");
         }
+        // `cloud` is grammar, not a feature name — `[hosts.<h>.cloud]` parses
+        // as the cloud table, so a feature by that name could never receive
+        // settings.
+        if self.cluster.features.iter().any(|f| f.as_str() == "cloud") {
+            bail!("`cloud` is not a feature name — [hosts.<h>.cloud] declares a cloud member");
+        }
         for (service, host) in self.cluster.services() {
             if !self.hosts.contains_key(host.as_str()) {
                 bail!("cluster names {service} host `{host}` but declares no such host");
@@ -394,6 +425,9 @@ impl Manifest {
                 bail!("cluster names palm host `{host}` but declares no such host");
             }
         }
+        if self.cluster.cloud.is_some() && !self.hosts.values().any(|h| h.cloud.is_some()) {
+            bail!("[cluster.cloud] names a member image but no host declares [hosts.<h>.cloud]");
+        }
         let object_hosts = self
             .cluster
             .database
@@ -409,6 +443,25 @@ impl Manifest {
         for (host, decl) in &self.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {
                 bail!("host `{host}`: feature `{dup}` is listed twice");
+            }
+            if decl.features.iter().any(|f| f.as_str() == "cloud") {
+                bail!("`cloud` is not a feature name — [hosts.<h>.cloud] declares a cloud member");
+            }
+            if decl.cloud.is_some() {
+                if self.cluster.cloud.is_none() {
+                    bail!(
+                        "host `{host}` is a cloud member but [cluster.cloud] names no member image"
+                    );
+                }
+                // Persist has one meaning: what outlives the tmpfs root. A
+                // cloud member's disk is stateful — every path persists by
+                // construction, so the list has nothing to mean.
+                if !decl.persist.is_empty() {
+                    bail!(
+                        "host `{host}`: persist is a metal fact — a cloud member's \
+                         disk is stateful, every path persists"
+                    );
+                }
             }
             for p in &decl.persist {
                 if !p.starts_with('/') {
@@ -434,5 +487,117 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Manifest;
+
+    #[test]
+    fn a_cloud_member_parses() {
+        let m = Manifest::parse(
+            r#"
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            [hosts.worker.cloud]
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            "#,
+        )
+        .unwrap();
+        let cloud = m.hosts["worker"].cloud.as_ref().unwrap();
+        assert_eq!(cloud.size, "s-1vcpu-2gb");
+        assert_eq!(cloud.region, "syd1");
+        assert_eq!(
+            m.cluster.cloud.unwrap().image,
+            "https://example.com/member-v1.qcow2.gz"
+        );
+    }
+
+    #[test]
+    fn a_cloud_member_requires_the_cluster_image() {
+        let err = Manifest::parse(
+            r#"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            [hosts.worker.cloud]
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("member image"), "{err}");
+    }
+
+    #[test]
+    fn persist_is_a_metal_fact() {
+        let err = Manifest::parse(
+            r#"
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            persist = ["/var/lib/thing"]
+            [hosts.worker.cloud]
+            size = "s-1vcpu-2gb"
+            region = "syd1"
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("persist is a metal fact"), "{err}");
+    }
+
+    #[test]
+    fn cloud_is_not_a_feature_name() {
+        let err = Manifest::parse(
+            r#"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = ["cloud"]
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("not a feature name"), "{err}");
+    }
+
+    #[test]
+    fn a_dead_cluster_image_is_refused() {
+        let err = Manifest::parse(
+            r#"
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+            [hosts.worker]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no host declares"), "{err}");
+    }
+
+    #[test]
+    fn the_cloud_table_takes_no_stray_keys() {
+        assert!(
+            Manifest::parse(
+                r#"
+                [cluster.cloud]
+                image = "https://example.com/member-v1.qcow2.gz"
+                [hosts.worker]
+                system = "x86_64-linux"
+                features = []
+                [hosts.worker.cloud]
+                size = "s-1vcpu-2gb"
+                region = "syd1"
+                provider = "aws"
+                "#,
+            )
+            .is_err()
+        );
     }
 }

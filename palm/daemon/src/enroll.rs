@@ -1,10 +1,13 @@
-//! Enrollment, the installer side: read the medium the operator wrote, dial
-//! the palm that minted it, prove the token, and become the host it names —
-//! partition the sole free disk, import the closure, write the identity,
-//! install, reboot.
+//! Enrollment, the installer side: read the medium, dial the palm that
+//! minted it, prove the token, and become the host it names — import the
+//! closure onto the target disk, write the identity, install, reboot. The
+//! carrier is the image's word: an ISO reads a labeled disk and stamps the
+//! sole free one; a cloud member reads its droplet's user_data and switches
+//! the disk it booted from.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -12,8 +15,32 @@ use palm::mesh::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium};
 use palm::mesh::{Relay, dial, endpoint};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub async fn run() -> Result<()> {
-    let medium = read_medium().await?;
+/// How the medium arrives — fixed by the image the daemon runs in, so the
+/// enact story (stamp a free disk vs. switch the booted one) follows from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carrier {
+    /// A FAT filesystem labeled `012-ENROLL` the operator attaches.
+    Disk,
+    /// The droplet's user_data, via the provider's cached metadata blob.
+    Metadata,
+}
+
+impl FromStr for Carrier {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "disk" => Ok(Carrier::Disk),
+            "metadata" => Ok(Carrier::Metadata),
+            other => bail!("`{other}` is not an enroll carrier (disk|metadata)"),
+        }
+    }
+}
+
+pub async fn run(carrier: Carrier) -> Result<()> {
+    let medium = match carrier {
+        Carrier::Disk => read_disk().await?,
+        Carrier::Metadata => read_metadata().await?,
+    };
     println!(
         "enrolling as `{}` of cluster `{}` — dialing {}",
         medium.host, medium.cluster, medium.palm
@@ -32,7 +59,7 @@ pub async fn run() -> Result<()> {
 
     // The verdict rides the same stream, success or not — palm is reading
     // exactly this one.
-    let outcome = enact(recv).await;
+    let outcome = enact(carrier, recv).await;
     let verdict = match &outcome {
         Ok(()) => Done {
             ok: true,
@@ -61,7 +88,7 @@ pub async fn run() -> Result<()> {
 
 /// Wait for the medium — a filesystem labeled `012-ENROLL` carrying
 /// `enroll.toml` at its root — then read it.
-async fn read_medium() -> Result<Medium> {
+async fn read_disk() -> Result<Medium> {
     let by_label = format!("/dev/disk/by-label/{MEDIUM_LABEL}");
     let mut waited = 0u64;
     while !Path::new(&by_label).exists() {
@@ -82,9 +109,36 @@ async fn read_medium() -> Result<Medium> {
     toml::from_str(&text).context("parsing the medium")
 }
 
-/// Become the offered host: partition, import the closure, write the
-/// identity, install the bootloader.
-async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
+/// The provider's metadata blob, fetched from 169.254.169.254 and cached by
+/// the member image's own metadata unit; `user_data` carries the medium
+/// payload verbatim.
+const METADATA: &str = "/run/do-metadata/v1.json";
+
+/// Wait for the cached metadata blob, then read the medium from its
+/// `user_data`. A droplet created before its enrollment carries none — keep
+/// failing until enroll replaces the machine with a medium aboard.
+async fn read_metadata() -> Result<Medium> {
+    let mut waited = 0u64;
+    while !Path::new(METADATA).exists() {
+        if waited.is_multiple_of(30) {
+            println!("waiting for enroll medium: {METADATA}");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        waited += 2;
+    }
+    let blob: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(METADATA).with_context(|| format!("reading {METADATA}"))?,
+    )
+    .context("parsing the metadata blob")?;
+    let text = blob["user_data"]
+        .as_str()
+        .context("the metadata carries no user_data — enroll this host to deliver the medium")?;
+    toml::from_str(text).context("parsing the medium")
+}
+
+/// Become the offered host, by the carrier's disk story: stamp the sole free
+/// disk (an ISO boot), or switch the very disk the image booted from.
+async fn enact(carrier: Carrier, recv: iroh::endpoint::RecvStream) -> Result<()> {
     let mut recv = BufReader::new(recv);
     let mut header = String::new();
     recv.read_line(&mut header)
@@ -96,16 +150,57 @@ async fn enact(recv: iroh::endpoint::RecvStream) -> Result<()> {
         "offer: host `{}` of cluster `{}` ({})",
         offer.host, offer.cluster, offer.closure
     );
+    match carrier {
+        Carrier::Disk => enact_metal(&offer, recv).await,
+        Carrier::Metadata => enact_cloud(&offer, recv).await,
+    }
+}
 
+/// Partition, import the closure under /mnt, write the identity into the
+/// persist tree, install the bootloader.
+async fn enact_metal(
+    offer: &palm::mesh::enroll::Offer,
+    recv: BufReader<iroh::endpoint::RecvStream>,
+) -> Result<()> {
     release_mounts().await?;
     let disk = target_disk()?;
     println!("target disk: {disk}");
     partition(&disk).await?;
     bind_pool().await?;
-    import(recv).await?;
-    write_key(&offer.key)?;
-    write_secrets(&offer.secrets)?;
+    import(recv, &["--store", "local?root=/mnt"]).await?;
+    write_key("/mnt/persist", &offer.key)?;
+    write_secrets("/mnt/persist", &offer.secrets)?;
     install(&offer.closure).await
+}
+
+/// The provider supplied the disk and the image's layout is final: import
+/// into the live store, write the identity at its real paths, point the
+/// system profile at the closure and stamp the next boot — `nixos-rebuild
+/// boot`, spelled out. The reboot, not a live switch, ends this unit: the
+/// member closure doesn't carry it, and a switch would kill the enrollment
+/// mid-verdict.
+async fn enact_cloud(
+    offer: &palm::mesh::enroll::Offer,
+    recv: BufReader<iroh::endpoint::RecvStream>,
+) -> Result<()> {
+    import(recv, &[]).await?;
+    write_key("", &offer.key)?;
+    write_secrets("", &offer.secrets)?;
+    sh(
+        "nix-env",
+        &[
+            "--profile",
+            "/nix/var/nix/profiles/system",
+            "--set",
+            &offer.closure,
+        ],
+    )
+    .await?;
+    sh(
+        &format!("{}/bin/switch-to-configuration", offer.closure),
+        &["boot"],
+    )
+    .await
 }
 
 /// A prior attempt may have left the target mounted — the verdict can outrun
@@ -196,10 +291,12 @@ async fn bind_pool() -> Result<()> {
     sh("mount", &["--bind", "/mnt/pool/persist", "/mnt/persist"]).await
 }
 
-/// Pipe the NAR export into the target store rooted at /mnt.
-async fn import(mut nar: impl tokio::io::AsyncRead + Unpin) -> Result<()> {
+/// Pipe the NAR export into the store `store` names — the target rooted at
+/// /mnt on metal, the live store on a cloud member.
+async fn import(mut nar: impl tokio::io::AsyncRead + Unpin, store: &[&str]) -> Result<()> {
     let mut child = tokio::process::Command::new("nix-store")
-        .args(["--store", "local?root=/mnt", "--import"])
+        .args(store)
+        .arg("--import")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -216,28 +313,28 @@ async fn import(mut nar: impl tokio::io::AsyncRead + Unpin) -> Result<()> {
     Ok(())
 }
 
-fn write_key(key: &str) -> Result<()> {
-    write_born("/var/lib/012-network/iroh.key", key.as_bytes()).context("the identity key")
+fn write_key(root: &str, key: &str) -> Result<()> {
+    write_born(root, "/var/lib/012-network/iroh.key", key.as_bytes()).context("the identity key")
 }
 
 /// The secrets the host is born with, at their persisted destinations.
-fn write_secrets(secrets: &[palm::mesh::enroll::Delivered]) -> Result<()> {
+fn write_secrets(root: &str, secrets: &[palm::mesh::enroll::Delivered]) -> Result<()> {
     use base64::Engine;
     for s in secrets {
         let plain = base64::engine::general_purpose::STANDARD
             .decode(&s.data)
             .with_context(|| format!("decoding the secret for {}", s.dst))?;
-        write_born(&s.dst, &plain).with_context(|| s.dst.clone())?;
+        write_born(root, &s.dst, &plain).with_context(|| s.dst.clone())?;
         println!("born with {}", s.dst);
     }
     Ok(())
 }
 
-/// Root-owned, 0600, under the persist tree — where the composed system's
-/// bind mounts will present it at `dst`.
-fn write_born(dst: &str, content: &[u8]) -> Result<()> {
+/// Root-owned, 0600, under `root` — the persist tree the composed system
+/// binds over `dst` on metal, `/` itself on a cloud member's stateful disk.
+fn write_born(root: &str, dst: &str, content: &[u8]) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let path = format!("/mnt/persist{dst}");
+    let path = format!("{root}{dst}");
     let dir = Path::new(&path)
         .parent()
         .with_context(|| format!("{dst} has no parent"))?;
@@ -277,4 +374,17 @@ async fn sh(program: &str, args: &[&str]) -> Result<()> {
         bail!("{program} {} exited with {status}", args.join(" "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Carrier;
+
+    #[test]
+    fn carrier_is_one_of_two_words() {
+        assert_eq!("disk".parse::<Carrier>().unwrap(), Carrier::Disk);
+        assert_eq!("metadata".parse::<Carrier>().unwrap(), Carrier::Metadata);
+        assert!("user-data".parse::<Carrier>().is_err());
+        assert!("".parse::<Carrier>().is_err());
+    }
 }
