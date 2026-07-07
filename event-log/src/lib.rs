@@ -88,11 +88,24 @@ pub struct Log {
     producers: Arc<Mutex<HashMap<String, Arc<IggyProducer>>>>,
 }
 
+/// The delivered log credential: a seed-derived password every cluster host
+/// carries. Absent (tests, a box outside any cluster), the broker's stock
+/// credential applies — matching a broker nobody provisioned.
+const TOKEN_PATH: &str = "/var/lib/secrets/log.token";
+
+fn credential() -> String {
+    std::fs::read_to_string(TOKEN_PATH)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "iggy".to_string())
+}
+
 impl Log {
-    /// Connect to the log at `addr` (typically [`LOCAL`]).
+    /// Connect to the log at `addr` (typically [`LOCAL`]), as `iggy` with the
+    /// delivered credential.
     pub async fn open(addr: &str) -> Result<Self> {
-        let client = IggyClient::from_connection_string(&format!("iggy://iggy:iggy@{addr}"))
-            .context("iggy connection string")?;
+        let client =
+            IggyClient::from_connection_string(&format!("iggy://iggy:{}@{addr}", credential()))
+                .context("iggy connection string")?;
         tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
             .await
             .with_context(|| format!("the log at {addr} did not answer"))?
@@ -204,6 +217,44 @@ impl Log {
                 }
             }
         })
+    }
+
+    /// Every event `topic` holds right now, oldest first — a bounded read
+    /// that stops at the current head instead of tailing. The fold's read:
+    /// replay derives state; [`consume`](Log::consume) follows it.
+    pub async fn replay(&self, topic: &str) -> Result<Vec<Event>> {
+        named(topic)?;
+        let stream_id: Identifier = Identifier::named(STREAM)?;
+        let topic_id: Identifier = Identifier::named(topic)?;
+        let consumer = Consumer::new(Identifier::named("replay")?);
+        let mut out = Vec::new();
+        let mut next = 0;
+        loop {
+            let polled = match self
+                .client
+                .poll_messages(
+                    &stream_id,
+                    &topic_id,
+                    Some(PARTITION_ID),
+                    &consumer,
+                    &PollingStrategy::offset(next),
+                    BATCH,
+                    false,
+                )
+                .await
+            {
+                Ok(p) => p,
+                // A topic nobody has produced to yet replays as empty.
+                Err(_) => return Ok(out),
+            };
+            if polled.messages.is_empty() {
+                return Ok(out);
+            }
+            for m in polled.messages {
+                next = m.header.offset + 1;
+                out.push(event(topic, m));
+            }
+        }
     }
 
     /// Record a consumer's progress: a later [`Cursor::Resume`] continues

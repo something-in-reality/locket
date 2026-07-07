@@ -1,7 +1,7 @@
 # 012-log: the cluster's event log, an Iggy broker on the host the cluster
 # names, bound to loopback. 012-network fronts it on the log ALPN, so peers
-# reach it over the encrypted network; the iggy/iggy root credentials are
-# safe because the TCP port never leaves 127.0.0.1.
+# reach it over the encrypted network; the root password is a seed-derived
+# leaf delivered as /var/lib/secrets/log-env — never declared, never stock.
 {
   lib,
   pkgs,
@@ -22,10 +22,10 @@ lib.mkIf (config.cluster.log or null == config.networking.hostName) {
       IGGY_QUIC_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/012-log";
       IGGY_ROOT_USERNAME = "iggy";
-      IGGY_ROOT_PASSWORD = "iggy";
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
+      EnvironmentFile = "/var/lib/secrets/log-env";
       DynamicUser = true;
       StateDirectory = "012-log";
       Restart = "on-failure";

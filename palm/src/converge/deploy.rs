@@ -12,7 +12,7 @@ use crate::converge::{activate, cache, cloud, nix};
 use crate::lock::manifest::HostName;
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
-use crate::seed::secret;
+use crate::seed::{identity, secret};
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
 /// clone contributes nothing but the pointer. A rev whose committed lock no
@@ -301,6 +301,23 @@ pub(crate) fn derived(
 ) -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
     let cluster = &resolved.lock.cluster;
     let mut out = Vec::new();
+    if resolved.lock.log.is_some() {
+        // Every member consumes the log; the broker's host reads the server
+        // half of the same leaf.
+        out.push((
+            "/var/lib/secrets/log.token".to_string(),
+            identity::log_token(seed, cluster)?,
+        ));
+        if resolved.lock.log.as_ref().map(HostName::as_str) == Some(host) {
+            out.push((
+                "/var/lib/secrets/log-env".to_string(),
+                zeroize::Zeroizing::new(format!(
+                    "IGGY_ROOT_PASSWORD={}\n",
+                    identity::log_token(seed, cluster)?.trim()
+                )),
+            ));
+        }
+    }
     if resolved.lock.cache.as_ref().map(|c| c.host.as_str()) == Some(host) {
         out.push((
             "/var/lib/secrets/attic-env".to_string(),

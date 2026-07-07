@@ -103,6 +103,14 @@ pub fn role_key(seed: &Seed, cluster: &str, role: &str) -> Result<Zeroizing<[u8;
     derive(seed.0.as_slice(), &format!("cluster/{cluster}/role/{role}"))
 }
 
+/// The log credential: the broker's root password as a derived leaf, hex so
+/// it survives any transport. The broker reads it from its env file; every
+/// member reads it from `/var/lib/secrets/log.token` — one leaf, both sides.
+pub fn log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
+    let key = role_key(seed, cluster, "log/root")?;
+    Ok(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))))
+}
+
 /// The operator's public ssh key, OpenSSH-encoded — what cloud providers
 /// require registered to create a machine. The private half is never
 /// materialised by anyone: the key exists to satisfy the API and opens
