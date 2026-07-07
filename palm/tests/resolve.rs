@@ -66,8 +66,8 @@ fn resolve_projects_a_minimal_cluster() {
 
     // The cluster-total marker rides the lock; compose reads it there.
     assert_eq!(resolved.lock.log.as_ref().map(|h| h.as_str()), Some("a"));
-    // No relation named — the lock carries none.
-    assert_eq!(resolved.lock.relation, None);
+    // No database named — the lock carries none.
+    assert_eq!(resolved.lock.database, None);
 
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read.
@@ -174,7 +174,7 @@ fn builder_string_defaults_jobs_to_two_and_cores_to_zero() {
 }
 
 #[test]
-fn relation_lands_the_host_and_its_persist() {
+fn database_lands_the_host_and_its_persist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -184,8 +184,8 @@ fn relation_lands_the_host_and_its_persist() {
         [cluster]
         features = ["nix"]
 
-        [cluster.database]
-        relation = "a"
+        [cluster.data]
+        database = "a"
 
         [hosts.a]
         system = "aarch64-linux"
@@ -195,7 +195,7 @@ fn relation_lands_the_host_and_its_persist() {
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     assert_eq!(
-        resolved.lock.relation.as_ref().map(|h| h.as_str()),
+        resolved.lock.database.as_ref().map(|h| h.as_str()),
         Some("a")
     );
     // postgres state persists, derived from the fact — not under
@@ -219,7 +219,7 @@ fn object_list_form_defaults_grace() {
         [cluster]
         features = ["nix"]
 
-        [cluster.database]
+        [cluster.data]
         object = ["a"]
 
         [hosts.a]
@@ -252,7 +252,7 @@ fn object_table_form_carries_grace() {
         [cluster]
         features = ["nix"]
 
-        [cluster.database.object]
+        [cluster.data.object]
         hosts = ["a"]
         grace_days = 30
 
@@ -276,12 +276,12 @@ fn object_table_form_carries_grace() {
 }
 
 #[test]
-fn database_absent_carries_neither_relation_nor_object() {
+fn data_absent_carries_neither_database_nor_object() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert_eq!(resolved.lock.relation, None);
+    assert_eq!(resolved.lock.database, None);
     assert!(resolved.lock.object_hosts.is_empty());
     assert_eq!(resolved.lock.object_grace_days, None);
 }

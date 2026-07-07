@@ -105,9 +105,9 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         // /var/lib/postgresql, persisted directly.
         if manifest
             .cluster
-            .database
+            .data
             .as_ref()
-            .and_then(|d| d.relation.as_ref())
+            .and_then(|d| d.database.as_ref())
             == Some(host)
         {
             service_state.push("/var/lib/postgresql".into());
@@ -150,7 +150,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         .transpose()?;
     let object = manifest
         .cluster
-        .database
+        .data
         .as_ref()
         .and_then(|d| d.object.as_ref());
 
@@ -158,11 +158,11 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
         cache,
-        relation: manifest
+        database: manifest
             .cluster
-            .database
+            .data
             .as_ref()
-            .and_then(|d| d.relation.clone()),
+            .and_then(|d| d.database.clone()),
         builder: manifest.cluster.builder.as_ref().map(|b| b.host().clone()),
         builder_jobs: manifest.cluster.builder.as_ref().map(|b| b.jobs()),
         builder_cores: manifest.cluster.builder.as_ref().map(|b| b.cores()),

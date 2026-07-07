@@ -159,9 +159,9 @@ pub struct ClusterDefaults {
     /// Every cache credential — signing keypair included — derives from the
     /// seed, so the host name is the whole declaration.
     pub cache: Option<HostName>,
-    /// The data plane: the relational service and the object store, each
-    /// naming its host(s). Absent: no database.
-    pub database: Option<Database>,
+    /// The data plane: postgres and the object store, each naming its
+    /// host(s). Absent: no data plane.
+    pub data: Option<Data>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<Builder>,
@@ -182,8 +182,8 @@ impl ClusterDefaults {
             ("log", self.log.as_ref()),
             ("cache", self.cache.as_ref()),
             (
-                "relation",
-                self.database.as_ref().and_then(|d| d.relation.as_ref()),
+                "database",
+                self.data.as_ref().and_then(|d| d.database.as_ref()),
             ),
             ("builder", self.builder.as_ref().map(Builder::host)),
         ]
@@ -308,14 +308,14 @@ impl Builder {
     }
 }
 
-/// `[cluster.database]` — the data plane's namespace: the relational service
-/// and the object store. Both optional; an empty table names neither.
+/// `[cluster.data]` — the data plane's namespace: postgres and the object
+/// store. Both optional; an empty table names neither.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Database {
-    /// The relational service: a single-node postgres on this host, bound to
-    /// loopback. Absent: no relation.
-    pub relation: Option<HostName>,
+pub struct Data {
+    /// postgres: a single-node database on this host, bound to loopback.
+    /// Absent: no database.
+    pub database: Option<HostName>,
     /// The object store's hosts. A bare list names them with the default
     /// grace; a table adds the grace period. App-era vocabulary: parsed and
     /// locked now, no service yet.
@@ -327,13 +327,13 @@ pub struct Database {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Object {
-    /// `[cluster.database] object = ["<host>", …]` — the hosts, default grace.
+    /// `[cluster.data] object = ["<host>", …]` — the hosts, default grace.
     Hosts(Vec<HostName>),
-    /// `[cluster.database.object]` — the hosts and their grace period.
+    /// `[cluster.data.object]` — the hosts and their grace period.
     Table(ObjectDecl),
 }
 
-/// `[cluster.database.object]` — the object-store hosts and the days a
+/// `[cluster.data.object]` — the object-store hosts and the days a
 /// tombstoned object lingers before collection.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -412,7 +412,7 @@ impl Manifest {
         }
         let object_hosts = self
             .cluster
-            .database
+            .data
             .as_ref()
             .and_then(|d| d.object.as_ref())
             .into_iter()
