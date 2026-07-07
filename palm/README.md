@@ -1,7 +1,7 @@
 # palm
 
 The deploy pipeline, one direction: manifest → resolve → lock → deploy. One library; `cli/` (the `palm`
-binary) and `daemon/` (`012-host`, the pull daemon) are its thin binaries.
+binary) and `daemon/` (`012-palm-daemon`, the pull daemon) are its thin binaries.
 
 ## The map
 

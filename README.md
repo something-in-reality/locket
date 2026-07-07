@@ -8,10 +8,10 @@ contracts that cross a host boundary.
 ## Layout
 
 ```
-palm/           library + palm/cli (the palm binary) + palm/daemon (012-host, the pull daemon)
+palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon)
 network/        the network daemon (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
-nix/            the cluster interpreter (nix/interpreter) and build modules (nix/build)
+nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
 flake.nix       wires everything; exposes lib.composeLock
 ```
 
@@ -25,7 +25,7 @@ clusters/<c>/cluster.toml   (human-written)
         ▼  palm lock        resolve → lock
 clusters/<c>/cluster.lock           (generated, committed)
         │
-        ▼  nix/interpreter/compose.nix  interpret
+        ▼  nix/compose.nix  interpret
 nixosConfigurations         (closures)
 ```
 
@@ -62,8 +62,8 @@ palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 
 `--seed` is the 32-byte hex root of trust. `palm lock` authors the lock;
 `palm deploy` reads remote main (a stale committed lock refuses), converges
-the local host, and publishes instructions the other hosts' 012-host agents
-consume — or one build instruction, when the cluster names a builder.
+the local host, and publishes instructions the other hosts' 012-palm-daemon
+agents consume — or one build instruction, when the cluster names a builder.
 
 ## ssh
 
