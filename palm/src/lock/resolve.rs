@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::Seed;
 use crate::lock::manifest::{Manifest, Relay};
-use crate::lock::{Cache, Lock, Pin};
+use crate::lock::{App, Cache, Lock, Pin};
 
 mod check;
 mod features;
@@ -173,6 +173,19 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.
         pin: None,
+        apps: manifest
+            .apps
+            .iter()
+            .map(|(name, a)| {
+                (
+                    name.clone(),
+                    App {
+                        source: a.source.clone(),
+                        hosts: a.hosts.clone(),
+                    },
+                )
+            })
+            .collect(),
         hosts,
     };
 

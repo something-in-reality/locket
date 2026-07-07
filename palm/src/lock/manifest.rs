@@ -123,6 +123,22 @@ pub struct Manifest {
     #[serde(default)]
     pub cluster: ClusterDefaults,
     pub hosts: BTreeMap<HostName, ManifestHost>,
+    /// `[apps.<name>]` — apps placed onto hosts. Keyed by app name, which
+    /// rides the host-name grammar. Empty when the cluster declares none.
+    #[serde(default)]
+    pub apps: BTreeMap<HostName, ManifestApp>,
+}
+
+/// `[apps.<name>]` — one app placed onto hosts. v0 vocabulary: a flake ref and
+/// the hosts it lands on. No rev pin, no demand-chain, no wiring yet — those
+/// ride the build session; this is placement, validated at read time.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestApp {
+    /// A flake ref, e.g. `github:012-dev/collector`. Non-empty, no spaces.
+    pub source: String,
+    /// The hosts this app is placed on; every entry must be a declared host.
+    pub hosts: Vec<HostName>,
 }
 
 /// `[cluster]` — what holds for the whole cluster: the shared featureset and
@@ -404,6 +420,19 @@ impl Manifest {
         for host in object_hosts {
             if !self.hosts.contains_key(host.as_str()) {
                 bail!("cluster names object host `{host}` but declares no such host");
+            }
+        }
+        for (app, decl) in &self.apps {
+            if decl.source.trim().is_empty() {
+                bail!("app `{app}`: source is empty — name a flake ref");
+            }
+            if decl.source.split_whitespace().count() > 1 {
+                bail!("app `{app}`: source `{}` has spaces", decl.source);
+            }
+            for host in &decl.hosts {
+                if !self.hosts.contains_key(host.as_str()) {
+                    bail!("app `{app}` names host `{host}` but declares no such host");
+                }
             }
         }
         for (host, decl) in &self.hosts {

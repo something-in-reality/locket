@@ -287,6 +287,107 @@ fn database_absent_carries_neither_relation_nor_object() {
 }
 
 #[test]
+fn app_on_a_declared_host_locks() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+
+        [apps.collector]
+        source = "github:012-dev/collector"
+        hosts = ["a"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    let app = &resolved.lock.apps["collector"];
+    assert_eq!(app.source, "github:012-dev/collector");
+    assert_eq!(
+        app.hosts.iter().map(|h| h.as_str()).collect::<Vec<_>>(),
+        ["a"]
+    );
+}
+
+#[test]
+fn app_naming_an_undeclared_host_refuses() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+
+        [apps.collector]
+        source = "github:012-dev/collector"
+        hosts = ["ghost"]
+        "#,
+    );
+
+    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
+        .err()
+        .expect("resolve should refuse");
+
+    assert!(err.to_string().contains("ghost"), "{err:#}");
+}
+
+#[test]
+fn no_apps_is_absent_from_the_lock() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert!(resolved.lock.apps.is_empty());
+    // skip_serializing_if empty: no `apps` key in the rendered lock.
+    assert!(
+        !resolved.rendered.contains("\"apps\""),
+        "{}",
+        resolved.rendered
+    );
+}
+
+#[test]
+fn app_with_a_spaced_source_refuses() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+
+        [apps.collector]
+        source = "github:012-dev/collector extra"
+        hosts = ["a"]
+        "#,
+    );
+
+    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
+        .err()
+        .expect("resolve should refuse");
+
+    assert!(err.to_string().contains("spaces"), "{err:#}");
+}
+
+#[test]
 fn resolve_refuses_a_feature_that_does_not_exist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());

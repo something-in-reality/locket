@@ -114,7 +114,19 @@ pub struct Lock {
     /// pre-author draft `resolve` produces; a committed lock always carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
+    /// Apps placed onto hosts, keyed by app name. App-era vocabulary: the
+    /// placement is locked now; rev-pinning and wiring ride the build session.
+    /// Empty: no apps.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<HostName, App>,
     pub hosts: BTreeMap<HostName, Host>,
+}
+
+/// An app as the lock carries it: its flake ref and the hosts it lands on.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct App {
+    pub source: String,
+    pub hosts: Vec<HostName>,
 }
 
 /// The cache as the lock carries it. Both halves derive from declarations:
