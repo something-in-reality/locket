@@ -35,11 +35,17 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolv
 /// Drive every host toward remote main. With a builder declared, palm's part
 /// is publishing the instruction and delivering what only the seed can open;
 /// without one, the degenerate direct converge.
+///
+/// Exit contract: a nonzero exit means the deploy did not fully succeed.
+/// Cloud convergence is a hard prerequisite — its failure aborts before any
+/// build or deploy publishes. Only the cache-ensure step is best-effort:
+/// hosts converge while the cache catches up.
 pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
 
     // Resources converge before machines do; the rendered cloud config is a
-    // materialisation of the rev, the state beside it machine-local.
+    // materialisation of the rev, the state beside it machine-local. A failed
+    // converge aborts here — a Build must never publish over unhealthy cloud.
     cloud::commit(seed, &resolved, &src.local)?;
     cloud::converge(&resolved, &src.local)?;
 
