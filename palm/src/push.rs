@@ -25,6 +25,21 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     }
     let root = resolved.root.clone();
 
+    // A dirty tree pushes a clean HEAD over an uncommitted lock; git answers
+    // "Everything up-to-date" and the stale truth ships.
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["status", "--porcelain"])
+        .output()
+        .context("running git status")?;
+    if !status.status.success() {
+        bail!("git status exited with {}", status.status);
+    }
+    if !status.stdout.is_empty() {
+        bail!("the data repo has uncommitted changes — commit before push");
+    }
+
     // Every cluster in the repo validates seedlessly, as the hook would.
     for entry in std::fs::read_dir(root.join("clusters")).context("reading clusters/")? {
         let dir = entry?.path();

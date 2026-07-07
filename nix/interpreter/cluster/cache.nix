@@ -18,6 +18,9 @@ lib.mkIf (cache != null) (
       nix.settings = {
         substituters = [ "http://${addrs.cache}/012" ];
         trusted-public-keys = [ cache.key ];
+        # A dead cache degrades to building from source in seconds.
+        fallback = true;
+        connect-timeout = 5;
       };
     }
     (lib.mkIf (cache.host == config.networking.hostName) {

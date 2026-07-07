@@ -30,6 +30,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
 
+/// A dead broker costs this much, not a hang: the connect is bounded.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// An appended record. Iggy assigns `offset` and `timestamp`; a consumer is a
 /// position in this sequence.
 #[derive(Clone, Debug)]
@@ -90,7 +93,10 @@ impl Log {
     pub async fn open(addr: &str) -> Result<Self> {
         let client = IggyClient::from_connection_string(&format!("iggy://iggy:iggy@{addr}"))
             .context("iggy connection string")?;
-        client.connect().await.context("connect to the log")?;
+        tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
+            .await
+            .with_context(|| format!("the log at {addr} did not answer"))?
+            .context("connect to the log")?;
         Ok(Self {
             client: Arc::new(client),
             producers: Arc::new(Mutex::new(HashMap::new())),
