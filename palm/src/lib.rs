@@ -19,35 +19,36 @@
 //!        ▼  nix/compose.nix — the one interpreter
 //! nixosConfigurations                      (closures)
 //! ```
+//!
+//! Modules are grouped in dependency order: each group uses only groups above it.
 
-// authoring: manifest in, lock out
-pub mod lock;
+// vocabulary — the terms everything else speaks
+pub mod identity;
 pub mod manifest;
+pub mod mesh;
+mod proc;
+pub mod protocol;
+
+// the artifact — what declarations become
+pub mod lock;
+
+// the reader
 pub mod resolve;
 
-// custody: the seed, its keys, its secrets
-pub mod identity;
-pub mod rotate;
-pub mod secret;
-
-// shipping: remote main is truth
-pub mod push;
-pub mod remote;
-
-// converging: build, deliver, switch
+// the edges — store, secrets, remote, cloud, machine, mesh doors
 pub mod activate;
 pub mod cache;
 pub mod cloud;
-pub mod deploy;
-pub mod nix;
-pub mod protocol;
-
-// the mesh: dial, enroll, bridge
 pub mod enroll;
-pub mod mesh;
+pub mod nix;
+pub mod remote;
+pub mod secret;
 pub mod ssh;
 
-mod proc;
+// the drivers — the verbs
+pub mod deploy;
+pub mod push;
+pub mod rotate;
 
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
 pub use manifest::{FeaturePath, HostName, Manifest, Subpath, System};
