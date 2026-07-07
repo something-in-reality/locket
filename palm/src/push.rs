@@ -62,7 +62,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             .to_string(),
     );
 
-    let remote = crate::rev::remote(&root)?;
+    let remote = crate::remote::remote(&root)?;
 
     // The token reaches git through the environment, never argv or disk.
     let status = Command::new("git")

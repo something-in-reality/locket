@@ -10,13 +10,13 @@ use crate::identity::Seed;
 use crate::manifest::HostName;
 use crate::protocol::{self, Deploy};
 use crate::resolve::{self, Resolved};
-use crate::{activate, cache, cloud, nix, rev, secret};
+use crate::{activate, cache, cloud, nix, remote, secret};
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
 /// clone contributes nothing but the pointer. A rev whose committed lock no
 /// longer matches its own manifest refuses.
-pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolved)> {
-    let src = rev::fetch(cluster)?;
+pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Resolved)> {
+    let src = remote::fetch(cluster)?;
     let mut resolved = resolve::resolve(seed, &src.cluster)?;
     let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
@@ -26,7 +26,7 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(rev::Source, Resolv
     println!(
         "cluster `{}`: remote main {} — {} hosts",
         resolved.lock.cluster,
-        rev::short(&src.rev),
+        remote::short(&src.rev),
         resolved.lock.hosts.len(),
     );
     Ok((src, resolved))
@@ -86,7 +86,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
 }
 
 /// Publish the one instruction a builder cluster needs: build this rev.
-fn publish_build(src: &rev::Source, resolved: &Resolved) -> Result<()> {
+fn publish_build(src: &remote::Source, resolved: &Resolved) -> Result<()> {
     let build = protocol::Build {
         cluster: resolved.lock.cluster.clone(),
         url: src.url.clone(),
@@ -99,7 +99,7 @@ fn publish_build(src: &rev::Source, resolved: &Resolved) -> Result<()> {
         log.publish(protocol::BUILD, &build).await?;
         println!(
             "build {} published — the builder takes it from here",
-            rev::short(&src.rev)
+            remote::short(&src.rev)
         );
         Ok(())
     })
@@ -181,7 +181,7 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
         .cloned()
 }
 
-fn converge(seed: &Seed, resolved: &Resolved, src: &rev::Source, host: &str) -> Result<PathBuf> {
+fn converge(seed: &Seed, resolved: &Resolved, src: &remote::Source, host: &str) -> Result<PathBuf> {
     let toplevel = nix::build(&src.root, &resolved.path, host, "toplevel")?;
     let switched = activate::current_generation().as_deref() != Some(&toplevel);
     // Content before the switch: a unit the new closure starts may read a

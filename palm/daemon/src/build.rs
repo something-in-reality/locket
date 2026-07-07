@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures::{StreamExt, pin_mut};
 use palm::protocol::{self, Build, Deploy};
-use palm::{cache, lock::Lock, nix, rev};
+use palm::{cache, lock::Lock, nix, remote};
 use tracing::{info, warn};
 
 /// The builder's push credential, delivered by palm every deploy.
@@ -23,7 +23,7 @@ pub async fn run(log: Log, host: String) -> Result<()> {
         let event = event.context("reading the build topic")?;
         if event.is::<Build>() {
             let build = event.decode::<Build>()?;
-            let span = tracing::info_span!("build", rev = %rev::short(&build.rev));
+            let span = tracing::info_span!("build", rev = %remote::short(&build.rev));
             let _guard = span.enter();
             // A failed build is reported and committed past — the next push
             // publishes a fresh rev; there is nothing to retry into.
@@ -38,7 +38,7 @@ pub async fn run(log: Log, host: String) -> Result<()> {
 
 async fn enact(log: &Log, build: &Build) -> Result<()> {
     let (root, lock) = tokio::task::block_in_place(|| -> Result<_> {
-        let root = rev::prefetch(&build.url, &build.rev)?;
+        let root = remote::prefetch(&build.url, &build.rev)?;
         let path = root
             .join("clusters")
             .join(&build.cluster)
