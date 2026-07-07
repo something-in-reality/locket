@@ -327,7 +327,7 @@ fn write_secrets(root: &str, secrets: &[palm::mesh::enroll::Delivered]) -> Resul
                 .decode(s.data.as_bytes())
                 .with_context(|| format!("decoding the secret for {}", s.dst))?,
         );
-        write_born(root, &s.dst, &plain).with_context(|| s.dst.clone())?;
+        write_born_as(root, &s.dst, &plain, s.uid).with_context(|| s.dst.clone())?;
         println!("born with {}", s.dst);
     }
     Ok(())
@@ -336,15 +336,40 @@ fn write_secrets(root: &str, secrets: &[palm::mesh::enroll::Delivered]) -> Resul
 /// Root-owned, 0600, under `root` — the persist tree the composed system
 /// binds over `dst` on metal, `/` itself on a cloud member's stateful disk.
 fn write_born(root: &str, dst: &str, content: &[u8]) -> Result<()> {
+    write_born_as(root, dst, content, None)
+}
+
+/// The account behind `uid` doesn't exist yet — its uid is a lock fact, so
+/// the file and every directory this write creates are owned at birth
+/// (group `users`, the composed system's default for humans).
+fn write_born_as(root: &str, dst: &str, content: &[u8], uid: Option<u32>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    const USERS_GID: u32 = 100;
     let path = format!("{root}{dst}");
     let dir = Path::new(&path)
         .parent()
         .with_context(|| format!("{dst} has no parent"))?;
+    let mut created = Vec::new();
+    let mut probe = dir.to_path_buf();
+    while !probe.exists() {
+        created.push(probe.clone());
+        match probe.parent() {
+            Some(p) => probe = p.to_path_buf(),
+            None => break,
+        }
+    }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     std::fs::write(&path, content).with_context(|| format!("writing {path}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .with_context(|| format!("restricting {path}"))?;
+    if let Some(uid) = uid {
+        for dir in created.iter().rev() {
+            std::os::unix::fs::chown(dir, Some(uid), Some(USERS_GID))
+                .with_context(|| format!("owning {}", dir.display()))?;
+        }
+        std::os::unix::fs::chown(&path, Some(uid), Some(USERS_GID))
+            .with_context(|| format!("owning {path}"))?;
+    }
     Ok(())
 }
 

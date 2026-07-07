@@ -165,6 +165,11 @@ pub struct User {
     /// tree (e.g. `features/users/dyl/default.nix`). compose imports the real
     /// file by subpath.
     pub module: Subpath,
+    /// The account's uid, derived purely from the name — the same on every
+    /// host and cluster, known before first boot, so enrollment can chown a
+    /// home that doesn't exist yet. Absent only in pre-derivation locks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
 }
 
 /// One thing that survives a reboot on a pool host. Declared directories and

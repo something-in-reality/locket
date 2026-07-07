@@ -26,6 +26,7 @@ pub(super) fn enumerate_modules(
                 users.push(User {
                     name: user.to_string(),
                     module: subpath(root, &default_nix)?,
+                    uid: Some(derived_uid(user)),
                 });
                 Some(default_nix)
             }
@@ -38,7 +39,29 @@ pub(super) fn enumerate_modules(
             modules.push(subpath(root, &p)?);
         }
     }
+    for (i, a) in users.iter().enumerate() {
+        for b in &users[i + 1..] {
+            if a.uid == b.uid && a.name != b.name {
+                bail!(
+                    "uid collision: `{}` and `{}` both derive {} — rename one",
+                    a.name,
+                    b.name,
+                    a.uid.unwrap_or_default()
+                );
+            }
+        }
+    }
     Ok((modules, users))
+}
+
+/// A uid purely in the name: sha256 folded into 3000..29999 — above the
+/// system and first-human ranges, below the dynamic ones. Seed-independent by
+/// design: a name is the same account everywhere, and rotation moves no
+/// files. Collisions refuse at resolve, so the range holds one name each.
+fn derived_uid(name: &str) -> u32 {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(format!("012/uid/{name}"));
+    3000 + (u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 27000)
 }
 
 pub(super) fn place_files(
@@ -117,4 +140,23 @@ fn rel_ancestors(rel: &str) -> Vec<String> {
         out.push(acc.clone());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derived_uid;
+
+    #[test]
+    fn uids_are_pure_in_the_name() {
+        assert_eq!(derived_uid("dyl"), derived_uid("dyl"));
+        assert_ne!(derived_uid("dyl"), derived_uid("root"));
+    }
+
+    #[test]
+    fn uids_land_between_system_and_dynamic_ranges() {
+        for name in ["dyl", "root", "alice", "bob", "postgres"] {
+            let uid = derived_uid(name);
+            assert!((3000..30000).contains(&uid), "{name} derived {uid}");
+        }
+    }
 }

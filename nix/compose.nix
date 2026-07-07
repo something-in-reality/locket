@@ -36,10 +36,12 @@ let
       lib.recursiveUpdate (apply (v.system or { })) (apply (v.nixos or { }));
 
   # Render a `users/<name>` feature's `user = {…}` into the module system; a declared shell enables its program.
+  # The uid is the lock's derived fact — files a host is born with already carry it.
   userModule =
-    name: decl:
+    user: decl:
     { pkgs, ... }:
     let
+      name = user.name;
       cfg = decl.user or { };
       shell = lib.optionalAttrs (cfg ? shell) { shell = pkgs.${cfg.shell}; };
     in
@@ -47,7 +49,8 @@ let
       users.users.${name} =
         builtins.removeAttrs cfg [ "shell" ]
         // shell
-        // lib.optionalAttrs (name != "root") { isNormalUser = true; };
+        // lib.optionalAttrs (name != "root") { isNormalUser = true; }
+        // lib.optionalAttrs (user ? uid && user.uid != null) { uid = user.uid; };
     }
     // lib.optionalAttrs (cfg ? shell) { programs.${cfg.shell}.enable = true; };
 
@@ -107,7 +110,7 @@ let
           ./cluster/palm.nix
         ]
         ++ map (sub: route (import (tree + "/${sub}"))) host.modules
-        ++ map (u: userModule u.name (import (tree + "/${u.module}"))) host.users
+        ++ map (u: userModule u (import (tree + "/${u.module}"))) host.users
         # Per-host feature settings, fed into the schema each feature declares as
         # `options.settings.<feature>` (typed and validated there).
         ++ lib.optional (host.settings != { }) { config.settings = host.settings; }

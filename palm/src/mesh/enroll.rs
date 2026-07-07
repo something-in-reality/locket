@@ -59,19 +59,23 @@ pub struct Offer {
     pub key: Zeroizing<String>,
     /// The toplevel store path the NAR stream realises.
     pub closure: String,
-    /// Root-owned secrets the host is born with — sealed-repo plaintexts and
-    /// derived credentials, so a first boot is a complete one. Home secrets
-    /// wait for the first deploy: their owners' uids don't exist at install.
+    /// Every secret the host is born with — sealed-repo plaintexts (home
+    /// trees included: uids are lock facts, known before the account exists)
+    /// and derived credentials. A first boot is a complete one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<Delivered>,
 }
 
-/// One root-owned file the installer writes into the target, mode 0600.
+/// One file the installer writes into the target, mode 0600.
 #[derive(Serialize, Deserialize)]
 pub struct Delivered {
     pub dst: String,
     /// The plaintext, base64 — it rides only this E2E stream, zeroed on drop.
     pub data: Zeroizing<String>,
+    /// The owning uid; absent means root. The account doesn't exist yet —
+    /// the uid is the lock's derived fact, so ownership lands at birth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
 }
 
 /// The installer's verdict, as one JSON line back.
@@ -283,8 +287,9 @@ async fn deliver(
     Ok(done.detail)
 }
 
-/// What the host is born holding: every root-tree sealed secret's plaintext
-/// and the derived credentials its roles read.
+/// What the host is born holding: every sealed secret's plaintext — home
+/// trees owned by their lock-derived uids — and the derived credentials its
+/// roles read.
 fn born_secrets(
     seed: &Seed,
     resolved: &crate::lock::resolve::Resolved,
@@ -293,17 +298,35 @@ fn born_secrets(
     use base64::Engine;
     let b64 = &base64::engine::general_purpose::STANDARD;
     let entry = &resolved.lock.hosts[host];
+    let humans: Vec<String> = entry
+        .users
+        .iter()
+        .map(|u| u.name.clone())
+        .filter(|n| n != "root")
+        .collect();
+    let uid_of = |owner: &str| {
+        entry
+            .users
+            .iter()
+            .find(|u| u.name == owner)
+            .and_then(|u| u.uid)
+    };
     let mut out = Vec::new();
-    for (dst, plain) in secret::root_payloads(seed, &resolved.root, &entry.features)? {
+    for (file, plain) in secret::born_payloads(seed, &resolved.root, &entry.features, &humans)? {
         out.push(Delivered {
-            dst,
+            dst: file.dst,
             data: Zeroizing::new(b64.encode(plain.as_slice())),
+            uid: match file.owner.as_str() {
+                "root" => None,
+                owner => uid_of(owner),
+            },
         });
     }
     for (dst, content) in deploy::derived(seed, resolved, host)? {
         out.push(Delivered {
             dst,
             data: Zeroizing::new(b64.encode(content.as_bytes())),
+            uid: None,
         });
     }
     Ok(out)
