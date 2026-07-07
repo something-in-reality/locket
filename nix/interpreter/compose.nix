@@ -1,6 +1,5 @@
 # The one interpreter: lock → nixosConfigurations. palm injects the feature
-# tree's store path into the pin; fetchTree verifies it. A host's machine
-# story is its layout module, named by the lock.
+# tree's store path into the pin; fetchTree verifies it.
 {
   lib,
   nixpkgs,
@@ -61,27 +60,18 @@ let
   };
 
   # A host's machine story: metal, by definition of membership — its boot
-  # contract and disk layout. (Substrate machines — the relay — are composed
-  # in fleet.nix, not here.) Unknown values fail the attr lookup loudly.
-  layoutModules =
-    host:
-    {
-      pool = [
-        ./hardware/boot.nix
-        (import ./hardware/pool.nix { inherit disko impermanence; })
-      ];
-      flat = [
-        ./hardware/boot.nix
-        ./hardware/flat.nix
-      ];
-    }
-    .${host.layout};
+  # contract and the pool disk recipe. (Substrate machines — the relay — are
+  # composed in fleet.nix, not here.)
+  hardwareModules = [
+    ./hardware/boot.nix
+    (import ./hardware/pool.nix { inherit disko impermanence; })
+  ];
 
   mkHost =
     name: host:
     nixpkgs.lib.nixosSystem {
       modules =
-        layoutModules host
+        hardwareModules
         ++ [
           {
             networking.hostName = name;

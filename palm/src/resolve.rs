@@ -229,7 +229,6 @@ fn resolve_host(
 
     Ok(Host {
         system,
-        layout: decl.layout,
         persist,
         features,
         users,

@@ -112,16 +112,6 @@ impl System {
     }
 }
 
-/// A metal host's disk layout. `Pool` is the layout — ESP + one pool, tmpfs
-/// root; `Flat` marks hosts born before it and dies when the last is reborn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Layout {
-    #[default]
-    Pool,
-    Flat,
-}
-
 // ---------------------------------------------------------------------------
 // Manifest: clusters/<name>/cluster.toml, exactly as written.
 
@@ -187,9 +177,6 @@ pub struct ManifestHost {
     /// cluster features (`[cluster] features`) are prepended at resolve time
     /// and must not be repeated here.
     pub features: Vec<FeaturePath>,
-    /// Declared only as `"flat"` on hosts born before the pool recipe.
-    #[serde(default)]
-    pub layout: Layout,
     /// Absolute paths that survive a reboot on a pool host, beyond the
     /// recipe's base set (e.g. `/home/dyl`). Ownership is derived, not
     /// declared: a path under a declared user's home belongs to that user.
