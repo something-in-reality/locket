@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::enroll::{dial, endpoint};
+use crate::enroll::{Relay, dial, endpoint};
 use crate::lock::Lock;
 
 /// The ssh forwarding ALPN irohd serves on every host. A wire constant, not
@@ -27,11 +27,11 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
         .with_context(|| format!("lock names no host `{host}`"))?
         .endpoint
         .to_string();
-    let relay = lock.relay.clone();
+    let relay = Relay::parse_opt(lock.relay.as_deref())?;
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_deref(), Vec::new(), None).await?;
-        let conn = dial(&ep, &id, &[], relay.as_deref(), ALPN).await?;
+        let ep = endpoint(relay.as_ref(), Vec::new(), None).await?;
+        let conn = dial(&ep, &id, &[], relay.as_ref(), ALPN).await?;
         let (send, recv) = conn.open_bi().await.context("opening the ssh stream")?;
         tracing::info!(%host, "dialed sshd over the mesh");
 

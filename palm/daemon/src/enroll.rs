@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium, dial, endpoint};
+use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium, Relay, dial, endpoint};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub async fn run() -> Result<()> {
@@ -18,15 +18,9 @@ pub async fn run() -> Result<()> {
         medium.host, medium.cluster, medium.palm
     );
 
-    let ep = endpoint(medium.relay.as_deref(), Vec::new(), None).await?;
-    let conn = dial(
-        &ep,
-        &medium.palm,
-        &medium.addrs,
-        medium.relay.as_deref(),
-        ALPN,
-    )
-    .await?;
+    let relay = Relay::parse_opt(medium.relay.as_deref())?;
+    let ep = endpoint(relay.as_ref(), Vec::new(), None).await?;
+    let conn = dial(&ep, &medium.palm, &medium.addrs, relay.as_ref(), ALPN).await?;
     let (mut send, recv) = conn.open_bi().await.context("opening the enroll stream")?;
 
     let mut hello = serde_json::to_vec(&Hello {

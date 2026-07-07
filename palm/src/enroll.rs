@@ -11,6 +11,54 @@ use anyhow::{Context, Result, bail};
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
+
+/// Where the mesh homes: n0's public set, or the cluster's own relay. The
+/// same shape irohd carries — parsed once at each edge from the `"default"`
+/// -or-url string the lock and medium spell. palm and irohd share the shape,
+/// never the code.
+pub enum Relay {
+    Default,
+    Owned(RelayUrl),
+}
+
+impl Relay {
+    /// Parse the relay as the lock and medium write it: `"default"` for n0's
+    /// set, otherwise a relay url.
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "default" => Relay::Default,
+            url => Relay::Owned(
+                url.parse()
+                    .with_context(|| format!("`{url}` is not a relay url"))?,
+            ),
+        })
+    }
+
+    /// Parse an optional relay string; `None` stays `None`.
+    pub fn parse_opt(s: Option<&str>) -> Result<Option<Self>> {
+        s.map(Relay::parse).transpose()
+    }
+
+    fn mode(relay: Option<&Relay>) -> RelayMode {
+        match relay {
+            Some(Relay::Default) => RelayMode::Default,
+            Some(Relay::Owned(url)) => RelayMode::Custom(RelayMap::from(url.clone())),
+            None => RelayMode::Disabled,
+        }
+    }
+
+    /// Attach the relay to a dial address: the owned relay is one url; the
+    /// default set is all of n0's, and iroh tries each — the peer homes on one.
+    fn attach(&self, addr: EndpointAddr) -> EndpointAddr {
+        match self {
+            Relay::Owned(url) => addr.with_relay_url(url.clone()),
+            Relay::Default => iroh::defaults::prod::default_relay_map()
+                .urls::<Vec<_>>()
+                .into_iter()
+                .fold(addr, |addr, url| addr.with_relay_url(url)),
+        }
+    }
+}
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::identity::{self, Seed};
@@ -87,22 +135,14 @@ pub const SESSION_PORT: u16 = 8013;
 /// enroll ALPN on the fixed session port, the installer accepts nothing and
 /// dials. Identity is the token, not the key, so no key is ever stored.
 pub async fn endpoint(
-    relay: Option<&str>,
+    relay: Option<&Relay>,
     alpns: Vec<Vec<u8>>,
     port: Option<u16>,
 ) -> Result<Endpoint> {
     let builder = || -> Result<_> {
-        let relay_mode = match relay {
-            Some("default") => RelayMode::Default,
-            Some(url) => RelayMode::Custom(RelayMap::from(
-                url.parse::<RelayUrl>()
-                    .with_context(|| format!("`{url}` is not a relay url"))?,
-            )),
-            None => RelayMode::Disabled,
-        };
         let b = Endpoint::builder(presets::Minimal)
             .alpns(alpns.clone())
-            .relay_mode(relay_mode);
+            .relay_mode(Relay::mode(relay));
         Ok(match port {
             Some(port) => b
                 .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
@@ -123,14 +163,12 @@ pub async fn endpoint(
     }
 }
 
-/// Dial `id` at its known socket addresses, taking the relay along. The
-/// owned relay is one address; `"default"` attaches the whole default set —
-/// the peer is homed on one of them, and iroh tries each.
+/// Dial `id` at its known socket addresses, taking the relay along.
 pub async fn dial(
     ep: &Endpoint,
     id: &str,
     addrs: &[std::net::SocketAddr],
-    relay: Option<&str>,
+    relay: Option<&Relay>,
     alpn: &[u8],
 ) -> Result<iroh::endpoint::Connection> {
     let id = id
@@ -140,16 +178,8 @@ pub async fn dial(
     for a in addrs {
         addr = addr.with_ip_addr(*a);
     }
-    match relay {
-        Some("default") => {
-            for url in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
-                addr = addr.with_relay_url(url);
-            }
-        }
-        Some(url) => {
-            addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
-        }
-        None => {}
+    if let Some(relay) = relay {
+        addr = relay.attach(addr);
     }
     ep.connect(addr, alpn)
         .await
@@ -174,7 +204,10 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     nix::gc_root(&toplevel, &root)?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
-    let relay = resolved.lock.relay.clone();
+    // The lock spells the relay as a string; parse once for the endpoint, keep
+    // the raw form as the medium's fallback when no home relay is observed.
+    let relay_decl = resolved.lock.relay.clone();
+    let relay = Relay::parse_opt(relay_decl.as_deref())?;
 
     let offer = Offer {
         cluster: resolved.lock.cluster.clone(),
@@ -185,7 +218,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     };
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
+        let ep = endpoint(relay.as_ref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
 
         // Dialable before the medium is written: the medium says where with
         // concrete facts — observed addresses and the observed home relay,
@@ -203,7 +236,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 .relay_urls()
                 .next()
                 .map(|u| u.to_string())
-                .or_else(|| relay.clone()),
+                .or(relay_decl),
         };
         let img_path = medium_out
             .map(Path::to_path_buf)
