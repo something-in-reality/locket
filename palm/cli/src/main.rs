@@ -3,16 +3,17 @@
 //! subcommand is one verb of that workflow.
 
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::Seed;
 use palm::converge::deploy;
 use palm::lock::resolve;
 use palm::mesh::{enroll, ssh};
 use palm::repo::push;
 use palm::seed::{rotate, secret};
+use palm::{HostName, Seed};
 
 #[derive(Parser)]
 #[command(
@@ -21,7 +22,7 @@ use palm::seed::{rotate, secret};
     disable_help_subcommand = true,
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
-        Author:  secret, check — seal secrets and validate locally.\n\
+        Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
         Ship:    push, build, deploy — validate, push, and converge remote main.\n\
         Operate: enroll, ssh        — provision a host, and reach its shell.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
@@ -35,6 +36,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Scaffold an app repo from the belmont app template.
+    ///
+    /// Creates the directory, applies `#app`, substitutes the app name, and
+    /// makes the first commit.
+    New {
+        /// The app's name — lowercase, digits, dashes (the crate/host grammar).
+        name: String,
+        /// Where to create it (default: `./<name>`).
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     /// Seal plaintext into a `.secret` a feature tree carries.
     Secret {
         /// Destination `.secret` file (inside a feature's home/ or root/ tree).
@@ -144,6 +156,77 @@ fn split_target(target: &std::path::Path) -> Result<(PathBuf, String)> {
     Ok((cluster, host))
 }
 
+/// The belmont app template and the placeholder name it scaffolds under.
+const APP_TEMPLATE: &str = "github:012-dev/belmont#app";
+const PLACEHOLDER: &str = "app-template";
+
+/// An app name rides the host-name grammar: lowercase, digits, dashes.
+fn app_name(name: &str) -> Result<HostName> {
+    HostName::try_from(name.to_string()).context("invalid app name")
+}
+
+/// Scaffold an app repo: create the dir, apply the template, substitute the
+/// app name, and initialise git with one commit. One product line per fact.
+fn new(name: &str, dir: Option<&Path>) -> Result<()> {
+    let name = app_name(name)?;
+    let dir = dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(name.as_str()));
+
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    println!("created {}", dir.display());
+
+    run(
+        Command::new("nix")
+            .current_dir(&dir)
+            .args(["flake", "init", "-t", APP_TEMPLATE]),
+        "nix flake init",
+    )?;
+
+    // Substitute the template's placeholder name wherever the scaffold carries
+    // it; a `{{name}}` marker is honoured the same way.
+    for file in ["flake.nix", "Cargo.toml", "app.toml"] {
+        let path = dir.join(file);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let subbed = text
+            .replace(PLACEHOLDER, name.as_str())
+            .replace("{{name}}", name.as_str());
+        if subbed != text {
+            std::fs::write(&path, subbed).with_context(|| format!("writing {}", path.display()))?;
+        }
+    }
+    println!("template applied → {name}");
+
+    run(
+        Command::new("git").arg("-C").arg(&dir).arg("init"),
+        "git init",
+    )?;
+    run(
+        Command::new("git").arg("-C").arg(&dir).args(["add", "-A"]),
+        "git add",
+    )?;
+    run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["commit", "-m", "init"]),
+        "git commit",
+    )?;
+    println!("git initialized");
+    Ok(())
+}
+
+/// Run a scaffold shell-out to completion, bailing on a nonzero exit.
+fn run(cmd: &mut Command, what: &str) -> Result<()> {
+    let status = cmd.status().with_context(|| format!("running {what}"))?;
+    if !status.success() {
+        bail!("{what} exited with {status}");
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -165,6 +248,7 @@ fn main() -> Result<()> {
         .init();
 
     match cli.cmd {
+        Cmd::New { name, dir } => new(&name, dir.as_deref()),
         Cmd::Check { cluster } => resolve::check(&cluster),
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
@@ -230,6 +314,21 @@ fn main() -> Result<()> {
             std::fs::write(&path, sealed).with_context(|| format!("writing {}", path.display()))?;
             println!("sealed → {}", path.display());
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::app_name;
+
+    #[test]
+    fn app_name_takes_kebab_and_refuses_the_rest() {
+        for ok in ["collector", "data-collector", "app0"] {
+            assert!(app_name(ok).is_ok(), "{ok} should be a valid app name");
+        }
+        for bad in ["Collector", "data_collector", "app name", "", "app/x"] {
+            assert!(app_name(bad).is_err(), "{bad} should be refused");
         }
     }
 }
