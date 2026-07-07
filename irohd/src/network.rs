@@ -68,13 +68,19 @@ impl Roster {
         Ok(Roster { peers, relay })
     }
 
-    /// The dialable address of a roster peer: its key plus the cluster relay.
-    /// The default set names no single address to attach — those dials lean
-    /// on direct paths and mDNS.
+    /// The dialable address of a roster peer: its key plus the cluster relay
+    /// — the owned one, or the whole default set (the peer is homed on one
+    /// of them, and iroh tries each).
     pub fn addr_for(&self, peer: &Peer) -> EndpointAddr {
         let mut addr = EndpointAddr::new(peer.id);
-        if let Some(Relay::Owned(url)) = &self.relay {
-            addr = addr.with_relay_url(url.clone());
+        match &self.relay {
+            Some(Relay::Owned(url)) => addr = addr.with_relay_url(url.clone()),
+            Some(Relay::Default) => {
+                for url in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
+                    addr = addr.with_relay_url(url);
+                }
+            }
+            None => {}
         }
         addr
     }

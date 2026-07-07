@@ -123,9 +123,9 @@ pub async fn endpoint(
     }
 }
 
-/// Dial `id` at its known socket addresses, taking the relay along when the
-/// cluster owns one (`"default"` names a set, not an address — direct paths
-/// and mDNS carry that case). Empty `addrs` leans on discovery.
+/// Dial `id` at its known socket addresses, taking the relay along. The
+/// owned relay is one address; `"default"` attaches the whole default set —
+/// the peer is homed on one of them, and iroh tries each.
 pub async fn dial(
     ep: &Endpoint,
     id: &str,
@@ -140,8 +140,16 @@ pub async fn dial(
     for a in addrs {
         addr = addr.with_ip_addr(*a);
     }
-    if let Some(url) = relay.filter(|r| *r != "default") {
-        addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
+    match relay {
+        Some("default") => {
+            for url in iroh::defaults::prod::default_relay_map().urls::<Vec<_>>() {
+                addr = addr.with_relay_url(url);
+            }
+        }
+        Some(url) => {
+            addr = addr.with_relay_url(url.parse::<RelayUrl>().context("relay url")?);
+        }
+        None => {}
     }
     ep.connect(addr, alpn)
         .await
@@ -179,24 +187,23 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     tokio::runtime::Runtime::new()?.block_on(async {
         let ep = endpoint(relay.as_deref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
 
-        // The bind is instant; seeing one's own interfaces isn't. The medium
-        // must say where to dial, so wait the beat that takes.
-        let mut addrs: Vec<std::net::SocketAddr> = Vec::new();
-        for _ in 0..20 {
-            addrs = ep.addr().ip_addrs().copied().collect();
-            if !addrs.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-
+        // Dialable before the medium is written: the medium says where with
+        // concrete facts — observed addresses and the observed home relay,
+        // never a grammar word. Bounded, not gated: a LAN-only bench with no
+        // internet must still mint a medium (direct addrs + mDNS carry it).
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ep.online()).await;
+        let addr = ep.addr();
         let medium = Medium {
             cluster: offer.cluster.clone(),
             host: host.to_string(),
             palm: ep.id().to_string(),
             token: token.clone(),
-            addrs,
-            relay: relay.clone(),
+            addrs: addr.ip_addrs().copied().collect(),
+            relay: addr
+                .relay_urls()
+                .next()
+                .map(|u| u.to_string())
+                .or_else(|| relay.clone()),
         };
         let img_path = medium_out
             .map(Path::to_path_buf)
