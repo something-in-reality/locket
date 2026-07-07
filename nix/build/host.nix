@@ -49,11 +49,11 @@
           }
         );
 
-        palmd = craneLib.buildPackage (
+        palm-daemon = craneLib.buildPackage (
           args
           // {
-            pname = "palmd";
-            cargoExtraArgs = "-p palmd";
+            pname = "palm-daemon";
+            cargoExtraArgs = "-p palm-daemon";
             doCheck = false;
           }
         );
@@ -86,16 +86,17 @@
           strictDeps = true;
         };
       }
-      # Foreign palmd for enrollment images: rustc dies under qemu emulation,
-      # so a host builds the installer's daemon by cross-compiling natively.
+      # Foreign palm-daemon for enrollment images: rustc dies under qemu
+      # emulation, so a host builds the installer's daemon by cross-compiling
+      # natively.
       // lib.mapAttrs' (
         target: cross:
-        lib.nameValuePair "palmd-cross-${target}" (
+        lib.nameValuePair "palm-daemon-cross-${target}" (
           cross.craneLib.buildPackage (
             cross.args
             // {
-              pname = "palmd";
-              cargoExtraArgs = "-p palmd";
+              pname = "palm-daemon";
+              cargoExtraArgs = "-p palm-daemon";
               doCheck = false;
             }
           )

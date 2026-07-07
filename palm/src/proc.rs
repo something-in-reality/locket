@@ -67,7 +67,7 @@ pub(crate) fn pipe_into(cmd: &mut Command, input: &[u8], what: &str) -> Result<(
     Ok(())
 }
 
-/// palm runs as the operator and escalates; palmd is already root.
+/// palm runs as the operator and escalates; palm-daemon is already root.
 pub(crate) fn escalate(program: impl AsRef<std::ffi::OsStr>) -> Command {
     if unsafe { libc::geteuid() } == 0 {
         Command::new(program)

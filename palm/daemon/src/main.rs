@@ -1,4 +1,4 @@
-//! palmd — the pull half of the deploy plane: consume deploy instructions
+//! palm-daemon — the pull half of the deploy plane: consume deploy instructions
 //! from the log, converge the local system, publish the outcome. `--enroll`
 //! is its enrollment mode, alive only in the installer image. The seed never
 //! comes here.
@@ -32,7 +32,9 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     if let Some(flag) = args.next() {
         if flag != "--enroll" || args.next().is_some() {
-            bail!("palmd runs bare, or with --enroll alone — everything else rides the medium");
+            bail!(
+                "palm-daemon runs bare, or with --enroll alone — everything else rides the medium"
+            );
         }
         return enroll::run().await;
     }
@@ -42,7 +44,7 @@ async fn main() -> Result<()> {
 
     // The builder role rides the same daemon — the plane sets the flag on
     // the one host the cluster names.
-    if std::env::var_os("PALMD_BUILD").is_some() {
+    if std::env::var_os("PALM_DAEMON_BUILD").is_some() {
         let build_log = Log::open(LOCAL).await?;
         let build_host = host.clone();
         tokio::spawn(async move {

@@ -1,5 +1,5 @@
 [package]
-name = "palmd"
+name = "palm-daemon"
 version = "0.1.0"
 edition.workspace = true
 
@@ -17,5 +17,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [[bin]]
-name = "012-host"
+name = "012-palm-daemon"
 path = "src/main.rs"

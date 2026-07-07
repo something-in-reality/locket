@@ -93,7 +93,7 @@ let
           # Injected, not features — membership is not optional, so it is
           # not declarable.
           ./cluster/network.nix
-          ./cluster/palmd.nix
+          ./cluster/palm-daemon.nix
           ./cluster/log.nix
           ./cluster/cache.nix
           ./cluster/builder.nix

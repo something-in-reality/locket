@@ -4060,7 +4060,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "palmd"
+name = "palm-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",

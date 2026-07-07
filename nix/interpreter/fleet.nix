@@ -19,7 +19,7 @@ let
         inherit (config.packages)
           palm
           network
-          palmd
+          palm-daemon
           iroh-relay
           iggy-server
           ;
@@ -104,24 +104,24 @@ in
     enrollImage =
       {
         # The system the image boots on, and the system that builds it. When
-        # they differ, palmd cross-compiles natively — rustc does not survive
-        # emulation; everything else substitutes or assembles under it.
+        # they differ, palm-daemon cross-compiles natively — rustc does not
+        # survive emulation; everything else substitutes or assembles under it.
         for,
         on ? for,
       }:
       let
-        palmd =
+        palm-daemon =
           if on == for then
-            withSystem for ({ config, ... }: config.packages.palmd)
+            withSystem for ({ config, ... }: config.packages.palm-daemon)
           else
-            withSystem on ({ config, ... }: config.packages."palmd-cross-${for}");
+            withSystem on ({ config, ... }: config.packages."palm-daemon-cross-${for}");
       in
       (inputs.nixpkgs.lib.nixosSystem {
         system = for;
         modules = [
           "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
           # The disk recipe rides as a script, never as config: the ISO keeps
-          # its own mounts, and palmd substitutes the real target device at
+          # its own mounts, and palm-daemon substitutes the real target device at
           # enrollment.
           inputs.disko.nixosModules.disko
           (import ./hardware/disk.nix "/dev/012-enroll-target")
@@ -148,7 +148,7 @@ in
                 ];
                 environment.DISKO_SCRIPT = config.system.build.diskoScript;
                 serviceConfig = {
-                  ExecStart = "${palmd}/bin/012-host --enroll";
+                  ExecStart = "${palm-daemon}/bin/012-palm-daemon --enroll";
                   StandardOutput = "journal+console";
                   StandardError = "journal+console";
                   Restart = "on-failure";

@@ -142,7 +142,7 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Publish each built closure as a deploy instruction — the record palmd
+/// Publish each built closure as a deploy instruction — the record palm-daemon
 /// acts on. An unreachable log is reported, not fatal: the direct converge
 /// already happened, and palm may run where no log exists yet.
 fn publish_deploys(built: &[(HostName, PathBuf)], rev: &str) -> Result<()> {
