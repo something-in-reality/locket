@@ -13,7 +13,7 @@ let
   peers = lib.filterAttrs (name: _: name != self) config.cluster.hosts;
   logHost = config.cluster.log or null;
   cacheHost = (config.cluster.cache or { }).host or null;
-  irohd = {
+  network = {
     host = self;
     key = "/run/credentials/012-network.service/iroh.key";
     peers = lib.mapAttrsToList (name: host: {
@@ -36,7 +36,7 @@ let
       addr = addrs.cache;
     };
   };
-  configFile = (pkgs.formats.toml { }).generate "012-network.toml" irohd;
+  configFile = (pkgs.formats.toml { }).generate "012-network.toml" network;
 in
 {
   # The mesh's two doors: the fixed QUIC socket and mDNS discovery.
@@ -52,7 +52,7 @@ in
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     serviceConfig = {
-      ExecStart = "${pkgs.irohd}/bin/012-network ${configFile}";
+      ExecStart = "${pkgs.network}/bin/012-network ${configFile}";
       DynamicUser = true;
       # The key is delivered root-owned outside the store; systemd
       # hands it to the service read-only.

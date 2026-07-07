@@ -1,7 +1,7 @@
 # belmont
 
 The 012 deploy plane. `palm` reads `~/infra` (the cluster-data repo) and
-converges machines toward their declarations. `irohd` is the network daemon
+converges machines toward their declarations. `network` is the network daemon
 every host runs. The two share no code — the key and the lock are the only
 contracts that cross a host boundary.
 
@@ -9,7 +9,7 @@ contracts that cross a host boundary.
 
 ```
 palm/           library + palm/cli (the palm binary) + palm/daemon (012-host, the pull daemon)
-irohd/          the network daemon (the 012-network binary)
+network/          the network daemon (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
 nix/            the cluster interpreter (nix/interpreter) and build modules (nix/build)
 flake.nix       wires everything; exposes lib.composeLock

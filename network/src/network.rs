@@ -37,7 +37,7 @@ pub enum Relay {
 
 impl Roster {
     /// Builds a roster from `(name, endpoint-id)` pairs as they appear in
-    /// the lock and in irohd's config.
+    /// the lock and in network's config.
     pub fn parse<'a>(
         peers: impl IntoIterator<Item = (&'a str, &'a str)>,
         relay: Option<&str>,
@@ -92,7 +92,7 @@ impl Roster {
 // ---------------------------------------------------------------------------
 // Endpoint: the one shape every 012 process binds.
 
-/// irohd's QUIC socket — fixed so the firewall can name it; the cluster
+/// network's QUIC socket — fixed so the firewall can name it; the cluster
 /// module opens exactly this and mDNS.
 pub const PORT: u16 = 8012;
 
@@ -113,7 +113,7 @@ pub async fn endpoint(secret: SecretKey, relay: Option<&Relay>) -> Result<Endpoi
         }
         .secret_key(secret.clone())
         .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, PORT))
-        .context("binding the irohd port")
+        .context("binding the network port")
     };
     match builder()?
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())

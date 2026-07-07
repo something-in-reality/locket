@@ -1,4 +1,4 @@
-//! ssh over the mesh: irohd on every host accepts `012/ssh/0` and pipes each
+//! ssh over the mesh: network on every host accepts `012/ssh/0` and pipes each
 //! stream to the local sshd. The last hop is loopback; every inter-host byte
 //! crossed iroh. Forwarding is `tunnel::serve` — this module is only the
 //! constants that name the service.

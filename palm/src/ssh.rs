@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use crate::lock::Lock;
 use crate::mesh::{Relay, dial, endpoint};
 
-/// The ssh forwarding ALPN irohd serves on every host. A wire constant, not
-/// shared code — palm and irohd meet only at the lock and the key.
+/// The ssh forwarding ALPN network serves on every host. A wire constant, not
+/// shared code — palm and network meet only at the lock and the key.
 const ALPN: &[u8] = b"012/ssh/0";
 
 /// Bridge stdin/stdout to `host`'s sshd over the mesh, reading
@@ -36,7 +36,7 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
         tracing::info!(%host, "dialed sshd over the mesh");
 
         // stdin/stdout is one duplex, the mesh stream the other; copy both ways
-        // until EOF — the same pipe irohd runs against sshd at the far end. The
+        // until EOF — the same pipe network runs against sshd at the far end. The
         // ssh client speaks its ident string first, so the far side's stream
         // opens without waiting on the server.
         let mut local = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());

@@ -18,7 +18,7 @@ let
       {
         inherit (config.packages)
           palm
-          irohd
+          network
           palmd
           iroh-relay
           iggy-server

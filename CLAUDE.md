@@ -1,7 +1,7 @@
 # belmont
 
-The 012 deploy plane: `palm` (the tool: manifest → resolve → lock → deploy), `palmd` (the pull daemon), `irohd`
-(the network floor). One library, thin binaries. `~/infra` is the data repo palm reads; palm and irohd share no
+The 012 deploy plane: `palm` (the tool: manifest → resolve → lock → deploy), `palmd` (the pull daemon), `network`
+(the network floor). One library, thin binaries. `~/infra` is the data repo palm reads; palm and network share no
 code — the key and the lock are the only contracts that cross a host boundary.
 
 ## The grain

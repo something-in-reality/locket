@@ -1,5 +1,5 @@
 # The cluster's nix cache (attic), loopback-bound on the host the cluster
-# names; irohd fronts it on the cache ALPN and every member substitutes
+# names; network fronts it on the cache ALPN and every member substitutes
 # through its local carry. Every credential it reads is seed-derived and
 # delivered — the env file by palm, the signing keypair pushed by palm's
 # ensure step. Trust is the lock's derived signing key.

@@ -1,5 +1,5 @@
 //! mesh — palm's edge onto the 012 iroh network: bind an endpoint, dial a
-//! peer, and the relay it homes on. palm shares this shape with irohd but no
+//! peer, and the relay it homes on. palm shares this shape with network but no
 //! code — the lock and the key are the only contracts between them.
 
 use anyhow::{Context, Result};

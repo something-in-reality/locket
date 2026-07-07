@@ -89,7 +89,7 @@ pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
 }
 
 /// The delivered key file body (`/var/lib/012-network/iroh.key`): the host's iroh
-/// secret as 64 hex characters. Deploy writes it; irohd reads it.
+/// secret as 64 hex characters. Deploy writes it; network reads it.
 pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
     let root = host_root(seed, cluster, host)?;
     let key = iroh_key(&root)?;
