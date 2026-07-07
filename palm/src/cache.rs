@@ -56,7 +56,7 @@ pub fn push_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
         seed,
         cluster,
         "builder",
-        json!({ "r": true, "w": true }),
+        json!({ "r": 1, "w": 1 }),
         Duration::from_secs(90 * 24 * 3600),
     )
 }
@@ -69,8 +69,7 @@ pub fn ensure(seed: &Seed, cluster: &str) -> Result<()> {
         seed,
         cluster,
         "palm",
-        json!({ "r": true, "w": true, "d": true, "cc": true,
-                "cr": true, "cq": true, "cd": true }),
+        json!({ "r": 1, "w": 1, "d": 1, "cc": 1, "cr": 1, "cq": 1, "cd": 1 }),
         Duration::from_secs(300),
     )?;
     let key = signing_key(seed, cluster)?;
@@ -118,6 +117,9 @@ fn signing_key(seed: &Seed, cluster: &str) -> Result<ed25519_dalek::SigningKey> 
 
 /// An HS256 JWT under the cache's claim namespace — the shape the cache
 /// (attic) validates. 15 lines beat a jwt crate's dependency tree.
+///
+/// `perms` are integers, not booleans: attic decodes each permission with
+/// `serde_with::BoolFromInt`, which accepts `1`/`0` and rejects a JSON bool.
 fn mint(
     seed: &Seed,
     cluster: &str,
@@ -340,7 +342,9 @@ mod tests {
         assert_eq!(parts.len(), 3);
         let claims: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
-        assert_eq!(claims["https://jwt.attic.rs/v1"]["caches"][NAME]["w"], true);
+        // Integer, not boolean: attic reads perms with serde_with::BoolFromInt,
+        // which rejects a JSON bool. A `true` here is the 401 we once shipped.
+        assert_eq!(claims["https://jwt.attic.rs/v1"]["caches"][NAME]["w"], 1);
 
         let secret = role_key(&seed(), "dev", "cache/token").unwrap();
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_slice()).unwrap();
