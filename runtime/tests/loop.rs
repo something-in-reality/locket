@@ -84,7 +84,7 @@ async fn loop_proof() {
     }
 
     // Commit-on-Ok: three clean handles must commit three offsets.
-    let runtime = Runtime::load(&component).unwrap();
+    let runtime = Runtime::load(&component, log.clone(), Vec::new()).unwrap();
     match consume::run(app, &log, &runtime, topic, 3).await.unwrap() {
         Outcome::Completed { handled } => assert_eq!(handled, 3, "handler saw three events"),
         Outcome::Parked { offset } => panic!("parked at offset {offset}"),

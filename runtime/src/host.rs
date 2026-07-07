@@ -21,12 +21,18 @@ mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",
         world: "app",
-        // The host owns the message resource; the guest reads it by handle.
-        with: { "wasi:messaging/types@0.2.0-draft.message": super::HostMessage },
-        // `handle` runs async host-side so a stuck guest can be cancelled by its epoch deadline.
+        // The host owns the message and client resources; the guest holds handles.
+        with: {
+            "wasi:messaging/types@0.2.0-draft.message": super::HostMessage,
+            "wasi:messaging/types@0.2.0-draft.client": super::HostLogClient,
+        },
+        // `handle` runs async host-side so a stuck guest can be cancelled by its
+        // epoch deadline; imports are async so `send` can await the log.
         exports: { default: async },
+        imports: { default: async },
     });
 }
+use bindings::wasi::messaging::producer as wit_producer;
 use bindings::wasi::messaging::types as wit_types;
 use bindings::{App, AppPre};
 
@@ -38,20 +44,29 @@ pub struct HostMessage {
     metadata: Vec<(String, String)>,
 }
 
-/// Per-store host state: minimal WASI (clocks/random/io, inherited stdio) and the resource table.
+/// The guest's handle to the log — connection is the host's, so the resource
+/// carries nothing.
+pub struct HostLogClient;
+
+/// Per-store host state: minimal WASI (clocks/random/io, inherited stdio), the
+/// resource table, and the produce grant `send` enforces.
 struct State {
     wasi: WasiCtx,
     table: ResourceTable,
+    log: event_log::Log,
+    produce: std::sync::Arc<[String]>,
 }
 
 impl State {
-    fn new() -> Self {
+    fn new(log: event_log::Log, produce: std::sync::Arc<[String]>) -> Self {
         // Inherit stdio so the guest's `println!` is observable in runtimed's output.
         let mut builder = WasiCtxBuilder::new();
         builder.inherit_stdout().inherit_stderr();
         State {
             wasi: builder.build(),
             table: ResourceTable::new(),
+            log,
+            produce,
         }
     }
 }
@@ -68,7 +83,7 @@ impl WasiView for State {
 impl wit_types::Host for State {}
 
 impl wit_types::HostMessage for State {
-    fn new(&mut self, data: Vec<u8>) -> Resource<HostMessage> {
+    async fn new(&mut self, data: Vec<u8>) -> Resource<HostMessage> {
         self.table
             .push(HostMessage {
                 topic: None,
@@ -78,59 +93,93 @@ impl wit_types::HostMessage for State {
             })
             .expect("resource table push")
     }
-    fn topic(&mut self, this: Resource<HostMessage>) -> Option<String> {
+    async fn topic(&mut self, this: Resource<HostMessage>) -> Option<String> {
         self.table.get(&this).unwrap().topic.clone()
     }
-    fn content_type(&mut self, this: Resource<HostMessage>) -> Option<String> {
+    async fn content_type(&mut self, this: Resource<HostMessage>) -> Option<String> {
         self.table.get(&this).unwrap().content_type.clone()
     }
-    fn set_content_type(&mut self, this: Resource<HostMessage>, ct: String) {
+    async fn set_content_type(&mut self, this: Resource<HostMessage>, ct: String) {
         self.table.get_mut(&this).unwrap().content_type = Some(ct);
     }
-    fn data(&mut self, this: Resource<HostMessage>) -> Vec<u8> {
+    async fn data(&mut self, this: Resource<HostMessage>) -> Vec<u8> {
         self.table.get(&this).unwrap().data.clone()
     }
-    fn set_data(&mut self, this: Resource<HostMessage>, data: Vec<u8>) {
+    async fn set_data(&mut self, this: Resource<HostMessage>, data: Vec<u8>) {
         self.table.get_mut(&this).unwrap().data = data;
     }
-    fn metadata(&mut self, this: Resource<HostMessage>) -> Option<Vec<(String, String)>> {
+    async fn metadata(&mut self, this: Resource<HostMessage>) -> Option<Vec<(String, String)>> {
         let m = &self.table.get(&this).unwrap().metadata;
         if m.is_empty() { None } else { Some(m.clone()) }
     }
-    fn add_metadata(&mut self, this: Resource<HostMessage>, key: String, value: String) {
+    async fn add_metadata(&mut self, this: Resource<HostMessage>, key: String, value: String) {
         // The WIT contract is overwrite-on-same-key (types.wit), not append.
         let meta = &mut self.table.get_mut(&this).unwrap().metadata;
         meta.retain(|(k, _)| *k != key);
         meta.push((key, value));
     }
-    fn set_metadata(&mut self, this: Resource<HostMessage>, meta: Vec<(String, String)>) {
+    async fn set_metadata(&mut self, this: Resource<HostMessage>, meta: Vec<(String, String)>) {
         self.table.get_mut(&this).unwrap().metadata = meta;
     }
-    fn remove_metadata(&mut self, this: Resource<HostMessage>, key: String) {
+    async fn remove_metadata(&mut self, this: Resource<HostMessage>, key: String) {
         self.table
             .get_mut(&this)
             .unwrap()
             .metadata
             .retain(|(k, _)| *k != key);
     }
-    fn drop(&mut self, this: Resource<HostMessage>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, this: Resource<HostMessage>) -> wasmtime::Result<()> {
         self.table.delete(this)?;
         Ok(())
     }
 }
 
 impl wit_types::HostClient for State {
-    fn connect(&mut self, _name: String) -> Result<Resource<wit_types::Client>, wit_types::Error> {
-        Err(wit_types::Error::Other(
-            "runtimed delivers only; no outbound client".into(),
-        ))
+    async fn connect(
+        &mut self,
+        _name: String,
+    ) -> Result<Resource<HostLogClient>, wit_types::Error> {
+        // The host holds the one connection; the name is the medium's word,
+        // not an address to dial.
+        self.table
+            .push(HostLogClient)
+            .map_err(|e| wit_types::Error::Other(e.to_string()))
     }
-    fn disconnect(&mut self, _this: Resource<wit_types::Client>) -> Result<(), wit_types::Error> {
+    async fn disconnect(&mut self, _this: Resource<HostLogClient>) -> Result<(), wit_types::Error> {
         Ok(())
     }
-    fn drop(&mut self, this: Resource<wit_types::Client>) -> wasmtime::Result<()> {
+    async fn drop(&mut self, this: Resource<HostLogClient>) -> wasmtime::Result<()> {
         self.table.delete(this)?;
         Ok(())
+    }
+}
+
+impl wit_producer::Host for State {
+    /// The one write path out of a component: granted per topic by config,
+    /// refused by name otherwise — the world carries the vocabulary, this
+    /// boundary carries the permission.
+    async fn send(
+        &mut self,
+        _c: Resource<HostLogClient>,
+        topic: String,
+        message: Resource<HostMessage>,
+    ) -> Result<(), wit_types::Error> {
+        if !self.produce.contains(&topic) {
+            return Err(wit_types::Error::Other(format!(
+                "topic `{topic}` is not granted — the app's config names what it may produce"
+            )));
+        }
+        let (data, content_type) = {
+            let m = self
+                .table
+                .get(&message)
+                .map_err(|e| wit_types::Error::Other(e.to_string()))?;
+            (m.data.clone(), m.content_type.clone())
+        };
+        self.log
+            .publish_raw(&topic, data, content_type.as_deref())
+            .await
+            .map_err(|e| wit_types::Error::Other(format!("{e:#}")))
     }
 }
 
@@ -139,10 +188,12 @@ impl wit_types::HostClient for State {
 pub struct Runtime {
     engine: Engine,
     pre: AppPre<State>,
+    log: event_log::Log,
+    produce: std::sync::Arc<[String]>,
 }
 
 impl Runtime {
-    pub fn load(component: &Path) -> Result<Self> {
+    pub fn load(component: &Path, log: event_log::Log, produce: Vec<String>) -> Result<Self> {
         // epoch_interruption lets a runaway handle hit a deadline and trap instead of hanging the loop.
         let mut config = Config::new();
         config.epoch_interruption(true);
@@ -166,7 +217,12 @@ impl Runtime {
         )
         .map_err(anyhow::Error::from)
         .context("pre-instantiate")?;
-        Ok(Runtime { engine, pre })
+        Ok(Runtime {
+            engine,
+            pre,
+            log,
+            produce: produce.into(),
+        })
     }
 
     pub fn engine(&self) -> &Engine {
@@ -174,7 +230,10 @@ impl Runtime {
     }
 
     pub async fn instantiate(&self) -> Result<Instance> {
-        let mut store = Store::new(&self.engine, State::new());
+        let mut store = Store::new(
+            &self.engine,
+            State::new(self.log.clone(), self.produce.clone()),
+        );
         // Instantiation runs the component's init; give it the same deadline a handle gets.
         store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
         let app = self

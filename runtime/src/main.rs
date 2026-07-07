@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
     let log = event_log::Log::open(&cfg.log)
         .await
         .with_context(|| format!("open log at {}", cfg.log))?;
-    let host = Runtime::load(&cfg.component)?;
+    let host = Runtime::load(&cfg.component, log.clone(), cfg.produce.clone())?;
     tracing::info!(app = %cfg.app, topic = %cfg.topic, log = %cfg.log, "runtimed up");
 
     // take = 0: tail forever. The loop returns only on park.

@@ -15,6 +15,10 @@ pub struct Config {
     pub component: PathBuf,
     /// The topic this app consumes.
     pub topic: String,
+    /// The topics this app may produce to — the grant the host enforces on
+    /// every `producer.send`. Empty: a pure consumer.
+    #[serde(default)]
+    pub produce: Vec<String>,
     /// The log broker address.
     #[serde(default = "default_log")]
     pub log: String,

@@ -1,7 +1,10 @@
 package belmont:runtime@0.1.0;
 
-/// The world runtimed hosts: a 012 app that consumes the log. The host owns the `message` resource
-/// (wasi:messaging types) and every offset, so only the host commits — the guest just handles.
+/// The world runtimed hosts: a 012 app that consumes the log and may produce to it. The host owns
+/// the `message` resource (wasi:messaging types) and every offset, so only the host commits — the
+/// guest just handles. The producer interface carries the vocabulary; the host enforces the grant
+/// per topic from the app's config.
 world app {
+  import wasi:messaging/producer@0.2.0-draft;
   export wasi:messaging/incoming-handler@0.2.0-draft;
 }
