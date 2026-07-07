@@ -50,13 +50,8 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-<<<<<<< HEAD
           # Keep the WIT the runtime host binds against; filterCargoSources drops non-Rust files.
           filter = path: type: (lib.hasSuffix ".wit" path) || craneLib.filterCargoSources path type;
-=======
-          # .wit rides along: the render crates bindgen from wit/ at build time.
-          filter = path: type: (craneLib.filterCargoSources path type) || (lib.hasSuffix ".wit" path);
->>>>>>> worktree-agent-ac36ce3d73dc2566d
         };
         strictDeps = true;
       };
