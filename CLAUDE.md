@@ -25,9 +25,10 @@ Delete stale comments on sight — inherited comment style in this codebase is n
 
 ## Names
 
-Role over implementation: the grammar says `log`, `cache`, `builder`, `network` — never iggy, attic,
-iroh. Units and binaries carry the `012-` prefix (`012-network`, `012-palm-daemon`); crates keep plain
-names. Coin a word only when it is truly ours (`palm`); otherwise standard unix vocabulary.
+Role over implementation: the grammar says `log`, `cache`, `database`, `builder`, `network` — never
+iggy, attic, postgres, iroh. Units and binaries carry the `012-` prefix (`012-network`,
+`012-palm-daemon`); crates keep plain names. Coin a word only when it is truly ours (`palm`); otherwise
+standard unix vocabulary.
 
 ## Gates
 

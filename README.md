@@ -32,10 +32,11 @@ nixosConfigurations         (closures)
 ## Cluster services
 
 `[cluster]` names one-per-cluster roles onto hosts, each a bare host name:
-`log` (the broker), `cache` (the nix cache), `builder` (turns locks into
-signed closures; palm publishes a build instruction and sheds building, but
-the builder host itself is always converged directly by palm — the builder
-cannot ride itself). `builder` also takes a table — `[cluster.builder]` with
+`log` (the broker), `cache` (the nix cache), `database` (single-node
+postgres, loopback-bound, carried over the mesh), `builder` (turns locks
+into signed closures; palm publishes a build instruction and sheds building,
+but the builder host itself is always converged directly by palm — the
+builder cannot ride itself). `builder` also takes a table — `[cluster.builder]` with
 `host` and `jobs` (nix max-jobs, default 2; each job takes the machine's
 cores). Every credential a service reads derives from the seed
 and is delivered — nothing key-shaped is ever declared. The builder pushes
