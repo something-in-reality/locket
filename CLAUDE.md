@@ -33,8 +33,11 @@ standard unix vocabulary.
 
 ## Gates
 
-`nix flake check` is the single gate before any commit: fmt (rust + nix via treefmt), clippy `-D warnings`,
-nextest. Commits are brief and technical; commit at checkpoints, push before anything risky.
+Two tiers. The inner loop is cargo, incremental and warm: `cargo clippy --workspace -- -D warnings` +
+`cargo nextest run` + `nix fmt` before each commit. The landing gate is `nix flake check` (hermetic:
+treefmt, clippy, nextest, the seam checks) — run once per landing, before any push. Never per-commit:
+it cold-builds the workspace and starves the disk. Commits are brief and technical; commit at
+checkpoints, push before anything risky.
 
 ## Hard rule
 
