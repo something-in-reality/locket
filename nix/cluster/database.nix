@@ -8,7 +8,7 @@
   ...
 }:
 let
-  database = config.cluster.database or null;
+  database = config.cluster.relation or null;
 in
 lib.mkIf (database == config.networking.hostName) {
   # The nixpkgs module owns the unit name; the alias answers to the 012-

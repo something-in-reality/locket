@@ -66,8 +66,8 @@ fn resolve_projects_a_minimal_cluster() {
 
     // The cluster-total marker rides the lock; compose reads it there.
     assert_eq!(resolved.lock.log.as_ref().map(|h| h.as_str()), Some("a"));
-    // No database named — the lock carries none.
-    assert_eq!(resolved.lock.database, None);
+    // No relation named — the lock carries none.
+    assert_eq!(resolved.lock.relation, None);
 
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read.
@@ -116,7 +116,7 @@ fn resolve_projects_a_minimal_cluster() {
 }
 
 #[test]
-fn builder_table_threads_jobs_into_the_lock() {
+fn builder_table_threads_jobs_and_cores_into_the_lock() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -129,6 +129,7 @@ fn builder_table_threads_jobs_into_the_lock() {
         [cluster.builder]
         host = "a"
         jobs = 8
+        cores = 4
 
         [hosts.a]
         system = "aarch64-linux"
@@ -143,10 +144,12 @@ fn builder_table_threads_jobs_into_the_lock() {
     );
     assert_eq!(resolved.lock.builder_jobs, Some(8));
     assert_eq!(resolved.lock.jobs(), 8);
+    assert_eq!(resolved.lock.builder_cores, Some(4));
+    assert_eq!(resolved.lock.cores(), 4);
 }
 
 #[test]
-fn builder_string_defaults_jobs_to_two() {
+fn builder_string_defaults_jobs_to_two_and_cores_to_zero() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -166,10 +169,12 @@ fn builder_string_defaults_jobs_to_two() {
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     assert_eq!(resolved.lock.builder_jobs, Some(2));
     assert_eq!(resolved.lock.jobs(), 2);
+    assert_eq!(resolved.lock.builder_cores, Some(0));
+    assert_eq!(resolved.lock.cores(), 0);
 }
 
 #[test]
-fn database_lands_the_host_and_its_persist() {
+fn relation_lands_the_host_and_its_persist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -178,7 +183,9 @@ fn database_lands_the_host_and_its_persist() {
         r#"
         [cluster]
         features = ["nix"]
-        database = "a"
+
+        [cluster.database]
+        relation = "a"
 
         [hosts.a]
         system = "aarch64-linux"
@@ -188,7 +195,7 @@ fn database_lands_the_host_and_its_persist() {
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     assert_eq!(
-        resolved.lock.database.as_ref().map(|h| h.as_str()),
+        resolved.lock.relation.as_ref().map(|h| h.as_str()),
         Some("a")
     );
     // postgres state persists, derived from the fact — not under
@@ -199,6 +206,84 @@ fn database_lands_the_host_and_its_persist() {
         "{:?}",
         host.persist
     );
+}
+
+#[test]
+fn object_list_form_defaults_grace() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [cluster.database]
+        object = ["a"]
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(
+        resolved
+            .lock
+            .object_hosts
+            .iter()
+            .map(|h| h.as_str())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+    assert_eq!(resolved.lock.object_grace_days, Some(7));
+}
+
+#[test]
+fn object_table_form_carries_grace() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [cluster.database.object]
+        hosts = ["a"]
+        grace_days = 30
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(
+        resolved
+            .lock
+            .object_hosts
+            .iter()
+            .map(|h| h.as_str())
+            .collect::<Vec<_>>(),
+        ["a"]
+    );
+    assert_eq!(resolved.lock.object_grace_days, Some(30));
+}
+
+#[test]
+fn database_absent_carries_neither_relation_nor_object() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(resolved.lock.relation, None);
+    assert!(resolved.lock.object_hosts.is_empty());
+    assert_eq!(resolved.lock.object_grace_days, None);
 }
 
 #[test]

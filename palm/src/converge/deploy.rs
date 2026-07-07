@@ -136,6 +136,7 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
             name.as_str(),
             "toplevel",
             resolved.lock.jobs(),
+            resolved.lock.cores(),
         ) {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
@@ -196,6 +197,7 @@ fn converge(seed: &Seed, resolved: &Resolved, src: &remote::Source, host: &str) 
         host,
         "toplevel",
         resolved.lock.jobs(),
+        resolved.lock.cores(),
     )?;
     let switched = activate::current_generation().as_deref() != Some(&toplevel);
     // Content before the switch: a unit the new closure starts may read a

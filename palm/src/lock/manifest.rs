@@ -143,9 +143,9 @@ pub struct ClusterDefaults {
     /// Every cache credential — signing keypair included — derives from the
     /// seed, so the host name is the whole declaration.
     pub cache: Option<HostName>,
-    /// The relational service: a single-node postgres on this host, bound to
-    /// loopback. Absent: no database.
-    pub database: Option<HostName>,
+    /// The data plane: the relational service and the object store, each
+    /// naming its host(s). Absent: no database.
+    pub database: Option<Database>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<Builder>,
@@ -165,7 +165,10 @@ impl ClusterDefaults {
         [
             ("log", self.log.as_ref()),
             ("cache", self.cache.as_ref()),
-            ("database", self.database.as_ref()),
+            (
+                "relation",
+                self.database.as_ref().and_then(|d| d.relation.as_ref()),
+            ),
             ("builder", self.builder.as_ref().map(Builder::host)),
         ]
         .into_iter()
@@ -250,10 +253,18 @@ pub struct BuilderDecl {
     /// smallest member.
     #[serde(default = "default_jobs")]
     pub jobs: u32,
+    /// nix `--cores`: cores per derivation. Default 0 gives each job the
+    /// whole machine.
+    #[serde(default = "default_cores")]
+    pub cores: u32,
 }
 
 fn default_jobs() -> u32 {
     2
+}
+
+fn default_cores() -> u32 {
+    0
 }
 
 impl Builder {
@@ -269,6 +280,70 @@ impl Builder {
         match self {
             Builder::Host(_) => default_jobs(),
             Builder::Table(t) => t.jobs,
+        }
+    }
+
+    /// nix `--cores` for this builder's builds; the string form defaults.
+    pub fn cores(&self) -> u32 {
+        match self {
+            Builder::Host(_) => default_cores(),
+            Builder::Table(t) => t.cores,
+        }
+    }
+}
+
+/// `[cluster.database]` — the data plane's namespace: the relational service
+/// and the object store. Both optional; an empty table names neither.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Database {
+    /// The relational service: a single-node postgres on this host, bound to
+    /// loopback. Absent: no relation.
+    pub relation: Option<HostName>,
+    /// The object store's hosts. A bare list names them with the default
+    /// grace; a table adds the grace period. App-era vocabulary: parsed and
+    /// locked now, no service yet.
+    pub object: Option<Object>,
+}
+
+/// The `object` declaration: a bare host list, or a table naming the hosts
+/// with their grace period.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Object {
+    /// `[cluster.database] object = ["<host>", …]` — the hosts, default grace.
+    Hosts(Vec<HostName>),
+    /// `[cluster.database.object]` — the hosts and their grace period.
+    Table(ObjectDecl),
+}
+
+/// `[cluster.database.object]` — the object-store hosts and the days a
+/// tombstoned object lingers before collection.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectDecl {
+    pub hosts: Vec<HostName>,
+    #[serde(default = "default_grace_days")]
+    pub grace_days: u32,
+}
+
+fn default_grace_days() -> u32 {
+    7
+}
+
+impl Object {
+    pub fn hosts(&self) -> &[HostName] {
+        match self {
+            Object::Hosts(h) => h,
+            Object::Table(t) => &t.hosts,
+        }
+    }
+
+    /// Days a tombstoned object lingers; the list form defaults.
+    pub fn grace_days(&self) -> u32 {
+        match self {
+            Object::Hosts(_) => default_grace_days(),
+            Object::Table(t) => t.grace_days,
         }
     }
 }
@@ -317,6 +392,18 @@ impl Manifest {
         for host in &self.cluster.palm {
             if !self.hosts.contains_key(host.as_str()) {
                 bail!("cluster names palm host `{host}` but declares no such host");
+            }
+        }
+        let object_hosts = self
+            .cluster
+            .database
+            .as_ref()
+            .and_then(|d| d.object.as_ref())
+            .into_iter()
+            .flat_map(Object::hosts);
+        for host in object_hosts {
+            if !self.hosts.contains_key(host.as_str()) {
+                bail!("cluster names object host `{host}` but declares no such host");
             }
         }
         for (host, decl) in &self.hosts {

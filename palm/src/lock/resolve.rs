@@ -103,7 +103,13 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         }
         // postgres is not DynamicUser, so its state sits at the plain
         // /var/lib/postgresql, persisted directly.
-        if manifest.cluster.database.as_ref() == Some(host) {
+        if manifest
+            .cluster
+            .database
+            .as_ref()
+            .and_then(|d| d.relation.as_ref())
+            == Some(host)
+        {
             service_state.push("/var/lib/postgresql".into());
         }
         // Derived credentials land under /var/lib/secrets and must outlive
@@ -142,15 +148,27 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
             })
         })
         .transpose()?;
+    let object = manifest
+        .cluster
+        .database
+        .as_ref()
+        .and_then(|d| d.object.as_ref());
 
     let lock = Lock {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
         cache,
-        database: manifest.cluster.database.clone(),
+        relation: manifest
+            .cluster
+            .database
+            .as_ref()
+            .and_then(|d| d.relation.clone()),
         builder: manifest.cluster.builder.as_ref().map(|b| b.host().clone()),
         builder_jobs: manifest.cluster.builder.as_ref().map(|b| b.jobs()),
+        builder_cores: manifest.cluster.builder.as_ref().map(|b| b.cores()),
         palm: manifest.cluster.palm.clone(),
+        object_hosts: object.map(|o| o.hosts().to_vec()).unwrap_or_default(),
+        object_grace_days: object.map(|o| o.grace_days()),
         relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.

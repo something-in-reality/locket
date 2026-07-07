@@ -16,12 +16,20 @@ use crate::proc;
 /// inputs resolve from flake.lock), the lock, and the re-materialised feature
 /// tree — never the cluster dir, which carries tofu state, and never a
 /// `.secret`.
-pub fn build(root: &Path, lock: &Path, host: &str, attr: &str, jobs: u32) -> Result<PathBuf> {
+pub fn build(
+    root: &Path,
+    lock: &Path,
+    host: &str,
+    attr: &str,
+    jobs: u32,
+    cores: u32,
+) -> Result<PathBuf> {
     println!("building {host}.{attr}");
     let flake = store_add_flake(root)?;
     let lock_store = store_add_lock(lock)?;
     let tree = materialize_tree(root)?;
     let jobs = jobs.to_string();
+    let cores = cores.to_string();
     // --impure: getFlake reads the staged flake, fetchTree accepts the
     // injected tree path only if it hashes to the pinned narHash.
     let expr = format!(
@@ -36,12 +44,12 @@ pub fn build(root: &Path, lock: &Path, host: &str, attr: &str, jobs: u32) -> Res
             "--no-link",
             "--print-out-paths",
             "--impure",
-            // --max-jobs from the lock (default 2 bounds rustc on the smallest
-            // member); --cores 0 gives each job the machine's cores.
+            // Both from the lock: --max-jobs (default 2 bounds rustc on the
+            // smallest member), --cores (default 0 gives each job the machine).
             "--max-jobs",
             jobs.as_str(),
             "--cores",
-            "0",
+            cores.as_str(),
             "--expr",
             &expr,
         ]),

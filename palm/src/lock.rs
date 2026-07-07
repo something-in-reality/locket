@@ -81,9 +81,9 @@ pub struct Lock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Cache>,
     /// The host that runs the cluster's postgres; compose enables the service
-    /// there and every host reaches it over the mesh. Absent: no database.
+    /// there and every host reaches it over the mesh. Absent: no relation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub database: Option<HostName>,
+    pub relation: Option<HostName>,
     /// The host that turns locks into signed closures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<HostName>,
@@ -92,9 +92,21 @@ pub struct Lock {
     /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder_jobs: Option<u32>,
+    /// nix `--cores` for the builder's builds. Absent when no builder is named
+    /// and in locks that predate the knob; `Lock::cores` supplies the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_cores: Option<u32>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
+    /// Hosts that hold the object store. Empty: no object store. App-era
+    /// vocabulary — locked now, no service yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_hosts: Vec<HostName>,
+    /// Days a tombstoned object lingers before collection. Absent when no
+    /// object store is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_grace_days: Option<u32>,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. None: direct paths and mDNS only.
     pub relay: Option<String>,
@@ -194,6 +206,12 @@ impl Lock {
     /// lock names no builder or predates the knob.
     pub fn jobs(&self) -> u32 {
         self.builder_jobs.unwrap_or(2)
+    }
+
+    /// nix `--cores` for this cluster's builds, defaulting to 0 (the whole
+    /// machine per job) when the lock names no builder or predates the knob.
+    pub fn cores(&self) -> u32 {
+        self.builder_cores.unwrap_or(0)
     }
 
     /// Stable, diff-friendly rendering; the lock is committed and never hand

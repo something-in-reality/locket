@@ -13,7 +13,7 @@ let
   peers = lib.filterAttrs (name: _: name != self) config.cluster.hosts;
   logHost = config.cluster.log or null;
   cacheHost = (config.cluster.cache or { }).host or null;
-  databaseHost = config.cluster.database or null;
+  databaseHost = config.cluster.relation or null;
   network = {
     host = self;
     key = "/run/credentials/012-network.service/iroh.key";

@@ -99,6 +99,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         host,
         "toplevel",
         resolved.lock.jobs(),
+        resolved.lock.cores(),
     )?;
     // The session may hold this closure open across long installs and
     // retries; without a root the collector can eat it mid-stream.
