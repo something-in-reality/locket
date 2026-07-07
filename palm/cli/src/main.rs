@@ -17,7 +17,7 @@ use palm::{deploy, enroll, push, resolve, rotate, secret, ssh};
     disable_help_subcommand = true,
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
-        Author:  lock, secret, check — write the lock and seal secrets locally.\n\
+        Author:  secret, check — seal secrets and validate locally.\n\
         Ship:    push, build, deploy — validate, push, and converge remote main.\n\
         Operate: enroll, ssh        — provision a host, and reach its shell.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
@@ -31,16 +31,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Author the cluster lock from the local tree (writes the lock and cloud config).
-    Lock {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the lock's identity facts are derived from it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
     /// Seal plaintext into a `.secret` a feature tree carries.
     Secret {
         /// Destination `.secret` file (inside a feature's home/ or root/ tree).
@@ -175,10 +165,6 @@ fn main() -> Result<()> {
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
             deploy::reconcile(&seed, &cluster)
-        }
-        Cmd::Lock { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
-            deploy::lock(&seed, &cluster)
         }
         Cmd::Build {
             cluster,

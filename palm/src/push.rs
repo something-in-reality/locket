@@ -1,6 +1,6 @@
-//! `palm push`: the repo's quasi-CI. Prove the lock fresh, validate every
-//! cluster, and push with the repo's own sealed credential — remote is truth,
-//! so truth validates on the way there. No forge runner, ever.
+//! `palm push`: the repo's quasi-CI. Refuse a dirty tree, re-author every
+//! cluster's lock and cloud config, commit what changed, then push with the
+//! repo's sealed credential — freshness is by construction, remote is truth.
 
 use std::path::Path;
 use std::process::Command;
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use zeroize::Zeroizing;
 
 use crate::identity::Seed;
-use crate::{nix, resolve, secret};
+use crate::{deploy, resolve, secret};
 
 /// The sealed push credential at the repo root: one token, explicit, opened
 /// only for the moment of the push. Each request carries exactly one
@@ -17,36 +17,24 @@ use crate::{nix, resolve, secret};
 const REMOTE_SECRET: &str = "remote.secret";
 
 pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
-    let mut resolved = resolve::resolve(seed, cluster)?;
-    let pin = nix::pin_tree(&resolved.root)?;
-    resolved.set_pin(pin)?;
-    if resolved.changed {
-        bail!("cluster.lock is stale — `palm lock`, commit, then push");
-    }
-    let root = resolved.root.clone();
+    let (root, _) = resolve::locate(cluster)?;
 
     // A dirty tree pushes a clean HEAD over an uncommitted lock; git answers
-    // "Everything up-to-date" and the stale truth ships.
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args(["status", "--porcelain"])
-        .output()
-        .context("running git status")?;
-    if !status.status.success() {
-        bail!("git status exited with {}", status.status);
-    }
-    if !status.stdout.is_empty() {
+    // "Everything up-to-date" and the stale truth ships. Refuse it first, so
+    // the only changes below are the ones this push authors.
+    if !porcelain(&root)?.is_empty() {
         bail!("the data repo has uncommitted changes — commit before push");
     }
 
-    // Every cluster in the repo validates seedlessly, as the hook would.
+    // Re-author every cluster with the seed, then commit what changed:
+    // freshness is a fact this push makes true, not one it proves after.
     for entry in std::fs::read_dir(root.join("clusters")).context("reading clusters/")? {
         let dir = entry?.path();
         if dir.join("cluster.toml").is_file() {
-            resolve::check(&dir)?;
+            deploy::lock(seed, &dir)?;
         }
     }
+    commit_authored(&root)?;
 
     let sealed = std::fs::read(root.join(REMOTE_SECRET)).with_context(|| {
         format!(
@@ -83,5 +71,55 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         bail!("git push exited with {status}");
     }
     println!("pushed → {remote} — remote is truth");
+    Ok(())
+}
+
+/// The repo's `git status --porcelain`: empty when the tree is clean.
+fn porcelain(root: &Path) -> Result<Vec<u8>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain"])
+        .output()
+        .context("running git status")?;
+    if !out.status.success() {
+        bail!("git status exited with {}", out.status);
+    }
+    Ok(out.stdout)
+}
+
+/// palm's one auto-commit: the lock and cloud config the re-author just wrote,
+/// committed by the machine that wrote them. The tree was clean going in, so
+/// every changed path is authored — add exactly those, commit, or do nothing.
+fn commit_authored(root: &Path) -> Result<()> {
+    let status = porcelain(root)?;
+    let text = std::str::from_utf8(&status).context("git status is not utf-8")?;
+    let files: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.get(3..).map(str::trim))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("add")
+        .args(&files)
+        .status()
+        .context("running git add")?;
+    if !added.success() {
+        bail!("git add exited with {added}");
+    }
+    let committed = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["commit", "-m", "lock"])
+        .status()
+        .context("running git commit")?;
+    if !committed.success() {
+        bail!("git commit exited with {committed}");
+    }
     Ok(())
 }
