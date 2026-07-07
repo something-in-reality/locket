@@ -15,25 +15,61 @@ use crate::manifest::{Manifest, Relay};
 use crate::proc;
 use crate::resolve::Resolved;
 
-/// Write `clusters/<c>/cloud/main.tf.json`; no-op when the cluster declares
-/// no owned relay. Provider tokens come from the environment, never the repo.
+/// Write `clusters/<c>/cloud/main.tf.json`. With an owned relay, the relay's
+/// resources; with none but a cloud dir already present, the empty config so
+/// converge prunes what a prior render created; otherwise nothing. Provider
+/// tokens come from the environment, never the repo.
 pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<()> {
-    let Some(rendered) = render(seed, &resolved.manifest, &resolved.lock.cluster)? else {
+    let dir = root.join(format!("clusters/{}/cloud", resolved.lock.cluster));
+    let Some(rendered) = config(seed, &resolved.manifest, &resolved.lock.cluster, dir.exists())?
+    else {
         return Ok(());
     };
-    let rel = format!("clusters/{}/cloud/main.tf.json", resolved.lock.cluster);
-    let path = root.join(&rel);
+    let path = dir.join("main.tf.json");
     if fs::read_to_string(&path)
         .map(|old| old == rendered)
         .unwrap_or(false)
     {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
+}
+
+/// The config to commit: the rendered relay resources, the empty config to
+/// decommission a prior render (`dir_exists`), or `None` when nothing is owned
+/// and nothing was left behind.
+fn config(
+    seed: &Seed,
+    manifest: &Manifest,
+    cluster: &str,
+    dir_exists: bool,
+) -> Result<Option<String>> {
+    match render(seed, manifest, cluster)? {
+        Some(rendered) => Ok(Some(rendered)),
+        None if dir_exists => Ok(Some(empty()?)),
+        None => Ok(None),
+    }
+}
+
+/// The providers-only tofu config: no resource, no data, no output. Applied
+/// against existing state, `tofu apply` destroys everything — removing the
+/// relay decommissions its cloud footprint.
+fn empty() -> Result<String> {
+    let mut root = Map::new();
+    root.insert("terraform".into(), providers());
+    Ok(serde_json::to_string_pretty(&Value::Object(root))? + "\n")
+}
+
+/// The `terraform.required_providers` block both renders share.
+fn providers() -> Value {
+    json!({
+        "required_providers": {
+            "digitalocean": { "source": "digitalocean/digitalocean" },
+            "cloudflare": { "source": "cloudflare/cloudflare" },
+        }
+    })
 }
 
 /// Apply cloud resources; called before host convergence. Unset
@@ -119,15 +155,7 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
     });
 
     let mut root = Map::new();
-    root.insert(
-        "terraform".into(),
-        json!({
-            "required_providers": {
-                "digitalocean": { "source": "digitalocean/digitalocean" },
-                "cloudflare": { "source": "cloudflare/cloudflare" },
-            }
-        }),
-    );
+    root.insert("terraform".into(), providers());
     root.insert(
         "data".into(),
         json!({ "cloudflare_zone": { label: { "filter": { "name": zone } } } }),
@@ -211,5 +239,25 @@ mod tests {
         )
         .unwrap();
         assert!(render(&seed(), &manifest, "dev").unwrap().is_none());
+    }
+
+    #[test]
+    fn dropping_the_relay_writes_the_empty_config() {
+        let manifest = Manifest::parse(
+            r#"
+            [hosts.dev-vm]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap();
+        // No cloud dir: nothing to decommission.
+        assert!(config(&seed(), &manifest, "dev", false).unwrap().is_none());
+        // A prior render left a cloud dir: write providers-only, which prunes
+        // every resource on the next apply.
+        let empty = config(&seed(), &manifest, "dev", true).unwrap().unwrap();
+        assert!(empty.contains("required_providers"));
+        assert!(!empty.contains("resource"));
+        assert!(!empty.contains("digitalocean_droplet"));
     }
 }
