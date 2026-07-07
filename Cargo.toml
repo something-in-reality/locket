@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["palm", "palm/cli", "palm/daemon", "network", "event-log"]
+members = ["palm", "palm/cli", "palm/daemon", "network", "event-log", "runtime"]
 
 [workspace.package]
 edition = "2024"
@@ -45,3 +45,6 @@ tokio = { version = "1", features = [
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = "1"
+# The data-plane host embeds wasmtime (component model) to run app components.
+wasmtime = "46"
+wasmtime-wasi = "46"

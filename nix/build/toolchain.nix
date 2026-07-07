@@ -48,7 +48,8 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          filter = craneLib.filterCargoSources;
+          # Keep the WIT the runtime host binds against; filterCargoSources drops non-Rust files.
+          filter = path: type: (lib.hasSuffix ".wit" path) || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
       };

@@ -1,0 +1,1 @@
+-- The app's projected tables (drop-and-replay, no migrations — 050 §5). Empty until the app projects.
