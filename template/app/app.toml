@@ -1,0 +1,16 @@
+# The instance manifest: which topics this app consumes and produces, its schema, and the topics it may
+# compact. The world says what kinds a capability grants; this says which instances; the cluster says
+# where it runs. Parsed by nothing yet — the shape is the contract (050 §4.2).
+
+name = "app"
+
+# The app's relational schema (schema/); a projection needs no migrations — a schema change is
+# drop-and-replay under the new schema (050 §5).
+schema = "app"
+
+[topics]
+consume = ["events"]
+produce = []
+
+# Topics this app is authorized to compact (supersession authority). Empty until it earns one.
+supersedes = []

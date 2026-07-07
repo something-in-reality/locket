@@ -53,6 +53,11 @@
           ./nix/build/host.nix
           ./nix/lib.nix
         ];
+
+        flake.templates.app = {
+          path = ./template/app;
+          description = "A 012 app: a wasi:messaging log consumer compiled to a wasm component.";
+        };
       }
     );
 }
