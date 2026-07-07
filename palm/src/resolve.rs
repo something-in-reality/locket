@@ -80,11 +80,14 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         // Cluster-service state joins the persist set, derived — a cluster
         // fact implies what must survive on its host.
         let mut service_state: Vec<String> = Vec::new();
+        // Under /var/lib/private: the services run DynamicUser, and systemd
+        // owns the /var/lib/<name> symlink into it — persisting the symlink's
+        // target keeps the scheme intact on a tmpfs root.
         if manifest.cluster.log.as_ref() == Some(host) {
-            service_state.push("/var/lib/012-log".into());
+            service_state.push("/var/lib/private/012-log".into());
         }
         if manifest.cluster.cache.as_ref() == Some(host) {
-            service_state.push("/var/lib/atticd".into());
+            service_state.push("/var/lib/private/atticd".into());
         }
         // Derived credentials land under /var/lib/secrets and must outlive
         // tmpfs like any delivered secret.
