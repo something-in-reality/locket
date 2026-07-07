@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn typed_roundtrip_carries_the_type() {
         let ping = Ping {
-            host: "dev-vm".into(),
+            host: "host-a".into(),
             generation: 7,
         };
         let event = Event {

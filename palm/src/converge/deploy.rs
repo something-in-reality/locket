@@ -94,11 +94,29 @@ fn publish_build(src: &remote::Source, resolved: &Resolved) -> Result<()> {
         url: src.url.clone(),
         rev: src.rev.clone(),
     };
+    // Losing the build request leaves the whole cluster unconverged — the
+    // builder never gets the rev to build from.
+    let rev = remote::short(&src.rev);
+    let hosts = resolved
+        .lock
+        .hosts
+        .keys()
+        .map(|h| h.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unconverged = || {
+        format!(
+            "log unreachable — build {rev} not published, no host converges: \
+             {hosts} (the builder deploys through the log)"
+        )
+    };
     tokio::runtime::Runtime::new()?.block_on(async {
         let log = event_log::Log::open(event_log::LOCAL)
             .await
-            .context("the log is unreachable — a builder cluster deploys through it")?;
-        log.publish(protocol::BUILD, &build).await?;
+            .with_context(unconverged)?;
+        log.publish(protocol::BUILD, &build)
+            .await
+            .with_context(unconverged)?;
         println!(
             "build {} published — the builder takes it from here",
             remote::short(&src.rev)
@@ -152,27 +170,38 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
 }
 
 /// Publish each built closure as a deploy instruction — the record palm-daemon
-/// acts on. An unreachable log is reported, not fatal: the direct converge
-/// already happened, and palm may run where no log exists yet.
+/// acts on. A converged host is already switched, so a lost instruction is
+/// otherwise silent: any failure names the built-but-unpublished hosts and
+/// keeps the nonzero exit.
 fn publish_deploys(built: &[(HostName, PathBuf)], rev: &str) -> Result<()> {
     if built.is_empty() {
         return Ok(());
     }
+    // The built hosts from `at` onward whose instruction never landed.
+    let undelivered = |at: usize| {
+        format!(
+            "log unreachable — no instructions delivered: {} \
+             (converged hosts are already switched)",
+            built[at..]
+                .iter()
+                .map(|(h, _)| h.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     tokio::runtime::Runtime::new()?.block_on(async {
-        let log = match event_log::Log::open(event_log::LOCAL).await {
-            Ok(log) => log,
-            Err(e) => {
-                tracing::warn!(error = %e, "log unreachable — no deploy published");
-                return Ok(());
-            }
-        };
-        for (host, toplevel) in built {
+        let log = event_log::Log::open(event_log::LOCAL)
+            .await
+            .with_context(|| undelivered(0))?;
+        for (i, (host, toplevel)) in built.iter().enumerate() {
             let deploy = Deploy {
                 host: host.as_str().to_string(),
                 closure: toplevel.display().to_string(),
                 rev: rev.to_string(),
             };
-            log.publish(protocol::DEPLOY, &deploy).await?;
+            log.publish(protocol::DEPLOY, &deploy)
+                .await
+                .with_context(|| undelivered(i))?;
             println!("{host}: deploy published");
         }
         Ok(())

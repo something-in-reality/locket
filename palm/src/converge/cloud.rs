@@ -193,7 +193,7 @@ mod tests {
             size = "s-1vcpu-2gb"
             region = "syd1"
             image = "https://example.com/relay-v1.qcow2.gz"
-            [hosts.dev-vm]
+            [hosts.host-a]
             system = "aarch64-linux"
             features = []
             "#,
@@ -224,7 +224,7 @@ mod tests {
             r#"
             [cluster]
             relay = "default"
-            [hosts.dev-vm]
+            [hosts.host-a]
             system = "aarch64-linux"
             features = []
             "#,
@@ -237,7 +237,7 @@ mod tests {
     fn no_relay_no_render() {
         let manifest = Manifest::parse(
             r#"
-            [hosts.dev-vm]
+            [hosts.host-a]
             system = "x86_64-linux"
             features = []
             "#,
@@ -250,7 +250,7 @@ mod tests {
     fn dropping_the_relay_writes_the_empty_config() {
         let manifest = Manifest::parse(
             r#"
-            [hosts.dev-vm]
+            [hosts.host-a]
             system = "x86_64-linux"
             features = []
             "#,

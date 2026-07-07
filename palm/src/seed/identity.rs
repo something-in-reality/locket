@@ -171,14 +171,14 @@ mod tests {
 
     #[test]
     fn derivation_is_deterministic() {
-        let a = node_id(&seed(), "dev", "dev-vm").unwrap();
-        let b = node_id(&seed(), "dev", "dev-vm").unwrap();
+        let a = node_id(&seed(), "dev", "host-a").unwrap();
+        let b = node_id(&seed(), "dev", "host-a").unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn hosts_get_distinct_identities() {
-        let a = node_id(&seed(), "dev", "dev-vm").unwrap();
+        let a = node_id(&seed(), "dev", "host-a").unwrap();
         let b = node_id(&seed(), "dev", "vm").unwrap();
         assert_ne!(a, b);
     }
@@ -193,23 +193,23 @@ mod tests {
     #[test]
     fn secret_is_no_host() {
         let secret = secret_root(&seed()).unwrap();
-        for host in ["secret", "dev-vm"] {
+        for host in ["secret", "host-a"] {
             assert_ne!(*secret, *host_root(&seed(), "dev", host).unwrap());
         }
     }
 
     #[test]
     fn keys_differ_from_roots() {
-        let root = host_root(&seed(), "dev", "dev-vm").unwrap();
+        let root = host_root(&seed(), "dev", "host-a").unwrap();
         let key = iroh_key(&root).unwrap();
         assert_ne!(*root, key.to_bytes());
     }
 
     #[test]
     fn key_file_encodes_the_secret() {
-        let text = key_file(&seed(), "dev", "dev-vm").unwrap();
+        let text = key_file(&seed(), "dev", "host-a").unwrap();
         let bytes: [u8; 32] = hex::decode(text.trim()).unwrap().try_into().unwrap();
-        let key = iroh_key(&host_root(&seed(), "dev", "dev-vm").unwrap()).unwrap();
+        let key = iroh_key(&host_root(&seed(), "dev", "host-a").unwrap()).unwrap();
         assert_eq!(bytes, key.to_bytes());
     }
 }
