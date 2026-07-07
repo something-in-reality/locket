@@ -84,7 +84,10 @@ pub(crate) fn remote(root: &Path) -> Result<String> {
 pub(crate) fn push_url(root: &Path) -> Result<String> {
     let remote = remote(root)?;
     let url = git(root, &["remote", "get-url", &remote])?;
-    Ok(format!("https://github.com/{}.git", github_slug(url.trim())?))
+    Ok(format!(
+        "https://github.com/{}.git",
+        github_slug(url.trim())?
+    ))
 }
 
 /// `https://github.com/OWNER/REPO(.git)` or `git@github.com:OWNER/REPO(.git)`

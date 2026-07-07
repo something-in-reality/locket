@@ -222,7 +222,9 @@ pub struct Host {
 /// bare host string beside flat knob fields. Pushed revs are immutable, so
 /// the string form parses forever (knobs default); push re-authors the table.
 fn builder_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BuilderDecl>, D::Error> {
-    Ok(Option::<Builder>::deserialize(d)?.as_ref().map(Builder::decl))
+    Ok(Option::<Builder>::deserialize(d)?
+        .as_ref()
+        .map(Builder::decl))
 }
 
 impl Lock {
