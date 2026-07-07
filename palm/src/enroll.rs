@@ -92,7 +92,13 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         );
     }
 
-    let toplevel = nix::build(&src.root, &resolved.path, host, "toplevel")?;
+    let toplevel = nix::build(
+        &src.root,
+        &resolved.path,
+        host,
+        "toplevel",
+        resolved.lock.jobs(),
+    )?;
     // The session may hold this closure open across long installs and
     // retries; without a root the collector can eat it mid-stream.
     let root = std::env::temp_dir().join(format!("enroll-root-{host}"));

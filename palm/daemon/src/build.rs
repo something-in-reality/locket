@@ -55,7 +55,7 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
         .join("cluster.lock");
     for host in lock.hosts.keys() {
         let (toplevel, pushed) = tokio::task::block_in_place(|| -> Result<_> {
-            let toplevel = nix::build(&root, &lock_path, host.as_str(), "toplevel")?;
+            let toplevel = nix::build(&root, &lock_path, host.as_str(), "toplevel", lock.jobs())?;
             let pushed = push(&toplevel)?;
             Ok((toplevel, pushed))
         })?;

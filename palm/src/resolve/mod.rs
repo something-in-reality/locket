@@ -103,10 +103,9 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         }
         // Derived credentials land under /var/lib/secrets and must outlive
         // tmpfs like any delivered secret.
-        if [&manifest.cluster.cache, &manifest.cluster.builder]
-            .iter()
-            .any(|role| role.as_ref() == Some(host))
-        {
+        let is_cache = manifest.cluster.cache.as_ref() == Some(host);
+        let is_builder = manifest.cluster.builder.as_ref().map(|b| b.host()) == Some(host);
+        if is_cache || is_builder {
             service_state.push("/var/lib/secrets".into());
         }
         hosts.insert(
@@ -143,7 +142,8 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
         cache,
-        builder: manifest.cluster.builder.clone(),
+        builder: manifest.cluster.builder.as_ref().map(|b| b.host().clone()),
+        builder_jobs: manifest.cluster.builder.as_ref().map(|b| b.jobs()),
         palm: manifest.cluster.palm.clone(),
         relay,
         // resolve is pure; the impure edge computes the pin after minting and

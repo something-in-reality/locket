@@ -145,7 +145,7 @@ pub struct ClusterDefaults {
     pub cache: Option<HostName>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
-    pub builder: Option<HostName>,
+    pub builder: Option<Builder>,
     /// Hosts that carry the palm tool — the cluster's operator hosts.
     #[serde(default)]
     pub palm: Vec<HostName>,
@@ -162,7 +162,7 @@ impl ClusterDefaults {
         [
             ("log", self.log.as_ref()),
             ("cache", self.cache.as_ref()),
-            ("builder", self.builder.as_ref()),
+            ("builder", self.builder.as_ref().map(Builder::host)),
         ]
         .into_iter()
         .filter_map(|(name, host)| host.map(|h| (name, h)))
@@ -223,6 +223,49 @@ impl RelayDecl {
         self.contact
             .clone()
             .unwrap_or_else(|| format!("admin@{}", self.domain))
+    }
+}
+
+/// The `builder` declaration: one word names the host, a table names it with
+/// its build knobs.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Builder {
+    /// `builder = "<host>"` — the host, default knobs.
+    Host(HostName),
+    /// `[cluster.builder]` — the host and its build knobs.
+    Table(BuilderDecl),
+}
+
+/// `[cluster.builder]` — the builder host and the knobs its builds run under.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuilderDecl {
+    pub host: HostName,
+    /// nix `--max-jobs`: concurrent derivations. Default 2 bounds rustc on the
+    /// smallest member.
+    #[serde(default = "default_jobs")]
+    pub jobs: u32,
+}
+
+fn default_jobs() -> u32 {
+    2
+}
+
+impl Builder {
+    pub fn host(&self) -> &HostName {
+        match self {
+            Builder::Host(h) => h,
+            Builder::Table(t) => &t.host,
+        }
+    }
+
+    /// nix `--max-jobs` for this builder's builds; the string form defaults.
+    pub fn jobs(&self) -> u32 {
+        match self {
+            Builder::Host(_) => default_jobs(),
+            Builder::Table(t) => t.jobs,
+        }
     }
 }
 

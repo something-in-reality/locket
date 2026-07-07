@@ -77,6 +77,11 @@ pub struct Lock {
     /// The host that turns locks into signed closures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<HostName>,
+    /// nix `--max-jobs` for the builder's builds. Absent when no builder is
+    /// named and in locks that predate the knob; `Lock::jobs` supplies the
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_jobs: Option<u32>,
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
@@ -175,6 +180,12 @@ pub struct Host {
 }
 
 impl Lock {
+    /// nix `--max-jobs` for this cluster's builds, defaulting to 2 when the
+    /// lock names no builder or predates the knob.
+    pub fn jobs(&self) -> u32 {
+        self.builder_jobs.unwrap_or(2)
+    }
+
     /// Stable, diff-friendly rendering; the lock is committed and never hand
     /// edited.
     pub fn to_json(&self) -> Result<String> {

@@ -114,6 +114,59 @@ fn resolve_projects_a_minimal_cluster() {
 }
 
 #[test]
+fn builder_table_threads_jobs_into_the_lock() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+
+        [cluster.builder]
+        host = "a"
+        jobs = 8
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(
+        resolved.lock.builder.as_ref().map(|h| h.as_str()),
+        Some("a")
+    );
+    assert_eq!(resolved.lock.builder_jobs, Some(8));
+    assert_eq!(resolved.lock.jobs(), 8);
+}
+
+#[test]
+fn builder_string_defaults_jobs_to_two() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+        builder = "a"
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(resolved.lock.builder_jobs, Some(2));
+    assert_eq!(resolved.lock.jobs(), 2);
+}
+
+#[test]
 fn resolve_refuses_a_feature_that_does_not_exist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());

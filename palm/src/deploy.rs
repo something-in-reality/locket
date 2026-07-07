@@ -128,7 +128,13 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
         }
-        match nix::build(&src.root, &resolved.path, name.as_str(), "toplevel") {
+        match nix::build(
+            &src.root,
+            &resolved.path,
+            name.as_str(),
+            "toplevel",
+            resolved.lock.jobs(),
+        ) {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
                 failed += 1;
@@ -182,7 +188,13 @@ fn local_host(resolved: &Resolved) -> Option<HostName> {
 }
 
 fn converge(seed: &Seed, resolved: &Resolved, src: &remote::Source, host: &str) -> Result<PathBuf> {
-    let toplevel = nix::build(&src.root, &resolved.path, host, "toplevel")?;
+    let toplevel = nix::build(
+        &src.root,
+        &resolved.path,
+        host,
+        "toplevel",
+        resolved.lock.jobs(),
+    )?;
     let switched = activate::current_generation().as_deref() != Some(&toplevel);
     // Content before the switch: a unit the new closure starts may read a
     // delivered secret in its first breath.
