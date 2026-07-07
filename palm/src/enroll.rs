@@ -77,8 +77,8 @@ pub struct Done {
     pub detail: String,
 }
 
-/// The operator session's QUIC socket when it accepts (enrollment): fixed so
-/// the firewall on palm hosts can name it. Dial-only sessions bind ephemeral.
+/// The enrolling operator session's QUIC socket, fixed so the firewall on
+/// palm hosts can name it; every other session binds ephemeral.
 pub const SESSION_PORT: u16 = 8013;
 
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then

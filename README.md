@@ -34,10 +34,13 @@ nixosConfigurations         (closures)
 signed closures; palm publishes a build instruction and sheds building, but
 the builder host itself is always converged directly by palm — the builder
 cannot ride itself). Every credential a service reads derives from the seed
-and is delivered — nothing key-shaped is ever declared. The relay is not a
-host: `relay = "default"` borrows n0's public set, `[cluster.relay]`
-declares our own substrate below the mesh, composed by `relayImage` and
-converged by machine replacement.
+and is delivered — nothing key-shaped is ever declared. The builder pushes
+its closures to the cache over attic's HTTP API — no client on the host. The
+relay is not a host: `relay = "default"` borrows n0's public set,
+`[cluster.relay]` declares our own substrate below the mesh, composed by
+`relayImage` and converged by machine replacement. Dropping `[cluster.relay]`
+decommissions it — the next deploy applies an empty cloud config that prunes
+its resources.
 
 ## Gate
 

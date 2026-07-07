@@ -1,8 +1,6 @@
-//! The cache's credentials, every one a leaf of the seed: the token secret
-//! the cache validates against, the signing keypair its artifacts carry, and
-//! the tokens palm mints. `ensure` pushes the derived keypair into the cache
-//! so nothing the cache generates is ever trusted material. `push` uploads a
-//! closure over attic's HTTP API — the builder speaks it directly.
+//! The cluster cache: seed-derived credentials (the token secret it validates
+//! against, its signing keypair, the tokens palm mints), `ensure` to converge
+//! the cache to them, and `push` to upload a closure over attic's HTTP API.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
@@ -214,7 +212,11 @@ fn path_infos(toplevel: &Path) -> Result<Vec<Info>> {
                 store_hash: store_hash(&path)?,
                 nar_hash: nar_hash_typed(&r.nar_hash)?,
                 nar_size: r.nar_size,
-                references: r.references.iter().map(|p| base_name(p).to_string()).collect(),
+                references: r
+                    .references
+                    .iter()
+                    .map(|p| base_name(p).to_string())
+                    .collect(),
                 sigs: r.signatures,
                 ca: r.ca,
                 path,
@@ -362,7 +364,10 @@ mod tests {
     #[test]
     fn store_hash_is_the_leading_name_hash() {
         let path = "/nix/store/q1nq6fylbczrsj7k9bqc9dzf660q63v3-bash-5.3";
-        assert_eq!(store_hash(path).unwrap(), "q1nq6fylbczrsj7k9bqc9dzf660q63v3");
+        assert_eq!(
+            store_hash(path).unwrap(),
+            "q1nq6fylbczrsj7k9bqc9dzf660q63v3"
+        );
         assert_eq!(base_name(path), "q1nq6fylbczrsj7k9bqc9dzf660q63v3-bash-5.3");
     }
 

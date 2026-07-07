@@ -21,7 +21,12 @@ use crate::resolve::Resolved;
 /// tokens come from the environment, never the repo.
 pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<()> {
     let dir = root.join(format!("clusters/{}/cloud", resolved.lock.cluster));
-    let Some(rendered) = config(seed, &resolved.manifest, &resolved.lock.cluster, dir.exists())?
+    let Some(rendered) = config(
+        seed,
+        &resolved.manifest,
+        &resolved.lock.cluster,
+        dir.exists(),
+    )?
     else {
         return Ok(());
     };

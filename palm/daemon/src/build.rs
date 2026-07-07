@@ -76,7 +76,7 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
 /// Push a closure to the cache, reading the delivered push token; returns the
 /// number of paths uploaded.
 fn push(toplevel: &Path) -> Result<usize> {
-    let token = std::fs::read_to_string(PUSH_TOKEN)
-        .with_context(|| format!("reading {PUSH_TOKEN}"))?;
+    let token =
+        std::fs::read_to_string(PUSH_TOKEN).with_context(|| format!("reading {PUSH_TOKEN}"))?;
     cache::push(token.trim(), toplevel)
 }
