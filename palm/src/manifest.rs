@@ -143,6 +143,9 @@ pub struct ClusterDefaults {
     /// Every cache credential — signing keypair included — derives from the
     /// seed, so the host name is the whole declaration.
     pub cache: Option<HostName>,
+    /// The relational service: a single-node postgres on this host, bound to
+    /// loopback. Absent: no database.
+    pub database: Option<HostName>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<Builder>,
@@ -162,6 +165,7 @@ impl ClusterDefaults {
         [
             ("log", self.log.as_ref()),
             ("cache", self.cache.as_ref()),
+            ("database", self.database.as_ref()),
             ("builder", self.builder.as_ref().map(Builder::host)),
         ]
         .into_iter()

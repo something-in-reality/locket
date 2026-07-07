@@ -1,6 +1,6 @@
 //! Loopback services carried over iroh. `serve` accepts each ALPN and pipes
 //! every stream to a local socket — sshd on every host, a cluster service
-//! (log, cache) where it runs. `run`/`carry` are the client side of any such
+//! (log, cache, database) where it runs. `run`/`carry` are the client side of any such
 //! service: loopback in, mesh out.
 
 use std::net::SocketAddr;
@@ -14,6 +14,7 @@ use crate::network::{Endpoint, EndpointAddr};
 
 pub const LOG_ALPN: &[u8] = b"012/log/0";
 pub const CACHE_ALPN: &[u8] = b"012/cache/0";
+pub const DATABASE_ALPN: &[u8] = b"012/database/0";
 
 /// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
 /// socket. One router per endpoint — iroh accepts a single ALPN set — so a host

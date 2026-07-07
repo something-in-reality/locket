@@ -101,6 +101,11 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         if manifest.cluster.cache.as_ref() == Some(host) {
             service_state.push("/var/lib/private/atticd".into());
         }
+        // postgres is not DynamicUser, so its state sits at the plain
+        // /var/lib/postgresql, persisted directly.
+        if manifest.cluster.database.as_ref() == Some(host) {
+            service_state.push("/var/lib/postgresql".into());
+        }
         // Derived credentials land under /var/lib/secrets and must outlive
         // tmpfs like any delivered secret.
         let is_cache = manifest.cluster.cache.as_ref() == Some(host);
@@ -142,6 +147,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         cluster: name.clone(),
         log: manifest.cluster.log.clone(),
         cache,
+        database: manifest.cluster.database.clone(),
         builder: manifest.cluster.builder.as_ref().map(|b| b.host().clone()),
         builder_jobs: manifest.cluster.builder.as_ref().map(|b| b.jobs()),
         palm: manifest.cluster.palm.clone(),

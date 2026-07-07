@@ -1,6 +1,6 @@
 # 012-network: the machine's presence on the cluster network. Serves the
-# log and cache ALPNs on their hosts and tunnels the loopback sockets
-# everywhere else.
+# log, cache, and database ALPNs on their hosts and tunnels the loopback
+# sockets everywhere else.
 {
   lib,
   pkgs,
@@ -13,6 +13,7 @@ let
   peers = lib.filterAttrs (name: _: name != self) config.cluster.hosts;
   logHost = config.cluster.log or null;
   cacheHost = (config.cluster.cache or { }).host or null;
+  databaseHost = config.cluster.database or null;
   network = {
     host = self;
     key = "/run/credentials/012-network.service/iroh.key";
@@ -34,6 +35,12 @@ let
     cache = {
       host = cacheHost;
       addr = addrs.cache;
+    };
+  }
+  // lib.optionalAttrs (databaseHost != null) {
+    database = {
+      host = databaseHost;
+      addr = addrs.database;
     };
   };
   configFile = (pkgs.formats.toml { }).generate "012-network.toml" network;

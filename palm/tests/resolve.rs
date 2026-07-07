@@ -66,6 +66,8 @@ fn resolve_projects_a_minimal_cluster() {
 
     // The cluster-total marker rides the lock; compose reads it there.
     assert_eq!(resolved.lock.log.as_ref().map(|h| h.as_str()), Some("a"));
+    // No database named — the lock carries none.
+    assert_eq!(resolved.lock.database, None);
 
     let host = &resolved.lock.hosts["a"];
     // arch is declared, not read.
@@ -164,6 +166,39 @@ fn builder_string_defaults_jobs_to_two() {
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     assert_eq!(resolved.lock.builder_jobs, Some(2));
     assert_eq!(resolved.lock.jobs(), 2);
+}
+
+#[test]
+fn database_lands_the_host_and_its_persist() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        r#"
+        [cluster]
+        features = ["nix"]
+        database = "a"
+
+        [hosts.a]
+        system = "aarch64-linux"
+        features = ["users/dyl"]
+        "#,
+    );
+
+    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    assert_eq!(
+        resolved.lock.database.as_ref().map(|h| h.as_str()),
+        Some("a")
+    );
+    // postgres state persists, derived from the fact — not under
+    // /var/lib/private, since postgres is not DynamicUser.
+    let host = &resolved.lock.hosts["a"];
+    assert!(
+        host.persist.iter().any(|p| p.path == "/var/lib/postgresql"),
+        "{:?}",
+        host.persist
+    );
 }
 
 #[test]

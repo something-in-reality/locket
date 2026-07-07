@@ -96,6 +96,7 @@ let
           ./cluster/palm-daemon.nix
           ./cluster/log.nix
           ./cluster/cache.nix
+          ./cluster/database.nix
           ./cluster/builder.nix
           ./cluster/palm.nix
         ]

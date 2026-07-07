@@ -74,6 +74,10 @@ pub struct Lock {
     /// substituters at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Cache>,
+    /// The host that runs the cluster's postgres; compose enables the service
+    /// there and every host reaches it over the mesh. Absent: no database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<HostName>,
     /// The host that turns locks into signed closures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<HostName>,

@@ -23,6 +23,8 @@ pub struct Config {
     pub log: Option<Service>,
     /// The cluster cache; absent until the cache host exists.
     pub cache: Option<Service>,
+    /// The cluster database; absent until the database host exists.
+    pub database: Option<Service>,
     /// Every other roster member.
     #[serde(default)]
     pub peers: Vec<PeerEntry>,
