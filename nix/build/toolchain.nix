@@ -40,6 +40,8 @@
           "clippy"
           "rust-analyzer"
         ];
+        # render's proof components build here too (nix/build/render.nix).
+        targets = [ "wasm32-unknown-unknown" ];
       };
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
@@ -48,7 +50,8 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          filter = craneLib.filterCargoSources;
+          # .wit rides along: the render crates bindgen from wit/ at build time.
+          filter = path: type: (craneLib.filterCargoSources path type) || (lib.hasSuffix ".wit" path);
         };
         strictDeps = true;
       };
@@ -100,6 +103,7 @@
         packages = [
           toolchain
           pkgs.cargo-nextest
+          pkgs.wasm-tools
         ];
       };
 
