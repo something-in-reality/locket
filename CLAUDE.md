@@ -1,8 +1,9 @@
 # belmont
 
 The 012 deploy plane: `palm` (the tool: manifest → resolve → lock → deploy), `palm-daemon` (the pull daemon),
-`network` (the network floor). One library, thin binaries. `~/infra` is the data repo palm reads; palm and network
-share no code — the key and the lock are the only contracts that cross a host boundary.
+`network` (the network floor), `render` (the surface floor: an app exports a scene, the host presents). One
+library, thin binaries. `~/infra` is the data repo palm reads; palm and network share no code — the key and the
+lock are the only contracts that cross a host boundary.
 
 ## The grain
 

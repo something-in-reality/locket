@@ -11,6 +11,7 @@ contracts that cross a host boundary.
 palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon)
 network/        the network daemon (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
+render/         the surface floor (the 012-render binary) + render/clock (the proof component)
 nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
 flake.nix       wires everything; exposes lib.composeLock
 ```
