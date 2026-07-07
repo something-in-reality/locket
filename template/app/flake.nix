@@ -25,7 +25,6 @@
         system:
         belmont.lib.buildApp {
           inherit system;
-          name = "app";
           src = ./.;
         };
     in
@@ -35,7 +34,8 @@
         component = (app system).component;
       });
 
-      # `nix flake check`: fmt, clippy, the component build, and `wasm-tools validate` of the world.
+      # `nix flake check`: fmt, clippy, the component build, `wasm-tools validate` of the world, and
+      # the golden test (tests/golden replaying tests/fixtures).
       checks = forAllSystems (system: (app system).checks);
     };
 }

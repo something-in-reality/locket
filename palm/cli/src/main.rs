@@ -13,7 +13,7 @@ use palm::lock::resolve;
 use palm::mesh::{enroll, ssh};
 use palm::repo::push;
 use palm::seed::{rotate, secret};
-use palm::{HostName, Seed};
+use palm::{AppName, Seed};
 
 #[derive(Parser)]
 #[command(
@@ -160,9 +160,15 @@ fn split_target(target: &std::path::Path) -> Result<(PathBuf, String)> {
 const APP_TEMPLATE: &str = "github:012-dev/belmont#app";
 const PLACEHOLDER: &str = "app-template";
 
-/// An app name rides the host-name grammar: lowercase, digits, dashes.
-fn app_name(name: &str) -> Result<HostName> {
-    HostName::try_from(name.to_string()).context("invalid app name")
+fn app_name(name: &str) -> Result<AppName> {
+    AppName::try_from(name.to_string()).context("invalid app name")
+}
+
+/// Rewrite the template's placeholder to the app's name. The scaffold plants one
+/// sentinel — the crate name `app-template` — at every name/schema/wasm site, so a
+/// single literal replace lands the name in each shape.
+fn substitute(text: &str, name: &str) -> String {
+    text.replace(PLACEHOLDER, name)
 }
 
 /// Scaffold an app repo: create the dir, apply the template, substitute the
@@ -183,16 +189,15 @@ fn new(name: &str, dir: Option<&Path>) -> Result<()> {
         "nix flake init",
     )?;
 
-    // Substitute the template's placeholder name wherever the scaffold carries
-    // it; a `{{name}}` marker is honoured the same way.
-    for file in ["flake.nix", "Cargo.toml", "app.toml"] {
+    // Name the app at every site the scaffold carries the placeholder: the crate
+    // (Cargo.toml/lock) and the manifest's name and schema (app.toml). flake.nix
+    // needs none — buildApp reads the name from Cargo.toml.
+    for file in ["Cargo.toml", "Cargo.lock", "app.toml"] {
         let path = dir.join(file);
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let subbed = text
-            .replace(PLACEHOLDER, name.as_str())
-            .replace("{{name}}", name.as_str());
+        let subbed = substitute(&text, name.as_str());
         if subbed != text {
             std::fs::write(&path, subbed).with_context(|| format!("writing {}", path.display()))?;
         }
@@ -320,7 +325,7 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::app_name;
+    use super::{app_name, substitute};
 
     #[test]
     fn app_name_takes_kebab_and_refuses_the_rest() {
@@ -330,5 +335,27 @@ mod tests {
         for bad in ["Collector", "data_collector", "app name", "", "app/x"] {
             assert!(app_name(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    // The scaffold's placeholder must land the app name in every shape a template
+    // file carries: the crate name, the manifest name/schema, and the wasm path.
+    #[test]
+    fn substitute_lands_the_name_in_every_shape() {
+        let scaffold = "\
+name = \"app-template\"       # crate (Cargo.toml)
+name = \"app-template\"       # manifest (app.toml)
+schema = \"app-template\"
+component = \"lib/app-template.wasm\"
+# A 012 app — prose keeps the bare word.
+";
+        let out = substitute(scaffold, "data-collector");
+        assert!(
+            out.contains("name = \"data-collector\""),
+            "crate/manifest name"
+        );
+        assert!(out.contains("schema = \"data-collector\""), "schema name");
+        assert!(out.contains("lib/data-collector.wasm"), "wasm filename");
+        assert!(out.contains("A 012 app"), "prose untouched");
+        assert!(!out.contains("app-template"), "no placeholder survives");
     }
 }

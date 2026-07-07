@@ -5,7 +5,6 @@
 { inputs }:
 {
   system,
-  name,
   src,
 }:
 let
@@ -14,6 +13,12 @@ let
     overlays = [ inputs.rust-overlay.overlays.default ];
   };
   inherit (pkgs) lib;
+
+  # Cargo.toml is the one source of the app's name; the store path and deploy identity follow it.
+  name = (builtins.fromTOML (builtins.readFile (src + "/Cargo.toml"))).package.name;
+  # cargo names a cdylib artifact after the crate, dashes folded to underscores; the app keeps its
+  # dashed name as the store path.
+  artifact = builtins.replaceStrings [ "-" ] [ "_" ] name;
 
   toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
     targets = [ "wasm32-wasip2" ];
@@ -64,11 +69,47 @@ let
       installPhase = ''
         runHook preInstall
         mkdir -p $out/lib
-        cp target/wasm32-wasip2/release/${name}.wasm $out/lib/${name}.wasm
+        cp target/wasm32-wasip2/release/${artifact}.wasm $out/lib/${name}.wasm
         runHook postInstall
       '';
     }
   );
+
+  # The golden harness (050 §6): a host-target binary that replays tests/fixtures through the
+  # component's incoming-handler. Its own derivation, keyed on tests/golden + wit only — iterating
+  # on app code rebuilds the component, never wasmtime. fmt and clippy gate here too, since appSrc
+  # excludes tests/.
+  harnessSrc = lib.fileset.toSource {
+    root = src;
+    fileset = lib.fileset.unions [
+      (src + "/tests/golden")
+      (src + "/wit")
+    ];
+  };
+  harness = pkgs.stdenv.mkDerivation {
+    pname = "${name}-golden-harness";
+    version = "0.1.0";
+    src = harnessSrc;
+    sourceRoot = "source/tests/golden";
+    cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/tests/golden/Cargo.lock"; };
+    nativeBuildInputs = [
+      toolchain
+      rustPlatform.cargoSetupHook
+    ];
+    env.HOME = "/build";
+    buildPhase = ''
+      runHook preBuild
+      cargo fmt --all -- --check
+      cargo clippy --release --offline -- --deny warnings
+      cargo build --release --offline
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 target/release/golden $out/bin/golden
+      runHook postInstall
+    '';
+  };
 
   check =
     label: phase:
@@ -96,6 +137,11 @@ in
       wasm-tools validate ${component}/lib/${name}.wasm
       wasm-tools component wit ${component}/lib/${name}.wasm \
         | grep -q 'export wasi:messaging/incoming-handler@0.2.0-draft'
+      touch $out
+    '';
+    # The golden test: fixture events in, the asserted transcript out (050 §6).
+    golden = pkgs.runCommand "${name}-golden" { } ''
+      ${harness}/bin/golden ${component}/lib/${name}.wasm ${src + "/tests/fixtures"}
       touch $out
     '';
   };

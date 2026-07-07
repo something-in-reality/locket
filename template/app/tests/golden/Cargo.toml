@@ -1,0 +1,17 @@
+[package]
+name = "golden"
+version = "0.1.0"
+edition = "2021"
+description = "The app's golden test: replay fixture events through the built component, assert the transcript."
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasmtime = "46"
+wasmtime-wasi = "46"
+
+# Standalone, like the app crate: the empty table stops cargo from folding the harness into a
+# surrounding workspace.
+[workspace]

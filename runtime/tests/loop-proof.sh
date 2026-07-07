@@ -9,7 +9,7 @@ cd "$root"
 IGGY_SERVER="$(nix build --no-link --print-out-paths "$root#iggy-server")/bin/iggy-server"
 component="$(nix build --no-link --print-out-paths "path:$root/template/app#component" --override-input belmont "path:$root")"
 export IGGY_SERVER
-export RUNTIME_TEST_COMPONENT="$component/lib/app.wasm"
+export RUNTIME_TEST_COMPONENT="$component/lib/app-template.wasm"
 
 nix shell nixpkgs#gcc --command \
   cargo test -p runtime --test loop -- --ignored --nocapture loop_proof

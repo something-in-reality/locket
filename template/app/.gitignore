@@ -1,0 +1,6 @@
+# Rust build output — the app crate's and the golden harness's (tests/golden).
+target
+
+# nix build result symlinks
+result
+result-*

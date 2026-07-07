@@ -70,7 +70,8 @@ fn start_broker() -> Broker {
 #[ignore = "needs iggy-server + a built component; run via tests/loop-proof.sh"]
 async fn loop_proof() {
     let component = PathBuf::from(
-        std::env::var("RUNTIME_TEST_COMPONENT").expect("RUNTIME_TEST_COMPONENT: app.wasm path"),
+        std::env::var("RUNTIME_TEST_COMPONENT")
+            .expect("RUNTIME_TEST_COMPONENT: component .wasm path"),
     );
     let broker = start_broker();
     let log = Log::open(&broker.addr).await.unwrap();
