@@ -22,6 +22,14 @@ const REMOTE_SECRET: &str = "remote.secret";
 pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let (root, _) = resolve::locate(cluster)?;
 
+    // Remote main is truth — every reader fetches refs/heads/main. A push from
+    // any other branch would move a ref no one consults, report success, and
+    // leave truth untouched. Refuse off-main so the two ends agree.
+    let branch = current_branch(&root)?;
+    if branch != "main" {
+        bail!("push runs from main — remote main is truth (on `{branch}`)");
+    }
+
     // A dirty tree pushes a clean HEAD over an uncommitted lock; git answers
     // "Everything up-to-date" and the stale truth ships. Refuse it first, so
     // the only changes below are the ones this push authors.
@@ -67,7 +75,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
              echo \"password=$PALM_PUSH_TOKEN\"; }; f",
             "push",
             &remote,
-            "HEAD",
+            "HEAD:refs/heads/main",
         ])
         .env("PALM_PUSH_TOKEN", token.as_str())
         .status()
@@ -77,6 +85,23 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     }
     println!("pushed → {remote} — remote is truth");
     Ok(())
+}
+
+/// The checked-out branch. A detached HEAD is not main and errors here.
+fn current_branch(root: &Path) -> Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .output()
+        .context("running git symbolic-ref")?;
+    if !out.status.success() {
+        bail!("push runs from main — HEAD is detached, on no branch");
+    }
+    Ok(String::from_utf8(out.stdout)
+        .context("git branch name is not utf-8")?
+        .trim()
+        .to_string())
 }
 
 /// The repo's `git status --porcelain`: empty when the tree is clean.
