@@ -32,13 +32,15 @@ nixosConfigurations         (closures)
 ## Cluster services
 
 `[cluster]` names one-per-cluster roles onto hosts, each a bare host name:
-`log` (the broker), `cache` (the nix cache), `database` (single-node
-postgres, loopback-bound, carried over the mesh), `builder` (turns locks
-into signed closures; palm publishes a build instruction and sheds building,
-but the builder host itself is always converged directly by palm — the
-builder cannot ride itself). `builder` also takes a table — `[cluster.builder]` with
-`host` and `jobs` (nix max-jobs, default 2; each job takes the machine's
-cores). Every credential a service reads derives from the seed
+`log` (the broker), `cache` (the nix cache), `builder` (turns locks into
+signed closures; palm publishes a build instruction and sheds building, but
+the builder host itself is always converged directly by palm — the builder
+cannot ride itself; as a table, `[cluster.builder]` adds `jobs` — nix
+max-jobs, default 2 — and `cores`, default the whole machine). The data
+plane nests under `[cluster.database]`: `relation = "<host>"` (single-node
+postgres, loopback-bound, carried over the mesh) and `object = ["<host>", …]`
+(the store's durable holders; as a table, `[cluster.database.object]` adds
+`grace_days`, default 7). Every credential a service reads derives from the seed
 and is delivered — nothing key-shaped is ever declared. The builder pushes
 its closures to the cache over attic's HTTP API — no client on the host. The
 relay is not a host: `relay = "default"` borrows n0's public set,

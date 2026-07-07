@@ -5,25 +5,32 @@ binary) and `daemon/` (`012-palm-daemon`, the pull daemon) are its thin binaries
 
 ## The map
 
+Groups in dependency order — each uses only groups above it.
+
 | module | one job |
 |---|---|
-| `manifest` | the `cluster.toml` grammar — validated newtypes, parse-don't-validate |
-| `resolve` | the one reader: walk the data repo, validate, resolve the lock |
-| `lock` | the artifact nix consumes: facts plus a pin, generated and committed |
-| `identity` | one seed → per-host roots → per-protocol keys (HKDF); hosts do no crypto |
-| `secret` | `.secret` files: age-sealed at rest, opened by palm at deploy |
-| `rotate` | reseal every secret and re-lock every cluster under a new seed |
-| `remote` | remote main is truth: the local clone is a pointer, never a source of bytes |
-| `push` | the repo's quasi-CI: re-author every lock, commit the delta, push |
-| `nix` | the store edge: build closures, pin the feature tree |
-| `cache` | the cluster cache: derived credentials, the ensure step, HTTP push |
-| `deploy` | the per-host drive: build, deliver, switch, publish |
-| `activate` | the machine edge: deliver root-owned material, switch to a closure |
-| `cloud` | cloud resources rendered to OpenTofu and applied |
-| `protocol` | the deploy-plane wire: Build / Deploy / Status |
-| `mesh` | palm's iroh edge: bind an endpoint, dial a peer |
-| `enroll` | provision a host: identity and closure #1 over one stream |
-| `ssh` | the stdio bridge behind `ssh -o ProxyCommand` |
+| **`lock/`** | **manifest in, lock out — the pure core** |
+| `lock::manifest` | the `cluster.toml` grammar — validated newtypes, parse-don't-validate |
+| `lock::resolve` | the one reader: walk the data repo, validate, resolve the lock |
+| `lock` (root) | the artifact nix consumes: facts plus a pin, generated and committed |
+| **`seed/`** | **the seed, its keys, its secrets** |
+| `seed::identity` | one seed → per-host roots → per-protocol keys (HKDF); hosts do no crypto |
+| `seed::secret` | `.secret` files: age-sealed at rest, opened by palm at deploy |
+| `seed::rotate` | reseal every secret and re-lock every cluster under a new seed |
+| **`repo/`** | **remote main is truth** |
+| `repo::remote` | the local clone is a pointer, never a source of bytes |
+| `repo::push` | the repo's quasi-CI: re-author every lock, commit the delta, push |
+| **`converge/`** | **build, deliver, switch** |
+| `converge::nix` | the store edge: build closures, pin the feature tree |
+| `converge::cache` | the cluster cache: derived credentials, the ensure step, HTTP push |
+| `converge::deploy` | the per-host drive: build, deliver, switch, publish |
+| `converge::activate` | the machine edge: deliver root-owned material, switch to a closure |
+| `converge::cloud` | cloud resources rendered to OpenTofu and applied |
+| `converge::protocol` | the deploy-plane wire: Build / Deploy / Status |
+| **`mesh/`** | **dial, enroll, bridge** |
+| `mesh` (root) | palm's iroh edge: bind an endpoint, dial a peer |
+| `mesh::enroll` | provision a host: identity and closure #1 over one stream |
+| `mesh::ssh` | the stdio bridge behind `ssh -o ProxyCommand` |
 | `proc` | private subprocess plumbing |
 
 ## The verbs
