@@ -35,12 +35,12 @@ pub fn build(root: &Path, lock: &Path, host: &str, attr: &str) -> Result<PathBuf
             "--no-link",
             "--print-out-paths",
             "--impure",
-            // Bound the build: sized for an 11G VM, the smallest host that
-            // builds today.
+            // Two concurrent jobs bound rustc's memory on the smallest
+            // member; each job takes the whole machine's cores.
             "--max-jobs",
             "2",
             "--cores",
-            "4",
+            "0",
             "--expr",
             &expr,
         ]),

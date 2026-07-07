@@ -9,11 +9,13 @@ contracts that cross a host boundary.
 
 ```
 palm/           library + palm/cli (the palm binary) + palm/daemon (012-host, the pull daemon)
-network/          the network daemon (the 012-network binary)
+network/        the network daemon (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
 nix/            the cluster interpreter (nix/interpreter) and build modules (nix/build)
 flake.nix       wires everything; exposes lib.composeLock
 ```
+
+Each crate carries a short README; `palm/README.md` is the module index.
 
 ## The pipeline
 
@@ -62,3 +64,14 @@ palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 `palm deploy` reads remote main (a stale committed lock refuses), converges
 the local host, and publishes instructions the other hosts' 012-host agents
 consume — or one build instruction, when the cluster names a builder.
+
+## ssh
+
+`palm ssh` is an ssh ProxyCommand — a seedless stdio bridge to a host's sshd
+over the mesh, addressed from the committed lock. Paste once:
+
+```
+Host dev
+  User dyl
+  ProxyCommand palm ssh ~/infra/clusters/dev/%n
+```

@@ -23,6 +23,12 @@ Never: restating the type ("a closed set" on an enum), implementation details on
 negated alternatives, hedging, narration. If code needs a comment to be understood, rename or restructure first.
 Delete stale comments on sight — inherited comment style in this codebase is not precedent.
 
+## Names
+
+Role over implementation: the grammar says `log`, `cache`, `builder`, `network` — never iggy, attic,
+iroh. Units and binaries carry the `012-` prefix (`012-network`, `012-host`); crates keep plain names.
+Coin a word only when it is truly ours (`palm`); otherwise standard unix vocabulary.
+
 ## Gates
 
 `nix flake check` is the single gate before any commit: fmt (rust + nix via treefmt), clippy `-D warnings`,
@@ -31,5 +37,5 @@ anything risky.
 
 ## Hard rule
 
-Never run an activation that could break SSH to dev-vm (this box) unless belmont, infra, and fable-context are
+Never run an activation that could break SSH to dev (this box) unless belmont, infra, and fable-context are
 pushed and the operator has confirmed. Losing this box loses the session.
