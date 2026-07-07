@@ -100,8 +100,21 @@ pub fn born_payloads(
 /// Seal plaintext to the seed's secret recipient — the bytes a `.secret`
 /// file holds at rest. Bytes in, bytes out: no trimming, no framing.
 pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {
-    let recipient = age::x25519::Recipient::from_str(&identity::secret_recipient(seed)?)
-        .map_err(|e| anyhow!("cluster secret recipient: {e}"))?;
+    seal_to(&identity::secret_recipient(seed)?, plain)
+}
+
+/// Reseal plaintext to one host's own recipient — the bytes a pushed secret
+/// bundle carries. Only that host's delivered opener reads them.
+pub fn reseal_for_host(seed: &Seed, cluster: &str, host: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    seal_to(
+        &identity::host_secret_recipient(seed, cluster, host)?,
+        plain,
+    )
+}
+
+fn seal_to(recipient: &str, plain: &[u8]) -> Result<Vec<u8>> {
+    let recipient =
+        age::x25519::Recipient::from_str(recipient).map_err(|e| anyhow!("recipient: {e}"))?;
     let mut sealed = Vec::new();
     let mut w = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .map_err(|e| anyhow!("age encryptor: {e}"))?
@@ -110,6 +123,13 @@ pub fn seal(seed: &Seed, plain: &[u8]) -> Result<Vec<u8>> {
     w.write_all(plain).context("sealing plaintext")?;
     w.finish().context("finishing seal")?;
     Ok(sealed)
+}
+
+/// Open bytes sealed to this host's recipient, with the delivered opener.
+pub fn open_with_identity(identity_text: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let identity = age::x25519::Identity::from_str(identity_text.trim())
+        .map_err(|e| anyhow!("host identity: {e}"))?;
+    decrypt(sealed, &identity)
 }
 
 /// Open a sealed `.secret` with the seed — the inverse of [`seal`].
@@ -191,5 +211,19 @@ mod tests {
         let id = age::x25519::Identity::from_str(&identity::secret_identity(&seed).unwrap())
             .expect("identity");
         assert_eq!(decrypt(&sealed, &id).unwrap().as_slice(), b"dop_v1_secret");
+    }
+
+    #[test]
+    fn a_host_opens_its_own_bundle_and_no_other() {
+        let seed = Seed::test_only([7u8; 32]);
+        let sealed = reseal_for_host(&seed, "dev", "host-a", b"tok").expect("reseal");
+
+        let own = identity::host_secret_identity(&seed, "dev", "host-a").unwrap();
+        assert_eq!(
+            open_with_identity(&own, &sealed).unwrap().as_slice(),
+            b"tok"
+        );
+        let other = identity::host_secret_identity(&seed, "dev", "host-b").unwrap();
+        assert!(open_with_identity(&other, &sealed).is_err());
     }
 }

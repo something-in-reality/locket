@@ -38,7 +38,10 @@ async fn main() -> Result<()> {
     // (log, cache, database) serves its ALPN, every other host carries the same
     // loopback address to it. All ride one router — an endpoint accepts a
     // single ALPN set.
-    let mut forwards = vec![(ssh::ALPN, ssh::ADDR)];
+    let mut forwards = vec![
+        (ssh::ALPN, ssh::ADDR),
+        (tunnel::DELIVER_ALPN, tunnel::DELIVER_ADDR),
+    ];
     for (name, alpn, service) in [
         ("log", tunnel::LOG_ALPN, &config.log),
         ("cache", tunnel::CACHE_ALPN, &config.cache),

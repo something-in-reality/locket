@@ -73,6 +73,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         ensure_cache(seed, &resolved);
         publish_deploys(&built, &src.rev)?;
         publish_build(&src, &resolved)?;
+        failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
         return converged(&failed);
     }
 
@@ -94,7 +95,51 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     ensure_cache(seed, &resolved);
 
     publish_deploys(&built, &src.rev)?;
+    failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
     converged(&failed)
+}
+
+/// Push resealed secrets to every remote host that exists — a host exists
+/// once it has ever spoken on the status topic; a declared-but-unborn host
+/// is skipped, its secrets arrive at birth. Failures join the honest exit:
+/// a converged closure over stale secrets is not a finished deploy.
+fn push_remote_secrets(
+    seed: &Seed,
+    resolved: &Resolved,
+    local: Option<&HostName>,
+) -> Vec<HostName> {
+    let born: std::collections::BTreeSet<String> = tokio::runtime::Runtime::new()
+        .ok()
+        .and_then(|rt| {
+            rt.block_on(async {
+                let log = event_log::Log::open(event_log::LOCAL).await.ok()?;
+                let events = log.replay(protocol::STATUS).await.ok()?;
+                Some(
+                    events
+                        .iter()
+                        .filter_map(|e| e.decode::<protocol::Status>().ok())
+                        .map(|s| s.host)
+                        .collect(),
+                )
+            })
+        })
+        .unwrap_or_default();
+
+    let mut failed = Vec::new();
+    for host in resolved.lock.hosts.keys() {
+        if Some(host) == local || !born.contains(host.as_str()) {
+            continue;
+        }
+        match super::deliver::push_secrets(seed, resolved, host.as_str()) {
+            Ok(0) => {}
+            Ok(n) => println!("{host}: secrets pushed → {n}"),
+            Err(e) => {
+                println!("{host}: secrets not pushed — {e:#}");
+                failed.push(host.clone());
+            }
+        }
+    }
+    failed
 }
 
 /// The plane's one failure policy: per-host isolation with an honest exit.
@@ -301,6 +346,12 @@ pub(crate) fn derived(
 ) -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
     let cluster = &resolved.lock.cluster;
     let mut out = Vec::new();
+    // Every host holds its own opener: pushed secret bundles are resealed to
+    // it, and only it, before they travel.
+    out.push((
+        "/var/lib/secrets/identity.age".to_string(),
+        identity::host_secret_identity(seed, cluster, host)?,
+    ));
     if resolved.lock.log.is_some() {
         // Every member consumes the log; the broker's host reads the server
         // half of the same leaf.

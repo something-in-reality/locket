@@ -21,9 +21,15 @@ in
       pkgs.nix
       config.nix.package
     ];
-    environment = lib.optionalAttrs builder {
-      PALM_DAEMON_BUILD = "1";
-    };
+    environment =
+      lib.optionalAttrs builder {
+        PALM_DAEMON_BUILD = "1";
+      }
+      # The lock-distributed trust for pushed secrets: bundles that don't
+      # verify against it are refused before a byte is parsed.
+      // lib.optionalAttrs (config.cluster.deliver_key or null != null) {
+        PALM_DELIVER_KEY = config.cluster.deliver_key;
+      };
     serviceConfig = {
       ExecStart = "${pkgs.palm-daemon}/bin/012-palm-daemon";
       Restart = "on-failure";

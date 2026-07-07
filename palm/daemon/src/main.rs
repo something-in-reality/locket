@@ -4,6 +4,7 @@
 //! comes here.
 
 mod build;
+mod deliver;
 mod enroll;
 
 use std::io::IsTerminal;
@@ -57,6 +58,12 @@ async fn main() -> Result<()> {
             }
         });
     }
+
+    tokio::spawn(async {
+        if let Err(e) = deliver::serve().await {
+            warn!(error = format!("{e:#}"), "the deliver door closed");
+        }
+    });
 
     info!(host = %host, "consuming deploys");
 

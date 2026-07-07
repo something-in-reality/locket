@@ -167,6 +167,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         palm: manifest.cluster.palm.clone(),
         object_hosts: object.map(|o| o.hosts().to_vec()).unwrap_or_default(),
         object_grace_days: object.map(|o| o.grace_days()),
+        deliver_key: Some(crate::seed::identity::deliver_key(seed, &name)?),
         relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.

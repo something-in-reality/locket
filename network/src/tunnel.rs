@@ -15,6 +15,10 @@ use crate::network::{Endpoint, EndpointAddr};
 pub const LOG_ALPN: &[u8] = b"012/log/0";
 pub const CACHE_ALPN: &[u8] = b"012/cache/0";
 pub const DATABASE_ALPN: &[u8] = b"012/database/0";
+/// Every host serves its own deliver door — pushed secrets land here.
+pub const DELIVER_ALPN: &[u8] = b"012/deliver/0";
+pub const DELIVER_ADDR: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8014);
 
 /// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
 /// socket. One router per endpoint — iroh accepts a single ALPN set — so a host

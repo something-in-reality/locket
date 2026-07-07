@@ -107,6 +107,11 @@ pub struct Lock {
     /// object store is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_grace_days: Option<u32>,
+    /// The delivery verifying key, hex — hosts check pushed secret bundles
+    /// against it. A derived fact, like the cache key: the lock distributes
+    /// the trust, the seed holds the pen. Absent only in pre-derivation locks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_key: Option<String>,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. None: direct paths and mDNS only.
     pub relay: Option<String>,
