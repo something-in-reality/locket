@@ -8,60 +8,11 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
-use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
-
-/// Where the mesh homes: n0's public set, or the cluster's own relay. The
-/// same shape irohd carries — parsed once at each edge from the `"default"`
-/// -or-url string the lock and medium spell. palm and irohd share the shape,
-/// never the code.
-pub enum Relay {
-    Default,
-    Owned(RelayUrl),
-}
-
-impl Relay {
-    /// Parse the relay as the lock and medium write it: `"default"` for n0's
-    /// set, otherwise a relay url.
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s {
-            "default" => Relay::Default,
-            url => Relay::Owned(
-                url.parse()
-                    .with_context(|| format!("`{url}` is not a relay url"))?,
-            ),
-        })
-    }
-
-    /// Parse an optional relay string; `None` stays `None`.
-    pub fn parse_opt(s: Option<&str>) -> Result<Option<Self>> {
-        s.map(Relay::parse).transpose()
-    }
-
-    fn mode(relay: Option<&Relay>) -> RelayMode {
-        match relay {
-            Some(Relay::Default) => RelayMode::Default,
-            Some(Relay::Owned(url)) => RelayMode::Custom(RelayMap::from(url.clone())),
-            None => RelayMode::Disabled,
-        }
-    }
-
-    /// Attach the relay to a dial address: the owned relay is one url; the
-    /// default set is all of n0's, and iroh tries each — the peer homes on one.
-    fn attach(&self, addr: EndpointAddr) -> EndpointAddr {
-        match self {
-            Relay::Owned(url) => addr.with_relay_url(url.clone()),
-            Relay::Default => iroh::defaults::prod::default_relay_map()
-                .urls::<Vec<_>>()
-                .into_iter()
-                .fold(addr, |addr, url| addr.with_relay_url(url)),
-        }
-    }
-}
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::identity::{self, Seed};
+use crate::mesh::{Relay, endpoint};
 use crate::{deploy, nix, secret};
 
 pub const ALPN: &[u8] = b"012/enroll/0";
@@ -129,62 +80,6 @@ pub struct Done {
 /// The operator session's QUIC socket when it accepts (enrollment): fixed so
 /// the firewall on palm hosts can name it. Dial-only sessions bind ephemeral.
 pub const SESSION_PORT: u16 = 8013;
-
-/// Bind an ephemeral endpoint: relay when the cluster has one, mDNS for the
-/// same-LAN case. Both sides of enrollment bind this shape — palm accepts the
-/// enroll ALPN on the fixed session port, the installer accepts nothing and
-/// dials. Identity is the token, not the key, so no key is ever stored.
-pub async fn endpoint(
-    relay: Option<&Relay>,
-    alpns: Vec<Vec<u8>>,
-    port: Option<u16>,
-) -> Result<Endpoint> {
-    let builder = || -> Result<_> {
-        let b = Endpoint::builder(presets::Minimal)
-            .alpns(alpns.clone())
-            .relay_mode(Relay::mode(relay));
-        Ok(match port {
-            Some(port) => b
-                .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
-                .context("binding the session port")?,
-            None => b,
-        })
-    };
-    match builder()?
-        .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
-        .bind()
-        .await
-    {
-        Ok(endpoint) => Ok(endpoint),
-        Err(e) => {
-            tracing::warn!(error = %e, "mdns unavailable — continuing without local discovery");
-            builder()?.bind().await.context("binding iroh endpoint")
-        }
-    }
-}
-
-/// Dial `id` at its known socket addresses, taking the relay along.
-pub async fn dial(
-    ep: &Endpoint,
-    id: &str,
-    addrs: &[std::net::SocketAddr],
-    relay: Option<&Relay>,
-    alpn: &[u8],
-) -> Result<iroh::endpoint::Connection> {
-    let id = id
-        .parse()
-        .with_context(|| format!("`{id}` is not an endpoint id"))?;
-    let mut addr = EndpointAddr::new(id);
-    for a in addrs {
-        addr = addr.with_ip_addr(*a);
-    }
-    if let Some(relay) = relay {
-        addr = relay.attach(addr);
-    }
-    ep.connect(addr, alpn)
-        .await
-        .context("dialing — is the peer on this network?")
-}
 
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
 /// wait for the installer to dial and prove it. One success ends the session.

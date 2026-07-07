@@ -6,8 +6,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::enroll::{Relay, dial, endpoint};
 use crate::lock::Lock;
+use crate::mesh::{Relay, dial, endpoint};
 
 /// The ssh forwarding ALPN irohd serves on every host. A wire constant, not
 /// shared code — palm and irohd meet only at the lock and the key.

@@ -8,7 +8,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium, Relay, dial, endpoint};
+use palm::enroll::{ALPN, Done, Hello, MEDIUM_FILE, MEDIUM_LABEL, Medium};
+use palm::mesh::{Relay, dial, endpoint};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 pub async fn run() -> Result<()> {

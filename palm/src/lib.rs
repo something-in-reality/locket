@@ -28,6 +28,7 @@ pub mod enroll;
 pub mod identity;
 pub mod lock;
 pub mod manifest;
+pub mod mesh;
 pub mod nix;
 mod proc;
 pub mod protocol;
