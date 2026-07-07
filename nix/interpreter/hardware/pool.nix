@@ -16,6 +16,10 @@ in
     (import ./disk.nix "/dev/012-enroll-target")
   ];
 
+  # The binds' source: stage 1 must mount the pool before anything bound
+  # from it.
+  fileSystems."/pool".neededForBoot = true;
+
   fileSystems."/nix" = {
     device = "/pool/nix";
     fsType = "none";
