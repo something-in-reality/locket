@@ -25,8 +25,9 @@ use crate::seed::identity::{Seed, role_key};
 pub const NAME: &str = "012";
 
 /// Where members reach the cache: the local carry on every host, the
-/// service's own loopback socket on the cache host.
-const ADDR: &str = "127.0.0.1:8090";
+/// service's own loopback socket on the cache host. Enrollment recreates the
+/// same address on the installer, so one URL means the cache everywhere.
+pub(crate) const ADDR: &str = "127.0.0.1:8090";
 
 /// The delivered environment file (`/var/lib/secrets/attic-env`): the HS256
 /// secret the cache validates every token against.

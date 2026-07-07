@@ -64,6 +64,20 @@ pub struct Offer {
     /// and derived credentials. A first boot is a complete one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<Delivered>,
+    /// Present when the cluster has a cache: the closure substitutes from it
+    /// through the session's tunnel — parallel, compressed, resumable —
+    /// instead of riding the stream. Absent (the bootstrap host, before any
+    /// cache exists), the NAR stream carries closure #1 as ever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substitute: Option<Substitute>,
+}
+
+/// The cache facts a not-yet-member needs: the signing key to trust. The URL
+/// is fixed by construction — the installer serves the cache's own loopback
+/// address and the session carries the bytes.
+#[derive(Serialize, Deserialize)]
+pub struct Substitute {
+    pub key: String,
 }
 
 /// One file the installer writes into the target, mode 0600.
@@ -119,6 +133,21 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     // retries; without a root the collector can eat it mid-stream.
     let root = std::env::temp_dir().join(format!("enroll-root-{host}"));
     nix::gc_root(&toplevel, &root)?;
+    // With a cache, the closure travels by substitution: push it now, offer
+    // the trust, and the stream shrinks to identity and secrets. The cache
+    // holds the closure from here — the root guarded only the build→push gap.
+    let substitute = match &resolved.lock.cache {
+        Some(cache) => {
+            let token = crate::converge::cache::push_token(seed, &resolved.lock.cluster)?;
+            let pushed = crate::converge::cache::push(&token, &toplevel)?;
+            println!("{host}: closure in the cache ({pushed} paths pushed)");
+            let _ = std::fs::remove_file(&root);
+            Some(Substitute {
+                key: cache.key.clone(),
+            })
+        }
+        None => None,
+    };
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
     // The lock spells the relay as a string; parse once for the endpoint, keep
@@ -132,6 +161,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
         key,
         closure: toplevel.display().to_string(),
         secrets: born_secrets(seed, &resolved, host)?,
+        substitute,
     };
 
     tokio::runtime::Runtime::new()?.block_on(async {
@@ -209,7 +239,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 continue;
             }
             println!("{host}: installer dialed in, token proven");
-            match deliver(&offer, &toplevel, send, &mut recv).await {
+            match deliver(&offer, &toplevel, &conn, send, &mut recv).await {
                 Ok(detail) => {
                     println!("{host}: enrolled — {detail}");
                     conn.close(0u32.into(), b"done");
@@ -229,17 +259,40 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     })
 }
 
-/// Send the offer line and the closure as one NAR export, then read the
-/// installer's verdict from the same stream.
+/// Send the offer line, carry the closure — by substitution through the
+/// session, or as one NAR export — then read the installer's verdict from
+/// the first stream.
 async fn deliver(
     offer: &Offer,
     toplevel: &Path,
+    conn: &iroh::endpoint::Connection,
     mut send: iroh::endpoint::SendStream,
     recv: &mut BufReader<iroh::endpoint::RecvStream>,
 ) -> Result<String> {
     let mut header = Zeroizing::new(serde_json::to_vec(offer)?);
     header.push(b'\n');
     send.write_all(&header).await.context("sending the offer")?;
+
+    if offer.substitute.is_some() {
+        // The session is the wire: every further stream the installer opens
+        // is one cache connection, piped to the local carry. The verdict on
+        // the first stream ends the fan.
+        send.finish().context("finishing the offer")?;
+        println!("{}: serving the cache over the session", offer.host);
+        loop {
+            tokio::select! {
+                verdict = read_verdict(recv) => return verdict,
+                accepted = conn.accept_bi() => {
+                    let (s, r) = accepted.context("accepting a cache stream")?;
+                    tokio::spawn(async move {
+                        if let Err(e) = pipe_to_cache(s, r).await {
+                            tracing::debug!(error = %e, "cache stream ended");
+                        }
+                    });
+                }
+            }
+        }
+    }
 
     // The closure as one NAR export: requisites first (-qR is topological),
     // so the installer imports in one pass.
@@ -270,21 +323,37 @@ async fn deliver(
         // EOF tells the installer the closure is whole; it installs, then speaks.
         send.finish().context("finishing the stream")?;
     }
+    let verdict = read_verdict(recv).await;
+    if verdict.is_err() {
+        // No verdict AND a cut stream: the transport is the story.
+        streamed.context("streaming the closure")?;
+    }
+    verdict
+}
+
+async fn read_verdict(recv: &mut BufReader<iroh::endpoint::RecvStream>) -> Result<String> {
     let mut verdict = String::new();
     recv.read_line(&mut verdict)
         .await
         .context("reading the verdict")?;
-    let done: Done = match serde_json::from_str(&verdict) {
-        Ok(done) => done,
-        Err(_) => {
-            streamed.context("streaming the closure")?;
-            bail!("the installer sent no verdict");
-        }
-    };
+    let done: Done = serde_json::from_str(&verdict).context("the installer sent no verdict")?;
     if !done.ok {
         bail!("{}", done.detail);
     }
     Ok(done.detail)
+}
+
+/// One installer-opened stream ↔ one connection to the local cache carry.
+async fn pipe_to_cache(
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+) -> Result<()> {
+    let mut tcp = tokio::net::TcpStream::connect(crate::converge::cache::ADDR)
+        .await
+        .context("dialing the local cache")?;
+    let mut stream = tokio::io::join(recv, send);
+    tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
+    Ok(())
 }
 
 /// What the host is born holding: every sealed secret's plaintext — home
