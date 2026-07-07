@@ -1,6 +1,18 @@
 [workspace]
 resolver = "2"
+<<<<<<< HEAD
 members = ["palm", "palm/cli", "palm/daemon", "network", "event-log", "runtime"]
+=======
+members = [
+  "palm",
+  "palm/cli",
+  "palm/daemon",
+  "network",
+  "event-log",
+  "render",
+  "render/clock",
+]
+>>>>>>> worktree-agent-ac36ce3d73dc2566d
 
 [workspace.package]
 edition = "2024"
@@ -45,6 +57,24 @@ tokio = { version = "1", features = [
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = "1"
+<<<<<<< HEAD
 # The data-plane host embeds wasmtime (component model) to run app components.
 wasmtime = "46"
 wasmtime-wasi = "46"
+=======
+# The render wire speaks kurbo/peniko vocabulary; vello_cpu is its CPU
+# interpreter. Guests reach kurbo through peniko's re-export, so one version
+# governs both sides of the seam.
+peniko = "0.6"
+vello_cpu = "0.0.9"
+wasmtime = { version = "46", default-features = false, features = [
+  "std",
+  "cranelift",
+  "component-model",
+  "runtime",
+] }
+winit = "0.30"
+softbuffer = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+wit-bindgen = "0.57"
+>>>>>>> worktree-agent-ac36ce3d73dc2566d

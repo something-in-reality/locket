@@ -51,6 +51,7 @@
         imports = [
           toolchainModule
           ./nix/build/host.nix
+          ./nix/build/render.nix
           ./nix/lib.nix
         ];
 
