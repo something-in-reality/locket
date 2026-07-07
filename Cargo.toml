@@ -53,7 +53,7 @@ tokio = { version = "1", features = [
 # only in the three binaries.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }
 # Both hosts embed wasmtime (component model): the data plane runs app
 # components, render runs surface components. Default features — the union
 # both need (async included).

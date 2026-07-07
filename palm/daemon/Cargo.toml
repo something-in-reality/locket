@@ -15,6 +15,7 @@ toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zeroize.workspace = true
 
 [[bin]]
 name = "012-palm-daemon"

@@ -11,6 +11,7 @@ use std::process::Stdio;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use zeroize::Zeroizing;
 
 use crate::converge::{cloud, deploy, nix};
 use crate::mesh::{Relay, endpoint};
@@ -54,7 +55,8 @@ pub struct Offer {
     pub cluster: String,
     pub host: String,
     /// The host's iroh secret, hex — becomes the persisted identity key.
-    pub key: String,
+    /// Zeroed on drop at both ends; it exists only on this E2E stream.
+    pub key: Zeroizing<String>,
     /// The toplevel store path the NAR stream realises.
     pub closure: String,
     /// Root-owned secrets the host is born with — sealed-repo plaintexts and
@@ -68,8 +70,8 @@ pub struct Offer {
 #[derive(Serialize, Deserialize)]
 pub struct Delivered {
     pub dst: String,
-    /// The plaintext, base64 — it rides only this E2E stream.
-    pub data: String,
+    /// The plaintext, base64 — it rides only this E2E stream, zeroed on drop.
+    pub data: Zeroizing<String>,
 }
 
 /// The installer's verdict, as one JSON line back.
@@ -82,6 +84,10 @@ pub struct Done {
 /// The enrolling operator session's QUIC socket, fixed so the firewall on
 /// palm hosts can name it; every other session binds ephemeral.
 pub const SESSION_PORT: u16 = 8013;
+
+/// A session left open is a token left live; two hours outlasts any attended
+/// enrollment and bounds the exposure of a forgotten one.
+const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
 
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
 /// wait for the installer to dial and prove it. One success ends the session.
@@ -119,7 +125,7 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
     let offer = Offer {
         cluster: resolved.lock.cluster.clone(),
         host: host.to_string(),
-        key: key.to_string(),
+        key,
         closure: toplevel.display().to_string(),
         secrets: born_secrets(seed, &resolved, host)?,
     };
@@ -154,10 +160,19 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
             Some(place_on_disk(&medium, medium_out, host)?)
         };
 
+        let deadline = tokio::time::Instant::now() + SESSION_TTL;
         loop {
-            let incoming = match ep.accept().await {
-                Some(incoming) => incoming,
-                None => bail!("endpoint closed before any installer dialed"),
+            let accepted = tokio::time::timeout_at(deadline, ep.accept()).await;
+            let incoming = match accepted {
+                Err(_) => {
+                    if let Some(img) = &img_path {
+                        let _ = std::fs::remove_file(img);
+                    }
+                    let _ = std::fs::remove_file(&root);
+                    bail!("session expired — the token died unused; re-run enroll");
+                }
+                Ok(Some(incoming)) => incoming,
+                Ok(None) => bail!("endpoint closed before any installer dialed"),
             };
             let conn = match incoming.await {
                 Ok(conn) => conn,
@@ -218,7 +233,7 @@ async fn deliver(
     mut send: iroh::endpoint::SendStream,
     recv: &mut BufReader<iroh::endpoint::RecvStream>,
 ) -> Result<String> {
-    let mut header = serde_json::to_vec(offer)?;
+    let mut header = Zeroizing::new(serde_json::to_vec(offer)?);
     header.push(b'\n');
     send.write_all(&header).await.context("sending the offer")?;
 
@@ -282,13 +297,13 @@ fn born_secrets(
     for (dst, plain) in secret::root_payloads(seed, &resolved.root, &entry.features)? {
         out.push(Delivered {
             dst,
-            data: b64.encode(plain.as_slice()),
+            data: Zeroizing::new(b64.encode(plain.as_slice())),
         });
     }
     for (dst, content) in deploy::derived(seed, resolved, host)? {
         out.push(Delivered {
             dst,
-            data: b64.encode(content.as_bytes()),
+            data: Zeroizing::new(b64.encode(content.as_bytes())),
         });
     }
     Ok(out)

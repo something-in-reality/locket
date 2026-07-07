@@ -140,7 +140,8 @@ async fn read_metadata() -> Result<Medium> {
 /// disk (an ISO boot), or switch the very disk the image booted from.
 async fn enact(carrier: Carrier, recv: iroh::endpoint::RecvStream) -> Result<()> {
     let mut recv = BufReader::new(recv);
-    let mut header = String::new();
+    // The header carries the identity key and born secrets; it zeroes on drop.
+    let mut header = zeroize::Zeroizing::new(String::new());
     recv.read_line(&mut header)
         .await
         .context("reading the offer")?;
@@ -321,9 +322,11 @@ fn write_key(root: &str, key: &str) -> Result<()> {
 fn write_secrets(root: &str, secrets: &[palm::mesh::enroll::Delivered]) -> Result<()> {
     use base64::Engine;
     for s in secrets {
-        let plain = base64::engine::general_purpose::STANDARD
-            .decode(&s.data)
-            .with_context(|| format!("decoding the secret for {}", s.dst))?;
+        let plain = zeroize::Zeroizing::new(
+            base64::engine::general_purpose::STANDARD
+                .decode(s.data.as_bytes())
+                .with_context(|| format!("decoding the secret for {}", s.dst))?,
+        );
         write_born(root, &s.dst, &plain).with_context(|| s.dst.clone())?;
         println!("born with {}", s.dst);
     }
