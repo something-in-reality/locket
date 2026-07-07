@@ -15,6 +15,11 @@ use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
 
+/// Deploy's tofu litter — state (resource attributes in cleartext) and the
+/// plugin dir — is machine-local and never enters the data repo. The ignore
+/// ships committed beside the render, so `tofu apply` drops into a covered dir.
+const CLOUD_GITIGNORE: &str = "terraform.tfstate*\n.terraform/\n";
+
 /// Write `clusters/<c>/cloud/main.tf.json`. With an owned relay, the relay's
 /// resources; with none but a cloud dir already present, the empty config so
 /// converge prunes what a prior render created; otherwise nothing. Provider
@@ -33,7 +38,11 @@ pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<Vec<PathB
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("main.tf.json");
     write_if_changed(&path, &rendered)?;
-    Ok(vec![path])
+    // The ignore is a committed artifact beside the render: deploy authors no
+    // untracked file in the data repo.
+    let gitignore = dir.join(".gitignore");
+    write_if_changed(&gitignore, CLOUD_GITIGNORE)?;
+    Ok(vec![path, gitignore])
 }
 
 /// Write `content` to `path` only when it differs — an unchanged artifact
@@ -129,11 +138,6 @@ fn rendered_dir(resolved: &Resolved, root: &Path) -> Option<PathBuf> {
 /// `tofu init` then `tofu apply` in `dir`, with apply's extra arguments and
 /// environment.
 fn apply(dir: &Path, extra: &[String], envs: &[(String, String)]) -> Result<()> {
-    let gitignore = dir.join(".gitignore");
-    if !gitignore.is_file() {
-        fs::write(&gitignore, ".terraform/\n")
-            .with_context(|| format!("writing {}", gitignore.display()))?;
-    }
     proc::run_visible(
         Command::new("tofu")
             .current_dir(dir)
