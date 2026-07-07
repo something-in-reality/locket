@@ -1,4 +1,4 @@
-package o12:render@0.1.0;
+package belmont:render@0.1.0;
 
 /// The surface wire: what an app draws, as data. Geometry is kurbo (paths as
 /// SVG path data — W3C, full f64, `Path2D` in a browser), style is peniko.

@@ -55,6 +55,22 @@ pub fn rasterize(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
     pixmap.data_as_u8_slice().to_vec()
 }
 
+/// Premultiplied RGBA8 to straight alpha, in place. `rasterize` returns the
+/// premultiplied form vello_cpu produces; encoders that read straight alpha
+/// (PNG) need this first, or an `a < 1` pixel ships darkened. A fully
+/// transparent or opaque pixel is already correct.
+pub fn unpremultiply(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        let a = px[3] as u16;
+        if a == 0 || a == 255 {
+            continue;
+        }
+        for c in &mut px[..3] {
+            *c = ((*c as u16 * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+}
+
 /// Draw under a blend. A non-default blend needs its own layer: an *erasing*
 /// compose writes to the backdrop wherever the layer covers, so it is clipped
 /// to the exact path; additive/over modes are no-ops where the source is
@@ -223,6 +239,14 @@ mod tests {
         };
         let px = rasterize(&scene, 4, 4);
         assert_eq!(&px[0..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn unpremultiply_recovers_straight_alpha() {
+        // Half-alpha red, premultiplied (rgb halved): straight form is full red.
+        let mut px = vec![128, 0, 0, 128];
+        unpremultiply(&mut px);
+        assert_eq!(px, vec![255, 0, 0, 128]);
     }
 
     #[test]

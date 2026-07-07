@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use render::{Input, Surface, rasterize};
+use render::{Input, Surface, rasterize, unpremultiply};
 
 const USAGE: &str = "usage: 012-render <app.wasm> [--png <out.png>]";
 
@@ -47,7 +47,8 @@ fn main() -> Result<()> {
                 pointer: Vec::new(),
             };
             let scene = surface.render(&input)?;
-            let pixels = rasterize(&scene, width, height);
+            let mut pixels = rasterize(&scene, width, height);
+            unpremultiply(&mut pixels);
             image::save_buffer(
                 &out,
                 &pixels,

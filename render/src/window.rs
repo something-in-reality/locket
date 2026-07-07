@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use tracing::warn;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -61,7 +62,15 @@ impl Presenter {
                 .as_secs_f64(),
             pointer: std::mem::take(&mut self.pointer),
         };
-        let scene = self.surface.render(&input)?;
+        let scene = match self.surface.render(&input) {
+            Ok(scene) => scene,
+            // The frame trapped and its instance was rebuilt; drop this frame
+            // and keep presenting rather than tear the window down.
+            Err(e) => {
+                warn!(error = %e, "skipping a trapped frame");
+                return Ok(());
+            }
+        };
         let pixels = rasterize(&scene, size.width, size.height);
 
         blit.resize(w, h)
