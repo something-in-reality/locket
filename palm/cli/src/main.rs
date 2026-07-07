@@ -8,7 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::converge::deploy;
+use palm::converge::{deploy, status};
 use palm::lock::resolve;
 use palm::mesh::{enroll, ssh};
 use palm::repo::push;
@@ -24,10 +24,10 @@ use palm::{AppName, Seed};
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
         Ship:    push, build, deploy — validate, push, and converge remote main.\n\
-        Operate: enroll, ssh        — provision a host, and reach its shell.\n\
+        Operate: enroll, ssh, status — provision a host, reach its shell, read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
-        Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
-        need none."
+        Most verbs take --seed, the 32-byte hex root of trust; check, ssh and\n\
+        status need none."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -46,6 +46,14 @@ enum Cmd {
         /// Where to create it (default: `./<name>`).
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+    /// The latest converge outcome per host, folded from the status topic.
+    ///
+    /// Seedless: reads the committed lock and the log through the local carry.
+    Status {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
     },
     /// Seal plaintext into a `.secret` a feature tree carries.
     Secret {
@@ -255,6 +263,7 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::New { name, dir } => new(&name, dir.as_deref()),
         Cmd::Check { cluster } => resolve::check(&cluster),
+        Cmd::Status { cluster } => status::run(&cluster),
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
             deploy::reconcile(&seed, &cluster)
