@@ -14,6 +14,7 @@ use palm::{deploy, enroll, push, resolve, rotate, secret, ssh};
 #[command(
     name = "palm",
     version,
+    disable_help_subcommand = true,
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  lock, secret, check — write the lock and seal secrets locally.\n\
@@ -150,10 +151,18 @@ fn split_target(target: &std::path::Path) -> Result<(PathBuf, String)> {
 }
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+
     // stdout is the product report; diagnostics ride stderr, quiet by default.
-    let filter = tracing_subscriber::EnvFilter::builder()
+    let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
         .from_env_lossy();
+    // The ssh bridge shares the user's terminal mid-session; iroh's cosmetic
+    // WARNs (no IPv6 route, lookup misses) would surface there. Quiet them
+    // unless RUST_LOG asks otherwise.
+    if matches!(cli.cmd, Cmd::Ssh { .. }) && std::env::var_os("RUST_LOG").is_none() {
+        filter = filter.add_directive("iroh=error".parse()?);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -161,7 +170,6 @@ fn main() -> Result<()> {
         .without_time()
         .init();
 
-    let cli = Cli::parse();
     match cli.cmd {
         Cmd::Check { cluster } => resolve::check(&cluster),
         Cmd::Deploy { cluster, seed } => {

@@ -343,7 +343,7 @@ mod tests {
         let claims: serde_json::Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
         // Integer, not boolean: attic reads perms with serde_with::BoolFromInt,
-        // which rejects a JSON bool. A `true` here is the 401 we once shipped.
+        // which rejects a JSON bool.
         assert_eq!(claims["https://jwt.attic.rs/v1"]["caches"][NAME]["w"], 1);
 
         let secret = role_key(&seed(), "dev", "cache/token").unwrap();
