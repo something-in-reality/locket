@@ -2,7 +2,8 @@
 //! cluster's lock and cloud config, commit what changed, then push with the
 //! repo's sealed credential — freshness is by construction, remote is truth.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -28,15 +29,17 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         bail!("the data repo has uncommitted changes — commit before push");
     }
 
-    // Re-author every cluster with the seed, then commit what changed:
-    // freshness is a fact this push makes true, not one it proves after.
+    // Re-author every cluster with the seed, collecting the exact paths each
+    // lock wrote: freshness is a fact this push makes true, not one it proves
+    // after.
+    let mut authored: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(root.join("clusters")).context("reading clusters/")? {
         let dir = entry?.path();
         if dir.join("cluster.toml").is_file() {
-            deploy::lock(seed, &dir)?;
+            authored.extend(deploy::lock(seed, &dir)?);
         }
     }
-    commit_authored(&root)?;
+    commit_authored(&root, &authored)?;
 
     let sealed = std::fs::read(root.join(REMOTE_SECRET)).with_context(|| {
         format!(
@@ -90,10 +93,12 @@ fn porcelain(root: &Path) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// palm's one auto-commit: the lock and cloud config the re-author just wrote,
-/// committed by the machine that wrote them. The tree was clean going in, so
-/// every changed path is authored — add exactly those, commit, or do nothing.
-fn commit_authored(root: &Path) -> Result<()> {
+/// palm's one auto-commit: exactly the lock and cloud config the re-author
+/// wrote — the paths `deploy::lock` returned. Any other path in the porcelain
+/// appeared from outside this push (an editor autosave, a concurrent agent,
+/// deploy litter) and is refused by name, never committed under the machine's
+/// credential. The guarantee is constructive: push commits only what it wrote.
+fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
     let status = porcelain(root)?;
     let text = std::str::from_utf8(&status).context("git status is not utf-8")?;
     let files: Vec<&str> = text
@@ -103,6 +108,20 @@ fn commit_authored(root: &Path) -> Result<()> {
         .collect();
     if files.is_empty() {
         return Ok(());
+    }
+    let authored: BTreeSet<String> = authored
+        .iter()
+        .map(|p| {
+            p.strip_prefix(root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    for path in &files {
+        if !authored.contains(*path) {
+            bail!("unauthored change appeared during push: {path}");
+        }
     }
     let added = Command::new("git")
         .arg("-C")

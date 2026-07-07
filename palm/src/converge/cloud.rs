@@ -19,7 +19,7 @@ use crate::seed::identity::{self, Seed};
 /// resources; with none but a cloud dir already present, the empty config so
 /// converge prunes what a prior render created; otherwise nothing. Provider
 /// tokens come from the environment, never the repo.
-pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<()> {
+pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<Vec<PathBuf>> {
     let dir = root.join(format!("clusters/{}/cloud", resolved.lock.cluster));
     let Some(rendered) = config(
         seed,
@@ -28,18 +28,24 @@ pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<()> {
         dir.exists(),
     )?
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("main.tf.json");
-    if fs::read_to_string(&path)
-        .map(|old| old == rendered)
+    write_if_changed(&path, &rendered)?;
+    Ok(vec![path])
+}
+
+/// Write `content` to `path` only when it differs — an unchanged artifact
+/// stays out of the porcelain the push commits.
+fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+    if fs::read_to_string(path)
+        .map(|old| old == content)
         .unwrap_or(false)
     {
         return Ok(());
     }
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    fs::write(path, content).with_context(|| format!("writing {}", path.display()))
 }
 
 /// The config to commit: the rendered relay resources, the empty config to

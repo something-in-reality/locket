@@ -128,14 +128,17 @@ fn publish_build(src: &remote::Source, resolved: &Resolved) -> Result<()> {
 /// Author the cluster from the local tree: resolve, pin, write the lock and
 /// the cloud config. The one verb that writes the repo — everything else
 /// reads remote main.
-pub fn lock(seed: &Seed, cluster: &Path) -> Result<()> {
+pub fn lock(seed: &Seed, cluster: &Path) -> Result<Vec<PathBuf>> {
     let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     resolved.commit()?;
-    cloud::commit(seed, &resolved, &resolved.root)?;
+    // The paths this re-author owns: the lock and the rendered cloud config.
+    // push commits exactly these and refuses anything else that appeared.
+    let mut authored = vec![resolved.path.clone()];
+    authored.extend(cloud::commit(seed, &resolved, &resolved.root)?);
     resolved.report();
-    Ok(())
+    Ok(authored)
 }
 
 /// Build host closures from remote main; no machine is touched. `host`
