@@ -175,12 +175,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-<<<<<<< HEAD
 name = "ambient-authority"
 version = "0.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
-=======
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -204,7 +204,6 @@ name = "android-properties"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 
 [[package]]
 name = "android_system_properties"
@@ -786,73 +785,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
-<<<<<<< HEAD
-name = "cap-fs-ext"
-version = "3.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5528f85b1e134ae811704e41ef80930f56e795923f866813255bc342cc20654"
-dependencies = [
- "cap-primitives",
- "cap-std",
- "io-lifetimes",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "cap-net-ext"
-version = "3.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20a158160765c6a7d0d8c072a53d772e4cb243f38b04bfcf6b4939cfbe7482e7"
-dependencies = [
- "cap-primitives",
- "cap-std",
- "rustix",
- "smallvec",
-]
-
-[[package]]
-name = "cap-primitives"
-version = "3.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6cf3aea8a5081171859ef57bc1606b1df6999df4f1110f8eef68b30098d1d3a"
-dependencies = [
- "ambient-authority",
- "fs-set-times",
- "io-extras",
- "io-lifetimes",
- "ipnet",
- "maybe-owned",
- "rustix",
- "rustix-linux-procfs",
- "windows-sys 0.52.0",
- "winx",
-]
-
-[[package]]
-name = "cap-std"
-version = "3.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6dc3090992a735d23219de5c204927163d922f42f575a0189b005c62d37549a"
-dependencies = [
- "cap-primitives",
- "io-extras",
- "io-lifetimes",
- "rustix",
-]
-
-[[package]]
-name = "cap-time-ext"
-version = "3.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "def102506ce40c11710a9b16e614af0cde8e76ae51b1f48c04b8d79f4b671a80"
-dependencies = [
- "ambient-authority",
- "cap-primitives",
- "iana-time-zone",
- "once_cell",
- "rustix",
- "winx",
-=======
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -876,7 +808,74 @@ dependencies = [
  "rustix 0.38.44",
  "wayland-backend",
  "wayland-client",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
+]
+
+[[package]]
+name = "cap-fs-ext"
+version = "3.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5528f85b1e134ae811704e41ef80930f56e795923f866813255bc342cc20654"
+dependencies = [
+ "cap-primitives",
+ "cap-std",
+ "io-lifetimes",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "cap-net-ext"
+version = "3.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20a158160765c6a7d0d8c072a53d772e4cb243f38b04bfcf6b4939cfbe7482e7"
+dependencies = [
+ "cap-primitives",
+ "cap-std",
+ "rustix 1.1.4",
+ "smallvec",
+]
+
+[[package]]
+name = "cap-primitives"
+version = "3.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6cf3aea8a5081171859ef57bc1606b1df6999df4f1110f8eef68b30098d1d3a"
+dependencies = [
+ "ambient-authority",
+ "fs-set-times",
+ "io-extras",
+ "io-lifetimes",
+ "ipnet",
+ "maybe-owned",
+ "rustix 1.1.4",
+ "rustix-linux-procfs",
+ "windows-sys 0.52.0",
+ "winx",
+]
+
+[[package]]
+name = "cap-std"
+version = "3.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6dc3090992a735d23219de5c204927163d922f42f575a0189b005c62d37549a"
+dependencies = [
+ "cap-primitives",
+ "io-extras",
+ "io-lifetimes",
+ "rustix 1.1.4",
+]
+
+[[package]]
+name = "cap-time-ext"
+version = "3.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "def102506ce40c11710a9b16e614af0cde8e76ae51b1f48c04b8d79f4b671a80"
+dependencies = [
+ "ambient-authority",
+ "cap-primitives",
+ "iana-time-zone",
+ "once_cell",
+ "rustix 1.1.4",
+ "winx",
 ]
 
 [[package]]
@@ -2009,7 +2008,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "directories-next"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2029,12 +2027,12 @@ dependencies = [
  "redox_users",
  "winapi",
 ]
-=======
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bd0c93bb4b0c6d9b77f4435b0ae98c24d17f1c45b2ff844c6151a07256ca923b"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 
 [[package]]
 name = "dispatch2"
@@ -2594,7 +2592,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94e7099f6313ecacbe1256e8ff9d617b75d1bcb16a6fddef94866d225a01a14a"
 dependencies = [
  "io-lifetimes",
- "rustix",
+ "rustix 1.1.4",
  "windows-sys 0.52.0",
 ]
 
@@ -2741,7 +2739,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25234f20a3ec0a962a61770cfe39ecf03cb529a6e474ad8cff025ed497eda557"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "debugid",
  "rustc-hash 2.1.2",
  "serde",
@@ -2850,8 +2848,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
-=======
 name = "glifo"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2869,7 +2865,6 @@ dependencies = [
 ]
 
 [[package]]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4060,12 +4055,6 @@ version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c943259e342f1e06ff2da7a83eabdfe7f92ce10262688dbf1895ff0b3e6e4652"
 dependencies = [
-<<<<<<< HEAD
- "libc",
-]
-
-[[package]]
-=======
  "bitflags 2.13.0",
  "libc",
  "plain",
@@ -4091,7 +4080,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd945864f07fe9f5371a27ad7b52a172b4b499999f1d97574c9fa68373937e12"
 
 [[package]]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4160,8 +4148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
-<<<<<<< HEAD
-=======
 name = "macro-string"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4173,7 +4159,6 @@ dependencies = [
 ]
 
 [[package]]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "macro_rules_attribute"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4222,9 +4207,6 @@ version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad38eb12aea514a0466ea40a80fd8cc83637065948eb4a426e4aa46261175227"
 dependencies = [
-<<<<<<< HEAD
- "rustix",
-=======
  "rustix 1.1.4",
 ]
 
@@ -4235,7 +4217,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -5019,8 +5000,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
-=======
 name = "objc2-ui-kit"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5066,7 +5045,6 @@ dependencies = [
 ]
 
 [[package]]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "object"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5674,15 +5652,12 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
-=======
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "quick-xml"
 version = "0.39.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5862,7 +5837,12 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
+name = "raw-window-handle"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5881,12 +5861,6 @@ dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
 ]
-=======
-name = "raw-window-handle"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 
 [[package]]
 name = "rcgen"
@@ -6324,7 +6298,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
- "rustix",
+ "rustix 1.1.4",
 ]
 
 [[package]]
@@ -6860,8 +6834,6 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 dependencies = [
  "serde",
 ]
-<<<<<<< HEAD
-=======
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -6887,7 +6859,6 @@ dependencies = [
  "wayland-scanner",
  "xkeysym",
 ]
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 
 [[package]]
 name = "smol_str"
@@ -8039,8 +8010,6 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
-<<<<<<< HEAD
-=======
 version = "0.247.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30b6733b8b91d010a6ac5b0fb237dc46a19650bc4c67db66857e2e787d437204"
@@ -8051,14 +8020,12 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a879a421bd17c528b74721b2abf4c62e8f1d1889c2ba8c3c50d02deaf2ce395"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.251.0",
-<<<<<<< HEAD
 ]
 
 [[package]]
@@ -8069,8 +8036,6 @@ checksum = "8185ae345fa5687c054626ff9a50e7089797a343d9904d1dc9820eb4c4d3196f"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.252.0",
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -8083,8 +8048,6 @@ dependencies = [
  "indexmap 2.14.0",
  "wasm-encoder 0.244.0",
  "wasmparser 0.244.0",
-<<<<<<< HEAD
-=======
 ]
 
 [[package]]
@@ -8097,7 +8060,6 @@ dependencies = [
  "indexmap 2.14.0",
  "wasm-encoder 0.247.0",
  "wasmparser 0.247.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -8127,8 +8089,6 @@ dependencies = [
 
 [[package]]
 name = "wasmparser"
-<<<<<<< HEAD
-=======
 version = "0.247.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e6fb4c2bee46c5ea4d40f8cdb5c131725cd976718ec56f1c8e82fbde5fa2a80"
@@ -8141,16 +8101,11 @@ dependencies = [
 
 [[package]]
 name = "wasmparser"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "437970b35b1a85cfde9c74b2398352d8d653f3bd8e3a3db0c063ea8f5b4b36ff"
 dependencies = [
-<<<<<<< HEAD
- "bitflags",
-=======
  "bitflags 2.13.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "hashbrown 0.17.1",
  "indexmap 2.14.0",
  "semver",
@@ -8158,20 +8113,17 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "wasmparser"
 version = "0.252.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3eb099dcadcde5be9eef55e3a337128efd4e44b4c93122487e4d2e4e1c6627c"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "indexmap 2.14.0",
  "semver",
 ]
 
 [[package]]
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "wasmprinter"
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8190,22 +8142,15 @@ checksum = "c4213d2f019a5e44aa8a61d8826dd33a505bff79f749b14a8bafd67321cb9351"
 dependencies = [
  "addr2line",
  "async-trait",
-<<<<<<< HEAD
- "bitflags",
-=======
  "bitflags 2.13.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "bumpalo",
  "cc",
  "cfg-if",
  "encoding_rs",
  "futures",
-<<<<<<< HEAD
  "fxprof-processed-profile",
  "gimli",
  "ittapi",
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "libc",
  "log",
  "mach2",
@@ -8214,9 +8159,8 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter",
-<<<<<<< HEAD
  "rayon",
- "rustix",
+ "rustix 1.1.4",
  "semver",
  "serde",
  "serde_derive",
@@ -8229,16 +8173,6 @@ dependencies = [
  "wasmparser 0.251.0",
  "wasmtime-environ",
  "wasmtime-internal-cache",
-=======
- "rustix 1.1.4",
- "semver",
- "serde",
- "serde_derive",
- "smallvec",
- "target-lexicon",
- "wasmparser 0.251.0",
- "wasmtime-environ",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "wasmtime-internal-component-macro",
  "wasmtime-internal-component-util",
  "wasmtime-internal-core",
@@ -8248,13 +8182,9 @@ dependencies = [
  "wasmtime-internal-jit-icache-coherence",
  "wasmtime-internal-unwinder",
  "wasmtime-internal-versioned-export-macros",
-<<<<<<< HEAD
  "wat",
  "windows-sys 0.61.2",
  "wit-parser 0.251.0",
-=======
- "windows-sys 0.61.2",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -8289,7 +8219,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "wasmtime-internal-cache"
 version = "46.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8299,7 +8228,7 @@ dependencies = [
  "directories-next",
  "log",
  "postcard",
- "rustix",
+ "rustix 1.1.4",
  "serde",
  "serde_derive",
  "sha2 0.10.9",
@@ -8310,8 +8239,6 @@ dependencies = [
 ]
 
 [[package]]
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "wasmtime-internal-component-macro"
 version = "46.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8338,10 +8265,7 @@ version = "46.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3fc28372e36eaf8cf70faa83b5779137f7e99c8d18569a125d1580e735cc9e4d"
 dependencies = [
-<<<<<<< HEAD
  "anyhow",
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "hashbrown 0.17.1",
  "libm",
  "serde",
@@ -8383,11 +8307,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "libc",
-<<<<<<< HEAD
- "rustix",
-=======
  "rustix 1.1.4",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "wasmtime-environ",
  "wasmtime-internal-versioned-export-macros",
  "windows-sys 0.61.2",
@@ -8400,11 +8320,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f667288cb4dfa68a4639ffac4d5628535dda64ebdc2b990526efb12b30ba803"
 dependencies = [
  "cc",
-<<<<<<< HEAD
  "object",
- "rustix",
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
+ "rustix 1.1.4",
  "wasmtime-internal-versioned-export-macros",
 ]
 
@@ -8451,25 +8368,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "80009f46991622814196d96fac6fc0a938f46b5cba737a8f4e21e24e5a03856f"
 dependencies = [
  "anyhow",
-<<<<<<< HEAD
- "bitflags",
-=======
  "bitflags 2.13.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
  "heck",
  "indexmap 2.14.0",
  "wit-parser 0.251.0",
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "wasmtime-wasi"
 version = "46.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9f65ef30a2c5478873cdb619085a7a649d3ce41cc3eaf298a7ce3dee96a8e11"
 dependencies = [
  "async-trait",
- "bitflags",
+ "bitflags 2.13.0",
  "bytes",
  "cap-fs-ext",
  "cap-net-ext",
@@ -8480,7 +8392,7 @@ dependencies = [
  "io-extras",
  "io-lifetimes",
  "rand 0.10.1",
- "rustix",
+ "rustix 1.1.4",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -8505,8 +8417,6 @@ dependencies = [
 ]
 
 [[package]]
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 name = "wasmtimer"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8521,7 +8431,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
 name = "wast"
 version = "35.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8550,7 +8459,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c72a4ba7088f7bac94cf516e49882bdf97068904a563768cf249efc839ec42cb"
 dependencies = [
  "wast 252.0.0",
-=======
+]
+
+[[package]]
 name = "wayland-backend"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8657,7 +8568,6 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -8719,7 +8629,7 @@ version = "46.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e03df88bf1a6068b02851aa3ef9427d285118f5c1c153b068a8995c69dd9562a"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "thiserror 2.0.18",
  "tracing",
  "wasmtime",
@@ -9126,7 +9036,7 @@ version = "0.36.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.0",
  "windows-sys 0.52.0",
 ]
 
@@ -9158,8 +9068,6 @@ dependencies = [
  "anyhow",
  "heck",
  "wit-parser 0.244.0",
-<<<<<<< HEAD
-=======
 ]
 
 [[package]]
@@ -9171,7 +9079,6 @@ dependencies = [
  "anyhow",
  "heck",
  "wit-parser 0.247.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -9251,11 +9158,6 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "wasm-encoder 0.244.0",
-<<<<<<< HEAD
- "wasm-metadata",
- "wasmparser 0.244.0",
- "wit-parser 0.244.0",
-=======
  "wasm-metadata 0.244.0",
  "wasmparser 0.244.0",
  "wit-parser 0.244.0",
@@ -9278,7 +9180,6 @@ dependencies = [
  "wasm-metadata 0.247.0",
  "wasmparser 0.247.0",
  "wit-parser 0.247.0",
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
@@ -9301,8 +9202,6 @@ dependencies = [
 
 [[package]]
 name = "wit-parser"
-<<<<<<< HEAD
-=======
 version = "0.247.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ffe4064318cdf3c08cb99343b44c039fcefe61ccdf58aa9975285f13d74d1fc"
@@ -9322,7 +9221,6 @@ dependencies = [
 
 [[package]]
 name = "wit-parser"
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 version = "0.251.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e960732e824fab95099971a09e638979347c94ca48568d3c854c945729196947"
@@ -9338,7 +9236,6 @@ dependencies = [
  "serde_json",
  "unicode-xid",
  "wasmparser 0.251.0",
-<<<<<<< HEAD
 ]
 
 [[package]]
@@ -9351,8 +9248,6 @@ dependencies = [
  "log",
  "thiserror 1.0.69",
  "wast 35.0.2",
-=======
->>>>>>> worktree-agent-ac36ce3d73dc2566d
 ]
 
 [[package]]
