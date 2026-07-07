@@ -58,20 +58,26 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         // other host converges through it. Secrets stay palm's alone — only
         // the seed opens them — and land before any closure activates.
         let mut built = Vec::new();
+        let mut failed = Vec::new();
         if local.as_ref() == Some(&builder) {
             match converge(seed, &resolved, &src, builder.as_str()) {
                 Ok(toplevel) => built.push((builder.clone(), toplevel)),
-                Err(e) => println!("{builder}: failed — {e:#}"),
+                Err(e) => {
+                    println!("{builder}: failed — {e:#}");
+                    failed.push(builder.clone());
+                }
             }
         } else if let Some(host) = &local {
             deliver(seed, &resolved, host.as_str())?;
         }
         ensure_cache(seed, &resolved);
         publish_deploys(&built, &src.rev)?;
-        return publish_build(&src, &resolved);
+        publish_build(&src, &resolved)?;
+        return converged(&failed);
     }
 
     let mut built = Vec::new();
+    let mut failed = Vec::new();
     for host in resolved.lock.hosts.keys() {
         if local.as_ref() != Some(host) {
             println!("{host}: remote — awaiting network transport");
@@ -79,12 +85,34 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         }
         match converge(seed, &resolved, &src, host.as_str()) {
             Ok(toplevel) => built.push((host.clone(), toplevel)),
-            Err(e) => println!("{host}: failed — {e:#}"),
+            Err(e) => {
+                println!("{host}: failed — {e:#}");
+                failed.push(host.clone());
+            }
         }
     }
     ensure_cache(seed, &resolved);
 
-    publish_deploys(&built, &src.rev)
+    publish_deploys(&built, &src.rev)?;
+    converged(&failed)
+}
+
+/// reconcile's honest exit: the loop lets every healthy host through, then the
+/// pass fails naming the hosts that did not converge. Print-and-continue keeps
+/// one failure from stranding the rest — this keeps the exit from lying.
+fn converged(failed: &[HostName]) -> Result<()> {
+    if failed.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{} host(s) failed to converge: {}",
+        failed.len(),
+        failed
+            .iter()
+            .map(|h| h.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }
 
 /// Publish the one instruction a builder cluster needs: build this rev.
