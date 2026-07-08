@@ -39,6 +39,11 @@ treefmt, clippy, nextest, the seam checks) — run once per landing, before any 
 it cold-builds the workspace and starves the disk. Commits are brief and technical; commit at
 checkpoints, push before anything risky.
 
+Always build through `nix develop` — the shell carries sccache, the one warm compiler cache shared
+by every checkout. Worktrees keep their own `target/`; never share a `CARGO_TARGET_DIR` (cargo's
+build lock serializes concurrent agents). Prefer targeted `-p <crate>` gates in fresh worktrees, and
+`git+file://` flake refs over `path:` (a `path:` ref copies `target/` into the store).
+
 ## Deploys
 
 Deploys are routine — run them as needed, repos pushed first. The operator holds native SSH to dev
