@@ -5,7 +5,7 @@
 pub mod database;
 pub mod messaging;
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -178,6 +178,28 @@ impl WasiView for State {
     }
 }
 
+/// Where an app's bytes come from. v1 knows configured paths; the release fold adds a
+/// content-addressed variant here without touching the host.
+pub enum Source {
+    Path(PathBuf),
+}
+
+impl Source {
+    fn bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Source::Path(path) => {
+                std::fs::read(path).with_context(|| format!("reading component {}", path.display()))
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Source::Path(path) => path.display().to_string(),
+        }
+    }
+}
+
 /// Everything one app's instances are built from: the pre-instantiated component (imports
 /// resolved once, so post-trap rebuilds are cheap) and its grants.
 pub struct AppHost {
@@ -196,15 +218,15 @@ struct Binding {
 impl AppHost {
     pub fn load(
         engine: &Engine,
-        component: &Path,
+        source: &Source,
         sink: Sink,
         produce: Vec<String>,
         database: Option<Database>,
         stdout: Stdout,
     ) -> Result<Self> {
-        let loaded = Component::from_file(engine, component)
+        let loaded = Component::new(engine, source.bytes()?)
             .map_err(anyhow::Error::from)
-            .with_context(|| format!("loading component {}", component.display()))?;
+            .with_context(|| format!("loading component {}", source.describe()))?;
         check_grants(engine, &loaded, &produce, database.as_ref())?;
         let mut linker = Linker::<State>::new(engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)

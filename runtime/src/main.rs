@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use runtime::config::Config;
 use runtime::consume::{self, Outcome};
-use runtime::host::{self, AppHost, Database, Sink, Stdout};
+use runtime::host::{self, AppHost, Database, Sink, Source, Stdout};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -45,7 +45,7 @@ async fn main() -> Result<()> {
         });
         let host = AppHost::load(
             &engine,
-            &app.component,
+            &Source::Path(app.component),
             Sink::Log(log.clone()),
             app.produce,
             database,
