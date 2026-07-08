@@ -1,6 +1,6 @@
 //! The app manifest (`app.toml`): the one authored source of an app's irreducible facts —
-//! topics consumed and produced, its database role, its supersession authority. Everything
-//! downstream derives from it: generated topic constants, the harness's grants, the lock's.
+//! topics consumed and produced, its database role. Everything downstream derives from it:
+//! generated topic constants, the harness's grants, the lock's.
 
 use std::path::Path;
 
@@ -16,10 +16,6 @@ pub struct Manifest {
     #[serde(default)]
     pub produce: Vec<String>,
     pub database: Option<Role>,
-    /// Topics this app may compact. Authority, not behavior — nothing reads it until the
-    /// object host lands.
-    #[serde(default)]
-    pub supersede: Vec<String>,
 }
 
 /// The database role noun `connection.open` accepts. One role per app: write apps are
@@ -75,7 +71,6 @@ mod tests {
         .unwrap();
         assert_eq!(m.name, "example");
         assert_eq!(m.database, Some(Role::Write));
-        assert!(m.supersede.is_empty());
     }
 
     #[test]
