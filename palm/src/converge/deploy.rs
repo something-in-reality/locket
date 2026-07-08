@@ -117,10 +117,10 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     converged(&failed)
 }
 
-/// Provision the operator's read-only log reader and refresh its local standing,
-/// so a later seedless `palm status` authenticates without a delivered
-/// credential. Best effort every pass, like the cache: a broker not yet
-/// listening is a report, not a stop — the next ceremony re-provisions.
+/// Provision the operator's read-only log reader, so a later `palm status`
+/// authenticates as it off the seed. Best effort every pass, like the cache: a
+/// broker not yet listening is a report, not a stop — the next ceremony
+/// re-provisions.
 fn ensure_operator_standing(seed: &Seed, resolved: &Resolved) {
     if resolved.lock.log.is_none() {
         return;

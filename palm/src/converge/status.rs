@@ -1,35 +1,36 @@
 //! `palm status <cluster-dir>`: the plane's answer to "what did the builder
 //! do with my rev?" — the latest [`Status`](protocol::Status) per host,
-//! folded from the status topic. Seedless: reads the committed lock for the
-//! host set and the log through the local carry.
+//! folded from the status topic. Reads the committed lock for the host set and
+//! authenticates as the operator reader derived from the seed.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::converge::{operator, protocol::Status};
+use crate::Seed;
+use crate::converge::protocol::Status;
 use crate::lock::Lock;
 use crate::seed::identity;
 
-pub fn run(cluster: &Path) -> Result<()> {
+pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let lock_path = cluster.join("cluster.lock");
     let text = std::fs::read_to_string(&lock_path)
         .with_context(|| format!("reading {}", lock_path.display()))?;
     let lock: Lock =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", lock_path.display()))?;
 
-    // The operator's standing, minted by the last ceremony: the reader username
-    // is a lock fact, its credential the local cache. No stock fallback — a
-    // missing standing is a clear directive to run a ceremony.
+    // The operator reader row the last ceremony provisioned: the username is a
+    // lock fact, its credential re-derived from the seed here. A wrong seed
+    // simply fails auth at the broker.
     let user = lock
         .operator_log
         .as_deref()
         .unwrap_or(identity::OPERATOR_LOG_USER);
-    let token = operator::standing(&lock.cluster)?;
+    let token = identity::operator_log_token(seed, &lock.cluster)?;
 
     let latest = tokio::runtime::Runtime::new()?.block_on(async {
-        let log = event_log::Log::open_as(event_log::LOCAL, user, &token).await?;
+        let log = event_log::Log::open_as(event_log::LOCAL, user, token.trim()).await?;
         let mut latest: BTreeMap<String, Status> = BTreeMap::new();
         for e in log.replay(crate::converge::protocol::STATUS).await? {
             if let Ok(s) = e.decode::<Status>() {

@@ -26,8 +26,8 @@ use palm::{AppName, Seed};
         Ship:    push, build, deploy — validate, push, and converge remote main.\n\
         Operate: enroll, ssh, status — provision a host, reach its shell, read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
-        Most verbs take --seed, the 32-byte hex root of trust; check, ssh and\n\
-        status need none."
+        Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
+        need none."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -49,11 +49,15 @@ enum Cmd {
     },
     /// The latest converge outcome per host, folded from the status topic.
     ///
-    /// Seedless: reads the committed lock and the log through the local carry.
+    /// Reads the committed lock and authenticates as the operator reader
+    /// derived from the seed.
     Status {
         /// The cluster directory (`<repo>/clusters/<name>`).
         #[arg(long)]
         cluster: PathBuf,
+        /// Path to the seed — the operator reader credential derives from it.
+        #[arg(long)]
+        seed: PathBuf,
     },
     /// Seal plaintext into a `.secret` a feature tree carries.
     Secret {
@@ -271,7 +275,10 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::New { name, dir } => new(&name, dir.as_deref()),
         Cmd::Check { cluster } => resolve::check(&cluster),
-        Cmd::Status { cluster } => status::run(&cluster),
+        Cmd::Status { cluster, seed } => {
+            let seed = Seed::load(&seed)?;
+            status::run(&seed, &cluster)
+        }
         Cmd::Deploy { cluster, seed } => {
             let seed = Seed::load(&seed)?;
             deploy::reconcile(&seed, &cluster)

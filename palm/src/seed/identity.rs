@@ -116,9 +116,10 @@ pub fn log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
 pub const OPERATOR_LOG_USER: &str = "operator";
 
 /// The operator's log credential: the seed-derived password `palm status`
-/// presents as the [`OPERATOR_LOG_USER`] reader. A cluster role like
-/// `operator/ssh` — the leaf belongs to the cluster, not any host — and, like
-/// [`log_token`], never leaves the seed-holder except as a delivered leaf.
+/// re-derives each invocation and presents as the [`OPERATOR_LOG_USER`] reader.
+/// A cluster role like `operator/ssh` — the leaf belongs to the cluster, not
+/// any host — and never leaves the seed-holder's memory: derived in hand,
+/// presented to the broker, stored nowhere.
 pub fn operator_log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
     let key = role_key(seed, cluster, "operator/log")?;
     Ok(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))))
