@@ -45,7 +45,7 @@ in
         # ephemeral endpoint id no allowlist can hold, and the relay
         # carries only ciphertext. Membership gating returns when
         # enrollment mints installers a derived identity.
-        systemd.services.iroh-relay = {
+        systemd.services."012-relay" = {
           description = "iroh relay";
           wantedBy = [ "multi-user.target" ];
           wants = [ "network-online.target" ];

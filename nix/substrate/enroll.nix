@@ -33,7 +33,7 @@ in
         # The installer waits to be told what it is: it reads the medium
         # the operator wrote, dials the palm that minted it, and proves
         # the token. One enrollment per boot.
-        systemd.services.enroll = {
+        systemd.services."012-enroll" = {
           description = "012 enrollment";
           wantedBy = [ "multi-user.target" ];
           wants = [ "network-online.target" ];
