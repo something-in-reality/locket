@@ -54,9 +54,19 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
 # Both hosts embed wasmtime (component model): the data plane runs app
-# components, render runs surface components. Default features — the union
-# both need (async included).
-wasmtime = "46"
+# components, render runs surface components. One trimmed feature set — the
+# union both actually need — instead of the default everything.
+wasmtime = { version = "46", default-features = false, features = [
+  "runtime",
+  "std",
+  "anyhow",
+  "async",
+  "threads",
+  "cranelift",
+  "parallel-compilation",
+  "component-model",
+  "component-model-async",
+] }
 wasmtime-wasi = "46"
 # The render wire speaks kurbo/peniko vocabulary; vello_cpu is its CPU
 # interpreter. Guests reach kurbo through peniko's re-export, so one version
