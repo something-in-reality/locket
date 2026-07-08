@@ -52,8 +52,14 @@ pub struct Ack {
     pub detail: String,
 }
 
-/// Reseal and push every secret `host` carries. Returns the count delivered.
-pub fn push_secrets(seed: &Seed, resolved: &Resolved, host: &str) -> Result<usize> {
+/// Reseal and push every secret `host` carries over `runtime` (the
+/// ceremony's one). Returns the count delivered.
+pub fn push_secrets(
+    seed: &Seed,
+    resolved: &Resolved,
+    host: &str,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<usize> {
     use base64::Engine;
     let b64 = &base64::engine::general_purpose::STANDARD;
     let cluster = &resolved.lock.cluster;
@@ -102,7 +108,7 @@ pub fn push_secrets(seed: &Seed, resolved: &Resolved, host: &str) -> Result<usiz
 
     let id = entry.endpoint.to_string();
     let relay = Relay::parse_opt(resolved.lock.relay.as_deref())?;
-    tokio::runtime::Runtime::new()?.block_on(async {
+    runtime.block_on(async {
         let ep = endpoint(relay.as_ref(), Vec::new(), None).await?;
         let conn = dial(&ep, &id, &[], relay.as_ref(), ALPN).await?;
         let (mut send, recv) = conn.open_bi().await.context("opening the deliver stream")?;

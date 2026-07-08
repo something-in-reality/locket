@@ -19,12 +19,8 @@ pub(crate) async fn root_log(seed: &Seed, cluster: &str) -> Result<Log> {
 /// ceremony's one act that lets a later `palm status` authenticate off the
 /// seed. The broker must be listening; a cluster with no log has no reader to
 /// stand.
-pub(crate) fn stand(seed: &Seed, cluster: &str) -> Result<()> {
+pub(crate) async fn stand(seed: &Seed, cluster: &str, log: &Log) -> Result<()> {
     let token = identity::operator_log_token(seed, cluster)?;
-    tokio::runtime::Runtime::new()?.block_on(async {
-        root_log(seed, cluster)
-            .await?
-            .ensure_reader(identity::OPERATOR_LOG_USER, token.trim())
-            .await
-    })
+    log.ensure_reader(identity::OPERATOR_LOG_USER, token.trim())
+        .await
 }

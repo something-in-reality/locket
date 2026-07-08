@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use event_log::Log;
 
 use crate::Seed;
 use crate::converge::protocol::{self, Deploy};
@@ -14,23 +15,20 @@ use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
 use crate::seed::{identity, secret};
 
-/// A leg of a deploy pass: a target that converges (and fails) on its own.
-pub enum Leg {
-    Host(HostName),
-    Cloud,
-    Publish,
-    Build,
+/// Run one leg of a pass — a target that converges (and fails) on its own.
+/// A failure is printed and joins `failed` by name, never propagated: per-leg
+/// isolation, honest exit (`converged`).
+fn leg(failed: &mut Vec<String>, name: &str, run: impl FnOnce() -> Result<()>) {
+    if let Err(e) = run() {
+        println!("{name}: failed — {e:#}");
+        failed.push(name.to_string());
+    }
 }
 
-impl std::fmt::Display for Leg {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Leg::Host(host) => host.fmt(f),
-            Leg::Cloud => f.write_str("cloud"),
-            Leg::Publish => f.write_str("publish"),
-            Leg::Build => f.write_str("build"),
-        }
-    }
+/// The ceremony's one log session, demanded by a leg: a session that failed
+/// to open fails the leg with the open error.
+fn live(log: &Result<Log>) -> Result<&Log> {
+    log.as_ref().map_err(|e| anyhow!("{e:#}"))
 }
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
@@ -63,84 +61,60 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Res
 /// best-effort: hosts converge while the cache catches up.
 pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
+    let runtime = tokio::runtime::Runtime::new()?;
     let mut failed = Vec::new();
 
     // Resources converge before machines do; the rendered cloud config is a
     // materialisation of the rev, the state beside it machine-local.
     cloud::commit(seed, &resolved, &src.local)?;
-    if let Err(e) = cloud::converge(&resolved, &src.local) {
-        println!("cloud: failed — {e:#}");
-        failed.push(Leg::Cloud);
-    }
+    leg(&mut failed, "cloud", || {
+        cloud::converge(&resolved, &src.local)
+    });
 
     let local = local_host(&resolved);
+    let builder = resolved.lock.builder.as_ref().map(|b| b.host.clone());
 
-    if let Some(builder) = resolved.lock.builder.as_ref().map(|b| b.host.clone()) {
-        // The builder cannot ride itself: palm converges it directly, every
-        // other host converges through it. Secrets stay palm's alone — only
-        // the seed opens them — and land before any closure activates.
-        let mut built = Vec::new();
-        if local.as_ref() == Some(&builder) {
-            match converge(seed, &resolved, &src, builder.as_str()) {
-                Ok(toplevel) => built.push((builder.clone(), toplevel)),
-                Err(e) => {
-                    println!("{builder}: failed — {e:#}");
-                    failed.push(Leg::Host(builder.clone()));
-                }
-            }
-        } else if let Some(host) = &local
-            && let Err(e) = deliver(seed, &resolved, host.as_str())
-        {
-            println!("{host}: secrets not delivered — {e:#}");
-            failed.push(Leg::Host(host.clone()));
-        }
-        ensure_cache(seed, &resolved);
-        ensure_operator_standing(seed, &resolved);
-        // The publish legs authenticate now that standing is in place, so their
-        // failure joins the one-failure policy like every other leg instead of
-        // stranding the pass.
-        if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
-            println!("log: deploy instructions not published — {e:#}");
-            failed.push(Leg::Publish);
-        }
-        if let Err(e) = publish_build(seed, &src, &resolved) {
-            println!("log: build not published — {e:#}");
-            failed.push(Leg::Build);
-        }
-        failed.extend(
-            push_remote_secrets(seed, &resolved, local.as_ref())
-                .into_iter()
-                .map(Leg::Host),
-        );
-        return converged(&failed);
-    }
-
+    // The whole builder/degenerate difference: which hosts this pass
+    // converges directly. The builder cannot ride itself — palm converges it,
+    // every other host converges through the log; without a builder, palm
+    // converges whatever host it stands on. Secrets stay palm's alone — only
+    // the seed opens them — and land before any closure activates.
     let mut built = Vec::new();
     for host in resolved.lock.hosts.keys() {
-        if local.as_ref() != Some(host) {
-            println!("{host}: remote — awaiting network transport");
-            continue;
-        }
-        match converge(seed, &resolved, &src, host.as_str()) {
-            Ok(toplevel) => built.push((host.clone(), toplevel)),
-            Err(e) => {
-                println!("{host}: failed — {e:#}");
-                failed.push(Leg::Host(host.clone()));
+        let direct = builder.as_ref().is_none_or(|b| b == host);
+        if local.as_ref() == Some(host) {
+            if direct {
+                leg(&mut failed, host.as_str(), || {
+                    let toplevel = converge(seed, &resolved, &src, host.as_str())?;
+                    built.push((host.clone(), toplevel));
+                    Ok(())
+                });
+            } else {
+                leg(&mut failed, host.as_str(), || {
+                    deliver(seed, &resolved, host.as_str()).context("secrets not delivered")
+                });
             }
+        } else if builder.is_none() {
+            println!("{host}: remote — awaiting network transport");
         }
     }
-    ensure_cache(seed, &resolved);
-    ensure_operator_standing(seed, &resolved);
 
-    if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
-        println!("log: deploy instructions not published — {e:#}");
-        failed.push(Leg::Publish);
+    ensure_cache(seed, &resolved);
+
+    // One log session serves every log-facing leg, opened once the converges
+    // may have stood the broker up; each leg that needs it fails on its own
+    // if the open failed.
+    let log = runtime.block_on(operator::root_log(seed, &resolved.lock.cluster));
+    ensure_operator_standing(seed, &resolved, &runtime, &log);
+    leg(&mut failed, "publish", || {
+        publish_deploys(&runtime, &log, &built, &src.rev)
+    });
+    if builder.is_some() {
+        leg(&mut failed, "build", || {
+            publish_build(&runtime, &log, &src, &resolved)
+        });
     }
-    failed.extend(
-        push_remote_secrets(seed, &resolved, local.as_ref())
-            .into_iter()
-            .map(Leg::Host),
-    );
+    push_remote_secrets(&mut failed, seed, &resolved, local.as_ref(), &runtime, &log);
     converged(&failed)
 }
 
@@ -148,11 +122,18 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
 /// authenticates as it off the seed. Best effort every pass, like the cache: a
 /// broker not yet listening is a report, not a stop — the next ceremony
 /// re-provisions.
-fn ensure_operator_standing(seed: &Seed, resolved: &Resolved) {
+fn ensure_operator_standing(
+    seed: &Seed,
+    resolved: &Resolved,
+    runtime: &tokio::runtime::Runtime,
+    log: &Result<Log>,
+) {
     if resolved.lock.log.is_none() {
         return;
     }
-    if let Err(e) = operator::stand(seed, &resolved.lock.cluster) {
+    let stood = live(log)
+        .and_then(|log| runtime.block_on(operator::stand(seed, &resolved.lock.cluster, log)));
+    if let Err(e) = stood {
         println!("operator: standing not renewed — {e:#}");
     }
 }
@@ -160,70 +141,73 @@ fn ensure_operator_standing(seed: &Seed, resolved: &Resolved) {
 /// Push resealed secrets to every remote host that exists — a host exists
 /// once it has ever spoken on the status topic; a declared-but-unborn host
 /// is skipped, its secrets arrive at birth. Failures join the honest exit:
-/// a converged closure over stale secrets is not a finished deploy.
+/// a converged closure over stale secrets is not a finished deploy, and an
+/// unreadable born set fails the pass as its own `secrets` leg.
 fn push_remote_secrets(
+    failed: &mut Vec<String>,
     seed: &Seed,
     resolved: &Resolved,
     local: Option<&HostName>,
-) -> Vec<HostName> {
-    let born: std::collections::BTreeSet<String> = tokio::runtime::Runtime::new()
-        .ok()
-        .and_then(|rt| {
-            rt.block_on(async {
-                let log = operator::root_log(seed, &resolved.lock.cluster)
-                    .await
-                    .ok()?;
-                let events = log.replay(protocol::STATUS).await.ok()?;
-                Some(
-                    events
-                        .iter()
-                        .filter_map(|e| e.decode::<protocol::Status>().ok())
-                        .map(|s| s.host)
-                        .collect(),
-                )
-            })
+    runtime: &tokio::runtime::Runtime,
+    log: &Result<Log>,
+) {
+    if resolved.lock.log.is_none() {
+        // No log, no status topic: no host was ever born, nothing to push.
+        return;
+    }
+    let born = live(log).and_then(|log| {
+        runtime.block_on(async {
+            let events = log.replay(protocol::STATUS).await?;
+            Ok(events
+                .iter()
+                .filter_map(|e| e.decode::<protocol::Status>().ok())
+                .map(|s| s.host)
+                .collect::<std::collections::BTreeSet<String>>())
         })
-        .unwrap_or_default();
-
-    let mut failed = Vec::new();
+    });
+    let born = match born {
+        Ok(born) => born,
+        Err(e) => {
+            println!("secrets: born hosts unknown — {e:#}");
+            failed.push("secrets".to_string());
+            return;
+        }
+    };
     for host in resolved.lock.hosts.keys() {
         if Some(host) == local || !born.contains(host.as_str()) {
             continue;
         }
-        match super::deliver::push_secrets(seed, resolved, host.as_str()) {
-            Ok(0) => {}
-            Ok(n) => println!("{host}: secrets pushed → {n}"),
-            Err(e) => {
-                println!("{host}: secrets not pushed — {e:#}");
-                failed.push(host.clone());
+        leg(failed, host.as_str(), || {
+            match super::deliver::push_secrets(seed, resolved, host.as_str(), runtime)
+                .context("secrets not pushed")?
+            {
+                0 => {}
+                n => println!("{host}: secrets pushed → {n}"),
             }
-        }
+            Ok(())
+        });
     }
-    failed
 }
 
 /// The plane's one failure policy: per-leg isolation with an honest exit.
 /// Every leg — reconcile's cloud converge, each host's converge and secret
-/// delivery, build, the daemon's builder — catches its failure, reports it,
-/// and continues, so one broken leg never strands the rest; the pass then
+/// delivery, the publish legs, the daemon's builder — is caught and reported
+/// by name (`leg`), so one broken leg never strands the rest; the pass then
 /// ends here, nonzero and naming them.
-pub fn converged(failed: &[Leg]) -> Result<()> {
+pub fn converged(failed: &[String]) -> Result<()> {
     if failed.is_empty() {
         return Ok(());
     }
-    bail!(
-        "{} leg(s) failed: {}",
-        failed.len(),
-        failed
-            .iter()
-            .map(Leg::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    bail!("{} leg(s) failed: {}", failed.len(), failed.join(", "));
 }
 
 /// Publish the one instruction a builder cluster needs: build this rev.
-fn publish_build(seed: &Seed, src: &remote::Source, resolved: &Resolved) -> Result<()> {
+fn publish_build(
+    runtime: &tokio::runtime::Runtime,
+    log: &Result<Log>,
+    src: &remote::Source,
+    resolved: &Resolved,
+) -> Result<()> {
     let build = protocol::Build {
         cluster: resolved.lock.cluster.clone(),
         url: src.url.clone(),
@@ -245,19 +229,12 @@ fn publish_build(seed: &Seed, src: &remote::Source, resolved: &Resolved) -> Resu
              {hosts} (the builder deploys through the log)"
         )
     };
-    tokio::runtime::Runtime::new()?.block_on(async {
-        let log = operator::root_log(seed, &resolved.lock.cluster)
-            .await
-            .with_context(unconverged)?;
-        log.publish(protocol::BUILD, &build)
-            .await
-            .with_context(unconverged)?;
-        println!(
-            "build {} published — the builder takes it from here",
-            remote::short(&src.rev)
-        );
-        Ok(())
-    })
+    let log = live(log).with_context(unconverged)?;
+    runtime
+        .block_on(log.publish(protocol::BUILD, &build))
+        .with_context(unconverged)?;
+    println!("build {rev} published — the builder takes it from here");
+    Ok(())
 }
 
 /// Author the cluster from the local tree: resolve, pin, write the lock and
@@ -286,20 +263,18 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
         if host.is_some_and(|h| h != name.as_str()) {
             continue;
         }
-        match nix::build(
-            &src.root,
-            &resolved.path,
-            name.as_str(),
-            "toplevel",
-            resolved.lock.jobs(),
-            resolved.lock.cores(),
-        ) {
-            Ok(toplevel) => println!("{name}: {}", toplevel.display()),
-            Err(e) => {
-                println!("{name}: failed — {e:#}");
-                failed.push(Leg::Host(name.clone()));
-            }
-        }
+        leg(&mut failed, name.as_str(), || {
+            let toplevel = nix::build(
+                &src.root,
+                &resolved.path,
+                name.as_str(),
+                "toplevel",
+                resolved.lock.jobs(),
+                resolved.lock.cores(),
+            )?;
+            println!("{name}: {}", toplevel.display());
+            Ok(())
+        });
     }
     converged(&failed)
 }
@@ -309,8 +284,8 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
 /// otherwise silent: any failure names the built-but-unpublished hosts and
 /// keeps the nonzero exit.
 fn publish_deploys(
-    seed: &Seed,
-    resolved: &Resolved,
+    runtime: &tokio::runtime::Runtime,
+    log: &Result<Log>,
     built: &[(HostName, PathBuf)],
     rev: &str,
 ) -> Result<()> {
@@ -329,10 +304,8 @@ fn publish_deploys(
                 .join(", ")
         )
     };
-    tokio::runtime::Runtime::new()?.block_on(async {
-        let log = operator::root_log(seed, &resolved.lock.cluster)
-            .await
-            .with_context(|| undelivered(0))?;
+    let log = live(log).with_context(|| undelivered(0))?;
+    runtime.block_on(async {
         for (i, (host, toplevel)) in built.iter().enumerate() {
             let deploy = Deploy {
                 host: host.as_str().to_string(),
