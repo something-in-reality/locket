@@ -300,12 +300,9 @@ pub fn engine() -> Result<Engine> {
     Engine::new(&config).map_err(anyhow::Error::from)
 }
 
-/// The outcome of one delivery attempt; governs whether the offset commits.
-pub enum Delivered {
-    Ok,
-    /// The handler returned Err, or the guest trapped: not committed.
-    Failed(anyhow::Error),
-}
+/// The outcome of one delivery attempt: `Ok` commits the offset, `Err` (a handler error or a
+/// guest trap) leaves it uncommitted.
+pub type Delivery = Result<(), anyhow::Error>;
 
 /// A live instance of one app. Reused across events; discarded and rebuilt after a `Failed`.
 pub struct Instance {
@@ -318,7 +315,7 @@ impl Instance {
     /// completion under the concurrent ABI — one event at a time, so a replay stays a fold.
     /// Borrows the event so a failed attempt can be retried against a fresh instance. The
     /// offset and timestamp ride the message metadata — the event id apps key their rows on.
-    pub async fn deliver(&mut self, event: &Event) -> Delivered {
+    pub async fn deliver(&mut self, event: &Event) -> Delivery {
         let msg = self
             .store
             .data_mut()
@@ -341,9 +338,9 @@ impl Instance {
             .run_concurrent(async |store| handler.call_handle(store, msg).await)
             .await
         {
-            Ok(Ok(Ok(()))) => Delivered::Ok,
-            Ok(Ok(Err(e))) => Delivered::Failed(anyhow!("handler returned error: {e:?}")),
-            Ok(Err(trap)) | Err(trap) => Delivered::Failed(trap.into()),
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(e))) => Err(anyhow!("handler returned error: {e:?}")),
+            Ok(Err(trap)) | Err(trap) => Err(trap.into()),
         }
     }
 }

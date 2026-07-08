@@ -55,7 +55,7 @@ async fn main() -> Result<()> {
         let log = log.clone();
         tracing::info!(app = %app.name, topics = ?app.consume, "app up");
         loops.push(tokio::spawn(async move {
-            match consume::run(&app.name, &log, &host, &app.consume, 0).await {
+            match consume::run(&app.name, &log, &host, &app.consume, None).await {
                 Ok(Outcome::Parked { topic, offset }) => {
                     tracing::error!(app = %app.name, topic, offset, "parked; unit degraded (fix the app, ship the hash)");
                 }

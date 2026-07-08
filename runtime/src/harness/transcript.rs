@@ -10,7 +10,7 @@ use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 
 use super::messages;
 use crate::consume::{self, Step};
-use crate::host::{AppHost, Delivered, Effect, SqlEffect, Tape};
+use crate::host::{AppHost, Effect, SqlEffect, Tape};
 
 pub async fn replay(
     host: &AppHost,
@@ -30,7 +30,9 @@ pub async fn replay(
         let mut attempts = 0u32;
         loop {
             let outcome = instance.deliver(event).await;
-            attempts += matches!(outcome, Delivered::Failed(_)) as u32;
+            if outcome.is_err() {
+                attempts += 1;
+            }
             if attempts > 1 {
                 writeln!(out, "retry {attempts}")?;
             }
@@ -42,13 +44,13 @@ pub async fn replay(
                     break;
                 }
                 Step::Retry => {
-                    if let Delivered::Failed(e) = &outcome {
+                    if let Err(e) = &outcome {
                         writeln!(out, "err: {}", first_line(e))?;
                     }
                     instance = host.instantiate().await?;
                 }
                 Step::Park => {
-                    if let Delivered::Failed(e) = &outcome {
+                    if let Err(e) = &outcome {
                         writeln!(out, "err: {}", first_line(e))?;
                     }
                     writeln!(out, "parked after {attempts} attempts")?;

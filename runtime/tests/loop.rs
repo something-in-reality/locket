@@ -4,6 +4,7 @@
 //! default — wired by `tests/loop-proof.sh`.
 
 use std::net::TcpListener;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -120,7 +121,7 @@ async fn loop_proof() {
 
     // Commit-on-Ok: three clean handles must commit three offsets.
     let app = "loop-proof";
-    match consume::run(app, &log, &host, &manifest.consume, 3)
+    match consume::run(app, &log, &host, &manifest.consume, NonZeroU64::new(3))
         .await
         .unwrap()
     {

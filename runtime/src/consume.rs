@@ -2,12 +2,14 @@
 //! A failed attempt rebuilds the instance and retries the same event; `MAX_ATTEMPTS`
 //! consecutive failures park the app, loudly, without touching its neighbours.
 
+use std::num::NonZeroU64;
+
 use anyhow::{Context, Result};
 use event_log::{Cursor, Event, Log};
 use futures::StreamExt;
 use futures::stream::select_all;
 
-use crate::host::{AppHost, Delivered};
+use crate::host::{AppHost, Delivery};
 
 /// Consecutive failures on one event before the app parks. Retry survives a transient trap;
 /// parking stops a poison event from committing-past (silent corruption) or spinning forever.
@@ -21,11 +23,11 @@ pub enum Step {
     Park,
 }
 
-pub fn step(outcome: &Delivered, attempts: u32) -> Step {
+pub fn step(outcome: &Delivery, attempts: u32) -> Step {
     match outcome {
-        Delivered::Ok => Step::Commit,
-        Delivered::Failed(_) if attempts >= MAX_ATTEMPTS => Step::Park,
-        Delivered::Failed(_) => Step::Retry,
+        Ok(()) => Step::Commit,
+        Err(_) if attempts >= MAX_ATTEMPTS => Step::Park,
+        Err(_) => Step::Retry,
     }
 }
 
@@ -51,14 +53,13 @@ pub fn tick(engine: &wasmtime::Engine) -> tokio::task::JoinHandle<()> {
 }
 
 /// Consume `topics` under the app's durable consumer, delivering each event and committing
-/// on Ok. `take == 0` tails forever; a positive `take` stops after that many commits (the
-/// test path).
+/// on Ok. `None` tails forever; `Some(n)` stops after n commits (the test path).
 pub async fn run(
     app: &str,
     log: &Log,
     host: &AppHost,
     topics: &[String],
-    take: u64,
+    take: Option<NonZeroU64>,
 ) -> Result<Outcome> {
     let mut streams = Vec::new();
     for topic in topics {
@@ -79,7 +80,9 @@ pub async fn run(
 
         loop {
             let outcome = instance.deliver(&event).await;
-            attempts += matches!(outcome, Delivered::Failed(_)) as u32;
+            if outcome.is_err() {
+                attempts += 1;
+            }
             match step(&outcome, attempts) {
                 Step::Commit => break,
                 Step::Retry => {
@@ -93,7 +96,7 @@ pub async fn run(
                     instance = host.instantiate().await?;
                 }
                 Step::Park => {
-                    if let Delivered::Failed(e) = outcome {
+                    if let Err(e) = outcome {
                         tracing::error!(app, topic, offset, attempts = MAX_ATTEMPTS, error = %e, "parked: consecutive failures on one event");
                     }
                     return Ok(Outcome::Parked { topic, offset });
@@ -104,7 +107,7 @@ pub async fn run(
         log.commit(app, &topic, offset).await.context("commit")?;
         tracing::info!(app, topic, offset, "committed");
         handled += 1;
-        if take != 0 && handled >= take {
+        if take.is_some_and(|t| handled >= t.get()) {
             return Ok(Outcome::Completed { handled });
         }
     }
@@ -118,20 +121,17 @@ mod tests {
 
     #[test]
     fn ok_commits() {
-        assert_eq!(step(&Delivered::Ok, 0), Step::Commit);
+        assert_eq!(step(&Ok(()), 0), Step::Commit);
     }
 
     #[test]
     fn failure_retries_below_the_cap() {
-        assert_eq!(step(&Delivered::Failed(anyhow!("trap")), 1), Step::Retry);
-        assert_eq!(step(&Delivered::Failed(anyhow!("trap")), 2), Step::Retry);
+        assert_eq!(step(&Err(anyhow!("trap")), 1), Step::Retry);
+        assert_eq!(step(&Err(anyhow!("trap")), 2), Step::Retry);
     }
 
     #[test]
     fn the_third_failure_parks() {
-        assert_eq!(
-            step(&Delivered::Failed(anyhow!("trap")), MAX_ATTEMPTS),
-            Step::Park
-        );
+        assert_eq!(step(&Err(anyhow!("trap")), MAX_ATTEMPTS), Step::Park);
     }
 }
