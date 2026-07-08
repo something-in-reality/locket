@@ -1,10 +1,12 @@
 package belmont:runtime@0.1.0;
 
-/// The world runtimed hosts: a 012 app that consumes the log and may produce to it. The host owns
-/// the `message` resource (wasi:messaging types) and every offset, so only the host commits — the
-/// guest just handles. The producer interface carries the vocabulary; the host enforces the grant
-/// per topic from the app's config.
+/// The superset world 012-runtime serves: every capability with a live host
+/// implementation. An app's own world imports a subset; the linker satisfies
+/// it, and the grants in the unit's config decide what each import may reach
+/// (topics for the producer, a role for the database). The host owns the
+/// `message` resource and every offset — only the host commits.
 world app {
   import wasi:messaging/producer@0.2.0-draft;
+  import spin:postgres/postgres@4.2.0;
   export wasi:messaging/incoming-handler@0.2.0-draft;
 }

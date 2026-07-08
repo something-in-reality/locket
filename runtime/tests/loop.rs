@@ -1,17 +1,19 @@
-//! The loop proof: an ephemeral Iggy broker + the real template component + runtimed's consume loop.
-//! Publish three events, run the loop with `take = 3`, and prove commit-on-Ok advanced the offset (a
-//! resume redelivers nothing). Ignored by default — it needs `iggy-server` and a built component, both
-//! wired by `tests/loop-proof.sh`; the workspace gate runs the pure `step`/config tests instead.
+//! The loop proof: an ephemeral broker, an ephemeral postgres, the real template component,
+//! and the production consume loop. Publish three readings, run with `take = 3`, and prove
+//! commit-on-Ok advanced the offset, rows landed, and the produced topic filled. Ignored by
+//! default — wired by `tests/loop-proof.sh`.
 
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use event_log::{Cursor, Log};
 use futures::StreamExt;
 use runtime::consume::{self, Outcome};
-use runtime::host::Runtime;
+use runtime::harness::{database::Ephemeral, messages};
+use runtime::host::{self, AppHost, Database, Sink, Stdout, database::Connector};
+use runtime::manifest::Manifest;
 
 /// A scratch broker on a private port, torn down on drop. Never the cluster's :8012.
 struct Broker {
@@ -67,32 +69,73 @@ fn start_broker() -> Broker {
 }
 
 #[tokio::test]
-#[ignore = "needs iggy-server + a built component; run via tests/loop-proof.sh"]
+#[ignore = "needs iggy-server + postgres + a built component; run via tests/loop-proof.sh"]
 async fn loop_proof() {
     let component = PathBuf::from(
         std::env::var("RUNTIME_TEST_COMPONENT")
             .expect("RUNTIME_TEST_COMPONENT: component .wasm path"),
     );
+    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../template/app");
+    let manifest = Manifest::load(&template).unwrap();
+    let pool = messages::compile(&template.join("interface/messages"))
+        .unwrap()
+        .expect("the template declares messages");
+    let schema = std::fs::read_to_string(template.join("interface/schema/schema.sql")).unwrap();
+
     let broker = start_broker();
     let log = Log::open(&broker.addr).await.unwrap();
-    let (app, topic) = ("loop-proof", "events");
-
-    for i in 0..3 {
-        log.publish_raw(topic, format!("event {i}").into_bytes(), Some("text/plain"))
-            .await
-            .unwrap();
+    for (site, kwh) in [("site-a", 40), ("site-a", 2), ("site-b", 7)] {
+        let descriptor = messages::descriptor(&pool, "template.Reading").unwrap();
+        let payload =
+            messages::encode(descriptor, &format!("site: \"{site}\" kwh: {kwh}")).unwrap();
+        log.publish_raw(
+            "readings",
+            payload,
+            Some(&messages::content_type("template.Reading")),
+        )
+        .await
+        .unwrap();
     }
+
+    let postgres = Ephemeral::start().await.unwrap();
+    postgres.recreate(&manifest.name, &schema).await.unwrap();
+
+    let engine = host::engine().unwrap();
+    consume::tick(&engine);
+    let host = AppHost::load(
+        &engine,
+        &component,
+        Sink::Log(log.clone()),
+        manifest.produce.clone(),
+        Some(Database {
+            role: manifest.database.unwrap(),
+            connector: Connector::Socket {
+                dir: postgres.socket.clone(),
+                database: manifest.name.clone(),
+            },
+        }),
+        Stdout::Inherit,
+    )
+    .unwrap();
 
     // Commit-on-Ok: three clean handles must commit three offsets.
-    let runtime = Runtime::load(&component, log.clone(), Vec::new()).unwrap();
-    match consume::run(app, &log, &runtime, topic, 3).await.unwrap() {
-        Outcome::Completed { handled } => assert_eq!(handled, 3, "handler saw three events"),
-        Outcome::Parked { offset } => panic!("parked at offset {offset}"),
+    let app = "loop-proof";
+    match consume::run(app, &log, &host, &manifest.consume, 3)
+        .await
+        .unwrap()
+    {
+        Outcome::Completed { handled } => assert_eq!(handled, 3),
+        Outcome::Parked { topic, offset } => panic!("parked at {topic}@{offset}"),
     }
 
-    // The offset advanced past all three: a fresh resume tails from the committed point and yields
-    // nothing, so `next()` blocks until the timeout fires (redelivery would return immediately).
-    let stream = log.consume(app, topic, Cursor::Resume).unwrap();
+    // The projection landed and the produced topic filled through the granted door.
+    let dump = postgres.dump(&manifest.name).await.unwrap();
+    assert!(dump.contains("site=\"site-a\""), "rows projected:\n{dump}");
+    assert_eq!(log.replay("totals").await.unwrap().len(), 3);
+
+    // The offset advanced past all three: a fresh resume yields nothing until the timeout
+    // (redelivery would return immediately).
+    let stream = log.consume(app, "readings", Cursor::Resume).unwrap();
     futures::pin_mut!(stream);
     let redelivered = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
     assert!(redelivered.is_err(), "committed offset must not redeliver");

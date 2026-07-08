@@ -1,4 +1,5 @@
-//! `012-runtime`: read one config, host one app component on one topic, commit on Ok — forever.
+//! `012-runtime`: read one config, host every placed app on this box, commit on Ok — forever.
+//! A parked app degrades the unit visibly; it never takes a neighbour down.
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -6,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use runtime::config::Config;
 use runtime::consume::{self, Outcome};
-use runtime::host::Runtime;
+use runtime::host::{self, AppHost, Database, Sink, Stdout};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -28,14 +29,49 @@ async fn main() -> Result<()> {
     let log = event_log::Log::open(&cfg.log)
         .await
         .with_context(|| format!("open log at {}", cfg.log))?;
-    let host = Runtime::load(&cfg.component, log.clone(), cfg.produce.clone())?;
-    tracing::info!(app = %cfg.app, topic = %cfg.topic, log = %cfg.log, "runtimed up");
+    let engine = host::engine()?;
+    consume::tick(&engine);
 
-    // take = 0: tail forever. The loop returns only on park.
-    if let Outcome::Parked { offset } = consume::run(&cfg.app, &log, &host, &cfg.topic, 0).await? {
-        tracing::error!(app = %cfg.app, offset, "consumer parked; unit degraded (fix the app, ship the hash)");
-        // Stay resident so the unit is visibly degraded, not gone.
-        std::future::pending::<()>().await;
+    let mut loops = Vec::new();
+    for app in cfg.apps {
+        let database = app.database.map(|role| Database {
+            role,
+            connector: runtime::host::database::Connector::Cluster {
+                host: cfg.database.host.clone(),
+                port: cfg.database.port,
+                secrets: cfg.database.secrets.clone(),
+                app: app.name.clone(),
+            },
+        });
+        let host = AppHost::load(
+            &engine,
+            &app.component,
+            Sink::Log(log.clone()),
+            app.produce,
+            database,
+            Stdout::Inherit,
+        )
+        .with_context(|| format!("loading app {}", app.name))?;
+        let log = log.clone();
+        tracing::info!(app = %app.name, topics = ?app.consume, "app up");
+        loops.push(tokio::spawn(async move {
+            match consume::run(&app.name, &log, &host, &app.consume, 0).await {
+                Ok(Outcome::Parked { topic, offset }) => {
+                    tracing::error!(app = %app.name, topic, offset, "parked; unit degraded (fix the app, ship the hash)");
+                }
+                Ok(Outcome::Completed { .. }) => {
+                    tracing::error!(app = %app.name, "consume loop ended unexpectedly");
+                }
+                Err(e) => {
+                    tracing::error!(app = %app.name, error = %format!("{e:#}"), "consume loop failed");
+                }
+            }
+        }));
     }
+
+    // Loops return only on park or failure; stay resident so the unit is visibly degraded,
+    // not gone.
+    futures::future::join_all(loops).await;
+    std::future::pending::<()>().await;
     Ok(())
 }
