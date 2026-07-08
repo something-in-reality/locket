@@ -1,16 +1,16 @@
-package belmont:blob@0.1.0;
+package belmont:object@0.1.0;
 
 /// Content-addressed bytes beside the log. A ref names bytes by what they
 /// are — hash and size — never by where they live or what they are called;
 /// nothing name- or location-shaped exists here. No delete, no list, no
-/// containers: liveness is the log's fold — a blob is live exactly while an
-/// event refers to it.
+/// containers: liveness is the log's fold — an object is live exactly while
+/// an event refers to it.
 ///
 /// Internal by necessity: wasi:blobstore is container-and-name-shaped, the
 /// inverse of this seam. Streams are component-model native (`stream<u8>`),
 /// not wasi:io resources; this interface is one version bump from deletion
 /// the day a content-addressed standard stands.
-interface blob {
+interface object {
   /// What the bytes are: BLAKE3 hash (32 bytes) and total size in bytes.
   record ref {
     hash: list<u8>,
