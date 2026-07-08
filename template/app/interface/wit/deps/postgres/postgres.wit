@@ -151,10 +151,12 @@ interface postgres {
 
   /// A connection to a postgres database.
   resource connection {
-    /// Open a connection to the Postgres instance at `address`.
+    /// Open a connection in the role `address` names — "read" or "write". Not a
+    /// location: the host owns every location and refuses any other word.
     open: static func(address: string) -> result<connection, error>;
 
-    /// Open a connection to the Postgres instance at `address`.
+    /// Open a connection in the role `address` names — "read" or "write". Not a
+    /// location: the host owns every location and refuses any other word.
     @since(version = 4.2.0)
     open-async: static async func(address: string) -> result<connection, error>;
 
