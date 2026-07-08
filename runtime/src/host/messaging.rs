@@ -81,9 +81,7 @@ impl wit_types::HostMessage for State {
 impl wit_types::HostClient for State {
     async fn connect(&mut self, _name: String) -> Result<Resource<HostClient>, wit_types::Error> {
         // The host holds the one connection; the name is the medium's word, not an address.
-        self.table
-            .push(HostClient)
-            .map_err(|e| wit_types::Error::Other(e.to_string()))
+        Ok(self.table.push(HostClient).expect("resource table push"))
     }
     async fn disconnect(&mut self, _this: Resource<HostClient>) -> Result<(), wit_types::Error> {
         Ok(())
@@ -109,10 +107,7 @@ impl wit_producer::Host for State {
             )));
         }
         let (data, content_type) = {
-            let m = self
-                .table
-                .get(&message)
-                .map_err(|e| wit_types::Error::Other(e.to_string()))?;
+            let m = self.table.get(&message).expect("message handle");
             (m.data.clone(), m.content_type.clone())
         };
         match &self.sink {

@@ -30,11 +30,7 @@ pub fn compile(dir: &Path) -> Result<Option<DescriptorPool>> {
     Ok(Some(pool))
 }
 
-/// The one payload encoding on the log (event-log owns the rule): the content type names the
-/// protobuf message.
-pub fn content_type(full_name: &str) -> String {
-    event_log::content_type_for(full_name)
-}
+pub use event_log::content_type_for as content_type;
 
 pub fn descriptor(pool: &DescriptorPool, full_name: &str) -> Result<MessageDescriptor> {
     pool.get_message_by_name(full_name)

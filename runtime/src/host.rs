@@ -294,7 +294,7 @@ fn lift<T>(result: wasmtime::Result<T>) -> Result<T> {
 /// guest trap) leaves it uncommitted.
 pub type Delivery = Result<(), anyhow::Error>;
 
-/// A live instance of one app. Reused across events; discarded and rebuilt after a `Failed`.
+/// A live instance of one app. Reused across events; discarded and rebuilt after an `Err`.
 pub struct Instance {
     store: Store<State>,
     app: App,

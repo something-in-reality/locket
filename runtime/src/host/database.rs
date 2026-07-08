@@ -182,9 +182,10 @@ impl HostConnectionTrait for State {
     /// names exactly the granted role.
     async fn open(&mut self, address: String) -> Result<Resource<HostConnection>, Error> {
         let client = dial(self.database.clone(), &address).await?;
-        self.table
+        Ok(self
+            .table
             .push(HostConnection { client })
-            .map_err(|e| Error::Other(e.to_string()))
+            .expect("resource table push"))
     }
 
     async fn query(
@@ -193,11 +194,13 @@ impl HostConnectionTrait for State {
         statement: String,
         params: Vec<ParameterValue>,
     ) -> Result<RowSet, Error> {
-        let client = self.table.get(&this).map(|c| c.client.clone());
-        let result = match client.map_err(other) {
-            Ok(client) => fetch(&client, &statement, &params).await,
-            Err(e) => Err(e),
-        };
+        let client = self
+            .table
+            .get(&this)
+            .expect("connection handle")
+            .client
+            .clone();
+        let result = fetch(&client, &statement, &params).await;
         self.sink.record(sql_effect(
             statement,
             &params,
@@ -215,11 +218,13 @@ impl HostConnectionTrait for State {
         statement: String,
         params: Vec<ParameterValue>,
     ) -> Result<u64, Error> {
-        let client = self.table.get(&this).map(|c| c.client.clone());
-        let result = match client.map_err(other) {
-            Ok(client) => run(&client, &statement, &params).await,
-            Err(e) => Err(e),
-        };
+        let client = self
+            .table
+            .get(&this)
+            .expect("connection handle")
+            .client
+            .clone();
+        let result = run(&client, &statement, &params).await;
         self.sink.record(sql_effect(
             statement,
             &params,
@@ -248,7 +253,12 @@ impl HostConnectionWithStore<State> for HasSelf<State> {
     ) -> Result<Resource<HostConnection>, Error> {
         let grant = accessor.with(|mut a| a.get().database.clone());
         let client = dial(grant, &address).await?;
-        accessor.with(|mut a| a.get().table.push(HostConnection { client }).map_err(other))
+        Ok(accessor.with(|mut a| {
+            a.get()
+                .table
+                .push(HostConnection { client })
+                .expect("resource table push")
+        }))
     }
 
     async fn query_async(
@@ -264,11 +274,15 @@ impl HostConnectionWithStore<State> for HasSelf<State> {
         ),
         Error,
     > {
-        let client = accessor.with(|mut a| a.get().table.get(&this).map(|c| c.client.clone()));
-        let result = match client.map_err(other) {
-            Ok(client) => fetch(&client, &statement, &params).await,
-            Err(e) => Err(e),
-        };
+        let client = accessor.with(|mut a| {
+            a.get()
+                .table
+                .get(&this)
+                .expect("connection handle")
+                .client
+                .clone()
+        });
+        let result = fetch(&client, &statement, &params).await;
         accessor.with(|mut a| {
             a.get().sink.record(sql_effect(
                 statement,
@@ -295,11 +309,15 @@ impl HostConnectionWithStore<State> for HasSelf<State> {
         statement: String,
         params: Vec<ParameterValue>,
     ) -> Result<u64, Error> {
-        let client = accessor.with(|mut a| a.get().table.get(&this).map(|c| c.client.clone()));
-        let result = match client.map_err(other) {
-            Ok(client) => run(&client, &statement, &params).await,
-            Err(e) => Err(e),
-        };
+        let client = accessor.with(|mut a| {
+            a.get()
+                .table
+                .get(&this)
+                .expect("connection handle")
+                .client
+                .clone()
+        });
+        let result = run(&client, &statement, &params).await;
         accessor.with(|mut a| {
             a.get().sink.record(sql_effect(
                 statement,

@@ -14,8 +14,7 @@ use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
 use crate::seed::{identity, secret};
 
-/// A leg of a deploy pass: a target that converges (and fails) on its own. Hosts carry
-/// their roster name; the cluster-wide legs are not hosts and name themselves.
+/// A leg of a deploy pass: a target that converges (and fails) on its own.
 pub enum Leg {
     Host(HostName),
     Cloud,
