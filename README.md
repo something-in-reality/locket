@@ -37,10 +37,10 @@ nixosConfigurations         (closures)
 signed closures; palm publishes a build instruction and sheds building, but
 the builder host itself is always converged directly by palm — the builder
 cannot ride itself; as a table, `[cluster.builder]` adds `jobs` — nix
-max-jobs, default 2 — and `cores`, default the whole machine). The data
-plane nests under `[cluster.data]`: `database = "<host>"` (single-node
+max-jobs, default 2 — and `cores`, default the whole machine). The app-services
+plane nests under `[cluster.app-services]`: `database = "<host>"` (single-node
 postgres, loopback-bound, carried over the mesh) and `object = ["<host>", …]`
-(the store's durable holders; as a table, `[cluster.data.object]` adds
+(the store's durable holders; as a table, `[cluster.app-services.object]` adds
 `grace_days`, default 7). Every credential a service reads derives from the seed
 and is delivered — nothing key-shaped is ever declared. The builder pushes
 its closures to the cache over attic's HTTP API — no client on the host. The
