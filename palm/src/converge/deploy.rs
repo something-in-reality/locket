@@ -14,6 +14,26 @@ use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
 use crate::seed::{identity, secret};
 
+/// A leg of a deploy pass: a target that converges (and fails) on its own. Hosts carry
+/// their roster name; the cluster-wide legs are not hosts and name themselves.
+pub enum Leg {
+    Host(HostName),
+    Cloud,
+    Publish,
+    Build,
+}
+
+impl std::fmt::Display for Leg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Leg::Host(host) => host.fmt(f),
+            Leg::Cloud => f.write_str("cloud"),
+            Leg::Publish => f.write_str("publish"),
+            Leg::Build => f.write_str("build"),
+        }
+    }
+}
+
 /// Fetch remote main and resolve the cluster from inside the rev — the local
 /// clone contributes nothing but the pointer. A rev whose committed lock no
 /// longer matches its own manifest refuses.
@@ -51,7 +71,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     cloud::commit(seed, &resolved, &src.local)?;
     if let Err(e) = cloud::converge(&resolved, &src.local) {
         println!("cloud: failed — {e:#}");
-        failed.push(HostName::try_from("cloud".to_string())?);
+        failed.push(Leg::Cloud);
     }
 
     let local = local_host(&resolved);
@@ -66,14 +86,14 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
                 Ok(toplevel) => built.push((builder.clone(), toplevel)),
                 Err(e) => {
                     println!("{builder}: failed — {e:#}");
-                    failed.push(builder.clone());
+                    failed.push(Leg::Host(builder.clone()));
                 }
             }
         } else if let Some(host) = &local
             && let Err(e) = deliver(seed, &resolved, host.as_str())
         {
             println!("{host}: secrets not delivered — {e:#}");
-            failed.push(host.clone());
+            failed.push(Leg::Host(host.clone()));
         }
         ensure_cache(seed, &resolved);
         ensure_operator_standing(seed, &resolved);
@@ -82,13 +102,17 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         // stranding the pass.
         if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
             println!("log: deploy instructions not published — {e:#}");
-            failed.push(HostName::try_from("publish".to_string())?);
+            failed.push(Leg::Publish);
         }
         if let Err(e) = publish_build(seed, &src, &resolved) {
             println!("log: build not published — {e:#}");
-            failed.push(HostName::try_from("build".to_string())?);
+            failed.push(Leg::Build);
         }
-        failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
+        failed.extend(
+            push_remote_secrets(seed, &resolved, local.as_ref())
+                .into_iter()
+                .map(Leg::Host),
+        );
         return converged(&failed);
     }
 
@@ -102,7 +126,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
             Ok(toplevel) => built.push((host.clone(), toplevel)),
             Err(e) => {
                 println!("{host}: failed — {e:#}");
-                failed.push(host.clone());
+                failed.push(Leg::Host(host.clone()));
             }
         }
     }
@@ -111,9 +135,13 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
 
     if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
         println!("log: deploy instructions not published — {e:#}");
-        failed.push(HostName::try_from("publish".to_string())?);
+        failed.push(Leg::Publish);
     }
-    failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
+    failed.extend(
+        push_remote_secrets(seed, &resolved, local.as_ref())
+            .into_iter()
+            .map(Leg::Host),
+    );
     converged(&failed)
 }
 
@@ -180,16 +208,16 @@ fn push_remote_secrets(
 /// delivery, build, the daemon's builder — catches its failure, reports it,
 /// and continues, so one broken leg never strands the rest; the pass then
 /// ends here, nonzero and naming them.
-pub fn converged(failed: &[HostName]) -> Result<()> {
+pub fn converged(failed: &[Leg]) -> Result<()> {
     if failed.is_empty() {
         return Ok(());
     }
     bail!(
-        "{} host(s) failed: {}",
+        "{} leg(s) failed: {}",
         failed.len(),
         failed
             .iter()
-            .map(|h| h.as_str())
+            .map(Leg::to_string)
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -270,7 +298,7 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
             Ok(toplevel) => println!("{name}: {}", toplevel.display()),
             Err(e) => {
                 println!("{name}: failed — {e:#}");
-                failed.push(name.clone());
+                failed.push(Leg::Host(name.clone()));
             }
         }
     }

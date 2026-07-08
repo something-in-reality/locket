@@ -62,7 +62,7 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
     for host in lock.hosts.keys() {
         if let Err(e) = enact_host(log, &root, &lock_path, &lock, host, &build.rev).await {
             warn!(host = %host, error = format!("{e:#}"), "failed");
-            failed.push(host.clone());
+            failed.push(deploy::Leg::Host(host.clone()));
         }
     }
     deploy::converged(&failed)
