@@ -43,8 +43,7 @@ in
         networking.firewall.allowedUDPPorts = [ 7842 ]; # QUIC address discovery
         # Open, deliberately: an enrolling installer dials with an
         # ephemeral endpoint id no allowlist can hold, and the relay
-        # carries only ciphertext. Membership gating returns when
-        # enrollment mints installers a derived identity.
+        # carries only ciphertext.
         systemd.services."012-relay" = {
           description = "iroh relay";
           wantedBy = [ "multi-user.target" ];

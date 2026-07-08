@@ -136,9 +136,8 @@ pub struct Manifest {
     pub apps: BTreeMap<AppName, ManifestApp>,
 }
 
-/// `[apps.<name>]` — one app placed onto hosts. v0 vocabulary: a flake ref and
-/// the hosts it lands on. No rev pin, no demand-chain, no wiring yet — those
-/// ride the build session; this is placement, validated at read time.
+/// `[apps.<name>]` — one app placed onto hosts: a flake ref and the hosts it
+/// lands on.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestApp {
@@ -186,8 +185,7 @@ pub struct ClusterDefaults {
 }
 
 impl ClusterDefaults {
-    /// The cluster services, each with its grammar name — one place to validate and
-    /// one place a future service is added.
+    /// Each declared cluster service with its grammar name and its host.
     pub fn services(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
         [
             ("log", self.log.as_ref()),
@@ -347,8 +345,7 @@ pub struct AppServices {
     /// Absent: no database.
     pub database: Option<HostName>,
     /// The object store's hosts. A bare list names them with the default
-    /// grace; a table adds the grace period. App-era vocabulary: parsed and
-    /// locked now, no service yet.
+    /// grace; a table adds the grace period.
     pub object: Option<Object>,
 }
 

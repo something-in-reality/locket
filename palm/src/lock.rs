@@ -105,8 +105,7 @@ pub struct Lock {
     /// Hosts that carry the palm tool; compose installs it there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub palm: Vec<HostName>,
-    /// Hosts that hold the object store. Empty: no object store. App-era
-    /// vocabulary — locked now, no service yet.
+    /// Hosts that hold the object store. Empty: no object store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_hosts: Vec<HostName>,
     /// Days a tombstoned object lingers before collection. Absent when no
@@ -125,9 +124,7 @@ pub struct Lock {
     /// pre-author draft `resolve` produces; a committed lock always carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
-    /// Apps placed onto hosts, keyed by app name. App-era vocabulary: the
-    /// placement is locked now; rev-pinning and wiring ride the build session.
-    /// Empty: no apps.
+    /// Apps placed onto hosts, keyed by app name. Empty: no apps.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<AppName, App>,
     pub hosts: BTreeMap<HostName, Host>,
