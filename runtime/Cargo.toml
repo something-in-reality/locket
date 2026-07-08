@@ -15,12 +15,14 @@ path = "src/replay.rs"
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+# The WASI floor's determinism, delegated: seeded Pcg64Mcg random (stable
+# across rand releases, unlike StdRng's stream) and constant scheduling.
+deterministic-wasi-ctx = "4.0"
 event-log = { path = "../event-log" }
 futures.workspace = true
 hex.workspace = true
 prost-reflect.workspace = true
 protox.workspace = true
-rand.workspace = true
 serde.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
@@ -31,3 +33,7 @@ tracing-subscriber.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+# `wat` only for tests: the clock-trap proof hand-writes its component.
+wasmtime = { workspace = true, features = ["wat"] }

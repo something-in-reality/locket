@@ -1992,6 +1992,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "deterministic-wasi-ctx"
+version = "4.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "796d30aafc41e6d97a3c658d6aed49dafa07681403600ea127a7c37447f7ce51"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "cap-primitives",
+ "rand_core 0.10.1",
+ "rand_pcg",
+ "wasi 0.11.1+wasi-snapshot-preview1",
+ "wasmtime",
+ "wasmtime-wasi",
+]
+
+[[package]]
 name = "diatomic-waker"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6347,12 +6363,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "deterministic-wasi-ctx",
  "event-log",
  "futures",
  "hex",
  "prost-reflect",
  "protox",
- "rand 0.10.1",
  "serde",
  "tempfile",
  "tokio",

@@ -1,6 +1,6 @@
 //! The wasmtime host, seated twice: 012-runtime drives it from the log, 012-replay from a
-//! fixture tape. One linker, one grant boundary, one WASI floor — frozen clocks, seeded random,
-//! nothing ambient — so an app's behavior is a function of its events in both seats.
+//! fixture tape. One linker, one grant boundary, one WASI floor — trapping clocks, seeded
+//! random, nothing ambient — so an app's behavior is a function of its events in both seats.
 
 pub mod database;
 pub mod messaging;
@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use event_log::Event;
-use rand::SeedableRng;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
@@ -22,7 +21,8 @@ use database::Connector;
 use messaging::HostMessage;
 
 /// The epoch advances every tick; a handle that runs past `EPOCH_TICK * HANDLE_TIMEOUT_TICKS`
-/// traps instead of wedging the loop. A frozen monotonic clock makes any guest sleep such a trap.
+/// traps instead of wedging the loop — the backstop for runaway compute (clock calls trap on
+/// their own, see `deny_clocks`).
 pub const EPOCH_TICK: Duration = Duration::from_millis(100);
 const HANDLE_TIMEOUT_TICKS: u64 = 300; // 30s
 
@@ -130,42 +130,61 @@ impl State {
     }
 }
 
-/// The deny floor, enforced as determinism: no filesystem, no sockets, no environment, and
-/// clocks/random that answer with constants — an app that reaches for them learns nothing.
+/// The deny floor, enforced as determinism: no filesystem, no sockets, no environment,
+/// seeded random (deterministic-wasi-ctx's Pcg64Mcg — its stream, unlike StdRng's, is
+/// stable across rand releases), and clocks that trap (`deny_clocks`).
 fn floor(stdout: &Stdout) -> WasiCtx {
     let mut builder = WasiCtxBuilder::new();
+    deterministic_wasi_ctx::add_determinism_to_wasi_ctx_builder(&mut builder);
     match stdout {
         Stdout::Inherit => builder.inherit_stdout(),
         Stdout::Capture(pipe) => builder.stdout(pipe.clone()),
     };
     builder
         .inherit_stderr()
-        .wall_clock(Frozen)
-        .monotonic_clock(Frozen)
-        .secure_random(rand::rngs::StdRng::seed_from_u64(0))
-        .insecure_random(rand::rngs::StdRng::seed_from_u64(0))
+        // The one determinism knob upstream omits: the seed wasi:random
+        // hands the guest verbatim.
         .insecure_random_seed(0)
         .build()
 }
 
-struct Frozen;
+/// Clock reads trap: on this floor time comes from the event, and an app that asks the
+/// host for it is broken by design — the trap parks it like any poison. The ctx clock
+/// traits (`HostWallClock`, `HostMonotonicClock`) are infallible, so the refusal lives in
+/// the linker instead: these definitions shadow wasmtime-wasi's clock hosts, and a host
+/// error is a guest trap.
+fn deny_clocks(linker: &mut Linker<State>) -> Result<()> {
+    use wasmtime::component::Resource;
+    use wasmtime_wasi::p2::DynPollable;
+    use wasmtime_wasi::p2::bindings::clocks::wall_clock::Datetime;
 
-impl wasmtime_wasi::HostWallClock for Frozen {
-    fn resolution(&self) -> Duration {
-        Duration::from_secs(1)
+    fn deny<T>(call: &str) -> wasmtime::Result<T> {
+        Err(wasmtime::format_err!(
+            "wasi:clocks/{call}: the floor has no clock — an app's time is its event's timestamp"
+        ))
     }
-    fn now(&self) -> Duration {
-        Duration::ZERO
-    }
-}
 
-impl wasmtime_wasi::HostMonotonicClock for Frozen {
-    fn resolution(&self) -> u64 {
-        1
-    }
-    fn now(&self) -> u64 {
-        0
-    }
+    linker.allow_shadowing(true);
+    // @0.2.12 is wasmtime-wasi's vendored WIT: shadowing reuses its instance
+    // entries, so every semver-compatible import keeps resolving here.
+    let mut wall = linker.instance("wasi:clocks/wall-clock@0.2.12")?;
+    wall.func_wrap("now", |_, ()| deny::<(Datetime,)>("wall-clock.now"))?;
+    wall.func_wrap("resolution", |_, ()| {
+        deny::<(Datetime,)>("wall-clock.resolution")
+    })?;
+    let mut mono = linker.instance("wasi:clocks/monotonic-clock@0.2.12")?;
+    mono.func_wrap("now", |_, ()| deny::<(u64,)>("monotonic-clock.now"))?;
+    mono.func_wrap("resolution", |_, ()| {
+        deny::<(u64,)>("monotonic-clock.resolution")
+    })?;
+    mono.func_wrap("subscribe-instant", |_, (_when,): (u64,)| {
+        deny::<(Resource<DynPollable>,)>("monotonic-clock.subscribe-instant")
+    })?;
+    mono.func_wrap("subscribe-duration", |_, (_when,): (u64,)| {
+        deny::<(Resource<DynPollable>,)>("monotonic-clock.subscribe-duration")
+    })?;
+    linker.allow_shadowing(false);
+    Ok(())
 }
 
 impl WasiView for State {
@@ -228,6 +247,7 @@ impl AppHost {
         check_grants(engine, &loaded, &produce, database.as_ref())?;
         let mut linker = Linker::<State>::new(engine);
         lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
+        deny_clocks(&mut linker).context("deny clocks")?;
         lift(App::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s))
             .context("link capability hosts")?;
         let pre = lift(AppPre::new(linker.instantiate_pre(&loaded)?)).context("pre-instantiate")?;
@@ -332,5 +352,55 @@ impl Instance {
             Ok(Ok(Err(e))) => Err(anyhow!("handler returned error: {e:?}")),
             Ok(Err(trap)) | Err(trap) => Err(trap.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The floor's clock cut is a linker shadow, not a ctx clock — prove a
+    // guest clock call actually traps through the shadowed definition.
+    #[tokio::test]
+    async fn a_clock_call_traps() {
+        let engine = engine().unwrap();
+        let mut linker = Linker::<State>::new(&engine);
+        lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).unwrap();
+        deny_clocks(&mut linker).unwrap();
+        let component = Component::new(
+            &engine,
+            r#"(component
+              (import "wasi:clocks/monotonic-clock@0.2.12"
+                (instance $mc (export "now" (func (result u64)))))
+              (core func $now (canon lower (func $mc "now")))
+              (core module $m
+                (import "" "now" (func $now (result i64)))
+                (func (export "run") (drop (call $now))))
+              (core instance $i
+                (instantiate $m (with "" (instance (export "now" (func $now))))))
+              (func (export "run") (canon lift (core func $i "run")))
+            )"#,
+        )
+        .unwrap();
+        let binding = Binding {
+            sink: Sink::Tape(Tape::default()),
+            produce: Vec::new().into(),
+            database: None,
+            stdout: Stdout::Inherit,
+        };
+        let mut store = Store::new(&engine, State::new(&binding));
+        store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
+        let instance = linker
+            .instantiate_async(&mut store, &component)
+            .await
+            .unwrap();
+        let run = instance
+            .get_typed_func::<(), ()>(&mut store, "run")
+            .unwrap();
+        let trap = run.call_async(&mut store, ()).await.unwrap_err();
+        assert!(
+            format!("{trap:?}").contains("the floor has no clock"),
+            "{trap:?}"
+        );
     }
 }
