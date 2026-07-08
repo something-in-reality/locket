@@ -40,8 +40,12 @@
           "clippy"
           "rust-analyzer"
         ];
-        # render's proof components build here too (nix/build/render.nix).
-        targets = [ "wasm32-unknown-unknown" ];
+        # render's proof components build here too (nix/build/render.nix); wasip2 is the
+        # app guests' target (nix/build/app.nix), here so their inner loop runs warm.
+        targets = [
+          "wasm32-unknown-unknown"
+          "wasm32-wasip2"
+        ];
       };
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
