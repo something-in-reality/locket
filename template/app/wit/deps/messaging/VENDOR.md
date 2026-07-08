@@ -5,4 +5,3 @@ files:   messaging.wit types.wit guest.wit producer.wit request-reply.wit  (verb
 
 Vendored, not fetched: builds read these files, never the network. Re-vendor by re-fetching the five
 files from the commit above. The world the template targets is `incoming-handler` (see wit/world.wit).
-Stamped from belmont/wit/deps/messaging: refresh by tooling, never hand-edit.

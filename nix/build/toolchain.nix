@@ -51,12 +51,8 @@
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time — keep the texts and the deps symlinks into the wit home.
-          filter =
-            path: type:
-            (lib.hasSuffix ".wit" path)
-            || (type == "symlink" && lib.hasSuffix "/wit/deps" path)
-            || craneLib.filterCargoSources path type;
+          # build time — keep the texts.
+          filter = path: type: (lib.hasSuffix ".wit" path) || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
       };
@@ -126,6 +122,20 @@
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }
         );
+
+        # template/app/wit/deps/messaging is a hand-maintained copy of the
+        # vendored source; no tool stamps it yet, so drift would land unseen.
+        wit-template-drift = pkgs.runCommand "wit-template-drift" { } ''
+          diff -r ${inputs.self}/wit/deps/messaging \
+                  ${inputs.self}/template/app/wit/deps/messaging
+          touch $out
+        '';
+
+        # Resolve the whole WIT home, so a broken package graph fails the gate
+        # instead of a downstream bindgen.
+        wit-resolve = pkgs.runCommand "wit-resolve" { nativeBuildInputs = [ pkgs.wasm-tools ]; } ''
+          wasm-tools component wit ${inputs.self}/wit > $out
+        '';
       };
 
       treefmt = {

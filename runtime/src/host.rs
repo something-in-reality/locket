@@ -19,8 +19,8 @@ const HANDLE_TIMEOUT_TICKS: u64 = 300; // 30s
 
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "wit",
-        world: "app",
+        path: ["../wit/deps/messaging", "wit"],
+        world: "belmont:runtime/app",
         // The host owns the message and client resources; the guest holds handles.
         with: {
             "wasi:messaging/types@0.2.0-draft.message": super::HostMessage,
