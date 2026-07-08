@@ -39,7 +39,7 @@ treefmt, clippy, nextest, the seam checks) — run once per landing, before any 
 it cold-builds the workspace and starves the disk. Commits are brief and technical; commit at
 checkpoints, push before anything risky.
 
-## Hard rule
+## Deploys
 
-Never run an activation that could break SSH to dev (this box) unless belmont, infra, and fable-context are
-pushed and the operator has confirmed. Losing this box loses the session.
+Deploys are routine — run them as needed, repos pushed first. The operator holds native SSH to dev
+independent of the mesh; the `ssh` feature in infra carries it and must not be removed (noted there).
