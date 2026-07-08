@@ -14,7 +14,6 @@ use std::sync::Mutex;
 
 use peniko::kurbo::{BezPath, Circle, Point as KPoint, Rect, Shape};
 
-// `Input` and `Scene` already live at the root via the world's `use`.
 use crate::belmont::render::types::{
     Affine, Blend, Brush, Color, ColorStop, ComposeMode, Draw, FillCmd, LineCap, LineJoin, MixMode,
     Point, PointerButton, PointerEvent, RadialGradient, Stroke, StrokeCmd,

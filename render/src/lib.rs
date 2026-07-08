@@ -19,7 +19,6 @@ wasmtime::component::bindgen!({
     additional_derives: [Clone, PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-// `Input` and `Scene` already live at the root via the world's `use`.
 pub use belmont::render::types::{
     Affine, Blend, Brush, ClipCmd, Color, ColorStop, ComposeMode, Draw, FillCmd, LineCap, LineJoin,
     LinearGradient, MixMode, Point, PointerButton, PointerEvent, RadialGradient, Stroke, StrokeCmd,

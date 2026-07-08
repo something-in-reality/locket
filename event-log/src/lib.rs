@@ -2,7 +2,7 @@
 //! over Iggy. Every payload is a protobuf message named by its `content_type`.
 //!
 //! The log is a loopback socket on every host ([`LOCAL`]): Iggy itself on the
-//! log host, an network tunnel everywhere else. Nothing here networks.
+//! log host, a network tunnel everywhere else. Nothing here networks.
 
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
