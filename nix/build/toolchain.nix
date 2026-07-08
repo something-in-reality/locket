@@ -115,6 +115,24 @@
         RUSTC_WRAPPER = "sccache";
       };
 
+      # crane's dependency-only build: the store path a fresh worktree on the same
+      # Cargo.lock substitutes instead of recompiling every dependency.
+      packages.deps = cargoArtifacts;
+
+      # Push that path to the cluster cache after a landing, so the next worktree's
+      # `nix flake check` substitutes the deps. Precondition (operator, set once):
+      # attic login 012 http://127.0.0.1:8090/012 <push-token>.
+      apps.push-deps = {
+        type = "app";
+        program = lib.getExe (
+          pkgs.writeShellApplication {
+            name = "push-deps";
+            runtimeInputs = [ pkgs.attic-client ];
+            text = "attic push 012 ${cargoArtifacts}";
+          }
+        );
+      };
+
       checks = {
         nextest = craneLib.cargoNextest (
           args
