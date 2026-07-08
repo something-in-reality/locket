@@ -247,11 +247,12 @@ fn main() -> Result<()> {
     let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
         .from_env_lossy();
-    // The ssh bridge shares the user's terminal mid-session; iroh's cosmetic
-    // WARNs (no IPv6 route, lookup misses) would surface there. Quiet them
-    // unless RUST_LOG asks otherwise.
+    // The ssh bridge shares the user's terminal mid-session, so the whole
+    // transport substrate under iroh (noq_udp sendmsg errors, netwatch/portmapper
+    // route churn) would overlay the shell. Raise the floor to ERROR unless
+    // RUST_LOG asks otherwise; palm reports its own errors through the exit path.
     if matches!(cli.cmd, Cmd::Ssh { .. }) && std::env::var_os("RUST_LOG").is_none() {
-        filter = filter.add_directive("iroh=error".parse()?);
+        filter = filter.add_directive(tracing::level_filters::LevelFilter::ERROR.into());
     }
     // The log's tcp client ERRORs `stream_id_not_found` before the cluster's
     // first publish; `palm status` would echo it ahead of its own error
