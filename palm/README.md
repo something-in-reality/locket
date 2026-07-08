@@ -27,6 +27,9 @@ Groups in dependency order — each uses only groups above it.
 | `converge::activate` | the machine edge: deliver root-owned material, switch to a closure |
 | `converge::cloud` | cloud resources rendered to OpenTofu and applied |
 | `converge::protocol` | the deploy-plane wire: Build / Deploy / Status |
+| `converge::deliver` | sealed material opened and placed beside units |
+| `converge::operator` | the operator principal: a least-privilege broker reader, converged at deploy |
+| `converge::status` | fold the status topic into the latest outcome per host |
 | **`mesh/`** | **dial, enroll, bridge** |
 | `mesh` (root) | palm's iroh edge: bind an endpoint, dial a peer |
 | `mesh::enroll` | provision a host: identity and closure #1 over one stream |
@@ -35,5 +38,5 @@ Groups in dependency order — each uses only groups above it.
 
 ## The verbs
 
-Author (`new`, `secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`),
-maintain (`rotate`). Each verb's contract is its `--help`.
+Author (`new`, `secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`,
+`status`), maintain (`rotate`). Each verb's contract is its `--help`.

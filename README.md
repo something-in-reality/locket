@@ -57,7 +57,7 @@ nix flake check
 ```
 
 fmt (rustfmt + nixfmt via treefmt), clippy `-D warnings`, nextest, VM
-integration tests. Run before every commit.
+integration tests. Run once per landing, before any push.
 
 ## Commands
 
