@@ -73,6 +73,7 @@ pub type Tape = Arc<Mutex<Vec<Effect>>>;
 
 /// Where produced events land: the log (production) or the tape (replay). SQL executes for
 /// real in both seats; the tape additionally records it.
+#[derive(Clone)]
 pub enum Sink {
     Log(event_log::Log),
     Tape(Tape),
@@ -122,10 +123,7 @@ impl State {
         State {
             wasi: floor(&binding.stdout),
             table: ResourceTable::new(),
-            sink: match &binding.sink {
-                Sink::Log(log) => Sink::Log(log.clone()),
-                Sink::Tape(tape) => Sink::Tape(tape.clone()),
-            },
+            sink: binding.sink.clone(),
             produce: binding.produce.clone(),
             database: binding.database.clone(),
         }
@@ -225,24 +223,14 @@ impl AppHost {
         database: Option<Database>,
         stdout: Stdout,
     ) -> Result<Self> {
-        let loaded = Component::new(engine, source.bytes()?)
-            .map_err(anyhow::Error::from)
+        let loaded = lift(Component::new(engine, source.bytes()?))
             .with_context(|| format!("loading component {}", source.describe()))?;
         check_grants(engine, &loaded, &produce, database.as_ref())?;
         let mut linker = Linker::<State>::new(engine);
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker)
-            .map_err(anyhow::Error::from)
-            .context("link wasi")?;
-        App::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
-            .map_err(anyhow::Error::from)
+        lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
+        lift(App::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s))
             .context("link capability hosts")?;
-        let pre = AppPre::new(
-            linker
-                .instantiate_pre(&loaded)
-                .map_err(anyhow::Error::from)?,
-        )
-        .map_err(anyhow::Error::from)
-        .context("pre-instantiate")?;
+        let pre = lift(AppPre::new(linker.instantiate_pre(&loaded)?)).context("pre-instantiate")?;
         Ok(AppHost {
             engine: engine.clone(),
             pre,
@@ -263,12 +251,8 @@ impl AppHost {
         let mut store = Store::new(&self.engine, State::new(&self.binding));
         // Instantiation runs the component's init; give it the same deadline a handle gets.
         store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
-        let app = self
-            .pre
-            .instantiate_async(&mut store)
-            .await
-            .map_err(anyhow::Error::from)
-            .context("instantiate component")?;
+        let app =
+            lift(self.pre.instantiate_async(&mut store).await).context("instantiate component")?;
         Ok(Instance { store, app })
     }
 }
@@ -297,7 +281,13 @@ fn check_grants(
 pub fn engine() -> Result<Engine> {
     let mut config = Config::new();
     config.epoch_interruption(true);
-    Engine::new(&config).map_err(anyhow::Error::from)
+    lift(Engine::new(&config))
+}
+
+/// wasmtime's `Error` is not `std::error::Error` (trait coherence forbids the impl), so
+/// anyhow's `.context` cannot attach to it directly; lift it first. One home for the cast.
+fn lift<T>(result: wasmtime::Result<T>) -> Result<T> {
+    result.map_err(anyhow::Error::from)
 }
 
 /// The outcome of one delivery attempt: `Ok` commits the offset, `Err` (a handler error or a

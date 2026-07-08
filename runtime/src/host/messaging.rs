@@ -31,37 +31,44 @@ impl wit_types::HostMessage for State {
             .expect("resource table push")
     }
     async fn topic(&mut self, this: Resource<HostMessage>) -> Option<String> {
-        self.table.get(&this).unwrap().topic.clone()
+        self.table.get(&this).expect("message handle").topic.clone()
     }
     async fn content_type(&mut self, this: Resource<HostMessage>) -> Option<String> {
-        self.table.get(&this).unwrap().content_type.clone()
+        self.table
+            .get(&this)
+            .expect("message handle")
+            .content_type
+            .clone()
     }
     async fn set_content_type(&mut self, this: Resource<HostMessage>, ct: String) {
-        self.table.get_mut(&this).unwrap().content_type = Some(ct);
+        self.table
+            .get_mut(&this)
+            .expect("message handle")
+            .content_type = Some(ct);
     }
     async fn data(&mut self, this: Resource<HostMessage>) -> Vec<u8> {
-        self.table.get(&this).unwrap().data.clone()
+        self.table.get(&this).expect("message handle").data.clone()
     }
     async fn set_data(&mut self, this: Resource<HostMessage>, data: Vec<u8>) {
-        self.table.get_mut(&this).unwrap().data = data;
+        self.table.get_mut(&this).expect("message handle").data = data;
     }
     async fn metadata(&mut self, this: Resource<HostMessage>) -> Option<Vec<(String, String)>> {
-        let m = &self.table.get(&this).unwrap().metadata;
+        let m = &self.table.get(&this).expect("message handle").metadata;
         if m.is_empty() { None } else { Some(m.clone()) }
     }
     async fn add_metadata(&mut self, this: Resource<HostMessage>, key: String, value: String) {
         // The WIT contract is overwrite-on-same-key (types.wit), not append.
-        let meta = &mut self.table.get_mut(&this).unwrap().metadata;
+        let meta = &mut self.table.get_mut(&this).expect("message handle").metadata;
         meta.retain(|(k, _)| *k != key);
         meta.push((key, value));
     }
     async fn set_metadata(&mut self, this: Resource<HostMessage>, meta: Vec<(String, String)>) {
-        self.table.get_mut(&this).unwrap().metadata = meta;
+        self.table.get_mut(&this).expect("message handle").metadata = meta;
     }
     async fn remove_metadata(&mut self, this: Resource<HostMessage>, key: String) {
         self.table
             .get_mut(&this)
-            .unwrap()
+            .expect("message handle")
             .metadata
             .retain(|(k, _)| *k != key);
     }
