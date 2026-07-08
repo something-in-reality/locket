@@ -5,9 +5,19 @@ sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLIC
 sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
 produce totals: template.Total{site:"site-a",kwh:40}
 ok
+redeliver
+sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [0, "site-a", 40] -> 0 affected
+sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
+produce totals: template.Total{site:"site-a",kwh:40}
+ok
 
 == event 1: readings offset=1 template.Reading
 sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [1, "site-b", 7] -> 1 affected
+sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-b"] -> 1 rows
+produce totals: template.Total{site:"site-b",kwh:7}
+ok
+redeliver
+sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [1, "site-b", 7] -> 0 affected
 sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-b"] -> 1 rows
 produce totals: template.Total{site:"site-b",kwh:7}
 ok
@@ -17,8 +27,18 @@ sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLIC
 sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
 produce totals: template.Total{site:"site-a",kwh:42}
 ok
+redeliver
+sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [2, "site-a", 2] -> 0 affected
+sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
+produce totals: template.Total{site:"site-a",kwh:42}
+ok
 
 == event 3: readings offset=0 template.Reading
+sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [0, "site-a", 40] -> 0 affected
+sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
+produce totals: template.Total{site:"site-a",kwh:42}
+ok
+redeliver
 sql INSERT INTO reading (event_offset, site, kwh) VALUES ($1, $2, $3) ON CONFLICT (event_offset) DO NOTHING [0, "site-a", 40] -> 0 affected
 sql SELECT COALESCE(SUM(kwh), 0)::BIGINT FROM reading WHERE site = $1 ["site-a"] -> 1 rows
 produce totals: template.Total{site:"site-a",kwh:42}
