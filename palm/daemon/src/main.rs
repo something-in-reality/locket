@@ -79,10 +79,20 @@ async fn main() -> Result<()> {
     while let Some(event) = stream.next().await {
         let event = event.context("reading the deploy topic")?;
         if event.is::<Deploy>() {
-            let deploy = event.decode::<Deploy>()?;
-            if deploy.host == host {
-                let span = info_span!("deploy", host = %deploy.host, closure = %deploy.closure);
-                converge_deploy(&log, &deploy).instrument(span).await?;
+            // The plane's poison policy: an undecodable instruction propagated out
+            // uncommitted restarts the daemon onto the same offset forever. Warn and
+            // commit past it — the runtime's park is for apps, not the plane.
+            match event.decode::<Deploy>() {
+                Ok(deploy) if deploy.host == host => {
+                    let span = info_span!("deploy", host = %deploy.host, closure = %deploy.closure);
+                    converge_deploy(&log, &deploy).instrument(span).await?;
+                }
+                Ok(_) => {}
+                Err(e) => warn!(
+                    error = format!("{e:#}"),
+                    offset = event.offset,
+                    "skipping undecodable deploy"
+                ),
             }
         }
         // Commit after the effect: at-least-once, and converging to a closure
