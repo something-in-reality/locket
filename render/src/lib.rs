@@ -45,20 +45,12 @@ impl Surface {
         // rather than hold the event-loop thread forever.
         let mut config = Config::new();
         config.epoch_interruption(true);
-        let engine = Engine::new(&config)
-            .map_err(anyhow::Error::from)
-            .context("engine")?;
-        let component = Component::from_file(&engine, wasm)
-            .map_err(anyhow::Error::from)
+        let engine = lift(Engine::new(&config)).context("engine")?;
+        let component = lift(Component::from_file(&engine, wasm))
             .with_context(|| format!("loading the app component at {}", wasm.display()))?;
         let linker = Linker::new(&engine);
-        let pre = RendererPre::new(
-            linker
-                .instantiate_pre(&component)
-                .map_err(anyhow::Error::from)?,
-        )
-        .map_err(anyhow::Error::from)
-        .context("pre-instantiating the app")?;
+        let pre = lift(RendererPre::new(linker.instantiate_pre(&component)?))
+            .context("pre-instantiating the app")?;
 
         // Advance the epoch on a timer so a stuck frame reaches the deadline set
         // per call in `render`.
@@ -99,9 +91,12 @@ impl Surface {
 fn instantiate(engine: &Engine, pre: &RendererPre<()>) -> Result<(Store<()>, Renderer)> {
     let mut store = Store::new(engine, ());
     store.set_epoch_deadline(FRAME_BUDGET_TICKS);
-    let app = pre
-        .instantiate(&mut store)
-        .map_err(anyhow::Error::from)
-        .context("instantiating the app")?;
+    let app = lift(pre.instantiate(&mut store)).context("instantiating the app")?;
     Ok((store, app))
+}
+
+/// wasmtime's `Error` is not `std::error::Error` (trait coherence forbids the impl), so
+/// anyhow's `.context` cannot attach to it directly; lift it first. One home for the cast.
+fn lift<T>(result: wasmtime::Result<T>) -> Result<T> {
+    result.map_err(anyhow::Error::from)
 }
