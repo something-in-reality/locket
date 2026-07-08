@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
-use futures::{StreamExt, pin_mut};
+use futures_util::{StreamExt, pin_mut};
 use palm::HostName;
 use palm::converge::protocol::{self, Build, Deploy};
 use palm::converge::{cache, deploy, nix};

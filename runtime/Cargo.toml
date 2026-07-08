@@ -19,7 +19,7 @@ bytes.workspace = true
 # across rand releases, unlike StdRng's stream) and constant scheduling.
 deterministic-wasi-ctx = "4.0"
 event-log = { path = "../event-log" }
-futures.workspace = true
+futures-util.workspace = true
 hex.workspace = true
 prost-reflect.workspace = true
 protox.workspace = true

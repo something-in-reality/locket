@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use async_stream::try_stream;
-use futures::Stream;
+use futures_util::Stream;
 use iggy::prelude::*;
 use tokio::sync::Mutex;
 
@@ -374,7 +374,7 @@ fn event(topic: &str, m: IggyMessage) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::StreamExt;
+    use futures_util::StreamExt;
     use prost::Message;
 
     #[derive(Clone, PartialEq, prost::Message)]
@@ -450,12 +450,12 @@ mod tests {
         }
 
         let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
-        futures::pin_mut!(stream);
+        futures_util::pin_mut!(stream);
         let first = stream.next().await.unwrap().unwrap();
         log.commit(consumer, topic, first.offset).await.unwrap();
 
         let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
-        futures::pin_mut!(stream);
+        futures_util::pin_mut!(stream);
         let second = stream.next().await.unwrap().unwrap();
         assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
     }
@@ -472,7 +472,7 @@ mod tests {
         log.publish(topic, &ping).await.unwrap();
 
         let stream = log.consume("t", topic, Cursor::Beginning).unwrap();
-        futures::pin_mut!(stream);
+        futures_util::pin_mut!(stream);
         let first = stream.next().await.unwrap().unwrap();
         assert_eq!(first.decode::<Ping>().unwrap(), ping);
     }

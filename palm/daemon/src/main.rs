@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use event_log::{Cursor, LOCAL, Log};
-use futures::{StreamExt, pin_mut};
+use futures_util::{StreamExt, pin_mut};
 use palm::converge::protocol::{self, Deploy, Status};
 use palm::converge::{activate, nix};
 use tracing::{Instrument, info, info_span, warn};

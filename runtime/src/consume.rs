@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 
 use anyhow::{Context, Result};
 use event_log::{Cursor, Event, Log};
-use futures::StreamExt;
-use futures::stream::select_all;
+use futures_util::StreamExt;
+use futures_util::stream::select_all;
 
 use crate::host::{AppHost, Delivery};
 

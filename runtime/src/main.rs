@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
 
     // Loops return only on park or failure; stay resident so the unit is visibly degraded,
     // not gone.
-    futures::future::join_all(loops).await;
+    futures_util::future::join_all(loops).await;
     std::future::pending::<()>().await;
     Ok(())
 }

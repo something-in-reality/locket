@@ -10,7 +10,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use event_log::{Cursor, Log};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use runtime::consume::{self, Outcome};
 use runtime::harness::{database::Ephemeral, messages};
 use runtime::host::{self, AppHost, Database, Sink, Source, Stdout, database::Connector};
@@ -137,7 +137,7 @@ async fn loop_proof() {
     // The offset advanced past all three: a fresh resume yields nothing until the timeout
     // (redelivery would return immediately).
     let stream = log.consume(app, "readings", Cursor::Resume).unwrap();
-    futures::pin_mut!(stream);
+    futures_util::pin_mut!(stream);
     let redelivered = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
     assert!(redelivered.is_err(), "committed offset must not redeliver");
 }
