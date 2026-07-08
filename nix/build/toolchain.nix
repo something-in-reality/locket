@@ -140,11 +140,11 @@
         '';
 
         # The template is the contract's proof: replay its committed tapes through the real
-        # host on every landing.
+        # host on every landing. A path literal — buildApp's fileset demands a path value.
         template-replay =
           (inputs.self.lib.buildApp {
             inherit system;
-            src = inputs.self + "/template/app";
+            src = ../../template/app;
           }).checks.replay;
       };
 
