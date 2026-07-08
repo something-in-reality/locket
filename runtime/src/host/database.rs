@@ -55,12 +55,13 @@ impl Connector {
                 app,
             } => {
                 let credential = secrets.join(format!("{app}.{}", role.noun()));
-                let password = std::fs::read_to_string(&credential).map_err(|e| {
-                    Error::ConnectionFailed(format!(
-                        "credential {} not delivered: {e}",
-                        credential.display()
-                    ))
-                })?;
+                let password =
+                    zeroize::Zeroizing::new(std::fs::read_to_string(&credential).map_err(|e| {
+                        Error::ConnectionFailed(format!(
+                            "credential {} not delivered: {e}",
+                            credential.display()
+                        ))
+                    })?);
                 config
                     .host(host)
                     .port(*port)
