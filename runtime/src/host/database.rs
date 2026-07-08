@@ -7,22 +7,24 @@
 #![allow(clippy::result_large_err)]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bytes::BytesMut;
 use tokio_postgres::types::{IsNull, ToSql, Type, to_sql_checked};
-use wasmtime::component::Resource;
+use wasmtime::component::{Accessor, FutureReader, HasSelf, Resource, StreamReader};
 
 use super::wit_postgres::{
     Column, DbDataType, DbError, DbValue, Error, Host, HostConnection as HostConnectionTrait,
-    ParameterValue, QueryError, RowSet,
+    HostConnectionWithStore, ParameterValue, QueryError, Row, RowSet,
 };
 use super::{Effect, SqlEffect, State};
 use crate::manifest::Role;
 
 /// An open, authenticated connection. Dropping the client closes the connection and ends its
-/// spawned driver.
+/// spawned driver. Shared (`Arc`) so the async funcs can clone it out of the resource table
+/// and await off the store.
 pub struct HostConnection {
-    client: tokio_postgres::Client,
+    client: Arc<tokio_postgres::Client>,
 }
 
 /// How the host reaches postgres, credential in hand. `Cluster` is the deployed shape —
@@ -89,32 +91,96 @@ impl Connector {
 
 impl Host for State {}
 
+/// Resolve a role-noun address against the app's grant and open the authenticated client —
+/// the one place a location is reached; every open, sync and async, funnels through it.
+/// Freestanding so the async funcs can clone the grant out of the store and dial off it.
+async fn dial(
+    grant: Option<Arc<super::Database>>,
+    address: &str,
+) -> Result<Arc<tokio_postgres::Client>, Error> {
+    let requested = match address {
+        "read" => Role::Read,
+        "write" => Role::Write,
+        other => {
+            return Err(Error::ConnectionFailed(format!(
+                "`{other}` is not a role: open takes \"read\" or \"write\" — the host owns locations"
+            )));
+        }
+    };
+    let Some(database) = grant else {
+        return Err(Error::ConnectionFailed(
+            "no database role is granted to this app".into(),
+        ));
+    };
+    if requested != database.role {
+        return Err(Error::ConnectionFailed(format!(
+            "role `{}` is not granted — this app holds `{}`",
+            requested.noun(),
+            database.role.noun()
+        )));
+    }
+    database.connector.connect(requested).await.map(Arc::new)
+}
+
+/// Prepare, bind, and run a read, materialising the columns and rows both `query` and
+/// `query-async` hand back.
+async fn fetch(
+    client: &tokio_postgres::Client,
+    statement: &str,
+    params: &[ParameterValue],
+) -> Result<(Vec<Column>, Vec<Row>), Error> {
+    let prepared = client.prepare(statement).await.map_err(query_error)?;
+    let params = to_sql_params(params)?;
+    let refs: Vec<&(dyn ToSql + Sync)> = params
+        .iter()
+        .map(|p| p.as_ref() as &(dyn ToSql + Sync))
+        .collect();
+    let rows = client.query(&prepared, &refs).await.map_err(query_error)?;
+    let columns = prepared
+        .columns()
+        .iter()
+        .map(|c| Column {
+            name: c.name().to_owned(),
+            data_type: data_type(c.type_()),
+        })
+        .collect();
+    let rows = rows.iter().map(to_row).collect::<Result<Vec<_>, Error>>()?;
+    Ok((columns, rows))
+}
+
+/// Prepare, bind, and run a command, returning the affected-row count both `execute` and
+/// `execute-async` hand back.
+async fn run(
+    client: &tokio_postgres::Client,
+    statement: &str,
+    params: &[ParameterValue],
+) -> Result<u64, Error> {
+    let prepared = client.prepare(statement).await.map_err(query_error)?;
+    let params = to_sql_params(params)?;
+    let refs: Vec<&(dyn ToSql + Sync)> = params
+        .iter()
+        .map(|p| p.as_ref() as &(dyn ToSql + Sync))
+        .collect();
+    client.execute(&prepared, &refs).await.map_err(query_error)
+}
+
+fn sql_effect(
+    statement: String,
+    params: &[ParameterValue],
+    outcome: Result<SqlEffect, String>,
+) -> Effect {
+    Effect::Sql {
+        statement,
+        params: params.iter().map(render_param).collect(),
+        outcome,
+    }
+}
+
 impl HostConnectionTrait for State {
     /// `address` is a role noun — "read" or "write" — never a location. Refused unless it
     /// names exactly the granted role.
     async fn open(&mut self, address: String) -> Result<Resource<HostConnection>, Error> {
-        let requested = match address.as_str() {
-            "read" => Role::Read,
-            "write" => Role::Write,
-            other => {
-                return Err(Error::ConnectionFailed(format!(
-                    "`{other}` is not a role: open takes \"read\" or \"write\" — the host owns locations"
-                )));
-            }
-        };
-        let Some(database) = self.database.clone() else {
-            return Err(Error::ConnectionFailed(
-                "no database role is granted to this app".into(),
-            ));
-        };
-        if requested != database.role {
-            return Err(Error::ConnectionFailed(format!(
-                "role `{}` is not granted — this app holds `{}`",
-                requested.noun(),
-                database.role.noun()
-            )));
-        }
-        let client = database.connector.connect(requested).await?;
+        let client = dial(self.database.clone(), &address).await?;
         self.table
             .push(HostConnection { client })
             .map_err(|e| Error::Other(e.to_string()))
@@ -126,16 +192,20 @@ impl HostConnectionTrait for State {
         statement: String,
         params: Vec<ParameterValue>,
     ) -> Result<RowSet, Error> {
-        let result = self.run_query(&this, &statement, &params).await;
-        self.sink.record(Effect::Sql {
+        let client = self.table.get(&this).map(|c| c.client.clone());
+        let result = match client.map_err(other) {
+            Ok(client) => fetch(&client, &statement, &params).await,
+            Err(e) => Err(e),
+        };
+        self.sink.record(sql_effect(
             statement,
-            params: params.iter().map(render_param).collect(),
-            outcome: match &result {
-                Ok(set) => Ok(SqlEffect::Rows(set.rows.len())),
+            &params,
+            match &result {
+                Ok((_, rows)) => Ok(SqlEffect::Rows(rows.len())),
                 Err(e) => Err(render_error(e)),
             },
-        });
-        result
+        ));
+        result.map(|(columns, rows)| RowSet { columns, rows })
     }
 
     async fn execute(
@@ -144,15 +214,19 @@ impl HostConnectionTrait for State {
         statement: String,
         params: Vec<ParameterValue>,
     ) -> Result<u64, Error> {
-        let result = self.run_execute(&this, &statement, &params).await;
-        self.sink.record(Effect::Sql {
+        let client = self.table.get(&this).map(|c| c.client.clone());
+        let result = match client.map_err(other) {
+            Ok(client) => run(&client, &statement, &params).await,
+            Err(e) => Err(e),
+        };
+        self.sink.record(sql_effect(
             statement,
-            params: params.iter().map(render_param).collect(),
-            outcome: match &result {
+            &params,
+            match &result {
                 Ok(affected) => Ok(SqlEffect::Affected(*affected)),
                 Err(e) => Err(render_error(e)),
             },
-        });
+        ));
         result
     }
 
@@ -162,47 +236,80 @@ impl HostConnectionTrait for State {
     }
 }
 
-impl State {
-    async fn run_query(
-        &mut self,
-        this: &Resource<HostConnection>,
-        statement: &str,
-        params: &[ParameterValue],
-    ) -> Result<RowSet, Error> {
-        let client = &self.table.get(this).map_err(other)?.client;
-        let prepared = client.prepare(statement).await.map_err(query_error)?;
-        let params = to_sql_params(params)?;
-        let refs: Vec<&(dyn ToSql + Sync)> = params
-            .iter()
-            .map(|p| p.as_ref() as &(dyn ToSql + Sync))
-            .collect();
-        let rows = client.query(&prepared, &refs).await.map_err(query_error)?;
-        let columns = prepared
-            .columns()
-            .iter()
-            .map(|c| Column {
-                name: c.name().to_owned(),
-                data_type: data_type(c.type_()),
-            })
-            .collect();
-        let rows = rows.iter().map(to_row).collect::<Result<Vec<_>, Error>>()?;
-        Ok(RowSet { columns, rows })
+/// The 0.3 half of the surface: `async func`s bind to static methods over an `Accessor` —
+/// the store reached re-entrantly, never held across an await — so the host dials and runs
+/// SQL off the store while the guest task stays suspended, then hands back host-fed
+/// `stream<row>`/`future` ends. Every path records to the tape exactly as its sync twin does.
+impl HostConnectionWithStore<State> for HasSelf<State> {
+    async fn open_async(
+        accessor: &Accessor<State, Self>,
+        address: String,
+    ) -> Result<Resource<HostConnection>, Error> {
+        let grant = accessor.with(|mut a| a.get().database.clone());
+        let client = dial(grant, &address).await?;
+        accessor.with(|mut a| a.get().table.push(HostConnection { client }).map_err(other))
     }
 
-    async fn run_execute(
-        &mut self,
-        this: &Resource<HostConnection>,
-        statement: &str,
-        params: &[ParameterValue],
+    async fn query_async(
+        accessor: &Accessor<State, Self>,
+        this: Resource<HostConnection>,
+        statement: String,
+        params: Vec<ParameterValue>,
+    ) -> Result<
+        (
+            Vec<Column>,
+            StreamReader<Row>,
+            FutureReader<Result<(), Error>>,
+        ),
+        Error,
+    > {
+        let client = accessor.with(|mut a| a.get().table.get(&this).map(|c| c.client.clone()));
+        let result = match client.map_err(other) {
+            Ok(client) => fetch(&client, &statement, &params).await,
+            Err(e) => Err(e),
+        };
+        accessor.with(|mut a| {
+            a.get().sink.record(sql_effect(
+                statement,
+                &params,
+                match &result {
+                    Ok((_, rows)) => Ok(SqlEffect::Rows(rows.len())),
+                    Err(e) => Err(render_error(e)),
+                },
+            ));
+            let (columns, rows) = result?;
+            let stream = StreamReader::new(&mut a, rows).map_err(other)?;
+            let done = FutureReader::new(
+                &mut a,
+                std::future::ready(Ok::<_, std::convert::Infallible>(Ok(()))),
+            )
+            .map_err(other)?;
+            Ok((columns, stream, done))
+        })
+    }
+
+    async fn execute_async(
+        accessor: &Accessor<State, Self>,
+        this: Resource<HostConnection>,
+        statement: String,
+        params: Vec<ParameterValue>,
     ) -> Result<u64, Error> {
-        let client = &self.table.get(this).map_err(other)?.client;
-        let prepared = client.prepare(statement).await.map_err(query_error)?;
-        let params = to_sql_params(params)?;
-        let refs: Vec<&(dyn ToSql + Sync)> = params
-            .iter()
-            .map(|p| p.as_ref() as &(dyn ToSql + Sync))
-            .collect();
-        client.execute(&prepared, &refs).await.map_err(query_error)
+        let client = accessor.with(|mut a| a.get().table.get(&this).map(|c| c.client.clone()));
+        let result = match client.map_err(other) {
+            Ok(client) => run(&client, &statement, &params).await,
+            Err(e) => Err(e),
+        };
+        accessor.with(|mut a| {
+            a.get().sink.record(sql_effect(
+                statement,
+                &params,
+                match &result {
+                    Ok(affected) => Ok(SqlEffect::Affected(*affected)),
+                    Err(e) => Err(render_error(e)),
+                },
+            ));
+        });
+        result
     }
 }
 
