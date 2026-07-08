@@ -1,7 +1,7 @@
 //! The 012 app handler: the one function every app implements. runtimed hands each log event to
 //! `handle` as a wasi:messaging message; returning Ok commits the offset, Err leaves it for redelivery.
-//! Replace the body — the shape is the contract; `tests/golden` replays `tests/fixtures` through this
-//! handler and asserts the transcript (050 §6: the fixture is the contract).
+//! Replace the body — the shape is the contract; `tests/replay` replays `tests/fixtures` through this
+//! handler and asserts the transcript (050 §6: the transcript is the contract).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

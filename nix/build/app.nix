@@ -75,23 +75,23 @@ let
     }
   );
 
-  # The golden harness (050 §6): a host-target binary that replays tests/fixtures through the
-  # component's incoming-handler. Its own derivation, keyed on tests/golden + wit only — iterating
+  # The replay harness (050 §6): a host-target binary that replays tests/fixtures through the
+  # component's incoming-handler. Its own derivation, keyed on tests/replay + wit only — iterating
   # on app code rebuilds the component, never wasmtime. fmt and clippy gate here too, since appSrc
   # excludes tests/.
   harnessSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
-      (src + "/tests/golden")
+      (src + "/tests/replay")
       (src + "/wit")
     ];
   };
   harness = pkgs.stdenv.mkDerivation {
-    pname = "${name}-golden-harness";
+    pname = "${name}-replay-harness";
     version = "0.1.0";
     src = harnessSrc;
-    sourceRoot = "source/tests/golden";
-    cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/tests/golden/Cargo.lock"; };
+    sourceRoot = "source/tests/replay";
+    cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/tests/replay/Cargo.lock"; };
     nativeBuildInputs = [
       toolchain
       rustPlatform.cargoSetupHook
@@ -106,7 +106,7 @@ let
     '';
     installPhase = ''
       runHook preInstall
-      install -Dm755 target/release/golden $out/bin/golden
+      install -Dm755 target/release/replay $out/bin/replay
       runHook postInstall
     '';
   };
@@ -139,9 +139,9 @@ in
         | grep -q 'export wasi:messaging/incoming-handler@0.2.0-draft'
       touch $out
     '';
-    # The golden test: fixture events in, the asserted transcript out (050 §6).
-    golden = pkgs.runCommand "${name}-golden" { } ''
-      ${harness}/bin/golden ${component}/lib/${name}.wasm ${src + "/tests/fixtures"}
+    # The fixture-replay test: fixture events in, the asserted transcript out (050 §6).
+    replay = pkgs.runCommand "${name}-replay" { } ''
+      ${harness}/bin/replay ${component}/lib/${name}.wasm ${src + "/tests/fixtures"}
       touch $out
     '';
   };

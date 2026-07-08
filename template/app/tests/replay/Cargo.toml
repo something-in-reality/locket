@@ -1,8 +1,8 @@
 [package]
-name = "golden"
+name = "replay"
 version = "0.1.0"
 edition = "2021"
-description = "The app's golden test: replay fixture events through the built component, assert the transcript."
+description = "The app's fixture-replay test: replay fixture events through the built component, assert the transcript."
 
 [dependencies]
 anyhow = "1"

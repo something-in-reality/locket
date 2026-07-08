@@ -1,9 +1,9 @@
-//! The golden test (050 §6): replay `tests/fixtures/events.jsonl` through the built component and
-//! assert the transcript — per event, what the handler wrote and whether it would commit. Pure,
-//! fast, no mesh, no daemon: the component boundary makes the app a function, so the test is a
-//! function call. The fixture is the contract.
+//! The fixture-replay test (050 §6): replay `tests/fixtures/events.jsonl` through the built
+//! component and assert the transcript — per event, what the handler wrote and whether it would
+//! commit. Pure, fast, no mesh, no daemon: the component boundary makes the app a function, so the
+//! test is a function call. The transcript is the app's behavioral contract.
 //!
-//! `golden <component.wasm> <fixtures-dir>`; `UPDATE_GOLDEN=1` rewrites `expected.transcript`.
+//! `replay <component.wasm> <fixtures-dir>`; `UPDATE_TRANSCRIPT=1` rewrites `expected.transcript`.
 
 mod host;
 
@@ -43,7 +43,7 @@ fn load(path: &Path) -> Result<Vec<Event>> {
 
 /// Drive the handler as runtimed would: a resident instance, one call per event, rebuilt after a
 /// failure. One attempt per event — retry-then-park is runtimed's policy, not the app's; the
-/// transcript records the outcome and the golden file encodes the expectation.
+/// transcript records the outcome and `expected.transcript` encodes the expectation.
 fn run(component: &Path, events: &[Event]) -> Result<String> {
     let harness = host::Harness::load(component)?;
     let mut instance = harness.instantiate()?;
@@ -70,34 +70,34 @@ fn run(component: &Path, events: &[Event]) -> Result<String> {
     Ok(transcript)
 }
 
-/// The assertion seam. The template asserts the whole transcript against the golden file; a real
-/// app extends this — decode what the fixture projects and assert rows, emitted events, blobs.
-fn assert_golden(expected: &Path, transcript: &str) -> Result<()> {
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+/// The assertion seam. The template asserts the whole transcript against the expected transcript; a
+/// real app extends this — decode what the fixture projects and assert rows, emitted events, blobs.
+fn assert_transcript(expected: &Path, transcript: &str) -> Result<()> {
+    if std::env::var_os("UPDATE_TRANSCRIPT").is_some() {
         std::fs::write(expected, transcript)
             .with_context(|| format!("writing {}", expected.display()))?;
-        println!("golden: updated {}", expected.display());
+        println!("transcript: updated {}", expected.display());
         return Ok(());
     }
     let want = std::fs::read_to_string(expected)
-        .with_context(|| format!("reading golden {}", expected.display()))?;
+        .with_context(|| format!("reading expected transcript {}", expected.display()))?;
     if transcript != want {
         bail!(
             "transcript diverged from {}\n--- expected ---\n{want}--- actual ---\n{transcript}",
             expected.display()
         );
     }
-    println!("golden: transcript matches {}", expected.display());
+    println!("transcript: matches {}", expected.display());
     Ok(())
 }
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(component), Some(fixtures)) = (args.next(), args.next()) else {
-        bail!("usage: golden <component.wasm> <fixtures-dir>");
+        bail!("usage: replay <component.wasm> <fixtures-dir>");
     };
     let fixtures = Path::new(&fixtures);
     let events = load(&fixtures.join("events.jsonl"))?;
     let transcript = run(Path::new(&component), &events)?;
-    assert_golden(&fixtures.join("expected.transcript"), &transcript)
+    assert_transcript(&fixtures.join("expected.transcript"), &transcript)
 }

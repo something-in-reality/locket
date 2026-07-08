@@ -35,7 +35,7 @@
       });
 
       # `nix flake check`: fmt, clippy, the component build, `wasm-tools validate` of the world, and
-      # the golden test (tests/golden replaying tests/fixtures).
+      # the fixture-replay test (tests/replay replaying tests/fixtures).
       checks = forAllSystems (system: (app system).checks);
     };
 }

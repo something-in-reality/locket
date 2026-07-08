@@ -1,6 +1,6 @@
 //! The wasmtime seat: load the built component, deliver one event into its wasi:messaging
 //! `incoming-handler`, capture what it wrote. The delivery contract mirrors runtimed's host —
-//! minus the broker, the daemon, and the clock: synchronous, because a golden test needs
+//! minus the broker, the daemon, and the clock: synchronous, because fixture-replay needs
 //! determinism, not cancellation.
 
 use std::path::Path;
@@ -115,7 +115,7 @@ impl wit_types::HostMessage for State {
 impl wit_types::HostClient for State {
     fn connect(&mut self, _name: String) -> Result<Resource<wit_types::Client>, wit_types::Error> {
         Err(wit_types::Error::Other(
-            "the golden harness delivers only; no outbound client".into(),
+            "the replay harness delivers only; no outbound client".into(),
         ))
     }
     fn disconnect(&mut self, _this: Resource<wit_types::Client>) -> Result<(), wit_types::Error> {

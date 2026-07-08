@@ -1,4 +1,4 @@
-# Rust build output — the app crate's and the golden harness's (tests/golden).
+# Rust build output — the app crate's and the replay harness's (tests/replay).
 target
 
 # nix build result symlinks
