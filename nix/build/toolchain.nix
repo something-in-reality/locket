@@ -107,11 +107,8 @@
           pkgs.wasm-tools
           pkgs.sccache
         ];
-        # One warm compiler cache for every checkout: worktrees keep their own
-        # target/ (cargo's lock serializes concurrent builds that share one),
-        # while sccache dedupes the actual compilation beneath them.
+        # One warm compiler cache under every checkout; targets stay per-worktree.
         RUSTC_WRAPPER = "sccache";
-        SCCACHE_DIR = "/home/dyl/.cache/sccache";
       };
 
       checks = {
