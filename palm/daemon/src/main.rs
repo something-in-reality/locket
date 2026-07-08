@@ -20,9 +20,15 @@ use tracing::{Instrument, info, info_span, warn};
 #[tokio::main]
 async fn main() -> Result<()> {
     // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
-    let filter = tracing_subscriber::EnvFilter::builder()
+    let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
+    // The log's tcp client ERRORs `stream_id_not_found` on every poll of a topic
+    // no producer has touched yet — upstream of the resilient consume loop and
+    // harmless. Cap that one module below ERROR unless RUST_LOG asks otherwise.
+    if std::env::var_os("RUST_LOG").is_none() {
+        filter = filter.add_directive("iggy::tcp::tcp_client=warn".parse()?);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
