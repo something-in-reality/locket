@@ -8,8 +8,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::converge::protocol::Status;
+use crate::converge::{operator, protocol::Status};
 use crate::lock::Lock;
+use crate::seed::identity;
 
 pub fn run(cluster: &Path) -> Result<()> {
     let lock_path = cluster.join("cluster.lock");
@@ -18,8 +19,17 @@ pub fn run(cluster: &Path) -> Result<()> {
     let lock: Lock =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", lock_path.display()))?;
 
+    // The operator's standing, minted by the last ceremony: the reader username
+    // is a lock fact, its credential the local cache. No stock fallback — a
+    // missing standing is a clear directive to run a ceremony.
+    let user = lock
+        .operator_log
+        .as_deref()
+        .unwrap_or(identity::OPERATOR_LOG_USER);
+    let token = operator::standing(&lock.cluster)?;
+
     let latest = tokio::runtime::Runtime::new()?.block_on(async {
-        let log = event_log::Log::open(event_log::LOCAL).await?;
+        let log = event_log::Log::open_as(event_log::LOCAL, user, &token).await?;
         let mut latest: BTreeMap<String, Status> = BTreeMap::new();
         for e in log.replay(crate::converge::protocol::STATUS).await? {
             if let Ok(s) = e.decode::<Status>() {

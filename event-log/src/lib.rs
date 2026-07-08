@@ -88,9 +88,15 @@ pub struct Log {
     producers: Arc<Mutex<HashMap<String, Arc<IggyProducer>>>>,
 }
 
-/// The delivered log credential: a seed-derived password every cluster host
-/// carries. Absent (tests, a box outside any cluster), the broker's stock
-/// credential applies — matching a broker nobody provisioned.
+/// The broker's root principal: every host, and palm's seed-holding ceremonies,
+/// authenticate as it. The operator's seedless legs open as a lesser reader.
+pub const ROOT_USER: &str = "iggy";
+
+/// The delivered log credential every cluster host carries; [`Log::open`] reads
+/// it. Absent (tests, a box outside any cluster, a host before its first
+/// delivery), the broker's stock credential applies — matching a broker nobody
+/// provisioned. The operator never rides this path: palm opens the log with a
+/// seed-derived or locally-stood credential via [`Log::open_as`].
 const TOKEN_PATH: &str = "/var/lib/secrets/log.token";
 
 fn credential() -> String {
@@ -100,11 +106,18 @@ fn credential() -> String {
 }
 
 impl Log {
-    /// Connect to the log at `addr` (typically [`LOCAL`]), as `iggy` with the
-    /// delivered credential.
+    /// Connect to the log at `addr` (typically [`LOCAL`]) as the broker root
+    /// with the delivered file credential — the host path.
     pub async fn open(addr: &str) -> Result<Self> {
+        Self::open_as(addr, ROOT_USER, &credential()).await
+    }
+
+    /// Connect as `user` with an explicit `credential` — the seed-holder's
+    /// door: palm derives the credential at ceremony time and never touches the
+    /// host's file or the stock fallback.
+    pub async fn open_as(addr: &str, user: &str, credential: &str) -> Result<Self> {
         let client =
-            IggyClient::from_connection_string(&format!("iggy://iggy:{}@{addr}", credential()))
+            IggyClient::from_connection_string(&format!("iggy://{user}:{credential}@{addr}"))
                 .context("iggy connection string")?;
         tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
             .await
@@ -114,6 +127,34 @@ impl Log {
             client: Arc::new(client),
             producers: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Provision `username` as a read-only reader (poll + read, no send, no
+    /// manage) with `password`, replacing any prior so the credential always
+    /// tracks the current derivation. The connection must hold the root's
+    /// manage-users right. Idempotent across a seed rotation.
+    pub async fn ensure_reader(&self, username: &str, password: &str) -> Result<()> {
+        let permissions = Permissions {
+            global: GlobalPermissions {
+                read_streams: true,
+                read_topics: true,
+                poll_messages: true,
+                ..Default::default()
+            },
+            streams: None,
+        };
+        let id = Identifier::named(username)?;
+        if self.client.get_user(&id).await?.is_some() {
+            self.client
+                .delete_user(&id)
+                .await
+                .context("replacing the log reader")?;
+        }
+        self.client
+            .create_user(username, password, UserStatus::Active, Some(permissions))
+            .await
+            .context("creating the log reader")?;
+        Ok(())
     }
 
     /// Append a message to `topic` — the one write path. The topic is created

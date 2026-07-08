@@ -111,6 +111,19 @@ pub fn log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))))
 }
 
+/// The broker username the operator authenticates as: a read-only reader the
+/// deploy ceremony provisions, distinct from the broker root every host uses.
+pub const OPERATOR_LOG_USER: &str = "operator";
+
+/// The operator's log credential: the seed-derived password `palm status`
+/// presents as the [`OPERATOR_LOG_USER`] reader. A cluster role like
+/// `operator/ssh` — the leaf belongs to the cluster, not any host — and, like
+/// [`log_token`], never leaves the seed-holder except as a delivered leaf.
+pub fn operator_log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
+    let key = role_key(seed, cluster, "operator/log")?;
+    Ok(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))))
+}
+
 /// The operator's public ssh key, OpenSSH-encoded — what cloud providers
 /// require registered to create a machine. The private half is never
 /// materialised by anyone: the key exists to satisfy the API and opens
@@ -245,6 +258,17 @@ mod tests {
         let root = host_root(&seed(), "dev", "host-a").unwrap();
         let key = iroh_key(&root).unwrap();
         assert_ne!(*root, key.to_bytes());
+    }
+
+    #[test]
+    fn the_operator_reader_is_not_the_broker_root() {
+        // Least privilege by construction: the operator's cached credential
+        // must never equal the root password every host carries.
+        let root = log_token(&seed(), "dev").unwrap();
+        let operator = operator_log_token(&seed(), "dev").unwrap();
+        assert_ne!(*root, *operator);
+        // …and it is deterministic, so a later ceremony re-derives the same leaf.
+        assert_eq!(*operator, *operator_log_token(&seed(), "dev").unwrap());
     }
 
     #[test]

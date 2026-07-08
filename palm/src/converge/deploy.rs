@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::Seed;
 use crate::converge::protocol::{self, Deploy};
-use crate::converge::{activate, cache, cloud, nix};
+use crate::converge::{activate, cache, cloud, nix, operator};
 use crate::lock::manifest::HostName;
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
@@ -76,8 +76,18 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
             failed.push(host.clone());
         }
         ensure_cache(seed, &resolved);
-        publish_deploys(&built, &src.rev)?;
-        publish_build(&src, &resolved)?;
+        ensure_operator_standing(seed, &resolved);
+        // The publish legs authenticate now that standing is in place, so their
+        // failure joins the one-failure policy like every other leg instead of
+        // stranding the pass.
+        if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
+            println!("log: deploy instructions not published — {e:#}");
+            failed.push(HostName::try_from("publish".to_string())?);
+        }
+        if let Err(e) = publish_build(seed, &src, &resolved) {
+            println!("log: build not published — {e:#}");
+            failed.push(HostName::try_from("build".to_string())?);
+        }
         failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
         return converged(&failed);
     }
@@ -97,10 +107,27 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         }
     }
     ensure_cache(seed, &resolved);
+    ensure_operator_standing(seed, &resolved);
 
-    publish_deploys(&built, &src.rev)?;
+    if let Err(e) = publish_deploys(seed, &resolved, &built, &src.rev) {
+        println!("log: deploy instructions not published — {e:#}");
+        failed.push(HostName::try_from("publish".to_string())?);
+    }
     failed.extend(push_remote_secrets(seed, &resolved, local.as_ref()));
     converged(&failed)
+}
+
+/// Provision the operator's read-only log reader and refresh its local standing,
+/// so a later seedless `palm status` authenticates without a delivered
+/// credential. Best effort every pass, like the cache: a broker not yet
+/// listening is a report, not a stop — the next ceremony re-provisions.
+fn ensure_operator_standing(seed: &Seed, resolved: &Resolved) {
+    if resolved.lock.log.is_none() {
+        return;
+    }
+    if let Err(e) = operator::stand(seed, &resolved.lock.cluster) {
+        println!("operator: standing not renewed — {e:#}");
+    }
 }
 
 /// Push resealed secrets to every remote host that exists — a host exists
@@ -116,7 +143,9 @@ fn push_remote_secrets(
         .ok()
         .and_then(|rt| {
             rt.block_on(async {
-                let log = event_log::Log::open(event_log::LOCAL).await.ok()?;
+                let log = operator::root_log(seed, &resolved.lock.cluster)
+                    .await
+                    .ok()?;
                 let events = log.replay(protocol::STATUS).await.ok()?;
                 Some(
                     events
@@ -167,7 +196,7 @@ pub fn converged(failed: &[HostName]) -> Result<()> {
 }
 
 /// Publish the one instruction a builder cluster needs: build this rev.
-fn publish_build(src: &remote::Source, resolved: &Resolved) -> Result<()> {
+fn publish_build(seed: &Seed, src: &remote::Source, resolved: &Resolved) -> Result<()> {
     let build = protocol::Build {
         cluster: resolved.lock.cluster.clone(),
         url: src.url.clone(),
@@ -190,7 +219,7 @@ fn publish_build(src: &remote::Source, resolved: &Resolved) -> Result<()> {
         )
     };
     tokio::runtime::Runtime::new()?.block_on(async {
-        let log = event_log::Log::open(event_log::LOCAL)
+        let log = operator::root_log(seed, &resolved.lock.cluster)
             .await
             .with_context(unconverged)?;
         log.publish(protocol::BUILD, &build)
@@ -252,7 +281,12 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
 /// acts on. A converged host is already switched, so a lost instruction is
 /// otherwise silent: any failure names the built-but-unpublished hosts and
 /// keeps the nonzero exit.
-fn publish_deploys(built: &[(HostName, PathBuf)], rev: &str) -> Result<()> {
+fn publish_deploys(
+    seed: &Seed,
+    resolved: &Resolved,
+    built: &[(HostName, PathBuf)],
+    rev: &str,
+) -> Result<()> {
     if built.is_empty() {
         return Ok(());
     }
@@ -269,7 +303,7 @@ fn publish_deploys(built: &[(HostName, PathBuf)], rev: &str) -> Result<()> {
         )
     };
     tokio::runtime::Runtime::new()?.block_on(async {
-        let log = event_log::Log::open(event_log::LOCAL)
+        let log = operator::root_log(seed, &resolved.lock.cluster)
             .await
             .with_context(|| undelivered(0))?;
         for (i, (host, toplevel)) in built.iter().enumerate() {

@@ -76,6 +76,12 @@ pub struct Lock {
     /// and points every tunnel at it. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<HostName>,
+    /// The operator's log principal: the broker username `palm status`
+    /// authenticates as — the read-only reader the deploy ceremony provisions.
+    /// A PUBLIC fact; the password is a seed-derived leaf, never here. Present
+    /// iff the cluster runs a log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_log: Option<String>,
     /// The nix cache: its host and its signing public key. The key is a
     /// derived fact — computed from the seed at resolve, never declared.
     /// Compose injects the service there and points every host's

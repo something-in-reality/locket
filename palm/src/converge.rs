@@ -6,5 +6,6 @@ pub mod cloud;
 pub mod deliver;
 pub mod deploy;
 pub mod nix;
+pub mod operator;
 pub mod protocol;
 pub mod status;
