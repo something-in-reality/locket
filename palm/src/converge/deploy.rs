@@ -39,17 +39,20 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Res
 /// without one, the degenerate direct converge.
 ///
 /// Exit contract: a nonzero exit means the deploy did not fully succeed.
-/// Cloud convergence is a hard prerequisite — its failure aborts before any
-/// build or deploy publishes. Only the cache-ensure step is best-effort:
-/// hosts converge while the cache catches up.
+/// Every failed leg — cloud converge, a host's converge, secret delivery —
+/// is reported and joins the nonzero exit. Only the cache-ensure step is
+/// best-effort: hosts converge while the cache catches up.
 pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
+    let mut failed = Vec::new();
 
     // Resources converge before machines do; the rendered cloud config is a
-    // materialisation of the rev, the state beside it machine-local. A failed
-    // converge aborts here — a Build must never publish over unhealthy cloud.
+    // materialisation of the rev, the state beside it machine-local.
     cloud::commit(seed, &resolved, &src.local)?;
-    cloud::converge(&resolved, &src.local)?;
+    if let Err(e) = cloud::converge(&resolved, &src.local) {
+        println!("cloud: failed — {e:#}");
+        failed.push(HostName::try_from("cloud".to_string())?);
+    }
 
     let local = local_host(&resolved);
 
@@ -58,7 +61,6 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
         // other host converges through it. Secrets stay palm's alone — only
         // the seed opens them — and land before any closure activates.
         let mut built = Vec::new();
-        let mut failed = Vec::new();
         if local.as_ref() == Some(&builder) {
             match converge(seed, &resolved, &src, builder.as_str()) {
                 Ok(toplevel) => built.push((builder.clone(), toplevel)),
@@ -67,8 +69,11 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
                     failed.push(builder.clone());
                 }
             }
-        } else if let Some(host) = &local {
-            deliver(seed, &resolved, host.as_str())?;
+        } else if let Some(host) = &local
+            && let Err(e) = deliver(seed, &resolved, host.as_str())
+        {
+            println!("{host}: secrets not delivered — {e:#}");
+            failed.push(host.clone());
         }
         ensure_cache(seed, &resolved);
         publish_deploys(&built, &src.rev)?;
@@ -78,7 +83,6 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     }
 
     let mut built = Vec::new();
-    let mut failed = Vec::new();
     for host in resolved.lock.hosts.keys() {
         if local.as_ref() != Some(host) {
             println!("{host}: remote — awaiting network transport");
@@ -142,10 +146,11 @@ fn push_remote_secrets(
     failed
 }
 
-/// The plane's one failure policy: per-host isolation with an honest exit.
-/// Every site that walks the roster — reconcile, build, the daemon's builder —
-/// catches each host's failure, reports it, and continues, so one broken host
-/// never strands the rest; the pass then ends here, nonzero and naming them.
+/// The plane's one failure policy: per-leg isolation with an honest exit.
+/// Every leg — reconcile's cloud converge, each host's converge and secret
+/// delivery, build, the daemon's builder — catches its failure, reports it,
+/// and continues, so one broken leg never strands the rest; the pass then
+/// ends here, nonzero and naming them.
 pub fn converged(failed: &[HostName]) -> Result<()> {
     if failed.is_empty() {
         return Ok(());
