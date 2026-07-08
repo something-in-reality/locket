@@ -25,7 +25,7 @@
       irohRelaySrc = pkgs.fetchCrate {
         pname = "iroh-relay";
         version = irohRelayVersion;
-        hash = "sha256-FA7u8H/IJXZENJiMEUQvY2J4+gcjFlV54KSL8uMieOw=";
+        hash = "sha256-lQtHjNcqz54WiCYW1z0FqMjiogyPqpKyieHyIKDAsas=";
       };
     in
     {
