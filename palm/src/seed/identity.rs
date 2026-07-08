@@ -153,13 +153,14 @@ fn secrets_scalar(root: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
 }
 
 fn age_recipient(scalar: &[u8; 32]) -> Result<String> {
-    let secret = x25519_dalek::StaticSecret::from(*scalar);
-    let public = x25519_dalek::PublicKey::from(&secret);
-    let hrp = bech32::Hrp::parse("age").map_err(|e| anyhow!("hrp: {e}"))?;
-    bech32::encode::<bech32::Bech32>(hrp, public.as_bytes())
-        .map_err(|e| anyhow!("encoding recipient: {e}"))
+    use std::str::FromStr;
+    let identity = age::x25519::Identity::from_str(&age_identity(scalar)?)
+        .map_err(|e| anyhow!("age identity: {e}"))?;
+    Ok(identity.to_public().to_string())
 }
 
+// Hand-encoded because age exposes no scalar constructor: an Identity parses
+// only from its bech32 text, so the derived scalar must become that text here.
 fn age_identity(scalar: &[u8; 32]) -> Result<Zeroizing<String>> {
     let hrp = bech32::Hrp::parse("age-secret-key-").map_err(|e| anyhow!("hrp: {e}"))?;
     let encoded = bech32::encode::<bech32::Bech32>(hrp, scalar)

@@ -3,8 +3,6 @@
 //! pushes it over the deliver door — so a changed secret reaches hosts palm
 //! never converges directly, and `rotate` moves values, not just envelopes.
 
-use std::path::Path;
-
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -144,7 +142,7 @@ pub fn signed_line(seed: &Seed, cluster: &str, payload: &[u8]) -> Result<Vec<u8>
 
 /// Every host in the lock that isn't this machine — the set a push reaches.
 pub fn remote_hosts(resolved: &Resolved) -> Vec<String> {
-    let local = local_hostname();
+    let local = crate::hostname().ok();
     resolved
         .lock
         .hosts
@@ -152,12 +150,6 @@ pub fn remote_hosts(resolved: &Resolved) -> Vec<String> {
         .map(|h| h.as_str().to_string())
         .filter(|h| Some(h.as_str()) != local.as_deref())
         .collect()
-}
-
-fn local_hostname() -> Option<String> {
-    std::fs::read_to_string(Path::new("/proc/sys/kernel/hostname"))
-        .ok()
-        .map(|s| s.trim().to_string())
 }
 
 #[cfg(test)]

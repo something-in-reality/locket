@@ -322,8 +322,7 @@ fn publish_deploys(
 }
 
 fn local_host(resolved: &Resolved) -> Option<HostName> {
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
-    let name = hostname.trim();
+    let name = crate::hostname().ok()?;
     resolved
         .lock
         .hosts

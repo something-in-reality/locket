@@ -42,3 +42,12 @@ mod proc;
 pub use lock::manifest::{AppName, FeaturePath, HostName, Manifest, Subpath, System};
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
 pub use seed::identity::Seed;
+
+/// The kernel's hostname — the name a machine answers to in a cluster's lock.
+pub fn hostname() -> anyhow::Result<String> {
+    use anyhow::Context;
+    Ok(std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .context("reading hostname")?
+        .trim()
+        .to_string())
+}

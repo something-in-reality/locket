@@ -149,7 +149,7 @@ fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
     // the log service's state or the secret destinations metal would derive.
     assert!(host.persist.is_empty());
     // The rendered lock carries the fact for compose to read.
-    assert!(resolved.rendered.contains("\"cloud\""));
+    assert!(resolved.lock.to_json().unwrap().contains("\"cloud\""));
 }
 
 #[test]
@@ -403,11 +403,8 @@ fn no_apps_is_absent_from_the_lock() {
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     assert!(resolved.lock.apps.is_empty());
     // skip_serializing_if empty: no `apps` key in the rendered lock.
-    assert!(
-        !resolved.rendered.contains("\"apps\""),
-        "{}",
-        resolved.rendered
-    );
+    let rendered = resolved.lock.to_json().unwrap();
+    assert!(!rendered.contains("\"apps\""), "{rendered}");
 }
 
 #[test]

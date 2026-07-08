@@ -28,6 +28,8 @@ pub struct Resolved {
     /// The manifest the lock was read from, retained for renders that
     /// consume declarations directly (cloud resources).
     pub manifest: Manifest,
+    /// The lock's committed text and whether it differs on disk — both
+    /// computed by `set_pin`, the completion every caller performs.
     pub rendered: String,
     pub path: PathBuf,
     pub changed: bool,
@@ -178,18 +180,12 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         hosts,
     };
 
-    let path = root.join("clusters").join(&name).join("cluster.lock");
-    let rendered = lock.to_json()?;
-    let changed = fs::read_to_string(&path)
-        .map(|old| old != rendered)
-        .unwrap_or(true);
-
     Ok(Resolved {
         lock,
         manifest,
-        rendered,
-        path,
-        changed,
+        rendered: String::new(),
+        path: root.join("clusters").join(&name).join("cluster.lock"),
+        changed: false,
         root,
     })
 }

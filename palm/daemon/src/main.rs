@@ -51,7 +51,7 @@ async fn main() -> Result<()> {
         return enroll::run(carrier).await;
     }
 
-    let host = hostname()?;
+    let host = palm::hostname()?;
     let log = Log::open(LOCAL).await?;
 
     // The builder role rides the same daemon — the plane sets the flag on
@@ -113,13 +113,6 @@ async fn converge_deploy(log: &Log, deploy: &Deploy) -> Result<()> {
         .await
         .context("publishing status")?;
     Ok(())
-}
-
-fn hostname() -> Result<String> {
-    Ok(std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .context("reading hostname")?
-        .trim()
-        .to_string())
 }
 
 fn converge(deploy: &Deploy) -> Status {
