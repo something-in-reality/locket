@@ -29,7 +29,7 @@ in
 {
   flake.lib = {
     # buildApp: an app repo re-exports this to compile its component (nix/build/app.nix).
-    buildApp = import ./build/app.nix { inherit inputs; };
+    buildApp = import ./build/app.nix { inherit inputs withSystem; };
 
     composeLock =
       lock:

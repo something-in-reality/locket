@@ -57,7 +57,7 @@
 
         flake.templates.app = {
           path = ./template/app;
-          description = "A 012 app: a wasi:messaging log consumer compiled to a wasm component.";
+          description = "A 012 app: a function from log events to effects, compiled to a wasm component.";
         };
       }
     );

@@ -1,73 +1,171 @@
-//! The wasmtime host: loads one app component and delivers a log event into its wasi:messaging
-//! `incoming-handler`. The host owns the `message` resource and never decodes — it relays bytes and
-//! metadata. A trapped instance is thrown away and rebuilt (see `consume`), so nothing here retains a
-//! poisoned store.
+//! The wasmtime host, seated twice: 012-runtime drives it from the log, 012-replay from a
+//! fixture tape. One linker, one grant boundary, one WASI floor — frozen clocks, seeded random,
+//! nothing ambient — so an app's behavior is a function of its events in both seats.
 
-use std::path::Path;
+pub mod database;
+pub mod messaging;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use event_log::Event;
-use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
+use rand::SeedableRng;
+use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
+use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-/// The epoch advances every tick; a handle that runs past `EPOCH_TICK * HANDLE_TIMEOUT_TICKS` traps
-/// instead of wedging the consume loop.
+use crate::manifest::Role;
+use database::Connector;
+use messaging::HostMessage;
+
+/// The epoch advances every tick; a handle that runs past `EPOCH_TICK * HANDLE_TIMEOUT_TICKS`
+/// traps instead of wedging the loop. A frozen monotonic clock makes any guest sleep such a trap.
 pub const EPOCH_TICK: Duration = Duration::from_millis(100);
 const HANDLE_TIMEOUT_TICKS: u64 = 300; // 30s
 
 mod bindings {
     wasmtime::component::bindgen!({
-        path: ["../wit/deps/messaging", "wit"],
+        path: ["../wit/deps/messaging", "../wit/deps/postgres", "wit"],
         world: "belmont:runtime/app",
-        // The host owns the message and client resources; the guest holds handles.
+        // The host owns the message, client, and connection resources; the guest holds handles.
         with: {
-            "wasi:messaging/types@0.2.0-draft.message": super::HostMessage,
-            "wasi:messaging/types@0.2.0-draft.client": super::HostLogClient,
+            "wasi:messaging/types@0.2.0-draft.message": super::messaging::HostMessage,
+            "wasi:messaging/types@0.2.0-draft.client": super::messaging::HostClient,
+            "spin:postgres/postgres@4.2.0.connection": super::database::HostConnection,
         },
-        // `handle` runs async host-side so a stuck guest can be cancelled by its
-        // epoch deadline; imports are async so `send` can await the log.
+        // `handle` runs async host-side so a stuck guest can be cancelled by its epoch
+        // deadline; imports are async so `send` and the database can await.
         exports: { default: async },
         imports: { default: async },
     });
 }
-use bindings::wasi::messaging::producer as wit_producer;
-use bindings::wasi::messaging::types as wit_types;
+pub(crate) use bindings::spin::postgres::postgres as wit_postgres;
+pub(crate) use bindings::wasi::messaging::producer as wit_producer;
+pub(crate) use bindings::wasi::messaging::types as wit_types;
 use bindings::{App, AppPre};
 
-/// One event's message, host-owned. The guest reads it through the wasi:messaging `message` resource.
-pub struct HostMessage {
-    topic: Option<String>,
-    content_type: Option<String>,
-    data: Vec<u8>,
-    metadata: Vec<(String, String)>,
+/// One observed effect, in call order. The tape is the transcript's raw material.
+#[derive(Debug)]
+pub enum Effect {
+    Produce {
+        topic: String,
+        content_type: Option<String>,
+        payload: Vec<u8>,
+    },
+    Sql {
+        statement: String,
+        params: Vec<String>,
+        outcome: Result<SqlEffect, String>,
+    },
 }
 
-/// The guest's handle to the log — connection is the host's, so the resource
-/// carries nothing.
-pub struct HostLogClient;
+#[derive(Debug)]
+pub enum SqlEffect {
+    Rows(usize),
+    Affected(u64),
+}
 
-/// Per-store host state: minimal WASI (clocks/random/io, inherited stdio), the
-/// resource table, and the produce grant `send` enforces.
-struct State {
+pub type Tape = Arc<Mutex<Vec<Effect>>>;
+
+/// Where produced events land: the log (production) or the tape (replay). SQL executes for
+/// real in both seats; the tape additionally records it.
+pub enum Sink {
+    Log(event_log::Log),
+    Tape(Tape),
+}
+
+impl Sink {
+    fn tape(&self) -> Option<&Tape> {
+        match self {
+            Sink::Log(_) => None,
+            Sink::Tape(tape) => Some(tape),
+        }
+    }
+
+    pub(crate) fn record(&self, effect: Effect) {
+        if let Some(tape) = self.tape() {
+            tape.lock().expect("tape lock").push(effect);
+        }
+    }
+}
+
+/// The app's database grant: the one role `open` accepts, and how the host reaches postgres
+/// already holding the credential.
+pub struct Database {
+    pub role: Role,
+    pub connector: Connector,
+}
+
+/// Where the guest's stdout goes: the unit's stderr stream (production) or a captured pipe
+/// the transcript slices (replay).
+#[derive(Clone)]
+pub enum Stdout {
+    Inherit,
+    Capture(MemoryOutputPipe),
+}
+
+/// Per-store host state: the WASI floor, the resource table, and the app's grants.
+pub struct State {
     wasi: WasiCtx,
-    table: ResourceTable,
-    log: event_log::Log,
-    produce: std::sync::Arc<[String]>,
+    pub(crate) table: ResourceTable,
+    pub(crate) sink: Sink,
+    pub(crate) produce: Arc<[String]>,
+    pub(crate) database: Option<Arc<Database>>,
 }
 
 impl State {
-    fn new(log: event_log::Log, produce: std::sync::Arc<[String]>) -> Self {
-        // Inherit stdio so the guest's `println!` is observable in runtimed's output.
-        let mut builder = WasiCtxBuilder::new();
-        builder.inherit_stdout().inherit_stderr();
+    fn new(binding: &Binding) -> Self {
         State {
-            wasi: builder.build(),
+            wasi: floor(&binding.stdout),
             table: ResourceTable::new(),
-            log,
-            produce,
+            sink: match &binding.sink {
+                Sink::Log(log) => Sink::Log(log.clone()),
+                Sink::Tape(tape) => Sink::Tape(tape.clone()),
+            },
+            produce: binding.produce.clone(),
+            database: binding.database.clone(),
         }
+    }
+}
+
+/// The deny floor, enforced as determinism: no filesystem, no sockets, no environment, and
+/// clocks/random that answer with constants — an app that reaches for them learns nothing.
+fn floor(stdout: &Stdout) -> WasiCtx {
+    let mut builder = WasiCtxBuilder::new();
+    match stdout {
+        Stdout::Inherit => builder.inherit_stdout(),
+        Stdout::Capture(pipe) => builder.stdout(pipe.clone()),
+    };
+    builder
+        .inherit_stderr()
+        .wall_clock(Frozen)
+        .monotonic_clock(Frozen)
+        .secure_random(rand::rngs::StdRng::seed_from_u64(0))
+        .insecure_random(rand::rngs::StdRng::seed_from_u64(0))
+        .insecure_random_seed(0)
+        .build()
+}
+
+struct Frozen;
+
+impl wasmtime_wasi::HostWallClock for Frozen {
+    fn resolution(&self) -> Duration {
+        Duration::from_secs(1)
+    }
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+impl wasmtime_wasi::HostMonotonicClock for Frozen {
+    fn resolution(&self) -> u64 {
+        1
+    }
+    fn now(&self) -> u64 {
+        0
     }
 }
 
@@ -80,136 +178,63 @@ impl WasiView for State {
     }
 }
 
-impl wit_types::Host for State {}
-
-impl wit_types::HostMessage for State {
-    async fn new(&mut self, data: Vec<u8>) -> Resource<HostMessage> {
-        self.table
-            .push(HostMessage {
-                topic: None,
-                content_type: None,
-                data,
-                metadata: Vec::new(),
-            })
-            .expect("resource table push")
-    }
-    async fn topic(&mut self, this: Resource<HostMessage>) -> Option<String> {
-        self.table.get(&this).unwrap().topic.clone()
-    }
-    async fn content_type(&mut self, this: Resource<HostMessage>) -> Option<String> {
-        self.table.get(&this).unwrap().content_type.clone()
-    }
-    async fn set_content_type(&mut self, this: Resource<HostMessage>, ct: String) {
-        self.table.get_mut(&this).unwrap().content_type = Some(ct);
-    }
-    async fn data(&mut self, this: Resource<HostMessage>) -> Vec<u8> {
-        self.table.get(&this).unwrap().data.clone()
-    }
-    async fn set_data(&mut self, this: Resource<HostMessage>, data: Vec<u8>) {
-        self.table.get_mut(&this).unwrap().data = data;
-    }
-    async fn metadata(&mut self, this: Resource<HostMessage>) -> Option<Vec<(String, String)>> {
-        let m = &self.table.get(&this).unwrap().metadata;
-        if m.is_empty() { None } else { Some(m.clone()) }
-    }
-    async fn add_metadata(&mut self, this: Resource<HostMessage>, key: String, value: String) {
-        // The WIT contract is overwrite-on-same-key (types.wit), not append.
-        let meta = &mut self.table.get_mut(&this).unwrap().metadata;
-        meta.retain(|(k, _)| *k != key);
-        meta.push((key, value));
-    }
-    async fn set_metadata(&mut self, this: Resource<HostMessage>, meta: Vec<(String, String)>) {
-        self.table.get_mut(&this).unwrap().metadata = meta;
-    }
-    async fn remove_metadata(&mut self, this: Resource<HostMessage>, key: String) {
-        self.table
-            .get_mut(&this)
-            .unwrap()
-            .metadata
-            .retain(|(k, _)| *k != key);
-    }
-    async fn drop(&mut self, this: Resource<HostMessage>) -> wasmtime::Result<()> {
-        self.table.delete(this)?;
-        Ok(())
-    }
+/// Where an app's bytes come from. v1 knows configured paths; the release fold adds a
+/// content-addressed variant here without touching the host.
+pub enum Source {
+    Path(PathBuf),
 }
 
-impl wit_types::HostClient for State {
-    async fn connect(
-        &mut self,
-        _name: String,
-    ) -> Result<Resource<HostLogClient>, wit_types::Error> {
-        // The host holds the one connection; the name is the medium's word,
-        // not an address to dial.
-        self.table
-            .push(HostLogClient)
-            .map_err(|e| wit_types::Error::Other(e.to_string()))
-    }
-    async fn disconnect(&mut self, _this: Resource<HostLogClient>) -> Result<(), wit_types::Error> {
-        Ok(())
-    }
-    async fn drop(&mut self, this: Resource<HostLogClient>) -> wasmtime::Result<()> {
-        self.table.delete(this)?;
-        Ok(())
-    }
-}
-
-impl wit_producer::Host for State {
-    /// The one write path out of a component: granted per topic by config,
-    /// refused by name otherwise — the world carries the vocabulary, this
-    /// boundary carries the permission.
-    async fn send(
-        &mut self,
-        _c: Resource<HostLogClient>,
-        topic: String,
-        message: Resource<HostMessage>,
-    ) -> Result<(), wit_types::Error> {
-        if !self.produce.contains(&topic) {
-            return Err(wit_types::Error::Other(format!(
-                "topic `{topic}` is not granted — the app's config names what it may produce"
-            )));
+impl Source {
+    fn bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Source::Path(path) => {
+                std::fs::read(path).with_context(|| format!("reading component {}", path.display()))
+            }
         }
-        let (data, content_type) = {
-            let m = self
-                .table
-                .get(&message)
-                .map_err(|e| wit_types::Error::Other(e.to_string()))?;
-            (m.data.clone(), m.content_type.clone())
-        };
-        self.log
-            .publish_raw(&topic, data, content_type.as_deref())
-            .await
-            .map_err(|e| wit_types::Error::Other(format!("{e:#}")))
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Source::Path(path) => path.display().to_string(),
+        }
     }
 }
 
-/// A pre-instantiated component: imports resolved and export indices computed once at load, so
-/// rebuilding an instance after a trap is cheap (wasmtime's InstancePre idiom).
-pub struct Runtime {
+/// Everything one app's instances are built from: the pre-instantiated component (imports
+/// resolved once, so post-trap rebuilds are cheap) and its grants.
+pub struct AppHost {
     engine: Engine,
     pre: AppPre<State>,
-    log: event_log::Log,
-    produce: std::sync::Arc<[String]>,
+    binding: Binding,
 }
 
-impl Runtime {
-    pub fn load(component: &Path, log: event_log::Log, produce: Vec<String>) -> Result<Self> {
-        // epoch_interruption lets a runaway handle hit a deadline and trap instead of hanging the loop.
-        let mut config = Config::new();
-        config.epoch_interruption(true);
-        let engine = Engine::new(&config)
+struct Binding {
+    sink: Sink,
+    produce: Arc<[String]>,
+    database: Option<Arc<Database>>,
+    stdout: Stdout,
+}
+
+impl AppHost {
+    pub fn load(
+        engine: &Engine,
+        source: &Source,
+        sink: Sink,
+        produce: Vec<String>,
+        database: Option<Database>,
+        stdout: Stdout,
+    ) -> Result<Self> {
+        let loaded = Component::new(engine, source.bytes()?)
             .map_err(anyhow::Error::from)
-            .context("engine")?;
-        let loaded = Component::from_file(&engine, component)
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("loading component {}", component.display()))?;
-        let mut linker = Linker::<State>::new(&engine);
+            .with_context(|| format!("loading component {}", source.describe()))?;
+        check_grants(engine, &loaded, &produce, database.as_ref())?;
+        let mut linker = Linker::<State>::new(engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)
             .map_err(anyhow::Error::from)
             .context("link wasi")?;
         App::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)
             .map_err(anyhow::Error::from)
-            .context("link messaging host")?;
+            .context("link capability hosts")?;
         let pre = AppPre::new(
             linker
                 .instantiate_pre(&loaded)
@@ -217,11 +242,15 @@ impl Runtime {
         )
         .map_err(anyhow::Error::from)
         .context("pre-instantiate")?;
-        Ok(Runtime {
-            engine,
+        Ok(AppHost {
+            engine: engine.clone(),
             pre,
-            log,
-            produce: produce.into(),
+            binding: Binding {
+                sink,
+                produce: produce.into(),
+                database: database.map(Arc::new),
+                stdout,
+            },
         })
     }
 
@@ -230,10 +259,7 @@ impl Runtime {
     }
 
     pub async fn instantiate(&self) -> Result<Instance> {
-        let mut store = Store::new(
-            &self.engine,
-            State::new(self.log.clone(), self.produce.clone()),
-        );
+        let mut store = Store::new(&self.engine, State::new(&self.binding));
         // Instantiation runs the component's init; give it the same deadline a handle gets.
         store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
         let app = self
@@ -244,6 +270,33 @@ impl Runtime {
             .context("instantiate component")?;
         Ok(Instance { store, app })
     }
+}
+
+/// A world import is a claim on a grant; refuse at load the imports the grants don't cover,
+/// so a misplaced app fails loudly before its first event.
+fn check_grants(
+    engine: &Engine,
+    component: &Component,
+    produce: &[String],
+    database: Option<&Database>,
+) -> Result<()> {
+    for (import, _) in component.component_type().imports(engine) {
+        if import.starts_with("spin:postgres/postgres@") && database.is_none() {
+            anyhow::bail!("world imports {import} but no database role is granted");
+        }
+        if import.starts_with("wasi:messaging/producer@") && produce.is_empty() {
+            anyhow::bail!("world imports {import} but no produce topics are granted");
+        }
+    }
+    Ok(())
+}
+
+/// The engine every app on this host shares. Epoch interruption is the cancellation floor;
+/// the caller ticks it (see `consume::run` and the harness).
+pub fn engine() -> Result<Engine> {
+    let mut config = Config::new();
+    config.epoch_interruption(true);
+    Engine::new(&config).map_err(anyhow::Error::from)
 }
 
 /// The outcome of one delivery attempt; governs whether the offset commits.
@@ -260,8 +313,9 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Move the event in as a message resource and call the guest's `handle`. Borrows the event so a
-    /// failed attempt can be retried against a fresh instance.
+    /// Move the event in as a message resource and call the guest's `handle`. Borrows the
+    /// event so a failed attempt can be retried against a fresh instance. The offset and
+    /// timestamp ride the message metadata — the event id apps key their rows on.
     pub async fn deliver(&mut self, event: &Event) -> Delivered {
         let msg = self
             .store
@@ -271,7 +325,10 @@ impl Instance {
                 topic: Some(event.topic.clone()),
                 content_type: event.content_type.clone(),
                 data: event.payload.clone(),
-                metadata: Vec::new(),
+                metadata: vec![
+                    ("offset".to_owned(), event.offset.to_string()),
+                    ("timestamp".to_owned(), event.timestamp.to_string()),
+                ],
             })
             .expect("resource table push");
         // A stuck handle trips this deadline and traps rather than hanging the host.

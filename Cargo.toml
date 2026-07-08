@@ -68,3 +68,13 @@ winit = "0.30"
 softbuffer = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wit-bindgen = "0.57"
+futures = "0.3"
+prost = "0.14"
+# The replay harness compiles the app's interface/messages itself: protox is
+# the pure-Rust protobuf compiler, prost-reflect its dynamic-message layer
+# (prototext fixtures in, decoded transcripts out).
+prost-reflect = { version = "0.16", features = ["text-format"] }
+protox = "0.9"
+tokio-postgres = "0.7"
+bytes = "1"
+rand = "0.10"

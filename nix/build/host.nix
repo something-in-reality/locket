@@ -58,6 +58,17 @@
           }
         );
 
+        # The fixture-replay harness (012-replay): the runtime host in its tape seat, run by
+        # every app's replay check (nix/build/app.nix).
+        replay = craneLib.buildPackage (
+          args
+          // {
+            pname = "replay";
+            cargoExtraArgs = "-p runtime --bin 012-replay";
+            doCheck = false;
+          }
+        );
+
         iroh-relay = craneLib.buildPackage {
           pname = "iroh-relay";
           version = irohRelayVersion;

@@ -1,0 +1,12 @@
+package app:template@0.1.0;
+
+/// A 012 app: the host applies `handle` to each consumed event; Ok commits the offset, Err
+/// leaves it for redelivery. The world is the permission set — a capability is an import,
+/// never a config flag, and each import indexes an annex beside this file (producer ⇒
+/// messages/, a database role ⇒ schema/). The home also carries belmont:object and
+/// wasi:http; import them when their hosts land (Cycle 3).
+world app {
+  import wasi:messaging/producer@0.2.0-draft;
+  import spin:postgres/postgres@4.2.0;
+  export wasi:messaging/incoming-handler@0.2.0-draft;
+}
