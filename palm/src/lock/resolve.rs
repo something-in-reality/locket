@@ -105,9 +105,9 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         // /var/lib/postgresql, persisted directly.
         if manifest
             .cluster
-            .data
+            .app_services
             .as_ref()
-            .and_then(|d| d.database.as_ref())
+            .and_then(|s| s.database.as_ref())
             == Some(host)
         {
             service_state.push("/var/lib/postgresql".into());
@@ -150,9 +150,9 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         .transpose()?;
     let object = manifest
         .cluster
-        .data
+        .app_services
         .as_ref()
-        .and_then(|d| d.object.as_ref());
+        .and_then(|s| s.object.as_ref());
 
     let lock = Lock {
         cluster: name.clone(),
@@ -160,9 +160,9 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         cache,
         database: manifest
             .cluster
-            .data
+            .app_services
             .as_ref()
-            .and_then(|d| d.database.clone()),
+            .and_then(|s| s.database.clone()),
         builder: manifest.cluster.builder.as_ref().map(Builder::decl),
         palm: manifest.cluster.palm.clone(),
         object_hosts: object.map(|o| o.hosts().to_vec()).unwrap_or_default(),

@@ -166,9 +166,10 @@ pub struct ClusterDefaults {
     /// Every cache credential — signing keypair included — derives from the
     /// seed, so the host name is the whole declaration.
     pub cache: Option<HostName>,
-    /// The data plane: postgres and the object store, each naming its
-    /// host(s). Absent: no data plane.
-    pub data: Option<Data>,
+    /// The app services: postgres and the object store, each naming its
+    /// host(s). Absent: none.
+    #[serde(rename = "app-services")]
+    pub app_services: Option<AppServices>,
     /// The builder — turns locks into signed closures. Absent: whatever host
     /// palm runs on builds, the degenerate case.
     pub builder: Option<Builder>,
@@ -193,7 +194,7 @@ impl ClusterDefaults {
             ("cache", self.cache.as_ref()),
             (
                 "database",
-                self.data.as_ref().and_then(|d| d.database.as_ref()),
+                self.app_services.as_ref().and_then(|s| s.database.as_ref()),
             ),
             ("builder", self.builder.as_ref().map(Builder::host)),
         ]
@@ -337,11 +338,11 @@ impl Builder {
     }
 }
 
-/// `[cluster.data]` — the data plane's namespace: postgres and the object
-/// store. Both optional; an empty table names neither.
+/// `[cluster.app-services]` — the app-services namespace: postgres and the
+/// object store. Both optional; an empty table names neither.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Data {
+pub struct AppServices {
     /// postgres: a single-node database on this host, bound to loopback.
     /// Absent: no database.
     pub database: Option<HostName>,
@@ -356,13 +357,14 @@ pub struct Data {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum Object {
-    /// `[cluster.data] object = ["<host>", …]` — the hosts, default grace.
+    /// `[cluster.app-services] object = ["<host>", …]` — the hosts, default
+    /// grace.
     Hosts(Vec<HostName>),
-    /// `[cluster.data.object]` — the hosts and their grace period.
+    /// `[cluster.app-services.object]` — the hosts and their grace period.
     Table(ObjectDecl),
 }
 
-/// `[cluster.data.object]` — the object-store hosts and the days a
+/// `[cluster.app-services.object]` — the object-store hosts and the days a
 /// tombstoned object lingers before collection.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -450,9 +452,9 @@ impl Manifest {
         }
         let object_hosts = self
             .cluster
-            .data
+            .app_services
             .as_ref()
-            .and_then(|d| d.object.as_ref())
+            .and_then(|s| s.object.as_ref())
             .into_iter()
             .flat_map(Object::hosts);
         for host in object_hosts {

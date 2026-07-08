@@ -235,7 +235,7 @@ fn database_lands_the_host_and_its_persist() {
         [cluster]
         features = ["nix"]
 
-        [cluster.data]
+        [cluster.app-services]
         database = "a"
 
         [hosts.a]
@@ -270,7 +270,7 @@ fn object_list_form_defaults_grace() {
         [cluster]
         features = ["nix"]
 
-        [cluster.data]
+        [cluster.app-services]
         object = ["a"]
 
         [hosts.a]
@@ -303,7 +303,7 @@ fn object_table_form_carries_grace() {
         [cluster]
         features = ["nix"]
 
-        [cluster.data.object]
+        [cluster.app-services.object]
         hosts = ["a"]
         grace_days = 30
 
