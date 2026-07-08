@@ -8,12 +8,15 @@ contracts that cross a host boundary.
 ## Layout
 
 ```
-palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon)
-network/        the network daemon (the 012-network binary)
+palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon and builder)
+network/        the mesh floor (the 012-network binary)
 event-log/      the log client — a thin front over Iggy
-render/         the surface floor (the 012-render binary) + render/clock (the proof component)
+runtime/        the data-plane host: 012-runtime (apps from the log) + 012-replay (apps from fixture tapes)
+template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
+wit/            the interface home: vendored wasi/spin packages + belmont:object, gated for drift and resolve
+render/         the surface floor (the 012-render binary) + render/clock (prototype, redesign pending)
 nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
-flake.nix       wires everything; exposes lib.composeLock
+flake.nix       wires everything; exposes lib.composeLock, buildApp, memberImage, the app template
 ```
 
 Each crate carries a short README; `palm/README.md` is the module index.

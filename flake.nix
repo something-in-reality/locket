@@ -1,6 +1,7 @@
-# palm: the CLI binary and `lib.composeLock`, the cluster interpreter.
-# Coupled to no cluster repo — the CLI applies composeLock to a fresh lock on
-# each invocation. One module per job: toolchain.nix, host.nix, lib.nix.
+# belmont: the deploy plane (palm, composeLock) and the data plane (runtime,
+# buildApp, the app template). Coupled to no cluster repo — the CLI applies
+# composeLock to a fresh lock each invocation. One nix module per job:
+# toolchain.nix, host.nix, app.nix, render.nix, lib.nix.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
