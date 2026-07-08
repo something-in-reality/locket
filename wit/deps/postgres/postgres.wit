@@ -149,36 +149,15 @@ interface postgres {
     exclusive,
   }
 
-  @since(version = 4.1.0)
-  resource connection-builder {
-    constructor(address: string);
-    set-ca-root: func(certificate: string) -> result<_, error>;
-    build: func() -> result<connection, error>;
-    @since(version = 4.2.0)
-    build-async: async func() -> result<connection, error>;
-  }
-
   /// A connection to a postgres database.
   resource connection {
     /// Open a connection to the Postgres instance at `address`.
     open: static func(address: string) -> result<connection, error>;
 
-    /// Open a connection to the Postgres instance at `address`.
-    @since(version = 4.2.0)
-    open-async: static async func(address: string) -> result<connection, error>;
-
     /// Query the database.
     query: func(statement: string, params: list<parameter-value>) -> result<row-set, error>;
 
-    /// Query the database.
-    @since(version = 4.2.0)
-    query-async: async func(statement: string, params: list<parameter-value>) -> result<tuple<list<column>, stream<row>, future<result<_, error>>>, error>;
-
     /// Execute command to the database.
     execute: func(statement: string, params: list<parameter-value>) -> result<u64, error>;
-
-    /// Execute command to the database.
-    @since(version = 4.2.0)
-    execute-async: async func(statement: string, params: list<parameter-value>) -> result<u64, error>;
   }
 }
