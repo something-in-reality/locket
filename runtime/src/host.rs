@@ -36,8 +36,9 @@ mod bindings {
             "wasi:messaging/types@0.2.0-draft.client": super::messaging::HostClient,
             "spin:postgres/postgres@4.2.0.connection": super::database::HostConnection,
         },
-        // `handle` runs async host-side so a stuck guest can be cancelled by its epoch
-        // deadline; imports are async so `send` and the database can await.
+        // `handle` is `async func` in the vendored text (VENDOR.md records the deviation);
+        // the host lifts it through the concurrent export ABI under `run_concurrent`.
+        // Sync-typed imports still run async host-side so `send` and the database can await.
         exports: { default: async },
         imports: { default: async },
     });
@@ -313,9 +314,10 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Move the event in as a message resource and call the guest's `handle`. Borrows the
-    /// event so a failed attempt can be retried against a fresh instance. The offset and
-    /// timestamp ride the message metadata — the event id apps key their rows on.
+    /// Move the event in as a message resource and drive the guest's async `handle` to
+    /// completion under the concurrent ABI — one event at a time, so a replay stays a fold.
+    /// Borrows the event so a failed attempt can be retried against a fresh instance. The
+    /// offset and timestamp ride the message metadata — the event id apps key their rows on.
     pub async fn deliver(&mut self, event: &Event) -> Delivered {
         let msg = self
             .store
@@ -333,15 +335,15 @@ impl Instance {
             .expect("resource table push");
         // A stuck handle trips this deadline and traps rather than hanging the host.
         self.store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
+        let handler = self.app.wasi_messaging_incoming_handler();
         match self
-            .app
-            .wasi_messaging_incoming_handler()
-            .call_handle(&mut self.store, msg)
+            .store
+            .run_concurrent(async |store| handler.call_handle(store, msg).await)
             .await
         {
-            Ok(Ok(())) => Delivered::Ok,
-            Ok(Err(e)) => Delivered::Failed(anyhow!("handler returned error: {e:?}")),
-            Err(trap) => Delivered::Failed(trap.into()),
+            Ok(Ok(Ok(()))) => Delivered::Ok,
+            Ok(Ok(Err(e))) => Delivered::Failed(anyhow!("handler returned error: {e:?}")),
+            Ok(Err(trap)) | Err(trap) => Delivered::Failed(trap.into()),
         }
     }
 }
