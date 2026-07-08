@@ -1,8 +1,10 @@
-# buildApp: an app's Rust source -> a wasm32-wasip2 component at $out/lib/<name>.wasm, plus the check
-# set an app flake gates on. The plane's own rust (stable 1.96.0, toolchain.nix) with the wasip2 target
-# added; hand-rolled over buildRustPackage, which targets the host and injects cargo-auditable — both
-# wrong for a wasm cdylib. The outer function captures belmont's inputs; the inner is the per-app call.
-{ inputs }:
+# buildApp: an app's Rust source -> a wasm32-wasip2 component at $out/lib/<name>.wasm, plus the
+# check set an app flake gates on. The plane's own rust (stable 1.96.0, toolchain.nix) with the
+# wasip2 target added; hand-rolled over buildRustPackage, which targets the host and injects
+# cargo-auditable — both wrong for a wasm cdylib. The replay check runs belmont's 012-replay (the
+# production host in its harness seat) against the app's fixtures, with an ephemeral postgres in
+# the sandbox. The outer function captures belmont's inputs; the inner is the per-app call.
+{ inputs, withSystem }:
 {
   system,
   src,
@@ -20,6 +22,8 @@ let
   # dashed name as the store path.
   artifact = builtins.replaceStrings [ "-" ] [ "_" ] name;
 
+  replay = withSystem system ({ config, ... }: config.packages.replay);
+
   toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
     targets = [ "wasm32-wasip2" ];
     extensions = [
@@ -32,14 +36,17 @@ let
     rustc = toolchain;
   };
 
-  # Only the files cargo and wit-bindgen read enter the build — never target/, app.toml, or schema/.
+  # Only the files cargo reads enter the build: build.rs derives from app.toml and
+  # interface/{wit,messages} — never target/ or tests/.
   appSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
       (src + "/Cargo.toml")
       (src + "/Cargo.lock")
+      (src + "/build.rs")
+      (src + "/app.toml")
       (src + "/src")
-      (src + "/wit")
+      (src + "/interface")
     ];
   };
   cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/Cargo.lock"; };
@@ -75,40 +82,14 @@ let
     }
   );
 
-  # The replay harness (050 §6): a host-target binary that replays tests/fixtures through the
-  # component's incoming-handler. Its own derivation, keyed on tests/replay + wit only — iterating
-  # on app code rebuilds the component, never wasmtime. fmt and clippy gate here too, since appSrc
-  # excludes tests/.
-  harnessSrc = lib.fileset.toSource {
+  # What 012-replay reads beside the component: the manifest, the annexes, both tapes.
+  contract = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions [
-      (src + "/tests/replay")
-      (src + "/wit")
+      (src + "/app.toml")
+      (src + "/interface")
+      (src + "/tests/fixtures")
     ];
-  };
-  harness = pkgs.stdenv.mkDerivation {
-    pname = "${name}-replay-harness";
-    version = "0.1.0";
-    src = harnessSrc;
-    sourceRoot = "source/tests/replay";
-    cargoDeps = rustPlatform.importCargoLock { lockFile = src + "/tests/replay/Cargo.lock"; };
-    nativeBuildInputs = [
-      toolchain
-      rustPlatform.cargoSetupHook
-    ];
-    env.HOME = "/build";
-    buildPhase = ''
-      runHook preBuild
-      cargo fmt --all -- --check
-      cargo clippy --release --offline -- --deny warnings
-      cargo build --release --offline
-      runHook postBuild
-    '';
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 target/release/replay $out/bin/replay
-      runHook postInstall
-    '';
   };
 
   check =
@@ -139,10 +120,18 @@ in
         | grep -q 'export wasi:messaging/incoming-handler@0.2.0-draft'
       touch $out
     '';
-    # The fixture-replay test: fixture events in, the asserted transcript out (050 §6).
-    replay = pkgs.runCommand "${name}-replay" { } ''
-      ${harness}/bin/replay ${component}/lib/${name}.wasm ${src + "/tests/fixtures"}
-      touch $out
-    '';
+    # Fixture-replay: both tapes, the real host, an ephemeral postgres in the sandbox.
+    replay =
+      pkgs.runCommand "${name}-replay"
+        {
+          nativeBuildInputs = [
+            replay
+            pkgs.postgresql
+          ];
+        }
+        ''
+          012-replay ${contract} ${component}/lib/${name}.wasm
+          touch $out
+        '';
   };
 }

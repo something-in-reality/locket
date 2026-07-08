@@ -123,11 +123,13 @@
           }
         );
 
-        # template/app/wit/deps/messaging is a hand-maintained copy of the
-        # vendored source; no tool stamps it yet, so drift would land unseen.
+        # The template's stamped WIT deps are a hand-maintained copy of the
+        # vendored source; no tool stamps them yet, so drift would land unseen.
         wit-template-drift = pkgs.runCommand "wit-template-drift" { } ''
-          diff -r ${inputs.self}/wit/deps/messaging \
-                  ${inputs.self}/template/app/wit/deps/messaging
+          for dep in messaging postgres; do
+            diff -r ${inputs.self}/wit/deps/$dep \
+                    ${inputs.self}/template/app/interface/wit/deps/$dep
+          done
           touch $out
         '';
 
@@ -136,6 +138,14 @@
         wit-resolve = pkgs.runCommand "wit-resolve" { nativeBuildInputs = [ pkgs.wasm-tools ]; } ''
           wasm-tools component wit ${inputs.self}/wit > $out
         '';
+
+        # The template is the contract's proof: replay its committed tapes through the real
+        # host on every landing.
+        template-replay =
+          (inputs.self.lib.buildApp {
+            inherit system;
+            src = inputs.self + "/template/app";
+          }).checks.replay;
       };
 
       treefmt = {

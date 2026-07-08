@@ -1,9 +1,0 @@
-package app:app@0.1.0;
-
-/// A 012 app. runtimed delivers each log event into `incoming-handler.handle`; returning Ok tells the
-/// host to commit the offset, Err leaves it uncommitted for redelivery. The world is the permission set:
-/// a pure log consumer imports nothing but the message it is handed. A capability is added by adding its
-/// import, never by a config flag.
-world app {
-  export wasi:messaging/incoming-handler@0.2.0-draft;
-}
