@@ -87,36 +87,19 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
     let manifest = Manifest::parse(&text)?;
     check_feature_dirs(&root, &manifest)?;
 
+    let roles = crate::converge::roles::of_manifest(&manifest);
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.hosts {
-        // Cluster-service state joins the persist set, derived — a cluster
-        // fact implies what must survive on its host.
-        let mut service_state: Vec<String> = Vec::new();
-        // Under /var/lib/private: the services run DynamicUser, and systemd
-        // owns the /var/lib/<name> symlink into it — persisting the symlink's
-        // target keeps the scheme intact on a tmpfs root.
-        if manifest.cluster.log.as_ref() == Some(host) {
-            service_state.push("/var/lib/private/012-log".into());
-        }
-        if manifest.cluster.cache.as_ref() == Some(host) {
-            service_state.push("/var/lib/private/atticd".into());
-        }
-        // postgres is not DynamicUser, so its state sits at the plain
-        // /var/lib/postgresql, persisted directly.
-        if manifest
-            .cluster
-            .app_services
-            .as_ref()
-            .and_then(|s| s.database.as_ref())
-            == Some(host)
-        {
-            service_state.push("/var/lib/postgresql".into());
-        }
+        // Cluster-role state joins the persist set, derived — a cluster fact
+        // implies what must survive on its host (the roles table).
+        let held: Vec<_> = roles.iter().filter(|r| r.host == Some(host)).collect();
+        let mut service_state: Vec<String> = held
+            .iter()
+            .flat_map(|r| r.state.iter().map(|s| (*s).to_string()))
+            .collect();
         // Derived credentials land under /var/lib/secrets and must outlive
         // tmpfs like any delivered secret.
-        let is_cache = manifest.cluster.cache.as_ref() == Some(host);
-        let is_builder = manifest.cluster.builder.as_ref().map(|b| b.host()) == Some(host);
-        if is_cache || is_builder {
+        if held.iter().any(|r| r.credential.is_some()) {
             service_state.push("/var/lib/secrets".into());
         }
         hosts.insert(

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::Seed;
 use crate::converge::protocol::{self, Deploy};
-use crate::converge::{activate, cache, cloud, nix, operator};
+use crate::converge::{activate, cache, cloud, nix, operator, roles};
 use crate::lock::manifest::HostName;
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
@@ -411,41 +411,28 @@ pub(crate) fn derived(
     host: &str,
 ) -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
     let cluster = &resolved.lock.cluster;
-    let mut out = Vec::new();
     // Every host holds its own opener: pushed secret bundles are resealed to
     // it, and only it, before they travel.
-    out.push((
+    let mut out = vec![(
         "/var/lib/secrets/identity.age".to_string(),
         identity::host_secret_identity(seed, cluster, host)?,
-    ));
+    )];
+    // Every member consumes the log.
     if resolved.lock.log.is_some() {
-        // Every member consumes the log; the broker's host reads the server
-        // half of the same leaf.
         out.push((
             "/var/lib/secrets/log.token".to_string(),
             identity::log_token(seed, cluster)?,
         ));
-        if resolved.lock.log.as_ref().map(HostName::as_str) == Some(host) {
+    }
+    for role in roles::of_lock(&resolved.lock) {
+        if role.holds(host)
+            && let Some(credential) = role.credential
+        {
             out.push((
-                "/var/lib/secrets/log-env".to_string(),
-                zeroize::Zeroizing::new(format!(
-                    "IGGY_ROOT_PASSWORD={}\n",
-                    identity::log_token(seed, cluster)?.trim()
-                )),
+                credential.dst.to_string(),
+                (credential.derive)(seed, cluster)?,
             ));
         }
-    }
-    if resolved.lock.cache.as_ref().map(|c| c.host.as_str()) == Some(host) {
-        out.push((
-            "/var/lib/secrets/attic-env".to_string(),
-            cache::env_file(seed, cluster)?,
-        ));
-    }
-    if resolved.lock.builder.as_ref().map(|b| b.host.as_str()) == Some(host) {
-        out.push((
-            "/var/lib/secrets/attic-push.token".to_string(),
-            cache::push_token(seed, cluster)?,
-        ));
     }
     Ok(out)
 }

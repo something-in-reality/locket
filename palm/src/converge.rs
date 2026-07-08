@@ -8,4 +8,5 @@ pub mod deploy;
 pub mod nix;
 pub mod operator;
 pub mod protocol;
+pub(crate) mod roles;
 pub mod status;
