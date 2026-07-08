@@ -67,8 +67,15 @@ impl Event {
 pub trait Payload: prost::Message + prost::Name + Default {}
 impl<T: prost::Message + prost::Name + Default> Payload for T {}
 
+/// The one payload encoding on the log: the content type names the protobuf message. The
+/// host side spells the rule once here; guests generate the same string (build.rs) since an
+/// app links no host crate.
+pub fn content_type_for(full_name: &str) -> String {
+    format!("application/x-protobuf; type={full_name}")
+}
+
 fn content_type<M: prost::Name>() -> String {
-    format!("application/x-protobuf; type={}", M::full_name())
+    content_type_for(&M::full_name())
 }
 
 /// Where a read begins: the consumer's committed offset, the start of the
