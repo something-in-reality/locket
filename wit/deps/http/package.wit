@@ -1,0 +1,3 @@
+/// Local header: upstream declares the package in proxy.wit (the proxy
+/// world), which is not vendored — see VENDOR.md.
+package wasi:http@0.2.12;
