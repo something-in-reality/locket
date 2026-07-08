@@ -234,6 +234,10 @@ impl Log {
         let client = self.client.clone();
         let topic_name = topic.to_owned();
 
+        // Hand-rolled over IggyConsumer, whose contract differs: it wants the
+        // topic to exist up front, surfaces poll errors to the caller, and
+        // keeps a client-side cursor — here retries ride inside the stream
+        // and the committed offset is the broker's.
         Ok(try_stream! {
             let mut next = start_offset(&client, &consumer, &stream_id, &topic_id, from).await;
             loop {
