@@ -1,0 +1,38 @@
+package belmont:blob@0.1.0;
+
+/// Content-addressed bytes beside the log. A ref names bytes by what they
+/// are — hash and size — never by where they live or what they are called;
+/// nothing name- or location-shaped exists here. No delete, no list, no
+/// containers: liveness is the log's fold — a blob is live exactly while an
+/// event refers to it.
+///
+/// Internal by necessity: wasi:blobstore is container-and-name-shaped, the
+/// inverse of this seam. Streams are component-model native (`stream<u8>`),
+/// not wasi:io resources; this interface is one version bump from deletion
+/// the day a content-addressed standard stands.
+interface blob {
+  /// What the bytes are: BLAKE3 hash (32 bytes) and total size in bytes.
+  record ref {
+    hash: list<u8>,
+    size: u64,
+  }
+
+  variant error {
+    /// No reachable holder has the bytes.
+    not-found,
+    /// The bytes do not hash to the ref.
+    corrupt,
+    /// Transport or storage failure.
+    io(string),
+  }
+
+  /// The bytes of `r`, wherever they are: the host resolves locally, then
+  /// over the mesh — the app never sees which, and the log never names a
+  /// location.
+  get: func(r: ref) -> result<stream<u8>, error>;
+
+  /// Store bytes, returning their ref. The host protects the in-flight
+  /// bytes until the event carrying the ref is published; a crash before
+  /// publish leaks nothing.
+  put: func(s: stream<u8>) -> result<ref, error>;
+}
