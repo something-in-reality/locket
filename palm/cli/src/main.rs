@@ -255,9 +255,10 @@ fn main() -> Result<()> {
     }
     // The log's tcp client ERRORs `stream_id_not_found` before the cluster's
     // first publish; `palm status` would echo it ahead of its own error
-    // handling. Cap that one module below ERROR unless RUST_LOG asks otherwise.
+    // handling. ERROR is tracing's least verbose level, so the only per-module
+    // silencer is `off`; RUST_LOG restores it for debugging.
     if std::env::var_os("RUST_LOG").is_none() {
-        filter = filter.add_directive("iggy::tcp::tcp_client=warn".parse()?);
+        filter = filter.add_directive("iggy::tcp::tcp_client=off".parse()?);
     }
     tracing_subscriber::fmt()
         .with_env_filter(filter)

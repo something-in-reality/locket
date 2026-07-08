@@ -24,10 +24,11 @@ async fn main() -> Result<()> {
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
     // The log's tcp client ERRORs `stream_id_not_found` on every poll of a topic
-    // no producer has touched yet — upstream of the resilient consume loop and
-    // harmless. Cap that one module below ERROR unless RUST_LOG asks otherwise.
+    // no producer has touched yet — upstream of the resilient consume loop, which
+    // already reports failures. ERROR is tracing's least verbose level, so the
+    // only per-module silencer is `off`; RUST_LOG restores it for debugging.
     if std::env::var_os("RUST_LOG").is_none() {
-        filter = filter.add_directive("iggy::tcp::tcp_client=warn".parse()?);
+        filter = filter.add_directive("iggy::tcp::tcp_client=off".parse()?);
     }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
