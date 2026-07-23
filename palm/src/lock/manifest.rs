@@ -147,10 +147,8 @@ pub struct ManifestApp {
     pub hosts: Vec<HostName>,
 }
 
-/// `[cluster]` — what holds for the whole cluster: the shared featureset and
-/// the cluster services. A cluster service is a one-per-cluster role a key names onto exactly
-/// one host by construction; compose injects its service there, and nothing
-/// is ever declared as a feature.
+/// `[cluster]` — what holds for the whole cluster: the shared featureset,
+/// the two service tables, the relay, and the cloud members' shared facts.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterDefaults {
@@ -159,22 +157,14 @@ pub struct ClusterDefaults {
     /// against the repo like any other feature.
     #[serde(default)]
     pub features: Vec<FeaturePath>,
-    /// The log's broker. Absent: no broker, no tunnels.
-    pub log: Option<HostName>,
-    /// The nix cache. Absent: hosts substitute from public caches only.
-    /// Every cache credential — signing keypair included — derives from the
-    /// seed, so the host name is the whole declaration.
-    pub cache: Option<HostName>,
-    /// The app services: postgres and the object store, each naming its
-    /// host(s). Absent: none.
-    #[serde(rename = "app-services")]
-    pub app_services: Option<AppServices>,
-    /// The builder — turns locks into signed closures. Absent: whatever host
-    /// palm runs on builds, the degenerate case.
-    pub builder: Option<Builder>,
-    /// Hosts that carry the palm tool — the cluster's operator hosts.
+    /// `[cluster.services]` — what the cluster is. Compose injects each
+    /// service onto its hosts; nothing here is declarable as a feature.
     #[serde(default)]
-    pub palm: Vec<HostName>,
+    pub services: Services,
+    /// `[cluster.app-services]` — what apps consume; each entry backs a
+    /// world import.
+    #[serde(default, rename = "app-services")]
+    pub app_services: AppServices,
     /// Where the mesh homes when no direct path exists. `"default"` leans on
     /// n0's public relays; a table declares our own machine — substrate below
     /// the mesh, belonging to the cluster, not to any host.
@@ -185,19 +175,45 @@ pub struct ClusterDefaults {
 }
 
 impl ClusterDefaults {
-    /// Each declared cluster service with its grammar name and its host.
-    pub fn services(&self) -> impl Iterator<Item = (&'static str, &HostName)> {
+    /// Each declared service: its grammar name, its hosts, and whether it may
+    /// name more than one host today. The grammar is plural everywhere; a
+    /// service that cannot yet be plural refuses at parse, so the manifest
+    /// crosses the distributed transition without changing.
+    fn declared(&self) -> impl Iterator<Item = (&'static str, &[HostName], bool)> {
         [
-            ("log", self.log.as_ref()),
-            ("cache", self.cache.as_ref()),
+            ("log", self.services.log.as_ref().map(|s| &s.hosts), false),
+            (
+                "builder",
+                self.services.builder.as_ref().map(|b| &b.hosts),
+                false,
+            ),
+            (
+                "object",
+                self.services.object.as_ref().map(|o| &o.hosts),
+                true,
+            ),
             (
                 "database",
-                self.app_services.as_ref().and_then(|s| s.database.as_ref()),
+                self.app_services.database.as_ref().map(|d| &d.hosts),
+                false,
             ),
-            ("builder", self.builder.as_ref().map(Builder::host)),
         ]
         .into_iter()
-        .filter_map(|(name, host)| host.map(|h| (name, h)))
+        .filter_map(|(name, hosts, plural)| hosts.map(|h| (name, h.as_slice(), plural)))
+    }
+
+    /// The log's broker host. Validation holds every non-plural service to
+    /// one host, so `first` is the whole list.
+    pub fn log(&self) -> Option<&HostName> {
+        self.services.log.as_ref().and_then(|s| s.hosts.first())
+    }
+
+    /// The database host, under the same one-host rule.
+    pub fn database(&self) -> Option<&HostName> {
+        self.app_services
+            .database
+            .as_ref()
+            .and_then(|d| d.hosts.first())
     }
 }
 
@@ -280,23 +296,43 @@ pub struct CloudDefaults {
     pub image: String,
 }
 
-/// The `builder` declaration: one word names the host, a table names it with
-/// its build knobs.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Builder {
-    /// `builder = "<host>"` — the host, default knobs.
-    Host(HostName),
-    /// `[cluster.builder]` — the host and its build knobs.
-    Table(BuilderDecl),
+/// `[cluster.services]` — what the cluster is. Every service names its hosts
+/// in the one shape; services with knobs extend it, none escape it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Services {
+    /// The log's broker. Absent: no broker, no tunnels.
+    pub log: Option<ServiceDecl>,
+    /// The builder — turns locks into signed closures, with the knobs its
+    /// builds run under. Absent: whatever host palm runs on builds, the
+    /// degenerate case.
+    pub builder: Option<BuilderDecl>,
+    /// The object store's durable holders.
+    pub object: Option<ObjectDecl>,
 }
 
-/// `[cluster.builder]` — the builder host and the knobs its builds run under.
-/// The lock carries this table verbatim: one shape, defaults in one place.
+/// `[cluster.app-services]` — what apps consume. An absent entry backs
+/// nothing; `palm check` holds app demands against this table.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppServices {
+    /// postgres, bound to loopback on its host.
+    pub database: Option<ServiceDecl>,
+}
+
+/// The one service shape: the hosts that hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceDecl {
+    pub hosts: Vec<HostName>,
+}
+
+/// `builder = { hosts, jobs, cores }` — carried into the lock verbatim: one
+/// shape, defaults in one place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuilderDecl {
-    pub host: HostName,
+    pub hosts: Vec<HostName>,
     /// nix `--max-jobs`: concurrent derivations. Default 2 bounds rustc on the
     /// smallest member.
     #[serde(default = "default_jobs")]
@@ -315,56 +351,10 @@ pub(crate) fn default_cores() -> u32 {
     0
 }
 
-impl Builder {
-    pub fn host(&self) -> &HostName {
-        match self {
-            Builder::Host(h) => h,
-            Builder::Table(t) => &t.host,
-        }
-    }
-
-    /// The declaration as one table; the string form takes the default knobs.
-    pub fn decl(&self) -> BuilderDecl {
-        match self {
-            Builder::Host(h) => BuilderDecl {
-                host: h.clone(),
-                jobs: default_jobs(),
-                cores: default_cores(),
-            },
-            Builder::Table(t) => t.clone(),
-        }
-    }
-}
-
-/// `[cluster.app-services]` — the app-services namespace: postgres and the
-/// object store. Both optional; an empty table names neither.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AppServices {
-    /// postgres: a single-node database on this host, bound to loopback.
-    /// Absent: no database.
-    pub database: Option<HostName>,
-    /// The object store's hosts. A bare list names them with the default
-    /// grace; a table adds the grace period.
-    pub object: Option<Object>,
-}
-
-/// The `object` declaration: a bare host list, or a table naming the hosts
-/// with their grace period.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Object {
-    /// `[cluster.app-services] object = ["<host>", …]` — the hosts, default
-    /// grace.
-    Hosts(Vec<HostName>),
-    /// `[cluster.app-services.object]` — the hosts and their grace period.
-    Table(ObjectDecl),
-}
-
-/// `[cluster.app-services.object]` — the object-store hosts and the days a
+/// `object = { hosts, grace-days }` — the durable holders and the days a
 /// tombstoned object lingers before collection.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ObjectDecl {
     pub hosts: Vec<HostName>,
     #[serde(default = "default_grace_days")]
@@ -373,23 +363,6 @@ pub struct ObjectDecl {
 
 fn default_grace_days() -> u32 {
     7
-}
-
-impl Object {
-    pub fn hosts(&self) -> &[HostName] {
-        match self {
-            Object::Hosts(h) => h,
-            Object::Table(t) => &t.hosts,
-        }
-    }
-
-    /// Days a tombstoned object lingers; the list form defaults.
-    pub fn grace_days(&self) -> u32 {
-        match self {
-            Object::Hosts(_) => default_grace_days(),
-            Object::Table(t) => t.grace_days,
-        }
-    }
 }
 
 /// The first name that appears twice — a repeated feature would double-place
@@ -421,9 +394,20 @@ impl Manifest {
         if self.cluster.features.iter().any(|f| f.as_str() == "cloud") {
             bail!("`cloud` is not a feature name — [hosts.<h>.cloud] declares a cloud member");
         }
-        for (service, host) in self.cluster.services() {
-            if !self.hosts.contains_key(host.as_str()) {
-                bail!("cluster names {service} host `{host}` but declares no such host");
+        for (service, hosts, plural) in self.cluster.declared() {
+            if hosts.is_empty() {
+                bail!("service `{service}` names no host");
+            }
+            if !plural && hosts.len() > 1 {
+                bail!("multiple hosts for {service}: not implemented");
+            }
+            if let Some(dup) = first_duplicate(hosts.iter().map(|h| h.as_str())) {
+                bail!("service `{service}` names `{dup}` twice");
+            }
+            for host in hosts {
+                if !self.hosts.contains_key(host.as_str()) {
+                    bail!("cluster names {service} host `{host}` but declares no such host");
+                }
             }
         }
         if let Some(Relay::Named(name)) = &self.cluster.relay
@@ -436,28 +420,8 @@ impl Manifest {
         if self.hosts.contains_key("relay") {
             bail!("`relay` is not a host name — the relay is substrate, declared under [cluster]");
         }
-        if let Some(dup) = first_duplicate(self.cluster.palm.iter().map(|h| h.as_str())) {
-            bail!("cluster palm list names `{dup}` twice");
-        }
-        for host in &self.cluster.palm {
-            if !self.hosts.contains_key(host.as_str()) {
-                bail!("cluster names palm host `{host}` but declares no such host");
-            }
-        }
         if self.cluster.cloud.is_some() && !self.hosts.values().any(|h| h.cloud.is_some()) {
             bail!("[cluster.cloud] names a member image but no host declares [hosts.<h>.cloud]");
-        }
-        let object_hosts = self
-            .cluster
-            .app_services
-            .as_ref()
-            .and_then(|s| s.object.as_ref())
-            .into_iter()
-            .flat_map(Object::hosts);
-        for host in object_hosts {
-            if !self.hosts.contains_key(host.as_str()) {
-                bail!("cluster names object host `{host}` but declares no such host");
-            }
         }
         for (app, decl) in &self.apps {
             if decl.source.trim().is_empty() {
@@ -611,6 +575,85 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("no host declares"), "{err}");
+    }
+
+    #[test]
+    fn services_share_one_shape() {
+        let m = Manifest::parse(
+            r#"
+            [cluster.services]
+            log = { hosts = ["a"] }
+            builder = { hosts = ["a"], jobs = 2, cores = 4 }
+            object = { hosts = ["a", "b"], grace-days = 30 }
+            [cluster.app-services]
+            database = { hosts = ["a"] }
+            [hosts.a]
+            system = "aarch64-linux"
+            features = []
+            [hosts.b]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap();
+        assert_eq!(m.cluster.log().map(|h| h.as_str()), Some("a"));
+        assert_eq!(m.cluster.database().map(|h| h.as_str()), Some("a"));
+        let object = m.cluster.services.object.as_ref().unwrap();
+        assert_eq!(object.hosts.len(), 2);
+        assert_eq!(object.grace_days, 30);
+    }
+
+    #[test]
+    fn a_singular_service_refuses_plurality() {
+        let err = Manifest::parse(
+            r#"
+            [cluster.services]
+            log = { hosts = ["a", "b"] }
+            [hosts.a]
+            system = "aarch64-linux"
+            features = []
+            [hosts.b]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("multiple hosts for log: not implemented"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_service_names_at_least_one_host() {
+        let err = Manifest::parse(
+            r#"
+            [cluster.services]
+            log = { hosts = [] }
+            [hosts.a]
+            system = "aarch64-linux"
+            features = []
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("names no host"), "{err}");
+    }
+
+    #[test]
+    fn the_singular_string_sugar_is_gone() {
+        assert!(
+            Manifest::parse(
+                r#"
+                [cluster.services]
+                log = "a"
+                [hosts.a]
+                system = "aarch64-linux"
+                features = []
+                "#,
+            )
+            .is_err()
+        );
     }
 
     #[test]

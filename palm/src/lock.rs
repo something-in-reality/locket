@@ -14,7 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::lock::manifest::{
-    AppName, Builder, BuilderDecl, CloudDecl, FeaturePath, HostName, Subpath, System, name_type,
+    AppName, BuilderDecl, CloudDecl, FeaturePath, HostName, ObjectDecl, ServiceDecl, Subpath,
+    System, name_type,
 };
 use crate::seed::identity::EndpointId;
 
@@ -72,46 +73,29 @@ impl Pin {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lock {
     pub cluster: String,
-    /// The host that runs the cluster's log; compose injects the broker there
-    /// and points every tunnel at it. Absent: no broker, no tunnels.
+    /// `[cluster.services] log`, verbatim; compose injects the broker on its
+    /// hosts and points every tunnel there. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log: Option<HostName>,
+    pub log: Option<ServiceDecl>,
     /// The operator's log principal: the broker username `palm status`
     /// authenticates as — the read-only reader the deploy ceremony provisions.
     /// A PUBLIC fact; the password is a seed-derived leaf, never here. Present
     /// iff the cluster runs a log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_log: Option<String>,
-    /// The nix cache: its host and its signing public key. The key is a
-    /// derived fact — computed from the seed at resolve, never declared.
-    /// Compose injects the service there and points every host's
-    /// substituters at it.
+    /// `[cluster.app-services] database`, verbatim; compose enables postgres
+    /// on its hosts and every member reaches it over the mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<Cache>,
-    /// The host that runs the cluster's postgres; compose enables the service
-    /// there and every host reaches it over the mesh. Absent: no database.
+    pub database: Option<ServiceDecl>,
+    /// `[cluster.services] builder`, verbatim — the hosts that turn locks
+    /// into signed closures and the knobs their builds run under. Absent: no
+    /// builder, the degenerate direct converge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub database: Option<HostName>,
-    /// The host that turns locks into signed closures, with the knobs its
-    /// builds run under — the manifest's builder table, carried verbatim.
-    /// Absent: no builder, the degenerate direct converge. Locks that predate
-    /// the table carry a bare host string; the knobs then default.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "builder_compat"
-    )]
     pub builder: Option<BuilderDecl>,
-    /// Hosts that carry the palm tool; compose installs it there.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub palm: Vec<HostName>,
-    /// Hosts that hold the object store. Empty: no object store.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub object_hosts: Vec<HostName>,
-    /// Days a tombstoned object lingers before collection. Absent when no
-    /// object store is named.
+    /// `[cluster.services] object`, verbatim — the durable holders and the
+    /// grace window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub object_grace_days: Option<u32>,
+    pub object: Option<ObjectDecl>,
     /// The delivery verifying key, hex — hosts check pushed secret bundles
     /// against it. A derived fact, like the cache key: the lock distributes
     /// the trust, the seed holds the pen. Absent only in pre-derivation locks.
@@ -135,15 +119,6 @@ pub struct Lock {
 pub struct App {
     pub source: String,
     pub hosts: Vec<HostName>,
-}
-
-/// The cache as the lock carries it. Both halves derive from declarations:
-/// the host from `[cluster] cache`, the key from the seed.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Cache {
-    pub host: HostName,
-    /// The cache's nix signing public key (`012:…`).
-    pub key: String,
 }
 
 /// A file placed onto a host: repo-relative `src` lands at the absolute `dst`,
@@ -231,16 +206,23 @@ pub struct Host {
     pub files: Vec<File>,
 }
 
-/// Committed locks predate the builder table: they carry the builder as a
-/// bare host string beside flat knob fields. Pushed revs are immutable, so
-/// the string form parses forever (knobs default); push re-authors the table.
-fn builder_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BuilderDecl>, D::Error> {
-    Ok(Option::<Builder>::deserialize(d)?
-        .as_ref()
-        .map(Builder::decl))
-}
-
 impl Lock {
+    /// The log's broker host — validation holds the service to one host, so
+    /// `first` is the whole list.
+    pub fn log_host(&self) -> Option<&HostName> {
+        self.log.as_ref().and_then(|s| s.hosts.first())
+    }
+
+    /// The database host, under the same one-host rule.
+    pub fn database_host(&self) -> Option<&HostName> {
+        self.database.as_ref().and_then(|s| s.hosts.first())
+    }
+
+    /// The builder host, under the same one-host rule.
+    pub fn builder_host(&self) -> Option<&HostName> {
+        self.builder.as_ref().and_then(|b| b.hosts.first())
+    }
+
     /// nix `--max-jobs` for this cluster's builds; the builder's declared
     /// default when the lock names none.
     pub fn jobs(&self) -> u32 {

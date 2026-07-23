@@ -35,7 +35,7 @@ async fn main() -> Result<()> {
     info!(host = %config.host, id = %endpoint.id(), "joined the network");
 
     // Every host carries ssh over the mesh; a host running a cluster service
-    // (log, cache, database) serves its ALPN, every other host carries the same
+    // (log, database) serves its ALPN, every other host carries the same
     // loopback address to it. All ride one router — an endpoint accepts a
     // single ALPN set.
     let mut forwards = vec![
@@ -44,7 +44,6 @@ async fn main() -> Result<()> {
     ];
     for (name, alpn, service) in [
         ("log", tunnel::LOG_ALPN, &config.log),
-        ("cache", tunnel::CACHE_ALPN, &config.cache),
         ("database", tunnel::DATABASE_ALPN, &config.database),
     ] {
         let Some(service) = service else { continue };

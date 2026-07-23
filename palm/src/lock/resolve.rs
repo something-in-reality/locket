@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::Seed;
-use crate::lock::manifest::{Builder, Manifest, Relay};
-use crate::lock::{App, Cache, Lock, Pin};
+use crate::lock::manifest::{Manifest, Relay};
+use crate::lock::{App, Lock, Pin};
 
 mod check;
 mod features;
@@ -122,43 +122,21 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         Relay::Named(name) => name.clone(),
         Relay::Owned(decl) => format!("https://{}", decl.domain),
     });
-    let cache = manifest
-        .cluster
-        .cache
-        .clone()
-        .map(|host| -> Result<_> {
-            Ok(Cache {
-                host,
-                key: crate::converge::cache::public_key(seed, &name)?,
-            })
-        })
-        .transpose()?;
-    let object = manifest
-        .cluster
-        .app_services
-        .as_ref()
-        .and_then(|s| s.object.as_ref());
 
     let lock = Lock {
         cluster: name.clone(),
-        log: manifest.cluster.log.clone(),
+        log: manifest.cluster.services.log.clone(),
         // The operator reader exists exactly when a broker does — one principal,
         // declared from the seed's grammar, its password never leaving the seed.
         operator_log: manifest
             .cluster
+            .services
             .log
             .as_ref()
             .map(|_| crate::seed::identity::OPERATOR_LOG_USER.to_string()),
-        cache,
-        database: manifest
-            .cluster
-            .app_services
-            .as_ref()
-            .and_then(|s| s.database.clone()),
-        builder: manifest.cluster.builder.as_ref().map(Builder::decl),
-        palm: manifest.cluster.palm.clone(),
-        object_hosts: object.map(|o| o.hosts().to_vec()).unwrap_or_default(),
-        object_grace_days: object.map(|o| o.grace_days()),
+        database: manifest.cluster.app_services.database.clone(),
+        builder: manifest.cluster.services.builder.clone(),
+        object: manifest.cluster.services.object.clone(),
         deliver_key: Some(crate::seed::identity::deliver_key(seed, &name)?),
         relay,
         // resolve is pure; the impure edge computes the pin after minting and

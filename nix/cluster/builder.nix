@@ -7,11 +7,12 @@
   ...
 }:
 let
+  builder = config.cluster.builder or null;
   own = config.nixpkgs.hostPlatform.system;
   foreign = lib.unique (
     lib.filter (s: s != own) (lib.mapAttrsToList (_: host: host.system) config.cluster.hosts)
   );
 in
-lib.mkIf (config.cluster.builder.host or null == config.networking.hostName) {
+lib.mkIf (builder != null && lib.elem config.networking.hostName builder.hosts) {
   boot.binfmt.emulatedSystems = foreign;
 }

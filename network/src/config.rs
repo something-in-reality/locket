@@ -21,8 +21,6 @@ pub struct Config {
     pub relay: Option<String>,
     /// The cluster log; absent until the log host exists.
     pub log: Option<Service>,
-    /// The cluster cache; absent until the cache host exists.
-    pub cache: Option<Service>,
     /// The cluster database; absent until the database host exists.
     pub database: Option<Service>,
     /// Every other roster member.

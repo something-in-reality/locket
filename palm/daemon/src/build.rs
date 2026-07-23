@@ -1,6 +1,6 @@
 //! The builder role: consume build instructions, build every host of the
-//! rev's committed lock, push each closure to the cache, publish a deploy
-//! per host. Seedless — the rev's lock is the truth it builds.
+//! rev's committed lock, publish a deploy per host. Seedless — the rev's
+//! lock is the truth it builds.
 
 use std::path::Path;
 
@@ -9,13 +9,10 @@ use event_log::{Cursor, Log};
 use futures_util::{StreamExt, pin_mut};
 use palm::HostName;
 use palm::converge::protocol::{self, Build, Deploy};
-use palm::converge::{cache, deploy, nix};
+use palm::converge::{deploy, nix};
 use palm::lock::Lock;
 use palm::repo::remote;
 use tracing::{info, warn};
-
-/// The builder's push credential, delivered by palm every deploy.
-const PUSH_TOKEN: &str = "/var/lib/secrets/attic-push.token";
 
 pub async fn run(log: Log, host: String) -> Result<()> {
     let consumer = format!("{host}-builder");
@@ -68,8 +65,9 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
     deploy::converged(&failed)
 }
 
-/// One host's build-and-publish: build the closure, push it to the cache,
-/// publish its deploy instruction.
+/// One host's build-and-publish: build the closure, publish its deploy
+/// instruction. The closure travels once the object store serves it; until
+/// then only the builder's own host can realize it.
 async fn enact_host(
     log: &Log,
     root: &Path,
@@ -78,17 +76,15 @@ async fn enact_host(
     host: &HostName,
     rev: &str,
 ) -> Result<()> {
-    let (toplevel, pushed) = tokio::task::block_in_place(|| -> Result<_> {
-        let toplevel = nix::build(
+    let toplevel = tokio::task::block_in_place(|| -> Result<_> {
+        nix::build(
             root,
             lock_path,
             host.as_str(),
             "toplevel",
             lock.jobs(),
             lock.cores(),
-        )?;
-        let pushed = push(&toplevel)?;
-        Ok((toplevel, pushed))
+        )
     })?;
     log.publish(
         protocol::DEPLOY,
@@ -99,14 +95,6 @@ async fn enact_host(
         },
     )
     .await?;
-    info!(host = %host, pushed, closure = %toplevel.display(), "built, pushed, published");
+    info!(host = %host, closure = %toplevel.display(), "built, published");
     Ok(())
-}
-
-/// Push a closure to the cache, reading the delivered push token; returns the
-/// number of paths uploaded.
-fn push(toplevel: &Path) -> Result<usize> {
-    let token =
-        std::fs::read_to_string(PUSH_TOKEN).with_context(|| format!("reading {PUSH_TOKEN}"))?;
-    cache::push(token.trim(), toplevel)
 }

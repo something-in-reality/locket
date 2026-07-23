@@ -10,7 +10,7 @@
 let
   database = config.cluster.database or null;
 in
-lib.mkIf (database == config.networking.hostName) {
+lib.mkIf (database != null && lib.elem config.networking.hostName database.hosts) {
   # The nixpkgs module owns the unit name; the alias answers to the 012-
   # role every other service carries, without forking the module.
   systemd.services.postgresql.aliases = [ "012-database.service" ];

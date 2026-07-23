@@ -104,10 +104,8 @@ let
           ./cluster/network.nix
           ./cluster/palm-daemon.nix
           ./cluster/log.nix
-          ./cluster/cache.nix
           ./cluster/database.nix
           ./cluster/builder.nix
-          ./cluster/palm.nix
         ]
         ++ map (sub: route (import (tree + "/${sub}"))) host.modules
         ++ map (u: userModule u (import (tree + "/${u.module}"))) host.users

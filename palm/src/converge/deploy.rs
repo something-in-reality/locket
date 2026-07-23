@@ -9,7 +9,7 @@ use event_log::Log;
 
 use crate::Seed;
 use crate::converge::protocol::{self, Deploy};
-use crate::converge::{activate, cache, cloud, nix, operator, roles};
+use crate::converge::{activate, cloud, nix, operator, roles};
 use crate::lock::manifest::HostName;
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
@@ -57,8 +57,7 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Res
 ///
 /// Exit contract: a nonzero exit means the deploy did not fully succeed.
 /// Every failed leg — cloud converge, a host's converge, secret delivery —
-/// is reported and joins the nonzero exit. Only the cache-ensure step is
-/// best-effort: hosts converge while the cache catches up.
+/// is reported and joins the nonzero exit.
 pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
     let runtime = tokio::runtime::Runtime::new()?;
@@ -72,7 +71,7 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
     });
 
     let local = local_host(&resolved);
-    let builder = resolved.lock.builder.as_ref().map(|b| b.host.clone());
+    let builder = resolved.lock.builder_host().cloned();
 
     // The whole builder/degenerate difference: which hosts this pass
     // converges directly. The builder cannot ride itself — palm converges it,
@@ -98,8 +97,6 @@ pub fn reconcile(seed: &Seed, cluster: &Path) -> Result<()> {
             println!("{host}: remote — awaiting network transport");
         }
     }
-
-    ensure_cache(seed, &resolved);
 
     // One log session serves every log-facing leg, opened once the converges
     // may have stood the broker up; each leg that needs it fails on its own
@@ -407,18 +404,6 @@ pub(crate) fn derived(
         }
     }
     Ok(out)
-}
-
-/// Best-effort every pass: the cache converges to the derived facts once its
-/// host listens. Failure is a report, not a stop — hosts converge fine while
-/// the cache catches up.
-fn ensure_cache(seed: &Seed, resolved: &Resolved) {
-    if resolved.lock.cache.is_none() {
-        return;
-    }
-    if let Err(e) = cache::ensure(seed, &resolved.lock.cluster) {
-        println!("cache: not ensured — {e:#}");
-    }
 }
 
 fn short(store_path: &Path) -> String {

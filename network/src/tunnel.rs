@@ -13,7 +13,6 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::network::{Endpoint, EndpointAddr};
 
 pub const LOG_ALPN: &[u8] = b"012/log/0";
-pub const CACHE_ALPN: &[u8] = b"012/cache/0";
 pub const DATABASE_ALPN: &[u8] = b"012/database/0";
 /// Every host serves its own deliver door — pushed secrets land here.
 pub const DELIVER_ALPN: &[u8] = b"012/deliver/0";

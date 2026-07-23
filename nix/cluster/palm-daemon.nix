@@ -1,7 +1,6 @@
 # 012-palm-daemon: consumes deploy instructions from the log and switches the
-# system. On the builder host it also consumes build instructions and pushes
-# closures to the cache over attic's HTTP API — one daemon, the role a
-# cluster fact.
+# system. On the builder host it also consumes build instructions and builds
+# every member's closure — one daemon, the role a cluster fact.
 {
   lib,
   pkgs,
@@ -9,7 +8,9 @@
   ...
 }:
 let
-  builder = config.cluster.builder.host or null == config.networking.hostName;
+  builder =
+    config.cluster.builder or null != null
+    && lib.elem config.networking.hostName config.cluster.builder.hosts;
 in
 {
   # Root, no sandbox: its whole job is switching the system. Its log

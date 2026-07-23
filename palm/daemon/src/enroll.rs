@@ -140,7 +140,7 @@ async fn read_metadata() -> Result<Medium> {
 /// disk (an ISO boot), or switch the very disk the image booted from.
 async fn enact(
     carrier: Carrier,
-    conn: &iroh::endpoint::Connection,
+    _conn: &iroh::endpoint::Connection,
     recv: iroh::endpoint::RecvStream,
 ) -> Result<()> {
     let mut recv = BufReader::new(recv);
@@ -155,74 +155,10 @@ async fn enact(
         "offer: host `{}` of cluster `{}` ({})",
         offer.host, offer.cluster, offer.closure
     );
-    // With a cache offered, recreate its one address locally: every
-    // connection to it rides the session as one more stream. The closure
-    // then substitutes — parallel, compressed, resumable — and the enroll
-    // stream itself carried only identity and secrets.
-    let tunnel = match &offer.substitute {
-        Some(_) => Some(serve_cache(conn.clone()).await?),
-        None => None,
-    };
-    let outcome = match carrier {
+    match carrier {
         Carrier::Disk => enact_metal(&offer, recv).await,
         Carrier::Metadata => enact_cloud(&offer, recv).await,
-    };
-    if let Some(tunnel) = tunnel {
-        tunnel.abort();
     }
-    outcome
-}
-
-/// The cache's own loopback address, alive on the installer: accepted TCP
-/// connections become session streams palm pipes to the real cache.
-async fn serve_cache(conn: iroh::endpoint::Connection) -> Result<tokio::task::JoinHandle<()>> {
-    let listener = tokio::net::TcpListener::bind(CACHE_ADDR)
-        .await
-        .with_context(|| format!("binding {CACHE_ADDR}"))?;
-    Ok(tokio::spawn(async move {
-        while let Ok((mut tcp, _)) = listener.accept().await {
-            let conn = conn.clone();
-            tokio::spawn(async move {
-                match conn.open_bi().await {
-                    Ok((send, recv)) => {
-                        let mut stream = tokio::io::join(recv, send);
-                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
-                    }
-                    Err(e) => println!("cache stream refused: {e}"),
-                }
-            });
-        }
-    }))
-}
-
-/// One address for the cache everywhere — members carry it, the installer
-/// recreates it (palm/src/converge/cache.rs pins the same constant).
-const CACHE_ADDR: &str = "127.0.0.1:8090";
-
-/// Substitute the closure from the session-served cache, into the store
-/// `store` names, trusting exactly the offered key.
-async fn fetch_by_substitution(
-    offer: &palm::mesh::enroll::Offer,
-    key: &str,
-    store: &str,
-) -> Result<()> {
-    sh(
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command",
-            "copy",
-            "--option",
-            "trusted-public-keys",
-            key,
-            "--from",
-            &format!("http://{CACHE_ADDR}/012"),
-            "--to",
-            store,
-            &offer.closure,
-        ],
-    )
-    .await
 }
 
 /// Partition, import the closure under /mnt, write the identity into the
@@ -236,10 +172,7 @@ async fn enact_metal(
     println!("target disk: {disk}");
     partition(&disk).await?;
     bind_pool().await?;
-    match &offer.substitute {
-        Some(sub) => fetch_by_substitution(offer, &sub.key, "local?root=/mnt").await?,
-        None => import(recv, &["--store", "local?root=/mnt"]).await?,
-    }
+    import(recv, &["--store", "local?root=/mnt"]).await?;
     write_key("/mnt/persist", &offer.key)?;
     write_secrets("/mnt/persist", &offer.secrets)?;
     install(&offer.closure).await
@@ -255,10 +188,7 @@ async fn enact_cloud(
     offer: &palm::mesh::enroll::Offer,
     recv: BufReader<iroh::endpoint::RecvStream>,
 ) -> Result<()> {
-    match &offer.substitute {
-        Some(sub) => fetch_by_substitution(offer, &sub.key, "local").await?,
-        None => import(recv, &[]).await?,
-    }
+    import(recv, &[]).await?;
     write_key("", &offer.key)?;
     write_secrets("", &offer.secrets)?;
     sh(

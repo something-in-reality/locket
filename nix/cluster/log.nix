@@ -10,8 +10,9 @@
 }:
 let
   addr = (import ./addrs.nix).log;
+  log = config.cluster.log or null;
 in
-lib.mkIf (config.cluster.log or null == config.networking.hostName) {
+lib.mkIf (log != null && lib.elem config.networking.hostName log.hosts) {
   systemd.services."012-log" = {
     description = "012 log (Iggy broker)";
     wantedBy = [ "multi-user.target" ];
