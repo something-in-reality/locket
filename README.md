@@ -14,7 +14,6 @@ event-log/      the log client — a thin front over Iggy
 runtime/        the data-plane host: 012-runtime (apps from the log) + 012-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
 wit/            the interface home: vendored wasi/spin packages + belmont:object, gated for drift and resolve
-render/         the surface floor (the 012-render binary) + render/clock (prototype, redesign pending)
 nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
 flake.nix       wires everything; exposes lib.composeLock, buildApp, memberImage, the app template
 ```

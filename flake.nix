@@ -1,7 +1,7 @@
 # belmont: the deploy plane (palm, composeLock) and the data plane (runtime,
 # buildApp, the app template). Coupled to no cluster repo — the CLI applies
 # composeLock to a fresh lock each invocation. One nix module per job:
-# toolchain.nix, host.nix, app.nix, render.nix, lib.nix.
+# toolchain.nix, host.nix, app.nix, lib.nix.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -52,7 +52,6 @@
         imports = [
           toolchainModule
           ./nix/build/host.nix
-          ./nix/build/render.nix
           ./nix/lib.nix
         ];
 
