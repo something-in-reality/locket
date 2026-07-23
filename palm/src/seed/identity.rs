@@ -202,6 +202,35 @@ pub fn deliver_signing(seed: &Seed, cluster: &str) -> Result<ed25519_dalek::Sign
     Ok(ed25519_dalek::SigningKey::from_bytes(&scalar))
 }
 
+/// The closure signing secret (`/var/lib/secrets/nix-signing.key`), in nix's
+/// secret-key-file format — the builder signs every store path it builds;
+/// the signature travels with the artifact.
+pub fn nix_signing_secret(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
+    use base64::Engine;
+    let key = nix_signing(seed, cluster)?;
+    Ok(Zeroizing::new(format!(
+        "{cluster}:{}\n",
+        base64::engine::general_purpose::STANDARD.encode(key.to_keypair_bytes())
+    )))
+}
+
+/// The closure signing public key (`<cluster>:…`) — a derived lock fact every
+/// member holds in its trusted keys. Named by cluster, so a host holding
+/// membership in two clusters trusts two distinct keys.
+pub fn nix_signing_key(seed: &Seed, cluster: &str) -> Result<String> {
+    use base64::Engine;
+    Ok(format!(
+        "{cluster}:{}",
+        base64::engine::general_purpose::STANDARD
+            .encode(nix_signing(seed, cluster)?.verifying_key().to_bytes())
+    ))
+}
+
+fn nix_signing(seed: &Seed, cluster: &str) -> Result<ed25519_dalek::SigningKey> {
+    let scalar = role_key(seed, cluster, "nix-signing")?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&scalar))
+}
+
 /// The delivery verifying key, hex — a derived lock fact every host renders
 /// into its daemon's config.
 pub fn deliver_key(seed: &Seed, cluster: &str) -> Result<String> {
@@ -245,6 +274,27 @@ mod tests {
         let a = node_id(&seed(), "dev", "server").unwrap();
         let b = node_id(&seed(), "prod", "server").unwrap();
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn signing_keys_are_cluster_scoped_and_consistent() {
+        use base64::Engine;
+        let b64 = &base64::engine::general_purpose::STANDARD;
+        assert_ne!(
+            nix_signing_key(&seed(), "dev").unwrap(),
+            nix_signing_key(&seed(), "prod").unwrap()
+        );
+        // The secret file's keypair tail is the published public half, or the
+        // builder would sign with a key nobody trusts.
+        let secret = nix_signing_secret(&seed(), "dev").unwrap();
+        let keypair = b64
+            .decode(secret.trim().strip_prefix("dev:").unwrap())
+            .unwrap();
+        let public = nix_signing_key(&seed(), "dev").unwrap();
+        assert_eq!(
+            keypair[32..],
+            b64.decode(public.strip_prefix("dev:").unwrap()).unwrap()
+        );
     }
 
     #[test]

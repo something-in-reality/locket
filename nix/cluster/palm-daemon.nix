@@ -13,6 +13,12 @@ let
     && lib.elem config.networking.hostName config.cluster.builder.hosts;
 in
 {
+  # Every member trusts the cluster's closure signing key — a lock fact,
+  # minted by the builder at build, verified by nix at substitution.
+  nix.settings.trusted-public-keys = lib.optional (
+    config.cluster.signing_key or null != null
+  ) config.cluster.signing_key;
+
   # Root, no sandbox: its whole job is switching the system. Its log
   # connection is resilient, so no ordering on the network or the broker.
   systemd.services."012-palm-daemon" = {

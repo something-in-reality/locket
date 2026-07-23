@@ -41,7 +41,11 @@ fn log_env(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
     )))
 }
 
-fn table<'a>(log: Option<&'a HostName>, database: Option<&'a HostName>) -> [Role<'a>; 2] {
+fn table<'a>(
+    log: Option<&'a HostName>,
+    database: Option<&'a HostName>,
+    builder: Option<&'a HostName>,
+) -> [Role<'a>; 3] {
     [
         Role {
             host: log,
@@ -56,15 +60,27 @@ fn table<'a>(log: Option<&'a HostName>, database: Option<&'a HostName>) -> [Role
             state: &["/var/lib/postgresql"],
             credential: None,
         },
+        Role {
+            host: builder,
+            state: &[],
+            credential: Some(Credential {
+                dst: "/var/lib/secrets/nix-signing.key",
+                derive: identity::nix_signing_secret,
+            }),
+        },
     ]
 }
 
 /// The roles as the manifest declares them — resolve's view, before a lock exists.
-pub(crate) fn of_manifest(manifest: &Manifest) -> [Role<'_>; 2] {
-    table(manifest.cluster.log(), manifest.cluster.database())
+pub(crate) fn of_manifest(manifest: &Manifest) -> [Role<'_>; 3] {
+    table(
+        manifest.cluster.log(),
+        manifest.cluster.database(),
+        manifest.cluster.builder(),
+    )
 }
 
 /// The roles as the lock records them — deploy's view.
-pub(crate) fn of_lock(lock: &Lock) -> [Role<'_>; 2] {
-    table(lock.log_host(), lock.database_host())
+pub(crate) fn of_lock(lock: &Lock) -> [Role<'_>; 3] {
+    table(lock.log_host(), lock.database_host(), lock.builder_host())
 }

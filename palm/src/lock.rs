@@ -96,8 +96,13 @@ pub struct Lock {
     /// grace window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<ObjectDecl>,
+    /// The closure signing public key (`<cluster>:…`) every member trusts;
+    /// present iff a builder is declared. A derived fact — the seed holds the
+    /// pen, the lock distributes the trust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key: Option<String>,
     /// The delivery verifying key, hex — hosts check pushed secret bundles
-    /// against it. A derived fact, like the cache key: the lock distributes
+    /// against it. A derived fact, like the signing key: the lock distributes
     /// the trust, the seed holds the pen. Absent only in pre-derivation locks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_key: Option<String>,

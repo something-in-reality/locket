@@ -65,9 +65,12 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
     deploy::converged(&failed)
 }
 
-/// One host's build-and-publish: build the closure, publish its deploy
-/// instruction. The closure travels once the object store serves it; until
-/// then only the builder's own host can realize it.
+/// The builder's signing credential, delivered by palm every deploy.
+const SIGNING_KEY: &str = "/var/lib/secrets/nix-signing.key";
+
+/// One host's build-and-publish: build the closure, sign it, publish its
+/// deploy instruction. The closure travels once the object store serves it;
+/// until then only the builder's own host can realize it.
 async fn enact_host(
     log: &Log,
     root: &Path,
@@ -77,14 +80,16 @@ async fn enact_host(
     rev: &str,
 ) -> Result<()> {
     let toplevel = tokio::task::block_in_place(|| -> Result<_> {
-        nix::build(
+        let toplevel = nix::build(
             root,
             lock_path,
             host.as_str(),
             "toplevel",
             lock.jobs(),
             lock.cores(),
-        )
+        )?;
+        nix::sign(&toplevel, Path::new(SIGNING_KEY))?;
+        Ok(toplevel)
     })?;
     log.publish(
         protocol::DEPLOY,

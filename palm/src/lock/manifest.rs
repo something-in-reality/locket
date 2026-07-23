@@ -215,6 +215,11 @@ impl ClusterDefaults {
             .as_ref()
             .and_then(|d| d.hosts.first())
     }
+
+    /// The builder host, under the same one-host rule.
+    pub fn builder(&self) -> Option<&HostName> {
+        self.services.builder.as_ref().and_then(|b| b.hosts.first())
+    }
 }
 
 #[derive(Debug, Deserialize)]

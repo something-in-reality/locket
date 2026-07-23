@@ -137,6 +137,13 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         database: manifest.cluster.app_services.database.clone(),
         builder: manifest.cluster.services.builder.clone(),
         object: manifest.cluster.services.object.clone(),
+        signing_key: manifest
+            .cluster
+            .services
+            .builder
+            .as_ref()
+            .map(|_| crate::seed::identity::nix_signing_key(seed, &name))
+            .transpose()?,
         deliver_key: Some(crate::seed::identity::deliver_key(seed, &name)?),
         relay,
         // resolve is pure; the impure edge computes the pin after minting and
