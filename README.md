@@ -35,21 +35,21 @@ nixosConfigurations         (closures)
 ## Cluster services
 
 `[cluster]` names one-per-cluster roles onto hosts, each a bare host name:
-`log` (the broker), `cache` (the nix cache), `builder` (turns locks into
-signed closures; palm publishes a build instruction and sheds building, but
-the builder host itself is always converged directly by palm — the builder
-cannot ride itself; as a table, `[cluster.builder]` adds `jobs` — nix
-max-jobs, default 2 — and `cores`, default the whole machine). The app-services
+`log` (the broker), `builder` (turns pushed revs into signed closures: it
+consumes the Build fact, builds every host — its own included — ingests the
+closures into the store, and publishes a Deploy per host; each member,
+the builder's included, converges itself from those facts; as a table,
+`[cluster.builder]` adds `jobs` — nix max-jobs, default 2 — and `cores`,
+default the whole machine). The app-services
 plane nests under `[cluster.app-services]`: `database = "<host>"` (single-node
 postgres, loopback-bound, dialed over the mesh) and `object = ["<host>", …]`
 (the store's durable holders; as a table, `[cluster.app-services.object]` adds
 `grace_days`, default 7). Every credential a service reads derives from the seed
-and is delivered — nothing key-shaped is ever declared. The builder pushes
-its closures to the cache over attic's HTTP API — no client on the host. The
+and is delivered — nothing key-shaped is ever declared. The
 relay is not a host: `relay = "default"` borrows n0's public set,
 `[cluster.relay]` declares our own substrate below the mesh, composed by
 `relayImage` and converged by machine replacement. Dropping `[cluster.relay]`
-decommissions it — the next deploy applies an empty cloud config that prunes
+decommissions it — the next push applies an empty cloud config that prunes
 its resources.
 
 ## Gate
@@ -64,16 +64,16 @@ integration tests. Run once per landing, before any push.
 ## Commands
 
 ```sh
-palm push   --cluster ~/infra/clusters/dev --seed ~/seed.key
-palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
+palm push --cluster ~/infra/clusters/dev --seed ~/seed.key
 ```
 
-`--seed` is the 32-byte hex root of trust. `palm push` re-authors every
-cluster's lock and cloud config, commits what it wrote (palm's one
-auto-commit), and pushes — lock freshness is by construction. `palm deploy`
-reads remote main, converges the local host, and publishes instructions the
-other hosts' 012-member daemons consume — or one build instruction, when
-the cluster names a builder.
+`--seed` is the 32-byte hex root of trust. `palm push` is the plane's one
+trigger: it re-authors every cluster's lock and cloud config, commits what
+it wrote (palm's one auto-commit), and pushes — lock freshness is by
+construction — then publishes the Build fact, delivers secrets to every born
+host over the mesh, and converges cloud resources. The builder consumes the
+Build and publishes a Deploy per host; each host's 012-member converges
+itself. `palm build` builds closures from remote main, touching no machine.
 
 ## ssh
 

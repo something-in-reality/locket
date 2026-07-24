@@ -1,6 +1,7 @@
 //! The cluster-role table, one home: which host holds each role, the service
 //! state that must survive there, and the derived credential its services
-//! read. resolve maps it into persist facts; deploy maps it into deliveries.
+//! read. resolve maps it into persist facts; push and enroll map it into
+//! deliveries.
 
 use anyhow::Result;
 use zeroize::Zeroizing;
@@ -80,7 +81,7 @@ pub(crate) fn of_manifest(manifest: &Manifest) -> [Role<'_>; 3] {
     )
 }
 
-/// The roles as the lock records them — deploy's view.
+/// The roles as the lock records them — the delivery view.
 pub(crate) fn of_lock(lock: &Lock) -> [Role<'_>; 3] {
     table(lock.log_host(), lock.database_host(), lock.builder_host())
 }

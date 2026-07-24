@@ -15,9 +15,9 @@ use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
 
-/// Deploy's tofu litter — state (resource attributes in cleartext) and the
-/// plugin dir — is machine-local and never enters the data repo. The ignore
-/// ships committed beside the render, so `tofu apply` drops into a covered dir.
+/// tofu's litter — state (resource attributes in cleartext) and the plugin
+/// dir — is machine-local and never enters the data repo. The ignore ships
+/// committed beside the render, so `tofu apply` drops into a covered dir.
 const CLOUD_GITIGNORE: &str = "terraform.tfstate*\n.terraform/\n";
 
 /// Write `clusters/<c>/cloud/main.tf.json`. With an owned relay, the relay's
@@ -38,8 +38,8 @@ pub fn commit(seed: &Seed, resolved: &Resolved, root: &Path) -> Result<Vec<PathB
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join("main.tf.json");
     write_if_changed(&path, &rendered)?;
-    // The ignore is a committed artifact beside the render: deploy authors no
-    // untracked file in the data repo.
+    // The ignore is a committed artifact beside the render: the ceremony
+    // authors no untracked file in the data repo.
     let gitignore = dir.join(".gitignore");
     write_if_changed(&gitignore, CLOUD_GITIGNORE)?;
     Ok(vec![path, gitignore])
@@ -92,8 +92,8 @@ fn providers() -> Value {
     })
 }
 
-/// Apply cloud resources; called before host convergence. Unset
-/// `DIGITALOCEAN_TOKEN` is tolerated — hosts deploy fine without it.
+/// Apply cloud resources — a push ceremony leg. Unset `DIGITALOCEAN_TOKEN`
+/// is tolerated — hosts release fine without it.
 pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
     let Some(dir) = rendered_dir(resolved, root) else {
         return Ok(());
@@ -108,7 +108,7 @@ pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
 }
 
 /// Ensure `host`'s droplet exists and boots with `user_data` — the enroll
-/// medium. Enroll's step, never deploy's: the payload is session-scoped.
+/// medium. Enroll's step, never push's: the payload is session-scoped.
 /// Replacement is the mechanism — a cloud re-enroll is a fresh droplet, as a
 /// metal re-enroll is a wiped disk.
 pub fn provision(resolved: &Resolved, root: &Path, host: &str, user_data: &str) -> Result<()> {

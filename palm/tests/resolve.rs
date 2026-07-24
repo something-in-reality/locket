@@ -47,7 +47,7 @@ fn fixture(root: &Path) {
     write(root, "features/dev/helix.nix", "");
     // Grouped feature: home tree sits below a feature subdir (features/dev/git/home/…).
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
-    // A .secret on a cluster feature: skipped at resolve, delivered at deploy.
+    // A .secret on a cluster feature: skipped at resolve, delivered at push.
     write(root, "features/nix/root/run/secrets/token.secret", "tok\n");
     write(root, "features/nix/root/etc/foo.conf", "x\n");
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
@@ -86,7 +86,7 @@ fn resolve_projects_a_minimal_cluster() {
     assert_eq!(host.modules.len(), 4);
 
     // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
-    // .secret files excluded — deploy-time delivery, not lock entries.
+    // .secret files excluded — delivered at push and enroll, not lock entries.
     assert_eq!(host.files.len(), 3);
     let identity = host
         .files

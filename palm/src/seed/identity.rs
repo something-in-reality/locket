@@ -89,7 +89,7 @@ pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
 }
 
 /// The delivered key file body (`/var/lib/012-member/iroh.key`): the host's iroh
-/// secret as 64 hex characters. Deploy writes it; the member daemon reads it.
+/// secret as 64 hex characters. Enroll writes it; the member daemon reads it.
 pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
     let root = host_root(seed, cluster, host)?;
     let key = iroh_key(&root)?;
@@ -112,7 +112,7 @@ pub fn log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
 }
 
 /// The broker username the operator authenticates as: a read-only reader the
-/// deploy ceremony provisions, distinct from the broker root every host uses.
+/// push ceremony provisions, distinct from the broker root every host uses.
 pub const OPERATOR_LOG_USER: &str = "operator";
 
 /// The operator's log credential: the seed-derived password `palm status`
@@ -169,7 +169,7 @@ fn age_identity(scalar: &[u8; 32]) -> Result<Zeroizing<String>> {
 }
 
 /// The cluster secret recipient: `.secret` files are encrypted at rest to it,
-/// so plaintext exists only in the seed-holder's memory at deploy.
+/// so plaintext exists only in the seed-holder's memory at delivery.
 pub fn secret_recipient(seed: &Seed) -> Result<String> {
     let root = secret_root(seed)?;
     let scalar = secrets_scalar(&root)?;

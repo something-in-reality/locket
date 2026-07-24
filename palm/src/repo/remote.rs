@@ -1,6 +1,7 @@
-//! The remote main: deploys build what is pushed, by construction. The local
-//! clone is a pointer — remote url, cluster name, tofu state — never a source
-//! of bytes; `fetch` brings the pushed rev to the store as the build root.
+//! The remote main: the plane builds what is pushed, by construction. The
+//! local clone is a pointer — remote url, cluster name, tofu state — never a
+//! source of bytes; `fetch` brings the pushed rev to the store as the build
+//! root.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

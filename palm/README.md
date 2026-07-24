@@ -1,6 +1,6 @@
 # palm
 
-The deploy pipeline, one direction: manifest → resolve → lock → deploy. One library; `cli/` (the `palm`
+The release pipeline, one direction: manifest → resolve → lock → push. One library; `cli/` (the `palm`
 binary) is its thin binary, and the member daemon links it for the converge-plane semantics.
 
 ## The map
@@ -15,20 +15,19 @@ Groups in dependency order — each uses only groups above it.
 | `lock` (root) | the artifact nix consumes: facts plus a pin, generated and committed |
 | **`seed/`** | **the seed, its keys, its secrets** |
 | `seed::identity` | one seed → per-host roots → per-protocol keys (HKDF); hosts do no crypto |
-| `seed::secret` | `.secret` files: age-sealed at rest, opened by palm at deploy |
+| `seed::secret` | `.secret` files: age-sealed at rest, opened by palm at push and enroll |
 | `seed::rotate` | reseal every secret and re-lock every cluster under a new seed |
 | **`repo/`** | **remote main is truth** |
 | `repo::remote` | the local clone is a pointer, never a source of bytes |
-| `repo::push` | the repo's quasi-CI: re-author every lock, commit the delta, push |
+| `repo::push` | the release ceremony: re-author, commit, push, publish the Build fact, deliver secrets |
 | **`converge/`** | **build, deliver, switch** |
 | `converge::nix` | the store edge: build closures, pin the feature tree |
-| `converge::cache` | the cluster cache: derived credentials, the ensure step, HTTP push |
-| `converge::deploy` | the per-host drive: build, deliver, switch, publish |
-| `converge::activate` | the machine edge: deliver root-owned material, switch to a closure |
+| `converge::build` | closures from remote main: `source` reads the pushed rev, `run` builds hosts |
+| `converge::activate` | the machine edge: switch to a built closure |
 | `converge::cloud` | cloud resources rendered to OpenTofu and applied |
-| `converge::protocol` | the deploy-plane wire: Build / Deploy / Status |
-| `converge::deliver` | sealed material opened and placed beside units |
-| `converge::operator` | the operator principal: a least-privilege broker reader, converged at deploy |
+| `converge::protocol` | the deploy-plane wire: Build / Deploy / Status / PathInfo |
+| `converge::deliver` | secrets resealed per host and pushed over the deliver door |
+| `converge::operator` | the operator principal: a least-privilege broker reader, stood at push |
 | `converge::status` | fold the status topic into the latest outcome per host |
 | **`mesh/`** | **dial, enroll, bridge** |
 | `mesh` (root) | palm's iroh edge: bind an endpoint, dial a peer |
@@ -38,5 +37,5 @@ Groups in dependency order — each uses only groups above it.
 
 ## The verbs
 
-Author (`new`, `secret`, `check`), ship (`push`, `build`, `deploy`), operate (`enroll`, `ssh`,
+Author (`new`, `secret`, `check`), ship (`push`, `build`), operate (`enroll`, `ssh`,
 `status`), maintain (`rotate`). Each verb's contract is its `--help`.

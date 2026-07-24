@@ -1,6 +1,6 @@
-//! The deploy-plane protocol: palm publishes instructions, the member daemon
-//! publishes outcomes. Protobuf messages with stable field ids; the log
-//! carries them.
+//! The deploy-plane protocol: push publishes the Build instruction, the
+//! builder member publishes a Deploy per host, every member publishes its
+//! outcome. Protobuf messages with stable field ids; the log carries them.
 
 /// The build-instruction topic; the builder member consumes it.
 pub const BUILD: &str = "build";

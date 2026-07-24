@@ -8,7 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::converge::{deploy, status};
+use palm::converge::{build, status};
 use palm::lock::resolve;
 use palm::mesh::{enroll, ssh};
 use palm::repo::push;
@@ -23,7 +23,7 @@ use palm::{AppName, Seed};
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
-        Ship:    push, build, deploy — validate, push, and converge remote main.\n\
+        Ship:    push, build        — release remote main; members converge from the log.\n\
         Operate: enroll, ssh, status — provision a host, reach its shell, read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
         Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
@@ -79,7 +79,11 @@ enum Cmd {
         #[arg(long)]
         cluster: PathBuf,
     },
-    /// Validate every cluster and push the repo with its sealed credential.
+    /// Release remote main — the plane's one trigger.
+    ///
+    /// Re-authors every cluster, commits, pushes with the sealed credential,
+    /// publishes the Build fact, delivers secrets to born hosts, and
+    /// converges cloud resources; members converge themselves from the log.
     Push {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -101,16 +105,6 @@ enum Cmd {
         /// Build only this host.
         #[arg(long)]
         host: Option<String>,
-    },
-    /// Converge every host toward remote main — directly, or via the builder.
-    Deploy {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the one credential a deploy holds.
-        #[arg(long)]
-        seed: PathBuf,
     },
     /// Provision a host from the installer image over one mesh stream.
     ///
@@ -137,8 +131,9 @@ enum Cmd {
     },
     /// Reseal every secret and re-lock every cluster under a new seed.
     ///
-    /// Commit, push, and deploy afterward; hosts palm cannot converge directly
-    /// re-enroll — identity keys never ride the log.
+    /// Commit and push afterward — the ceremony delivers the new values;
+    /// hosts whose identity must change re-enroll — identity keys never
+    /// ride the log.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
         #[arg(long)]
@@ -279,17 +274,13 @@ fn main() -> Result<()> {
             let seed = Seed::load(&seed)?;
             status::run(&seed, &cluster)
         }
-        Cmd::Deploy { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
-            deploy::reconcile(&seed, &cluster)
-        }
         Cmd::Build {
             cluster,
             seed,
             host,
         } => {
             let seed = Seed::load(&seed)?;
-            deploy::build(&seed, &cluster, host.as_deref())
+            build::run(&seed, &cluster, host.as_deref())
         }
         Cmd::Enroll {
             target,

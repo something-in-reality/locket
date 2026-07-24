@@ -50,7 +50,7 @@ macro_rules! name_type {
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 // `pad`, not `write_str`, so width and alignment flags apply —
-                // the deploy report lines these up in a column.
+                // the product report lines these up in a column.
                 f.pad(&self.0)
             }
         }

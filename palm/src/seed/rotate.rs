@@ -1,8 +1,8 @@
 //! Seed rotation: everything the seed derives — identities, the secret
 //! recipient — re-derives under the new one. Every `.secret` in the repo is
-//! resealed and every cluster re-locked; delivery rides the ordinary deploy
-//! that follows. A host palm cannot converge directly re-enrolls instead —
-//! new identity keys never ride the log.
+//! resealed and every cluster re-locked; delivery rides the push that
+//! follows. A host whose identity must change re-enrolls instead — new
+//! identity keys never ride the log.
 
 use std::path::Path;
 
@@ -10,8 +10,8 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use crate::Seed;
-use crate::converge::deploy;
 use crate::lock::resolve;
+use crate::repo::push;
 use crate::seed::secret;
 
 /// Rotate the repo the cluster dir points at: reseal, then re-lock. The
@@ -28,10 +28,10 @@ pub fn run(old: &Seed, new: &Seed, cluster: &Path) -> Result<()> {
     {
         let dir = entry?.path();
         if dir.join("cluster.toml").is_file() {
-            deploy::lock(new, &dir)?;
+            push::author(new, &dir)?;
         }
     }
-    println!("rotated — commit, push, then deploy each host");
+    println!("rotated — commit, then palm push ships it");
     Ok(())
 }
 

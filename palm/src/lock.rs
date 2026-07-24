@@ -78,7 +78,7 @@ pub struct Lock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<ServiceDecl>,
     /// The operator's log principal: the broker username `palm status`
-    /// authenticates as — the read-only reader the deploy ceremony provisions.
+    /// authenticates as — the read-only reader the push ceremony provisions.
     /// A PUBLIC fact; the password is a seed-derived leaf, never here. Present
     /// iff the cluster runs a log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,8 +205,8 @@ pub struct Host {
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the
     /// absolute path from `/` (owned by root). Owner is the tree, never
-    /// declared. Secrets are not here — a `.secret` is a deploy-time delivery,
-    /// never a committed artifact nor part of the lock.
+    /// declared. Secrets are not here — a `.secret` is delivered at push and
+    /// enroll, never a committed artifact nor part of the lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
 }

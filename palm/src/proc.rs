@@ -1,7 +1,6 @@
 //! Subprocess plumbing shared by every module that shells out: run to
 //! completion, bail on nonzero.
 
-use std::io::Write;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -40,27 +39,6 @@ pub(crate) fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
         .stderr(Stdio::inherit())
         .status()
         .with_context(|| format!("running {what}"))?;
-    if !status.success() {
-        bail!("{what} exited with {status}");
-    }
-    Ok(())
-}
-
-/// Feed `input` to the child's stdin and wait; the write never touches disk.
-pub(crate) fn pipe_into(cmd: &mut Command, input: &[u8], what: &str) -> Result<()> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("running {what}"))?;
-    child
-        .stdin
-        .take()
-        .with_context(|| format!("{what}: no stdin"))?
-        .write_all(input)
-        .with_context(|| format!("{what}: writing stdin"))?;
-    let status = child
-        .wait()
-        .with_context(|| format!("waiting for {what}"))?;
     if !status.success() {
         bail!("{what} exited with {status}");
     }

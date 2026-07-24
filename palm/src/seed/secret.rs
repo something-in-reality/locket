@@ -1,5 +1,5 @@
-//! Deploy-time secret delivery: `.secret` files are encrypted at rest to the
-//! cluster key and decrypted by palm at deploy — plaintext only in the
+//! Secret delivery: `.secret` files are encrypted at rest to the cluster key
+//! and opened by palm at push and enroll — plaintext only in the
 //! seed-holder's process. No per-host key; placement follows the config model.
 
 use std::io::{Read, Write};

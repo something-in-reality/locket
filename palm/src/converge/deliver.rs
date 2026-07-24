@@ -1,7 +1,7 @@
-//! Pushed secrets: the pull-path's missing half. palm reseals every secret a
-//! remote host carries to that host's own recipient, signs the bundle, and
-//! pushes it over the deliver door — so a changed secret reaches hosts palm
-//! never converges directly, and `rotate` moves values, not just envelopes.
+//! Pushed secrets: the one secrets path. palm reseals every secret a host
+//! carries to that host's own recipient, signs the bundle, and pushes it over
+//! the deliver door — every born host alike, the one palm stands on included,
+//! so `rotate` moves values, not just envelopes.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub fn push_secrets(
             dirs: file.dirs,
         });
     }
-    for (dst, content) in super::deploy::derived(seed, resolved, host)? {
+    for (dst, content) in derived(seed, resolved, host)? {
         files.push(Sealed {
             data: b64.encode(secret::reseal_for_host(
                 seed,
@@ -140,16 +140,37 @@ pub fn signed_line(seed: &Seed, cluster: &str, payload: &[u8]) -> Result<Vec<u8>
     Ok(line)
 }
 
-/// Every host in the lock that isn't this machine — the set a push reaches.
-pub fn remote_hosts(resolved: &Resolved) -> Vec<String> {
-    let local = crate::hostname().ok();
-    resolved
-        .lock
-        .hosts
-        .keys()
-        .map(|h| h.as_str().to_string())
-        .filter(|h| Some(h.as_str()) != local.as_deref())
-        .collect()
+/// The derived credentials `host`'s roles read, as `(destination, content)`.
+pub(crate) fn derived(
+    seed: &Seed,
+    resolved: &Resolved,
+    host: &str,
+) -> Result<Vec<(String, zeroize::Zeroizing<String>)>> {
+    let cluster = &resolved.lock.cluster;
+    // Every host holds its own opener: pushed secret bundles are resealed to
+    // it, and only it, before they travel.
+    let mut out = vec![(
+        "/var/lib/secrets/identity.age".to_string(),
+        identity::host_secret_identity(seed, cluster, host)?,
+    )];
+    // Every member consumes the log.
+    if resolved.lock.log.is_some() {
+        out.push((
+            "/var/lib/secrets/log.token".to_string(),
+            identity::log_token(seed, cluster)?,
+        ));
+    }
+    for role in crate::converge::roles::of_lock(&resolved.lock) {
+        if role.holds(host)
+            && let Some(credential) = role.credential
+        {
+            out.push((
+                credential.dst.to_string(),
+                (credential.derive)(seed, cluster)?,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

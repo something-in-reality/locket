@@ -9,7 +9,7 @@ use event_log::{Cursor, Log};
 use futures_util::{StreamExt, pin_mut};
 use palm::HostName;
 use palm::converge::protocol::{self, Build, Deploy};
-use palm::converge::{deploy, nix};
+use palm::converge::{self, nix};
 use palm::lock::Lock;
 use palm::repo::remote;
 use tracing::{info, warn};
@@ -55,7 +55,7 @@ async fn enact(log: &Log, store: &Store, build: &Build) -> Result<()> {
         .join("clusters")
         .join(&build.cluster)
         .join("cluster.lock");
-    // The plane's failure policy (deploy::converged): each host is caught and
+    // The plane's failure policy (converge::converged): each host is caught and
     // reported, the rest keep converging, the pass fails naming the casualties.
     let mut failed = Vec::new();
     for host in lock.hosts.keys() {
@@ -64,10 +64,10 @@ async fn enact(log: &Log, store: &Store, build: &Build) -> Result<()> {
             failed.push(host.to_string());
         }
     }
-    deploy::converged(&failed)
+    converge::converged(&failed)
 }
 
-/// The builder's signing credential, delivered by palm every deploy.
+/// The builder's signing credential, delivered by palm every push.
 const SIGNING_KEY: &str = "/var/lib/secrets/nix-signing.key";
 
 /// One host's build-and-publish: build the closure, sign it, ingest it into

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
 
-use crate::converge::{cloud, deploy, nix};
+use crate::converge::{build, cloud, nix};
 use crate::mesh::{Relay, endpoint};
 use crate::seed::identity::{self, Seed};
 use crate::seed::secret;
@@ -96,7 +96,7 @@ const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 3600
 /// Enroll `host`: build closure #1, mint the token onto a medium file, then
 /// wait for the installer to dial and prove it. One success ends the session.
 pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
-    let (src, resolved) = deploy::source(seed, cluster)?;
+    let (src, resolved) = build::source(seed, cluster)?;
     if !resolved.lock.hosts.contains_key(host) {
         bail!(
             "cluster `{}` declares no host `{host}`",
@@ -325,7 +325,7 @@ fn born_secrets(
             },
         });
     }
-    for (dst, content) in deploy::derived(seed, resolved, host)? {
+    for (dst, content) in crate::converge::deliver::derived(seed, resolved, host)? {
         out.push(Delivered {
             dst,
             data: Zeroizing::new(b64.encode(content.as_bytes())),
