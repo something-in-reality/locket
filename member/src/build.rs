@@ -14,7 +14,9 @@ use palm::lock::Lock;
 use palm::repo::remote;
 use tracing::{info, warn};
 
-pub async fn run(log: Log, host: String) -> Result<()> {
+use crate::store::{Store, ingest};
+
+pub async fn run(log: Log, host: String, store: Store) -> Result<()> {
     let consumer = format!("{host}-builder");
     let stream = log.consume(&consumer, protocol::BUILD, Cursor::Resume)?;
     pin_mut!(stream);
@@ -27,7 +29,7 @@ pub async fn run(log: Log, host: String) -> Result<()> {
             let _guard = span.enter();
             // A failed build is reported and committed past — the next push
             // publishes a fresh rev; there is nothing to retry into.
-            if let Err(e) = enact(&log, &build).await {
+            if let Err(e) = enact(&log, &store, &build).await {
                 warn!(error = format!("{e:#}"), "build failed");
             }
         }
@@ -36,7 +38,7 @@ pub async fn run(log: Log, host: String) -> Result<()> {
     Ok(())
 }
 
-async fn enact(log: &Log, build: &Build) -> Result<()> {
+async fn enact(log: &Log, store: &Store, build: &Build) -> Result<()> {
     let (root, lock) = tokio::task::block_in_place(|| -> Result<_> {
         let root = remote::prefetch(&build.url, &build.rev)?;
         let path = root
@@ -57,7 +59,7 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
     // reported, the rest keep converging, the pass fails naming the casualties.
     let mut failed = Vec::new();
     for host in lock.hosts.keys() {
-        if let Err(e) = enact_host(log, &root, &lock_path, &lock, host, &build.rev).await {
+        if let Err(e) = enact_host(log, store, &root, &lock_path, &lock, host, &build.rev).await {
             warn!(host = %host, error = format!("{e:#}"), "failed");
             failed.push(host.to_string());
         }
@@ -68,11 +70,12 @@ async fn enact(log: &Log, build: &Build) -> Result<()> {
 /// The builder's signing credential, delivered by palm every deploy.
 const SIGNING_KEY: &str = "/var/lib/secrets/nix-signing.key";
 
-/// One host's build-and-publish: build the closure, sign it, publish its
-/// deploy instruction. The closure travels once the object store serves it;
-/// until then only the builder's own host can realize it.
+/// One host's build-and-publish: build the closure, sign it, ingest it into
+/// the blob store, publish its facts, then its deploy instruction — a member
+/// substituting through the face finds every fact already on the log.
 async fn enact_host(
     log: &Log,
+    store: &Store,
     root: &Path,
     lock_path: &Path,
     lock: &Lock,
@@ -91,6 +94,13 @@ async fn enact_host(
         nix::sign(&toplevel, Path::new(SIGNING_KEY))?;
         Ok(toplevel)
     })?;
+    let facts = ingest::closure(store, &toplevel).await?;
+    for fact in &facts {
+        log.publish(protocol::CLOSURE, fact).await?;
+    }
+    if !facts.is_empty() {
+        info!(host = %host, paths = facts.len(), "closure ingested, facts published");
+    }
     log.publish(
         protocol::DEPLOY,
         &Deploy {

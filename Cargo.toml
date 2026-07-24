@@ -29,7 +29,14 @@ age = "0.11"
 tempfile = "3"
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
+iroh-blobs = "0.103"
 iroh-mdns-address-lookup = "0.4.0"
+# The substituter face is three fixed routes on loopback: hyper directly —
+# no router earns its place, and hyper/http-body-util are already in the
+# tree via iggy.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
@@ -64,4 +71,5 @@ prost = "0.14"
 prost-reflect = { version = "0.16", features = ["text-format"] }
 protox = "0.9"
 tokio-postgres = "0.7"
+tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"

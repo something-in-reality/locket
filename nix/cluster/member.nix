@@ -72,6 +72,13 @@ in
     config.cluster.signing_key or null != null
   ) config.cluster.signing_key;
 
+  # Every member substitutes through its own daemon's loopback face —
+  # closures cross the mesh as blobs, never HTTP. `extra-` keeps nix's
+  # default caches: the face's priority (41) sits below cache.nixos.org
+  # (40), so public paths stay public and cluster closures come from here.
+  # The face exists exactly when closure facts flow: a log.
+  nix.settings.extra-substituters = lib.optional (logHost != null) "http://127.0.0.1:8090";
+
   # The mesh's two doors: the fixed QUIC socket and mDNS discovery.
   # Everything else stays closed; every protocol rides these.
   networking.firewall.allowedUDPPorts = [

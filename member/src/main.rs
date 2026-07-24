@@ -13,6 +13,7 @@ mod enroll;
 mod log;
 mod mesh;
 mod ssh;
+mod store;
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -103,6 +104,11 @@ async fn main() -> Result<()> {
         );
         info!(service = "database", addr = %database.addr, "serving");
     }
+    // The store module runs on every member: it serves whatever blobs it
+    // holds on iroh-blobs' own ALPN. Durability duties arrive with the
+    // lock's object service, later.
+    let blob_store = store::Store::open(Path::new(store::STATE)).await?;
+    router = router.accept(store::ALPN, blob_store.protocol());
     let router = router.spawn();
     info!(addr = %ssh::ADDR, "serving ssh");
 
@@ -112,7 +118,7 @@ async fn main() -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = roles(&endpoint, &roster, &name, &config) => result?,
+        result = roles(&endpoint, &roster, &name, &config, &blob_store) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
@@ -120,13 +126,15 @@ async fn main() -> Result<()> {
 }
 
 /// The roles this member's roster name carries: every member converges its
-/// own deploys; the cluster's named builder also builds. Returns only when a
-/// loop dies — the process restarts onto its committed offsets.
+/// own deploys and folds closure facts behind its substituter face; the
+/// cluster's named builder also builds. Returns only when a loop dies — the
+/// process restarts onto its committed offsets (the fold has none: replay).
 async fn roles(
     endpoint: &mesh::Endpoint,
     roster: &mesh::Roster,
     name: &str,
     config: &Config,
+    blob_store: &store::Store,
 ) -> Result<()> {
     let Some(service) = &config.log else {
         warn!("no log in the config — not consuming deploys");
@@ -139,12 +147,40 @@ async fn roles(
     if builder {
         let log = log::open(endpoint, roster, name, service).await?;
         let host = name.to_string();
+        let store = blob_store.clone();
         tokio::spawn(async move {
-            if let Err(e) = build::run(log, host).await {
+            if let Err(e) = build::run(log, host, store).await {
                 warn!(error = format!("{e:#}"), "the build loop died");
             }
         });
     }
+
+    let log = log::open(endpoint, roster, name, service).await?;
+    let index = blob_store.index.clone();
+    tokio::spawn(async move {
+        if let Err(e) = store::fold::run(log, index).await {
+            warn!(error = format!("{e:#}"), "the closure fold died");
+        }
+    });
+    // The builder is the one guaranteed holder to read through to; the
+    // builder's own face has nowhere further to go.
+    let holder = config
+        .builder
+        .as_ref()
+        .and_then(|b| b.hosts.first())
+        .filter(|h| *h != name)
+        .and_then(|h| roster.addr_of(h));
+    let listener = tokio::net::TcpListener::bind(store::face::ADDR)
+        .await
+        .with_context(|| format!("binding the substituter face at {}", store::face::ADDR))?;
+    let face = store::face::Face::new(blob_store.clone(), endpoint.clone(), holder);
+    tokio::spawn(async move {
+        if let Err(e) = store::face::serve(listener, face).await {
+            warn!(error = format!("{e:#}"), "the substituter face died");
+        }
+    });
+    info!(addr = %store::face::ADDR, "serving the substituter face");
+
     let log = log::open(endpoint, roster, name, service).await?;
     converge::run(&log, name).await
 }
