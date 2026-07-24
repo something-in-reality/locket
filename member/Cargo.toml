@@ -1,5 +1,5 @@
 [package]
-name = "network"
+name = "member"
 version = "0.1.0"
 edition.workspace = true
 
@@ -15,5 +15,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [[bin]]
-name = "012-network"
+name = "012-member"
 path = "src/main.rs"

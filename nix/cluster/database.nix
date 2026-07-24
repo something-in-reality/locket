@@ -1,5 +1,5 @@
 # The cluster's relational service (postgres), loopback-bound on the host the
-# cluster names; network fronts it on the database ALPN and every member
+# cluster names; 012-member fronts it on the database ALPN and every member
 # reaches it through its local carry. Single node, default package — the bare
 # fact that postgres exists here and persists.
 {

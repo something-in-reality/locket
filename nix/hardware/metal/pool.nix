@@ -38,7 +38,7 @@ in
     directories = [
       "/var/lib/nixos"
       # The identity key's home — every member holds one.
-      "/var/lib/012-network"
+      "/var/lib/012-member"
       "/var/lib/systemd"
       "/var/log"
     ]

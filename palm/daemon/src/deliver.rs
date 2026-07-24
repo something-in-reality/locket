@@ -1,4 +1,4 @@
-//! Pushed secrets, the receiving end: a loopback listener the network daemon
+//! Pushed secrets, the receiving end: a loopback listener the member daemon
 //! fronts on the deliver ALPN. Every bundle is verified against the
 //! lock-distributed key before a byte is parsed, then opened with this
 //! host's own identity and installed at its placements.
@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tracing::{info, warn};
 
-/// Where the network daemon's deliver tunnel lands.
+/// Where the member daemon's deliver tunnel lands.
 const ADDR: &str = "127.0.0.1:8014";
 
 /// This host's opener, delivered at birth and every deploy.

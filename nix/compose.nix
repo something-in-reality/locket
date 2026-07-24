@@ -6,9 +6,9 @@
   disko,
   impermanence,
   lock,
-  # Builds palm's own native packages ({ network, iroh-relay }) for a system;
+  # Builds palm's own native packages ({ member, iroh-relay }) for a system;
   # compose adds them to pkgs as an overlay, so features reach them as ordinary
-  # packages (pkgs.network, pkgs.iroh-relay).
+  # packages (pkgs.member, pkgs.iroh-relay).
   packagesFor,
 }:
 let
@@ -85,7 +85,7 @@ let
           {
             networking.hostName = name;
             nixpkgs.hostPlatform = host.system;
-            # palm's binaries join pkgs so features reach them as pkgs.network, pkgs.iroh-relay.
+            # palm's binaries join pkgs so features reach them as pkgs.member, pkgs.iroh-relay.
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
           }
           # The resolved cluster facts, read-only: palm derived and validated them
@@ -101,7 +101,7 @@ let
           # (the daemons) and what the cluster's facts name (log, palm).
           # Injected, not features — membership is not optional, so it is
           # not declarable.
-          ./cluster/network.nix
+          ./cluster/member.nix
           ./cluster/palm-daemon.nix
           ./cluster/log.nix
           ./cluster/database.nix

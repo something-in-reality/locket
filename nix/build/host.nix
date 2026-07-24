@@ -1,4 +1,4 @@
-# The native host plane: the daemon every buildable host runs (network), the
+# The native host plane: the daemon every buildable host runs (member), the
 # deploy tool (palm), and the cluster relay binary. All build from the
 # workspace through palm's shared crane toolchain (nix/build/toolchain.nix).
 { ... }:
@@ -44,7 +44,7 @@
             )
           )
           {
-            network = "-p network";
+            member = "-p member";
             # palm binary; the crate is palm-cli.
             palm = "-p palm-cli";
             palm-daemon = "-p palm-daemon";

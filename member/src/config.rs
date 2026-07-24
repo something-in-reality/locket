@@ -1,20 +1,19 @@
-//! 012-network's configuration, rendered by the cluster plane from the lock.
+//! 012-member's configuration, rendered by the cluster plane from the lock.
 //! The daemon reads this one file and discovers nothing else; repo semantics
-//! live in palm.
+//! live in palm. No name of our own appears here — the daemon knows itself
+//! by its endpoint id and finds its name in the roster.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::network;
+use crate::mesh;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// This host's roster name.
-    pub host: String,
-    /// Path of the host's iroh key file.
+    /// Path of this member's iroh key file.
     pub key: PathBuf,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. Absent until the cluster declares one.
@@ -23,9 +22,8 @@ pub struct Config {
     pub log: Option<Service>,
     /// The cluster database; absent until the database host exists.
     pub database: Option<Service>,
-    /// Every other roster member.
-    #[serde(default)]
-    pub peers: Vec<PeerEntry>,
+    /// Every cluster member, this one included.
+    pub members: Vec<MemberEntry>,
 }
 
 /// A loopback service fronted on the mesh: served where it runs, carried to
@@ -41,7 +39,7 @@ pub struct Service {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PeerEntry {
+pub struct MemberEntry {
     pub name: String,
     pub endpoint: String,
 }
@@ -53,11 +51,11 @@ impl Config {
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
-    pub fn roster(&self) -> Result<network::Roster> {
-        network::Roster::parse(
-            self.peers
+    pub fn roster(&self) -> Result<mesh::Roster> {
+        mesh::Roster::parse(
+            self.members
                 .iter()
-                .map(|p| (p.name.as_str(), p.endpoint.as_str())),
+                .map(|m| (m.name.as_str(), m.endpoint.as_str())),
             self.relay.as_deref(),
         )
     }

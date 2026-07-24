@@ -1,7 +1,7 @@
 //! Loopback services carried over iroh. `serve` accepts each ALPN and pipes
-//! every stream to a local socket — sshd on every host, a cluster service
-//! (log, cache, database) where it runs. `run`/`carry` are the client side of any such
-//! service: loopback in, mesh out.
+//! every stream to a local socket — sshd on every member, a cluster service
+//! (log, database) where it runs. `run`/`carry` are the client side of any
+//! such service: loopback in, mesh out.
 
 use std::net::SocketAddr;
 
@@ -10,18 +10,18 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::network::{Endpoint, EndpointAddr};
+use crate::mesh::{Endpoint, EndpointAddr};
 
 pub const LOG_ALPN: &[u8] = b"012/log/0";
 pub const DATABASE_ALPN: &[u8] = b"012/database/0";
-/// Every host serves its own deliver door — pushed secrets land here.
+/// Every member serves its own deliver door — pushed secrets land here.
 pub const DELIVER_ALPN: &[u8] = b"012/deliver/0";
 pub const DELIVER_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8014);
 
 /// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
-/// socket. One router per endpoint — iroh accepts a single ALPN set — so a host
-/// registers all its mesh-served loopback sockets here at once.
+/// socket. One router per endpoint — iroh accepts a single ALPN set — so a
+/// member registers all its mesh-served loopback sockets here at once.
 pub fn serve(
     endpoint: Endpoint,
     forwards: impl IntoIterator<Item = (&'static [u8], SocketAddr)>,

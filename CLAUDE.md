@@ -1,10 +1,10 @@
 # belmont
 
 The 012 platform: `palm` (build & deploy — manifest → resolve → lock → push; the daemon pulls
-Deploy records off the log and converges its host), `network` (the iroh mesh), `event-log` (the
-iggy log client), `runtime` (the wasmtime app host), `wit/` (vendored interfaces), `template/`
-(the app scaffold `palm new` stamps). `~/infra` is the data repo palm reads; palm and network
-share no code — the key and the lock are the only contracts that cross a host boundary.
+Deploy records off the log and converges its host), `member` (the member daemon: the iroh mesh),
+`event-log` (the iggy log client), `runtime` (the wasmtime app host), `wit/` (vendored interfaces),
+`template/` (the app scaffold `palm new` stamps). `~/infra` is the data repo palm reads; palm and
+member share no code — the key and the lock are the only contracts that cross a host boundary.
 
 Design authority lives in `~/docs/transcripts/` and its rulings, not in this file's history.
 Invariants and the app grammar are under active design (transcripts/001): treat prior claims of

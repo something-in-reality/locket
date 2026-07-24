@@ -319,7 +319,7 @@ async fn import(mut nar: impl tokio::io::AsyncRead + Unpin, store: &[&str]) -> R
 }
 
 fn write_key(root: &str, key: &str) -> Result<()> {
-    write_born(root, "/var/lib/012-network/iroh.key", key.as_bytes()).context("the identity key")
+    write_born(root, "/var/lib/012-member/iroh.key", key.as_bytes()).context("the identity key")
 }
 
 /// The secrets the host is born with, at their persisted destinations.

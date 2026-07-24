@@ -1,5 +1,5 @@
 mod config;
-mod network;
+mod mesh;
 mod ssh;
 mod tunnel;
 
@@ -26,39 +26,46 @@ async fn main() -> Result<()> {
 
     let path = std::env::args_os()
         .nth(1)
-        .context("usage: network <config.toml>")?;
+        .context("usage: 012-member <config.toml>")?;
     let config = Config::load(Path::new(&path))?;
-    let secret = network::load_secret_key(&config.key)?;
+    let secret = mesh::load_secret_key(&config.key)?;
     let roster = config.roster()?;
+    // The key is the identity; the name is the roster's word for it.
+    let name = roster.identify(secret.public())?.name.clone();
 
-    let endpoint = network::endpoint(secret, roster.relay.as_ref()).await?;
-    info!(host = %config.host, id = %endpoint.id(), "joined the network");
+    let endpoint = mesh::endpoint(secret, roster.relay.as_ref()).await?;
+    info!(member = %name, id = %endpoint.id(), "joined the mesh");
 
-    // Every host carries ssh over the mesh; a host running a cluster service
-    // (log, database) serves its ALPN, every other host carries the same
-    // loopback address to it. All ride one router — an endpoint accepts a
-    // single ALPN set.
+    // Every member carries ssh over the mesh; a member running a cluster
+    // service (log, database) serves its ALPN, every other member carries the
+    // same loopback address to it. All ride one router — an endpoint accepts
+    // a single ALPN set.
     let mut forwards = vec![
         (ssh::ALPN, ssh::ADDR),
         (tunnel::DELIVER_ALPN, tunnel::DELIVER_ADDR),
     ];
-    for (name, alpn, service) in [
+    for (service_name, alpn, service) in [
         ("log", tunnel::LOG_ALPN, &config.log),
         ("database", tunnel::DATABASE_ALPN, &config.database),
     ] {
         let Some(service) = service else { continue };
-        if service.host == config.host {
+        if service.host == name {
             forwards.push((alpn, service.addr));
-            info!(service = name, addr = %service.addr, "serving");
+            info!(service = service_name, addr = %service.addr, "serving");
         } else {
-            let to = roster
-                .addr_of(&service.host)
-                .with_context(|| format!("{name} host `{}` is not in the roster", service.host))?;
+            let to = roster.addr_of(&service.host).with_context(|| {
+                format!(
+                    "{service_name} host `{}` is not in the roster",
+                    service.host
+                )
+            })?;
             let listener = tokio::net::TcpListener::bind(service.addr)
                 .await
-                .with_context(|| format!("binding the {name} socket at {}", service.addr))?;
+                .with_context(|| {
+                    format!("binding the {service_name} socket at {}", service.addr)
+                })?;
             tokio::spawn(tunnel::run(endpoint.clone(), listener, to, alpn));
-            info!(service = name, addr = %service.addr, to = %service.host, "tunnelling");
+            info!(service = service_name, addr = %service.addr, to = %service.host, "tunnelling");
         }
     }
     let router = tunnel::serve(endpoint.clone(), forwards);

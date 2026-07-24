@@ -1,6 +1,7 @@
-# 012-network: the machine's presence on the cluster network. Serves the
-# log and database ALPNs on their hosts and tunnels the loopback sockets
-# everywhere else.
+# 012-member: the machine's membership of the cluster — the iroh endpoint.
+# Serves the log and database ALPNs on their hosts and tunnels the loopback
+# sockets everywhere else. The config carries no name of this host: the
+# daemon identifies itself in the roster by endpoint id.
 {
   lib,
   pkgs,
@@ -9,8 +10,6 @@
 }:
 let
   addrs = import ./addrs.nix;
-  self = config.networking.hostName;
-  peers = lib.filterAttrs (name: _: name != self) config.cluster.hosts;
   # Validation holds each service to one host today; head is the whole list.
   hostOf =
     service:
@@ -20,13 +19,13 @@ let
       null;
   logHost = hostOf "log";
   databaseHost = hostOf "database";
-  network = {
-    host = self;
-    key = "/run/credentials/012-network.service/iroh.key";
-    peers = lib.mapAttrsToList (name: host: {
+  member = {
+    key = "/run/credentials/012-member.service/iroh.key";
+    # The full roster, this host included — the daemon finds itself by key.
+    members = lib.mapAttrsToList (name: host: {
       inherit name;
       endpoint = host.endpoint;
-    }) peers;
+    }) config.cluster.hosts;
   }
   // lib.optionalAttrs (config.cluster.relay != null) {
     relay = config.cluster.relay;
@@ -43,7 +42,7 @@ let
       addr = addrs.database;
     };
   };
-  configFile = (pkgs.formats.toml { }).generate "012-network.toml" network;
+  configFile = (pkgs.formats.toml { }).generate "012-member.toml" member;
 in
 {
   # The mesh's two doors: the fixed QUIC socket and mDNS discovery.
@@ -53,17 +52,17 @@ in
     8012
   ];
 
-  systemd.services."012-network" = {
-    description = "012 network (iroh mesh)";
+  systemd.services."012-member" = {
+    description = "012 member (iroh mesh)";
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     serviceConfig = {
-      ExecStart = "${pkgs.network}/bin/012-network ${configFile}";
+      ExecStart = "${pkgs.member}/bin/012-member ${configFile}";
       DynamicUser = true;
       # The key is delivered root-owned outside the store; systemd
       # hands it to the service read-only.
-      LoadCredential = "iroh.key:/var/lib/012-network/iroh.key";
+      LoadCredential = "iroh.key:/var/lib/012-member/iroh.key";
       Restart = "on-failure";
       RestartSec = 5;
     };

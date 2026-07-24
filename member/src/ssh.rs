@@ -1,7 +1,7 @@
-//! ssh over the mesh: network on every host accepts `012/ssh/0` and pipes each
-//! stream to the local sshd. The last hop is loopback; every inter-host byte
-//! crossed iroh. Forwarding is `tunnel::serve` — this module is only the
-//! constants that name the service.
+//! ssh over the mesh: every member accepts `012/ssh/0` and pipes each stream
+//! to the local sshd. The last hop is loopback; every inter-host byte crossed
+//! iroh. Forwarding is `tunnel::serve` — this module is only the constants
+//! that name the service.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 

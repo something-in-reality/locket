@@ -18,7 +18,7 @@ let
       {
         inherit (config.packages)
           palm
-          network
+          member
           palm-daemon
           iroh-relay
           iggy-server

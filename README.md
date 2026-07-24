@@ -1,7 +1,7 @@
 # belmont
 
 The 012 deploy plane. `palm` reads `~/infra` (the cluster-data repo) and
-converges machines toward their declarations. `network` is the network daemon
+converges machines toward their declarations. `member` is the member daemon
 every host runs. The two share no code — the key and the lock are the only
 contracts that cross a host boundary.
 
@@ -9,7 +9,7 @@ contracts that cross a host boundary.
 
 ```
 palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon and builder)
-network/        the mesh floor (the 012-network binary)
+member/         the member daemon (the 012-member binary): the mesh floor
 event-log/      the log client — a thin front over Iggy
 runtime/        the data-plane host: 012-runtime (apps from the log) + 012-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)

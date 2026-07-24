@@ -8,9 +8,9 @@ use anyhow::Result;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
 
-/// The runtime feature hands this path to the network daemon via systemd
+/// The runtime feature hands this path to the member daemon via systemd
 /// credentials.
-pub const KEY_PATH: &str = "/var/lib/012-network/iroh.key";
+pub const KEY_PATH: &str = "/var/lib/012-member/iroh.key";
 
 /// The generation the local machine is running, by observation. `None` when
 /// the question can't be answered (not a NixOS system).
