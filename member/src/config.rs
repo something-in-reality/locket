@@ -25,6 +25,10 @@ pub struct Config {
     /// The builder role's hosts; absent until the cluster names a builder.
     /// This member builds when its roster name appears here.
     pub builder: Option<Builder>,
+    /// The object service: the durable holders and the grace window. This
+    /// member replicates eagerly when its roster name appears in `hosts`.
+    /// Absent: no declared holders, and the manifest's default grace.
+    pub object: Option<Object>,
     /// The lock-distributed trust for pushed secrets, hex ed25519. Absent,
     /// pushes are refused rather than accepted unverified.
     pub deliver_key: Option<String>,
@@ -49,6 +53,18 @@ pub struct App {
 #[serde(deny_unknown_fields)]
 pub struct Builder {
     pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Object {
+    pub hosts: Vec<String>,
+    #[serde(default = "default_grace_days")]
+    pub grace_days: u32,
+}
+
+fn default_grace_days() -> u32 {
+    palm::lock::manifest::DEFAULT_GRACE_DAYS
 }
 
 /// A cluster service: bridged onto its ALPN at the host running it; every

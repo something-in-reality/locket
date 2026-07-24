@@ -6,16 +6,18 @@
 
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::str::FromStr;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use event_log::{Log, ROOT_USER};
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
-use palm::converge::protocol::{self, PathInfo};
+use iroh_blobs::Hash;
+use palm::converge::protocol::{self, Deploy, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Store, face, fold};
+use super::{Store, face, fold, gc, replicate};
 
 /// A scratch broker on a private port, torn down on drop.
 struct Broker {
@@ -179,4 +181,128 @@ async fn the_face_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     assert_eq!(status, 200);
     assert_eq!(body, nar);
     assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
+async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
+    let broker = start_broker();
+
+    // Member A holds the blob and serves it on the vendored ALPN.
+    let dir_a = tempfile::tempdir().unwrap();
+    let store_a = Store::open(dir_a.path()).await.unwrap();
+    let nar: Vec<u8> = b"rooted bytes ".repeat(1000);
+    let tag = store_a.blobs.add_bytes(nar.clone()).await.unwrap();
+    let ep_a = endpoint().await;
+    let holder = ep_a.addr();
+    let _router_a = Router::builder(ep_a)
+        .accept(super::ALPN, store_a.protocol())
+        .spawn();
+
+    // The log carries the fact and the Deploy that roots it.
+    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, "iggy")
+        .await
+        .unwrap();
+    let store_hash = "a".repeat(32);
+    let store_path = format!("/nix/store/{store_hash}-hello-1.0");
+    let fact = PathInfo {
+        store_path: store_path.clone(),
+        store_hash: store_hash.clone(),
+        nar_hash: "sha256-AAAA".into(),
+        nar_size: nar.len() as u64,
+        references: vec![format!("{store_hash}-hello-1.0")],
+        signatures: vec![],
+        ca: None,
+        blob_hash: tag.hash.to_string(),
+        blob_size: nar.len() as u64,
+    };
+    log.publish(protocol::CLOSURE, &fact).await.unwrap();
+    log.publish(
+        protocol::DEPLOY,
+        &Deploy {
+            host: "b".into(),
+            closure: store_path,
+            rev: "r1".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Member B: a declared holder — empty store, the fold, then one
+    // replication pass once the fold roots the blob.
+    let dir_b = tempfile::tempdir().unwrap();
+    let store_b = Store::open(dir_b.path()).await.unwrap();
+    tokio::spawn(fold::run(log.clone(), store_b.index.clone()));
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_micros() as u64
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let live = store_b.index.read().unwrap().liveness(0, now());
+        if live.rooted.contains(&store_hash) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the fold never rooted the blob");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ep_b = endpoint().await;
+    let sources = [holder];
+    let fetched = replicate::sync(&store_b, &ep_b, &sources).await.unwrap();
+    assert_eq!(fetched, 1);
+    assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
+    let root = store_b
+        .blobs
+        .tags()
+        .get(gc::root_tag(&tag.hash))
+        .await
+        .unwrap()
+        .expect("the replica carries its root tag");
+    assert_eq!(root.hash, tag.hash);
+    // A second pass fetches nothing: the holder converged.
+    assert_eq!(replicate::sync(&store_b, &ep_b, &sources).await.unwrap(), 0);
+
+    // The sweep's mark folds the same log and keeps the rooted blob.
+    const GRACE: u64 = 7 * 86_400_000_000;
+    let sweep = gc::Sweep {
+        log: log.clone(),
+        blobs: store_b.blobs.clone(),
+        grace: GRACE,
+    };
+    let keep = gc::mark(sweep.clone()).await.unwrap();
+    assert!(keep.contains(&tag.hash));
+    // An unrelated blob B cached earlier stays only through grace; here it
+    // has no fact at all, so the mark neither keeps nor tags it.
+    let stray = store_b.blobs.add_bytes(b"stray".to_vec()).await.unwrap();
+    let keep = gc::mark(sweep.clone()).await.unwrap();
+    assert!(!keep.contains(&stray.hash));
+    assert!(
+        store_b
+            .blobs
+            .tags()
+            .get(stray.name.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "the mark reconciles stray tags away"
+    );
+    let hash = Hash::from_str(&fact.blob_hash).unwrap();
+    assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
+
+    // A Deploy naming a closure whose facts never arrived HOLDS: the fold
+    // cannot complete, and the sweep aborts by construction.
+    log.publish(
+        protocol::DEPLOY,
+        &Deploy {
+            host: "c".into(),
+            closure: format!("/nix/store/{}-ghost", "z".repeat(32)),
+            rev: "r2".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let err = gc::mark(sweep).await.unwrap_err();
+    assert!(err.to_string().contains("await facts"), "{err:#}");
 }

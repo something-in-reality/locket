@@ -1,10 +1,13 @@
 //! The store module: bytes as the member's floor protocol — a blob store
-//! every member serves on the mesh, an index folded from closure facts, and
-//! the loopback substituter face nix reads through.
+//! every member serves on the mesh, an index folded from closure and deploy
+//! facts, the loopback substituter face nix reads through, the holder's
+//! replication duty, and GC over the fold.
 
 pub mod face;
 pub mod fold;
+pub mod gc;
 pub mod ingest;
+pub mod replicate;
 #[cfg(test)]
 mod tests;
 
@@ -12,7 +15,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use iroh_blobs::BlobsProtocol;
+use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
+use iroh_blobs::store::fs::options::Options;
 
 pub use iroh_blobs::ALPN;
 
@@ -27,16 +32,32 @@ pub const STATE: &str = "/var/lib/012-member/blobs";
 pub struct Store {
     pub blobs: FsStore,
     pub index: fold::Index,
+    armed: gc::Armed,
 }
 
 impl Store {
+    /// Open the store with GC enabled. Every sweep aborts until [`arm`]
+    /// hands the mark its log and grace window — fail-safe from the first
+    /// tick.
+    ///
+    /// [`arm`]: Store::arm
     pub async fn open(dir: &Path) -> Result<Self> {
-        let blobs = FsStore::load(dir)
+        let armed = gc::Armed::default();
+        let mut options = Options::new(dir);
+        options.gc = Some(GcConfig {
+            interval: gc::INTERVAL,
+            add_protected: Some(gc::protect(
+                armed.clone(),
+                tokio::runtime::Handle::current(),
+            )),
+        });
+        let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .with_context(|| format!("opening the blob store at {}", dir.display()))?;
         Ok(Self {
             blobs,
             index: fold::Index::default(),
+            armed,
         })
     }
 
@@ -44,5 +65,10 @@ impl Store {
     /// vendored [`ALPN`]: every member serves whatever blobs it holds.
     pub fn protocol(&self) -> BlobsProtocol {
         BlobsProtocol::new(&self.blobs, None)
+    }
+
+    /// Arm the sweep. A second arm is ignored — the first log wins.
+    pub fn arm(&self, sweep: gc::Sweep) {
+        let _ = self.armed.set(sweep);
     }
 }

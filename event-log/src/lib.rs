@@ -335,6 +335,17 @@ impl Log {
     /// that stops at the current head instead of tailing. The fold's read:
     /// replay derives state; [`consume`](Log::consume) follows it.
     pub async fn replay(&self, topic: &str) -> Result<Vec<Event>> {
+        self.drain(topic, false).await
+    }
+
+    /// [`replay`](Log::replay), fail-safe: only a topic nobody has produced
+    /// to reads as empty — an unreachable log is an error. For readers that
+    /// must distinguish "nothing yet" from "cannot know", such as GC's mark.
+    pub async fn replay_checked(&self, topic: &str) -> Result<Vec<Event>> {
+        self.drain(topic, true).await
+    }
+
+    async fn drain(&self, topic: &str, checked: bool) -> Result<Vec<Event>> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -357,7 +368,15 @@ impl Log {
             {
                 Ok(p) => p,
                 // A topic nobody has produced to yet replays as empty.
-                Err(_) => return Ok(out),
+                Err(_) if !checked => return Ok(out),
+                Err(e) => {
+                    // An unborn topic still reads as empty; anything else —
+                    // broker down, stream gone mid-read — must surface.
+                    match self.client.get_topic(&stream_id, &topic_id).await {
+                        Ok(None) => return Ok(out),
+                        _ => return Err(e).with_context(|| format!("replaying `{topic}`")),
+                    }
+                }
             };
             if polled.messages.is_empty() {
                 return Ok(out);

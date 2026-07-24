@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use iroh_blobs::Hash;
+use iroh_blobs::api::TempTag;
 use palm::converge::protocol::PathInfo;
 use serde::Deserialize;
 
@@ -28,20 +29,23 @@ struct Info {
     ca: Option<String>,
 }
 
-/// Ingest `toplevel`'s closure and return the facts to publish. A path the
-/// index already carries whose blob this store already holds is skipped —
-/// its fact is on the log; correctness never depends on the skip, since
+/// Ingest `toplevel`'s closure and return the facts to publish, plus the
+/// temp tags shielding the fresh blobs from a sweep until the facts land on
+/// the log — the caller drops them after publishing. A path the index
+/// already carries whose blob this store already holds is skipped — its fact
+/// is on the log; correctness never depends on the skip, since
 /// re-publication is idempotent by store hash.
-pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
+pub async fn closure(store: &Store, toplevel: &Path) -> Result<(Vec<PathInfo>, Vec<TempTag>)> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
+    let mut fresh = Vec::new();
     for (path, info) in paths {
         let store_hash = hash_of(&path)?;
         let known = store
             .index
             .read()
             .expect("index lock")
-            .get(&store_hash)
+            .info(&store_hash)
             .map(|fact| fact.blob_hash.clone());
         if let Some(blob) = known {
             let blob = Hash::from_str(&blob)
@@ -55,6 +59,7 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
         let tag = store
             .blobs
             .add_bytes(nar)
+            .temp_tag()
             .await
             .with_context(|| format!("ingesting the nar of {path}"))?;
         facts.push(PathInfo {
@@ -68,12 +73,13 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
                 .collect::<Result<_>>()?,
             signatures: info.signatures,
             ca: info.ca,
-            blob_hash: tag.hash.to_string(),
+            blob_hash: tag.hash().to_string(),
             blob_size,
             store_path: path,
         });
+        fresh.push(tag);
     }
-    Ok(facts)
+    Ok((facts, fresh))
 }
 
 /// The whole closure's narinfo fields in one query.

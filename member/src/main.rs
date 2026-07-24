@@ -126,9 +126,11 @@ async fn main() -> Result<()> {
 }
 
 /// The roles this member's roster name carries: every member converges its
-/// own deploys and folds closure facts behind its substituter face; the
-/// cluster's named builder also builds. Returns only when a loop dies — the
-/// process restarts onto its committed offsets (the fold has none: replay).
+/// own deploys, folds the closure and deploy topics behind its substituter
+/// face, and runs GC over the fold; the cluster's named builder also builds,
+/// and a declared holder replicates eagerly. Returns only when a loop dies —
+/// the process restarts onto its committed offsets (the fold has none:
+/// replay).
 async fn roles(
     endpoint: &mesh::Endpoint,
     roster: &mesh::Roster,
@@ -137,6 +139,8 @@ async fn roles(
     blob_store: &store::Store,
 ) -> Result<()> {
     let Some(service) = &config.log else {
+        // The GC sweep stays unarmed too: without a log there is no fold,
+        // and a foldless sweep must never run.
         warn!("no log in the config — not consuming deploys");
         return std::future::pending().await;
     };
@@ -159,9 +163,52 @@ async fn roles(
     let index = blob_store.index.clone();
     tokio::spawn(async move {
         if let Err(e) = store::fold::run(log, index).await {
-            warn!(error = format!("{e:#}"), "the closure fold died");
+            warn!(error = format!("{e:#}"), "the store fold died");
         }
     });
+
+    // GC on every member — armed with its own log connection and the grace
+    // window; the sweep aborts whenever the fold cannot complete.
+    let object = config.object.as_ref();
+    let grace_days = object.map_or(palm::lock::manifest::DEFAULT_GRACE_DAYS, |o| o.grace_days);
+    let grace = u64::from(grace_days) * 24 * 60 * 60 * 1_000_000;
+    let log = log::open(endpoint, roster, name, service).await?;
+    blob_store.arm(store::gc::Sweep {
+        log,
+        blobs: blob_store.blobs.clone(),
+        grace,
+    });
+
+    // A declared holder eagerly fetches every rooted blob it lacks, from the
+    // builder or another holder — location from the roster, never a fact.
+    if object.is_some_and(|o| o.hosts.iter().any(|h| h == name)) {
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(builder) = &config.builder {
+            names.extend(builder.hosts.iter().map(String::as_str));
+        }
+        if let Some(object) = object {
+            names.extend(object.hosts.iter().map(String::as_str));
+        }
+        let mut sources = Vec::new();
+        for host in names {
+            if host != name
+                && let Some(addr) = roster.addr_of(host)
+                && !sources.contains(&addr)
+            {
+                sources.push(addr);
+            }
+        }
+        if sources.is_empty() {
+            warn!("declared holder with no other source — replication idle");
+        } else {
+            info!(sources = sources.len(), "replicating as a declared holder");
+            tokio::spawn(store::replicate::run(
+                blob_store.clone(),
+                endpoint.clone(),
+                sources,
+            ));
+        }
+    }
     // The builder is the one guaranteed holder to read through to; the
     // builder's own face has nowhere further to go.
     let holder = config

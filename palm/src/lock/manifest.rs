@@ -366,8 +366,12 @@ pub struct ObjectDecl {
     pub grace_days: u32,
 }
 
+/// The grace window's one number: `grace-days`' default here, and every
+/// member's window when no object service is declared.
+pub const DEFAULT_GRACE_DAYS: u32 = 7;
+
 fn default_grace_days() -> u32 {
-    7
+    DEFAULT_GRACE_DAYS
 }
 
 /// The first name that appears twice — a repeated feature would double-place

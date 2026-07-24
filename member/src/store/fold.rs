@@ -1,35 +1,216 @@
-//! The fold: closure facts → the in-memory index. Recovery is replay — the
-//! consumer starts at offset zero and never commits.
+//! The fold: closure and deploy facts → the in-memory state. Recovery is
+//! replay — the consumer starts at offset zero and never commits — and every
+//! derived question (the face's narinfo, the rooted set, grace, held
+//! deploys) is a query over this state, never a transition, so any replay
+//! order converges.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use event_log::{Cursor, Log};
 use futures_util::{StreamExt, pin_mut};
-use palm::converge::protocol::{self, PathInfo};
+use palm::converge::protocol::{self, Deploy, PathInfo};
 use tracing::warn;
 
-/// The index: store hash → the path's fact, shared with the face.
-pub type Index = Arc<RwLock<HashMap<String, PathInfo>>>;
+/// The folded state, shared with the face and the duty loops.
+pub type Index = Arc<RwLock<State>>;
 
-/// Fold one fact in: an idempotent insert keyed by store hash. The store
-/// hash determines the path's content, so re-delivery and any arrival order
-/// converge to the same map.
-pub fn apply(index: &mut HashMap<String, PathInfo>, fact: PathInfo) {
-    index.insert(fact.store_hash.clone(), fact);
+#[derive(Debug, Default, PartialEq)]
+pub struct State {
+    /// The closure topic by store hash. The hash determines the path's
+    /// content, so re-delivery repeats the same fact.
+    facts: HashMap<String, Fact>,
+    /// Every Deploy per host, keyed by log offset — the newest roots, the
+    /// rest are supersession history the grace window reads.
+    deploys: BTreeMap<String, BTreeMap<u64, Target>>,
 }
 
-/// Consume the closure topic from offset zero into `index`, forever. No
-/// committed position exists: boot replays the whole topic, then tails it.
+#[derive(Debug, PartialEq)]
+struct Fact {
+    info: PathInfo,
+    /// Newest publication time on the log (μs) — a rebuild refreshes the
+    /// expiry window of a never-deployed path.
+    ts: u64,
+}
+
+#[derive(Debug, PartialEq)]
+struct Target {
+    closure: String,
+    ts: u64,
+}
+
+/// What the fold says must live: the mark half of mark-and-sweep, and the
+/// holder's fetch list.
+#[derive(Debug, Default, PartialEq)]
+pub struct Liveness {
+    /// Store hashes reachable from the newest Deploy per host.
+    pub rooted: BTreeSet<String>,
+    /// Unrooted store hashes still inside the grace window, with the fact
+    /// time (μs) their protection ends.
+    pub grace: BTreeMap<String, u64>,
+    /// Deploys naming paths whose facts have not arrived: re-resolved on
+    /// every derivation as facts land, never dropped. A sweep that sees one
+    /// aborts — the rooted set is not fully known.
+    pub held: Vec<Held>,
+}
+
+/// One deploy the fold cannot yet resolve against the facts.
+#[derive(Debug, PartialEq)]
+pub struct Held {
+    pub host: String,
+    pub closure: String,
+    pub missing: Vec<String>,
+}
+
+impl State {
+    /// Fold one closure fact in: an idempotent insert keyed by store hash,
+    /// keeping the newest publication time.
+    pub fn fact(&mut self, info: PathInfo, ts: u64) {
+        match self.facts.entry(info.store_hash.clone()) {
+            Entry::Occupied(mut have) => {
+                let fact = have.get_mut();
+                fact.ts = fact.ts.max(ts);
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(Fact { info, ts });
+            }
+        }
+    }
+
+    /// Fold one deploy in. The offset totally orders a host's deploys on the
+    /// one deploy topic, so insertion order cannot matter.
+    pub fn deploy(&mut self, deploy: Deploy, offset: u64, ts: u64) {
+        self.deploys.entry(deploy.host).or_default().insert(
+            offset,
+            Target {
+                closure: deploy.closure,
+                ts,
+            },
+        );
+    }
+
+    /// The fact for a store hash, as the face and ingest read it.
+    pub fn info(&self, store_hash: &str) -> Option<&PathInfo> {
+        self.facts.get(store_hash).map(|fact| &fact.info)
+    }
+
+    /// Derive liveness: the newest Deploy per host roots its closure —
+    /// the transitive closure over the references graph. A superseded
+    /// closure stays in grace until `grace` (μs) after the fact time of the
+    /// deploy that superseded it; a never-deployed path until `grace` after
+    /// its newest publication. All comparisons are fact-time against
+    /// fact-time; `now` enters only to ask "has grace elapsed" — the
+    /// caller's one honest clock read.
+    pub fn liveness(&self, grace: u64, now: u64) -> Liveness {
+        let mut live = Liveness::default();
+        for (host, targets) in &self.deploys {
+            let mut superseded_by: Option<u64> = None;
+            for target in targets.values().rev() {
+                match superseded_by {
+                    None => self.walk(host, &target.closure, None, &mut live),
+                    Some(ts) => {
+                        let deadline = ts.saturating_add(grace);
+                        if deadline > now {
+                            self.walk(host, &target.closure, Some(deadline), &mut live);
+                        }
+                    }
+                }
+                superseded_by = Some(target.ts);
+            }
+        }
+        for (hash, fact) in &self.facts {
+            if !live.rooted.contains(hash) && !live.grace.contains_key(hash) {
+                let deadline = fact.ts.saturating_add(grace);
+                if deadline > now {
+                    live.grace.insert(hash.clone(), deadline);
+                }
+            }
+        }
+        // A path both rooted and in some superseded closure is rooted.
+        for hash in &live.rooted {
+            live.grace.remove(hash);
+        }
+        live
+    }
+
+    /// One closure walk from `toplevel` over the references graph, into the
+    /// rooted set (`deadline` none) or the grace map (latest deadline wins).
+    fn walk(&self, host: &str, toplevel: &str, deadline: Option<u64>, live: &mut Liveness) {
+        let mut missing = Vec::new();
+        let mut queue = Vec::new();
+        match store_hash(toplevel) {
+            Some(hash) => queue.push(hash),
+            None => missing.push(toplevel.to_string()),
+        }
+        let mut seen = HashSet::new();
+        while let Some(hash) = queue.pop() {
+            if !seen.insert(hash.clone()) {
+                continue;
+            }
+            let Some(fact) = self.facts.get(&hash) else {
+                missing.push(hash);
+                continue;
+            };
+            for reference in &fact.info.references {
+                match store_hash(reference) {
+                    Some(hash) => queue.push(hash),
+                    None => missing.push(reference.clone()),
+                }
+            }
+            match deadline {
+                None => {
+                    live.rooted.insert(hash);
+                }
+                Some(deadline) => {
+                    let slot = live.grace.entry(hash).or_default();
+                    *slot = (*slot).max(deadline);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            live.held.push(Held {
+                host: host.to_string(),
+                closure: toplevel.to_string(),
+                missing,
+            });
+        }
+    }
+}
+
+/// The 32-character store hash of a base name or full `/nix/store` path.
+fn store_hash(name: &str) -> Option<String> {
+    let base = name.strip_prefix("/nix/store/").unwrap_or(name);
+    match base.split_once('-') {
+        Some((hash, _)) if hash.len() == 32 => Some(hash.to_string()),
+        _ => None,
+    }
+}
+
+/// Consume the closure and deploy topics from offset zero into `index`,
+/// forever. No committed position exists: boot replays both topics, then
+/// tails them. This live fold skips what it cannot decode — GC's mark is
+/// the strict reader.
 pub async fn run(log: Log, index: Index) -> Result<()> {
+    tokio::try_join!(
+        facts(log.clone(), index.clone()),
+        deploys(log, index.clone())
+    )?;
+    Ok(())
+}
+
+async fn facts(log: Log, index: Index) -> Result<()> {
     let stream = log.consume("store", protocol::CLOSURE, Cursor::Beginning)?;
     pin_mut!(stream);
     while let Some(event) = stream.next().await {
         let event = event.context("reading the closure topic")?;
         if event.is::<PathInfo>() {
             match event.decode::<PathInfo>() {
-                Ok(fact) => apply(&mut index.write().expect("index lock"), fact),
+                Ok(fact) => index
+                    .write()
+                    .expect("index lock")
+                    .fact(fact, event.timestamp),
                 Err(e) => warn!(
                     error = format!("{e:#}"),
                     offset = event.offset,
@@ -41,17 +222,55 @@ pub async fn run(log: Log, index: Index) -> Result<()> {
     Ok(())
 }
 
+async fn deploys(log: Log, index: Index) -> Result<()> {
+    let stream = log.consume("store", protocol::DEPLOY, Cursor::Beginning)?;
+    pin_mut!(stream);
+    while let Some(event) = stream.next().await {
+        let event = event.context("reading the deploy topic")?;
+        if event.is::<Deploy>() {
+            match event.decode::<Deploy>() {
+                Ok(deploy) => {
+                    index
+                        .write()
+                        .expect("index lock")
+                        .deploy(deploy, event.offset, event.timestamp)
+                }
+                Err(e) => warn!(
+                    error = format!("{e:#}"),
+                    offset = event.offset,
+                    "skipping undecodable deploy"
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fact(n: u8) -> PathInfo {
+    const DAY: u64 = 86_400_000_000;
+    const GRACE: u64 = 7 * DAY;
+
+    fn hash(n: u8) -> String {
+        format!("{}{n:x}", "h".repeat(31))
+    }
+
+    fn path(n: u8) -> String {
+        format!("/nix/store/{}-pkg-{n}", hash(n))
+    }
+
+    fn fact(n: u8, refs: &[u8]) -> PathInfo {
         PathInfo {
-            store_path: format!("/nix/store/{}-pkg-{n}", "h".repeat(31)),
-            store_hash: format!("{}{n:x}", "h".repeat(31)),
+            store_path: path(n),
+            store_hash: hash(n),
             nar_hash: format!("sha256-{n}"),
             nar_size: u64::from(n) * 100,
-            references: vec![format!("{}0-dep", "h".repeat(30))],
+            references: refs
+                .iter()
+                .map(|m| format!("{}-pkg-{m}", hash(*m)))
+                .collect(),
             signatures: vec![format!("cluster:{n}")],
             ca: None,
             blob_hash: format!("{n:064x}"),
@@ -59,24 +278,140 @@ mod tests {
         }
     }
 
+    fn deploy(host: &str, n: u8) -> Deploy {
+        Deploy {
+            host: host.to_string(),
+            closure: path(n),
+            rev: format!("rev-{n}"),
+        }
+    }
+
+    fn rooted(live: &Liveness) -> Vec<u8> {
+        live.rooted
+            .iter()
+            .map(|h| u8::from_str_radix(&h[31..], 16).unwrap())
+            .collect()
+    }
+
+    /// 1 → 2 → 3 with 4 beside them, deployed at 1: the deploy roots the
+    /// whole references closure; the bystander only has fact-time grace.
     #[test]
-    fn shuffled_replay_with_redelivery_folds_to_the_same_index() {
-        let facts: Vec<PathInfo> = (0..8).map(fact).collect();
-        let mut ordered = HashMap::new();
-        for f in &facts {
-            apply(&mut ordered, f.clone());
+    fn the_newest_deploy_roots_the_references_closure() {
+        let mut state = State::default();
+        state.fact(fact(1, &[2]), 100);
+        state.fact(fact(2, &[3, 2]), 100);
+        state.fact(fact(3, &[]), 100);
+        state.fact(fact(4, &[]), 100);
+        state.deploy(deploy("a", 1), 0, 200);
+
+        let live = state.liveness(GRACE, 300);
+        assert!(live.held.is_empty());
+        assert_eq!(rooted(&live), vec![1, 2, 3]);
+        assert_eq!(live.grace, BTreeMap::from([(hash(4), 100 + GRACE)]));
+    }
+
+    /// Supersession unroots into grace — the deadline is the superseding
+    /// deploy's fact time plus the window — and a path the new closure still
+    /// references stays rooted.
+    #[test]
+    fn a_superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
+        let mut state = State::default();
+        state.fact(fact(1, &[2]), 100);
+        state.fact(fact(2, &[]), 100);
+        state.fact(fact(5, &[2]), 100);
+        state.deploy(deploy("a", 1), 0, 1000);
+        state.deploy(deploy("a", 5), 1, 2000);
+
+        let live = state.liveness(GRACE, 3000);
+        assert!(live.held.is_empty());
+        assert_eq!(rooted(&live), vec![2, 5]);
+        assert_eq!(live.grace, BTreeMap::from([(hash(1), 2000 + GRACE)]));
+
+        // Grace elapsed: the superseded path is released; the rooted set
+        // stands.
+        let live = state.liveness(GRACE, 2001 + GRACE);
+        assert_eq!(rooted(&live), vec![2, 5]);
+        assert!(live.grace.is_empty());
+    }
+
+    /// A deploy whose facts haven't arrived is held — never dropped — and
+    /// resolves by itself once the facts land.
+    #[test]
+    fn a_held_deploy_resolves_as_facts_land() {
+        let mut state = State::default();
+        state.deploy(deploy("a", 1), 0, 200);
+        state.fact(fact(1, &[2]), 100);
+
+        let live = state.liveness(GRACE, 300);
+        assert_eq!(rooted(&live), vec![1]);
+        assert_eq!(
+            live.held,
+            vec![Held {
+                host: "a".into(),
+                closure: path(1),
+                missing: vec![hash(2)],
+            }]
+        );
+
+        state.fact(fact(2, &[]), 250);
+        let live = state.liveness(GRACE, 300);
+        assert!(live.held.is_empty());
+        assert_eq!(rooted(&live), vec![1, 2]);
+    }
+
+    /// A never-deployed fact expires `grace` after its newest publication;
+    /// re-publication refreshes the window.
+    #[test]
+    fn a_never_deployed_fact_expires_after_grace_and_republication_refreshes() {
+        let mut state = State::default();
+        state.fact(fact(4, &[]), 100);
+        assert!(state.liveness(GRACE, 101 + GRACE).grace.is_empty());
+
+        state.fact(fact(4, &[]), 500);
+        assert_eq!(
+            state.liveness(GRACE, 101 + GRACE).grace,
+            BTreeMap::from([(hash(4), 500 + GRACE)])
+        );
+    }
+
+    /// Reversed, rotated, and every event delivered twice: state and the
+    /// liveness derived from it must not notice.
+    #[test]
+    fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
+        enum Ev {
+            Fact(PathInfo, u64),
+            Deploy(Deploy, u64, u64),
+        }
+        let events: Vec<Ev> = (0..8)
+            .map(|n| Ev::Fact(fact(n, &[(n + 1) % 8]), 100 + u64::from(n)))
+            .chain([
+                Ev::Deploy(deploy("a", 1), 0, 1000),
+                Ev::Deploy(deploy("a", 3), 1, 2000),
+                Ev::Deploy(deploy("b", 5), 2, 3000),
+            ])
+            .collect();
+        let apply = |state: &mut State, ev: &Ev| match ev {
+            Ev::Fact(info, ts) => state.fact(info.clone(), *ts),
+            Ev::Deploy(d, offset, ts) => state.deploy(d.clone(), *offset, *ts),
+        };
+
+        let mut ordered = State::default();
+        for ev in &events {
+            apply(&mut ordered, ev);
         }
 
-        // Reversed, rotated, and every fact delivered twice: the map must
-        // not notice.
-        let mut disordered: Vec<PathInfo> = facts.iter().rev().cloned().collect();
-        disordered.rotate_left(3);
-        disordered.extend(facts.iter().cloned());
-        let mut shuffled = HashMap::new();
-        for f in disordered {
-            apply(&mut shuffled, f);
+        let mut disordered: Vec<&Ev> = events.iter().rev().collect();
+        disordered.rotate_left(4);
+        disordered.extend(events.iter());
+        let mut shuffled = State::default();
+        for ev in disordered {
+            apply(&mut shuffled, ev);
         }
 
         assert_eq!(ordered, shuffled);
+        assert_eq!(
+            ordered.liveness(GRACE, 4000),
+            shuffled.liveness(GRACE, 4000)
+        );
     }
 }

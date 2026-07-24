@@ -103,7 +103,7 @@ async fn respond(face: &Face, path: &str) -> Response<Body> {
             .index
             .read()
             .expect("index lock")
-            .get(store_hash)
+            .info(store_hash)
             .cloned();
         return match fact {
             Some(fact) => text(narinfo(&fact)),

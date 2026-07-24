@@ -50,6 +50,15 @@ let
       inherit (config.cluster.builder) hosts;
     };
   }
+  # The object service, verbatim from the lock: the durable holders and the
+  # grace window GC honors. A member finding its name in hosts replicates
+  # every rooted blob eagerly.
+  // lib.optionalAttrs (config.cluster.object or null != null) {
+    object = {
+      inherit (config.cluster.object) hosts;
+      grace_days = config.cluster.object."grace-days";
+    };
+  }
   # Placement, verbatim: every app with its hosts. The daemon filters by its
   # roster-derived name, never the hostname.
   // lib.optionalAttrs (config.cluster.apps or { } != { }) {
