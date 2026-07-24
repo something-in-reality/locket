@@ -1,6 +1,6 @@
 //! ssh over the mesh: every member accepts `012/ssh/0` and pipes each stream
 //! to the local sshd. The last hop is loopback; every inter-host byte crossed
-//! iroh. Forwarding is `tunnel::Forward` — this module is only the constants
+//! iroh. Forwarding is `bridge::Forward` — this module is only the constants
 //! that name the service.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -13,7 +13,7 @@ pub const ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 22
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tunnel::Forward;
+    use crate::bridge::Forward;
     use anyhow::Result;
     use iroh::protocol::Router;
     use tokio::net::TcpListener;

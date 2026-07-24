@@ -20,6 +20,10 @@ use super::wit_postgres::{
 use super::{Effect, SqlEffect, State};
 use crate::manifest::Role;
 
+/// The mesh's database wire: the postgres protocol on one iroh bidi stream, bridged to the
+/// server's loopback only at its home.
+pub const ALPN: &[u8] = b"012/database/0";
+
 /// An open, authenticated connection. Dropping the client closes the connection and ends its
 /// spawned driver. Shared (`Arc`) so the async funcs can clone it out of the resource table
 /// and await off the store.
@@ -27,14 +31,15 @@ pub struct HostConnection {
     client: Arc<tokio_postgres::Client>,
 }
 
-/// How the host reaches postgres, credential in hand. `Cluster` is the deployed shape —
-/// loopback-over-mesh, password delivered beside the unit like log.token; the seed-derived
-/// leaf drops into that file without touching this seam. `Socket` is the harness's ephemeral
-/// server, trust-authenticated over a unix socket.
+/// How the host reaches postgres, credential in hand. `Mesh` is the deployed shape: dial the
+/// database member on the database ALPN and hand tokio_postgres the joined bidi stream —
+/// no loopback carry anywhere; the password is delivered beside the unit like log.token, so
+/// the seed-derived leaf drops into that file without touching this seam. `Socket` is the
+/// harness's ephemeral server, trust-authenticated over a unix socket.
 pub enum Connector {
-    Cluster {
-        host: String,
-        port: u16,
+    Mesh {
+        endpoint: iroh::Endpoint,
+        to: iroh::EndpointAddr,
         secrets: PathBuf,
         app: String,
     },
@@ -46,11 +51,11 @@ pub enum Connector {
 
 impl Connector {
     pub async fn connect(&self, role: Role) -> Result<tokio_postgres::Client, Error> {
-        let mut config = tokio_postgres::Config::new();
+        let failed = |e: &dyn std::fmt::Display| Error::ConnectionFailed(e.to_string());
         match self {
-            Connector::Cluster {
-                host,
-                port,
+            Connector::Mesh {
+                endpoint,
+                to,
                 secrets,
                 app,
             } => {
@@ -62,31 +67,51 @@ impl Connector {
                             credential.display()
                         ))
                     })?);
+                let mut config = tokio_postgres::Config::new();
                 config
-                    .host(host)
-                    .port(*port)
                     .user(format!("{}_{}", app.replace('-', "_"), role.noun()))
                     .password(password.trim())
                     .dbname(app);
+                let connection = endpoint
+                    .connect(to.clone(), ALPN)
+                    .await
+                    .map_err(|e| failed(&format!("dialing the database member: {e}")))?;
+                let (send, recv) = connection.open_bi().await.map_err(|e| failed(&e))?;
+                // NoTls sends no SSLRequest (`can_connect` is false): the postgres
+                // wire starts clean on the stream, encrypted by the mesh itself.
+                let (client, driver) = config
+                    .connect_raw(tokio::io::join(recv, send), tokio_postgres::NoTls)
+                    .await
+                    .map_err(|e| failed(&e))?;
+                tokio::spawn(async move {
+                    if let Err(e) = driver.await {
+                        tracing::debug!(error = %e, "database connection ended");
+                    }
+                    // The QUIC connection closes when its last handle drops; it
+                    // must outlive the driver, not the connect call.
+                    drop(connection);
+                });
+                Ok(client)
             }
             Connector::Socket { dir, database } => {
+                let mut config = tokio_postgres::Config::new();
                 config
                     .host(dir.display().to_string())
                     .user("postgres")
-                    .dbname(database);
+                    .dbname(database)
+                    .connect_timeout(std::time::Duration::from_secs(5));
+                let (client, driver) = config
+                    .connect(tokio_postgres::NoTls)
+                    .await
+                    .map_err(|e| failed(&e))?;
+                tokio::spawn(async move {
+                    if let Err(e) = driver.await {
+                        tracing::debug!(error = %e, "database connection ended");
+                    }
+                });
+                Ok(client)
             }
         }
-        config.connect_timeout(std::time::Duration::from_secs(5));
-        let (client, connection) = config
-            .connect(tokio_postgres::NoTls)
-            .await
-            .map_err(|e| Error::ConnectionFailed(e.to_string()))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::debug!(error = %e, "database connection ended");
-            }
-        });
-        Ok(client)
     }
 }
 

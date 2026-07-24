@@ -11,7 +11,7 @@ contracts that cross a host boundary.
 palm/           library + palm/cli (the palm binary)
 member/         the member daemon (the 012-member binary): the mesh floor and the converge/build/deliver/enroll roles
 event-log/      the log client — a thin front over Iggy
-runtime/        the data-plane host: 012-runtime (apps from the log) + 012-replay (apps from fixture tapes)
+runtime/        the data-plane host library (member seats it on the log) + 012-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
 wit/            the interface home: vendored wasi/spin packages + belmont:object, gated for drift and resolve
 nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
@@ -41,7 +41,7 @@ the builder host itself is always converged directly by palm — the builder
 cannot ride itself; as a table, `[cluster.builder]` adds `jobs` — nix
 max-jobs, default 2 — and `cores`, default the whole machine). The app-services
 plane nests under `[cluster.app-services]`: `database = "<host>"` (single-node
-postgres, loopback-bound, carried over the mesh) and `object = ["<host>", …]`
+postgres, loopback-bound, dialed over the mesh) and `object = ["<host>", …]`
 (the store's durable holders; as a table, `[cluster.app-services.object]` adds
 `grace_days`, default 7). Every credential a service reads derives from the seed
 and is delivered — nothing key-shaped is ever declared. The builder pushes

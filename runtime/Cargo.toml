@@ -3,11 +3,8 @@ name = "runtime"
 version.workspace = true
 edition.workspace = true
 
-# 012-prefixed binary/unit names; the crate keeps its plain name.
-[[bin]]
-name = "012-runtime"
-path = "src/main.rs"
-
+# 012-prefixed binary name; the crate keeps its plain name. The log seat has
+# no binary — the member daemon consumes the library.
 [[bin]]
 name = "012-replay"
 path = "src/replay.rs"
@@ -21,6 +18,7 @@ deterministic-wasi-ctx = "4.0"
 event-log = { path = "../event-log" }
 futures-util.workspace = true
 hex.workspace = true
+iroh.workspace = true
 prost-reflect.workspace = true
 protox.workspace = true
 serde.workspace = true

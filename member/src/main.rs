@@ -3,6 +3,8 @@
 //! at-home service bridges. `--enroll` is its enrollment mode, alive only in
 //! the installer images. The seed never comes here.
 
+mod app;
+mod bridge;
 mod build;
 mod config;
 mod converge;
@@ -11,7 +13,6 @@ mod enroll;
 mod log;
 mod mesh;
 mod ssh;
-mod tunnel;
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -74,10 +75,10 @@ async fn main() -> Result<()> {
     // One router — an endpoint accepts a single ALPN set: ssh on every
     // member, deliver wherever the key is known, and each cluster service
     // only at its home, the foreign protocol adapted at its host. Everyone
-    // else speaks the service's wire across the mesh; no loopback carry for
-    // the log remains.
+    // else speaks the service's wire across the mesh; no loopback carry
+    // remains anywhere.
     let mut router = Router::builder(endpoint.clone());
-    router = router.accept(ssh::ALPN, tunnel::Forward::to(ssh::ADDR));
+    router = router.accept(ssh::ALPN, bridge::Forward::to(ssh::ADDR));
     match &config.deliver_key {
         Some(key) => {
             let door = deliver::Door::new(deliver::verifying_key(key)?);
@@ -90,31 +91,22 @@ async fn main() -> Result<()> {
     if let Some(log) = &config.log
         && log.host == name
     {
-        router = router.accept(event_log::ALPN, tunnel::Forward::to(log.addr));
+        router = router.accept(event_log::ALPN, bridge::Forward::to(log.addr));
         info!(service = "log", addr = %log.addr, "serving");
     }
-    if let Some(database) = &config.database {
-        if database.host == name {
-            router = router.accept(tunnel::DATABASE_ALPN, tunnel::Forward::to(database.addr));
-            info!(service = "database", addr = %database.addr, "serving");
-        } else {
-            let to = roster.addr_of(&database.host).with_context(|| {
-                format!("database host `{}` is not in the roster", database.host)
-            })?;
-            let listener = tokio::net::TcpListener::bind(database.addr)
-                .await
-                .with_context(|| format!("binding the database socket at {}", database.addr))?;
-            tokio::spawn(tunnel::run(
-                endpoint.clone(),
-                listener,
-                to,
-                tunnel::DATABASE_ALPN,
-            ));
-            info!(service = "database", addr = %database.addr, to = %database.host, "tunnelling");
-        }
+    if let Some(database) = &config.database
+        && database.host == name
+    {
+        router = router.accept(
+            runtime::host::database::ALPN,
+            bridge::Forward::to(database.addr),
+        );
+        info!(service = "database", addr = %database.addr, "serving");
     }
     let router = router.spawn();
     info!(addr = %ssh::ADDR, "serving ssh");
+
+    app::placed(&config.apps, &name);
 
     let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
     tokio::select! {

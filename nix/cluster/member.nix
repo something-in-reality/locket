@@ -1,9 +1,10 @@
 # 012-member: the machine's membership of the cluster — one daemon owning
 # the iroh endpoint and the roles the lock names: serve the log and database
-# ALPNs at their homes, tunnel the database loopback elsewhere, consume
-# deploy instructions and switch the system, build on the builder host,
-# accept pushed secrets. The config carries no name of this host: the daemon
-# identifies itself in the roster by endpoint id.
+# ALPNs at their homes, host the placed apps, consume deploy instructions
+# and switch the system, build on the builder host, accept pushed secrets.
+# No loopback carry anywhere — services are dialed over the mesh by name.
+# The config carries no name of this host: the daemon identifies itself in
+# the roster by endpoint id.
 {
   lib,
   pkgs,
@@ -48,6 +49,14 @@ let
     builder = {
       inherit (config.cluster.builder) hosts;
     };
+  }
+  # Placement, verbatim: every app with its hosts. The daemon filters by its
+  # roster-derived name, never the hostname.
+  // lib.optionalAttrs (config.cluster.apps or { } != { }) {
+    apps = lib.mapAttrsToList (name: app: {
+      inherit name;
+      inherit (app) hosts;
+    }) config.cluster.apps;
   }
   # The lock-distributed trust for pushed secrets: bundles that don't
   # verify against it are refused before a byte is parsed.

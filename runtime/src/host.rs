@@ -1,5 +1,5 @@
-//! The wasmtime host, seated twice: 012-runtime drives it from the log, 012-replay from a
-//! fixture tape. One linker, one grant boundary, one WASI floor — trapping clocks, seeded
+//! The wasmtime host, seated twice: the member daemon drives it from the log, 012-replay
+//! from a fixture tape. One linker, one grant boundary, one WASI floor — trapping clocks, seeded
 //! random, nothing ambient — so an app's behavior is a function of its events in both seats.
 
 pub mod database;

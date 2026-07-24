@@ -2,10 +2,11 @@
 
 The member daemon (the `012-member` binary): one program owning the member — the iroh endpoint, its
 router, and every role the lock hands this host. Serves ssh and the deliver door on every member,
-bridges the log and database brokers at their home hosts, tunnels the database loopback elsewhere,
-consumes deploy instructions and switches the system, builds on the builder host. `--enroll` is its
-enrollment mode, alive only in the installer images — the seed never comes here. The endpoint id is
-the member's only runtime identity: the daemon loads its key, finds itself in the roster by
-endpoint, and takes its name from there — no hostname anywhere. Discovers nothing; every member and
-relay is a rendered fact. Links palm as a library for the converge-plane semantics; the key and the
-lock stay the only contracts that cross a host boundary.
+bridges the log and database servers onto their ALPNs at their home hosts (no loopback carry
+anywhere else), hosts the apps the lock places here, consumes deploy instructions and switches the
+system, builds on the builder host. `--enroll` is its enrollment mode, alive only in the installer
+images — the seed never comes here. The endpoint id is the member's only runtime identity: the
+daemon loads its key, finds itself in the roster by endpoint, and takes its name from there — no
+hostname anywhere. Discovers nothing; every member and relay is a rendered fact. Links palm for the
+converge-plane semantics and runtime for the app host; the key and the lock stay the only contracts
+that cross a host boundary.

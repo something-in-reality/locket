@@ -28,8 +28,21 @@ pub struct Config {
     /// The lock-distributed trust for pushed secrets, hex ed25519. Absent,
     /// pushes are refused rather than accepted unverified.
     pub deliver_key: Option<String>,
+    /// Apps the lock places, each with its hosts; this member runs those
+    /// whose list names its roster name.
+    #[serde(default)]
+    pub apps: Vec<App>,
     /// Every cluster member, this one included.
     pub members: Vec<MemberEntry>,
+}
+
+/// One placed app: the placement fact only — grants and artifacts arrive
+/// with the store leg.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub name: String,
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,14 +51,15 @@ pub struct Builder {
     pub hosts: Vec<String>,
 }
 
-/// A loopback service fronted on the mesh: served where it runs, carried to
-/// the same loopback address everywhere else.
+/// A cluster service: bridged onto its ALPN at the host running it; every
+/// other member speaks the service's wire across the mesh.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
     /// The roster name of the host running it.
     pub host: String,
-    /// The loopback socket every client dials.
+    /// The at-home bridge target — the foreign server's loopback socket,
+    /// dialed only on `host`.
     pub addr: std::net::SocketAddr,
 }
 
