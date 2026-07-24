@@ -2105,9 +2105,14 @@ name = "event-log"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-broadcast",
  "async-stream",
+ "async-trait",
+ "bytes",
  "futures-util",
  "iggy",
+ "iggy_common",
+ "iroh",
  "prost",
  "tempfile",
  "tokio",

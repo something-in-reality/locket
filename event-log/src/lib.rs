@@ -1,10 +1,13 @@
 //! The log — the one write path and the one source of truth: a thin client
 //! over Iggy. Every payload is a protobuf message named by its `content_type`.
 //!
-//! The log is a loopback socket on every host ([`LOCAL`]): Iggy itself on the
-//! log host, a mesh tunnel everywhere else. Nothing here networks.
+//! The broker is adapted at its home: the log host's own daemon speaks the
+//! loopback socket ([`LOCAL`]); every other member speaks the same wire over
+//! the mesh on [`ALPN`], which the log host bridges to that socket.
 
-use std::collections::{BTreeMap, HashMap};
+mod mesh;
+
+use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +19,9 @@ use iggy::prelude::*;
 use tokio::sync::Mutex;
 
 pub const LOCAL: &str = "127.0.0.1:8012";
+
+/// The log's mesh protocol: iggy's wire, one bidi stream per client connection.
+pub const ALPN: &[u8] = b"012/log/0";
 
 /// One Iggy stream namespaces the cluster; a topic is one ordered sequence on
 /// a single partition.
@@ -85,12 +91,13 @@ pub enum Cursor {
     At(u64),
 }
 
-/// A handle to the log. Cloning shares one connection and the producer cache.
+/// A handle to the log — one connection, loopback or mesh, behind one API.
+/// Cloning shares the connection and the topic cache.
 #[derive(Clone)]
 pub struct Log {
-    client: Arc<IggyClient>,
-    /// One initialised producer per topic — init is a per-topic cost.
-    producers: Arc<Mutex<HashMap<String, Arc<IggyProducer>>>>,
+    client: Arc<dyn Client>,
+    /// Topics known to exist — existence is checked once per topic per handle.
+    topics: Arc<Mutex<HashSet<String>>>,
 }
 
 /// The broker's root principal: every host, and palm's seed-holding ceremonies,
@@ -128,10 +135,32 @@ impl Log {
             .await
             .with_context(|| format!("the log at {addr} did not answer"))?
             .context("connect to the log")?;
-        Ok(Self {
-            client: Arc::new(client),
-            producers: Arc::new(Mutex::new(HashMap::new())),
-        })
+        Ok(Self::with(Arc::new(client)))
+    }
+
+    /// Connect to the log across the mesh as `user`: iggy's wire on [`ALPN`],
+    /// one bidi stream from this member's `endpoint` to the log host at
+    /// `broker` — its id plus whatever relay or direct addresses are known.
+    pub async fn open_mesh(
+        endpoint: iroh::Endpoint,
+        broker: iroh::EndpointAddr,
+        user: &str,
+        credential: &str,
+    ) -> Result<Self> {
+        let id = broker.id;
+        let client = mesh::MeshClient::new(endpoint, broker, user, credential);
+        tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
+            .await
+            .with_context(|| format!("the log at {id} did not answer"))?
+            .context("connect to the log")?;
+        Ok(Self::with(Arc::new(client)))
+    }
+
+    fn with(client: Arc<dyn Client>) -> Self {
+        Self {
+            client,
+            topics: Arc::new(Mutex::new(HashSet::new())),
+        }
     }
 
     /// Provision `username` as a read-only reader (poll + read, no send, no
@@ -177,7 +206,7 @@ impl Log {
         payload: Vec<u8>,
         content_type: Option<&str>,
     ) -> Result<()> {
-        let producer = self.producer(topic).await?;
+        self.ensure(topic).await?;
         let builder = IggyMessage::builder().payload(payload.into());
         let message = match content_type {
             Some(ct) => {
@@ -190,31 +219,58 @@ impl Log {
             }
             None => builder.build()?,
         };
-        producer.send(vec![message]).await.context("publish")?;
+        self.client
+            .send_messages(
+                &Identifier::named(STREAM)?,
+                &Identifier::named(topic)?,
+                &Partitioning::balanced(),
+                &mut [message],
+            )
+            .await
+            .context("publish")?;
         Ok(())
     }
 
-    async fn producer(&self, topic: &str) -> Result<Arc<IggyProducer>> {
+    /// Create the stream and `topic` on first use. Losing the creation race
+    /// to another writer is success: the topic exists.
+    async fn ensure(&self, topic: &str) -> Result<()> {
         named(topic)?;
-        let mut cache = self.producers.lock().await;
-        if let Some(producer) = cache.get(topic) {
-            return Ok(producer.clone());
+        let mut topics = self.topics.lock().await;
+        if topics.contains(topic) {
+            return Ok(());
         }
-        let producer = self
+        let stream_id = Identifier::named(STREAM)?;
+        if self.client.get_stream(&stream_id).await?.is_none() {
+            match self.client.create_stream(STREAM).await {
+                Ok(_) | Err(IggyError::StreamNameAlreadyExists(_)) => {}
+                Err(e) => return Err(e).context("create the log stream"),
+            }
+        }
+        if self
             .client
-            .producer(STREAM, topic)?
-            .create_stream_if_not_exists()
-            .create_topic_if_not_exists(
-                PARTITION_COUNT,
-                None,
-                IggyExpiry::NeverExpire,
-                MaxTopicSize::Unlimited,
-            )
-            .build();
-        producer.init().await.context("init producer")?;
-        let producer = Arc::new(producer);
-        cache.insert(topic.to_owned(), producer.clone());
-        Ok(producer)
+            .get_topic(&stream_id, &Identifier::named(topic)?)
+            .await?
+            .is_none()
+        {
+            match self
+                .client
+                .create_topic(
+                    &stream_id,
+                    topic,
+                    PARTITION_COUNT,
+                    CompressionAlgorithm::None,
+                    None,
+                    IggyExpiry::NeverExpire,
+                    MaxTopicSize::Unlimited,
+                )
+                .await
+            {
+                Ok(_) | Err(IggyError::TopicNameAlreadyExists(_, _)) => {}
+                Err(e) => return Err(e).with_context(|| format!("create topic `{topic}`")),
+            }
+        }
+        topics.insert(topic.to_owned());
+        Ok(())
     }
 
     /// Read `topic` from `from`, then tail it. Resilient by design: a topic
@@ -239,7 +295,7 @@ impl Log {
         // keeps a client-side cursor — here retries ride inside the stream
         // and the committed offset is the broker's.
         Ok(try_stream! {
-            let mut next = start_offset(&client, &consumer, &stream_id, &topic_id, from).await;
+            let mut next = start_offset(client.as_ref(), &consumer, &stream_id, &topic_id, from).await;
             loop {
                 match client
                     .poll_messages(
@@ -336,7 +392,7 @@ fn named(topic: &str) -> Result<()> {
 }
 
 async fn start_offset(
-    client: &IggyClient,
+    client: &dyn Client,
     consumer: &Consumer,
     stream: &Identifier,
     topic: &Identifier,

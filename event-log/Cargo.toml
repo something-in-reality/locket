@@ -5,9 +5,18 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The events channel iggy's `Client::subscribe_events` is typed with.
+async-broadcast = "0.7"
 async-stream = "0.3"
+# iggy's client traits are async_trait traits; implementing them needs the macro.
+async-trait = "0.1"
+bytes.workspace = true
 futures-util.workspace = true
 iggy = "0.10"
+# The client trait surface (BinaryTransport, Client, ClientState) that the
+# sdk crate consumes but does not re-export.
+iggy_common = "0.10"
+iroh.workspace = true
 prost = "0.14"
 tokio.workspace = true
 tracing.workspace = true
