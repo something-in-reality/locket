@@ -3843,14 +3843,21 @@ name = "member"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "event-log",
+ "futures-util",
  "hex",
  "iroh",
  "iroh-mdns-address-lookup",
+ "palm",
  "serde",
+ "serde_json",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -4478,26 +4485,6 @@ dependencies = [
  "anyhow",
  "clap",
  "palm",
- "tracing",
- "tracing-subscriber",
- "zeroize",
-]
-
-[[package]]
-name = "palm-daemon"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
- "event-log",
- "futures-util",
- "hex",
- "iroh",
- "palm",
- "serde_json",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "zeroize",

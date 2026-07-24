@@ -104,8 +104,8 @@ pub struct Log {
 /// authenticate as it. The operator's seedless legs open as a lesser reader.
 pub const ROOT_USER: &str = "iggy";
 
-/// The delivered log credential every cluster host carries; [`Log::open`] reads
-/// it. Absent (tests, a box outside any cluster, a host before its first
+/// The delivered log credential every cluster host carries; [`Log::open`] and
+/// [`Log::open_mesh`] read it. Absent (tests, a box outside any cluster, a host before its first
 /// delivery), the broker's stock credential applies — matching a broker nobody
 /// provisioned. The operator never rides this path: palm opens the log with a
 /// seed-derived or locally-stood credential via [`Log::open_as`].
@@ -138,10 +138,16 @@ impl Log {
         Ok(Self::with(Arc::new(client)))
     }
 
+    /// Connect to the log across the mesh as the broker root with the
+    /// delivered file credential — the host path, away from the log's home.
+    pub async fn open_mesh(endpoint: iroh::Endpoint, broker: iroh::EndpointAddr) -> Result<Self> {
+        Self::open_mesh_as(endpoint, broker, ROOT_USER, &credential()).await
+    }
+
     /// Connect to the log across the mesh as `user`: iggy's wire on [`ALPN`],
     /// one bidi stream from this member's `endpoint` to the log host at
     /// `broker` — its id plus whatever relay or direct addresses are known.
-    pub async fn open_mesh(
+    pub async fn open_mesh_as(
         endpoint: iroh::Endpoint,
         broker: iroh::EndpointAddr,
         user: &str,

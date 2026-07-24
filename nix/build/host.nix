@@ -47,7 +47,6 @@
             member = "-p member";
             # palm binary; the crate is palm-cli.
             palm = "-p palm-cli";
-            palm-daemon = "-p palm-daemon";
             # The fixture-replay harness (012-replay): the runtime host in its
             # tape seat, run by every app's replay check (nix/build/app.nix).
             replay = "-p runtime --bin 012-replay";
@@ -81,17 +80,17 @@
             strictDeps = true;
           };
         }
-        # Foreign palm-daemon for enrollment images: rustc dies under qemu
+        # Foreign member daemon for enrollment images: rustc dies under qemu
         # emulation, so a host builds the installer's daemon by cross-compiling
         # natively.
         // lib.mapAttrs' (
           target: cross:
-          lib.nameValuePair "palm-daemon-cross-${target}" (
+          lib.nameValuePair "member-cross-${target}" (
             cross.craneLib.buildPackage (
               cross.args
               // {
-                pname = "palm-daemon";
-                cargoExtraArgs = "-p palm-daemon";
+                pname = "member";
+                cargoExtraArgs = "-p member";
                 doCheck = false;
               }
             )

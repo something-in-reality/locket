@@ -8,8 +8,8 @@ contracts that cross a host boundary.
 ## Layout
 
 ```
-palm/           library + palm/cli (the palm binary) + palm/daemon (012-palm-daemon, the pull daemon and builder)
-member/         the member daemon (the 012-member binary): the mesh floor
+palm/           library + palm/cli (the palm binary)
+member/         the member daemon (the 012-member binary): the mesh floor and the converge/build/deliver/enroll roles
 event-log/      the log client — a thin front over Iggy
 runtime/        the data-plane host: 012-runtime (apps from the log) + 012-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
@@ -72,7 +72,7 @@ palm deploy --cluster ~/infra/clusters/dev --seed ~/seed.key
 cluster's lock and cloud config, commits what it wrote (palm's one
 auto-commit), and pushes — lock freshness is by construction. `palm deploy`
 reads remote main, converges the local host, and publishes instructions the
-other hosts' 012-palm-daemon agents consume — or one build instruction, when
+other hosts' 012-member daemons consume — or one build instruction, when
 the cluster names a builder.
 
 ## ssh

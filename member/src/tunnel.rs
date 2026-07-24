@@ -1,47 +1,35 @@
-//! Loopback services carried over iroh. `serve` accepts each ALPN and pipes
-//! every stream to a local socket — sshd on every member, a cluster service
-//! (log, database) where it runs. `run`/`carry` are the client side of any
-//! such service: loopback in, mesh out.
+//! Loopback services carried over iroh. [`Forward`] is the serve side: pipe
+//! every stream on an ALPN to a local socket — sshd on every member, a
+//! cluster service's broker at its home. `run`/`carry` are the client side
+//! of any such service: loopback in, mesh out.
 
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::Connection;
-use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::mesh::{Endpoint, EndpointAddr};
 
-pub const LOG_ALPN: &[u8] = b"012/log/0";
 pub const DATABASE_ALPN: &[u8] = b"012/database/0";
-/// Every member serves its own deliver door — pushed secrets land here.
-pub const DELIVER_ALPN: &[u8] = b"012/deliver/0";
-pub const DELIVER_ADDR: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 8014);
 
-/// Accept each `(alpn, addr)`, piping every stream on that ALPN to the loopback
-/// socket. One router per endpoint — iroh accepts a single ALPN set — so a
-/// member registers all its mesh-served loopback sockets here at once.
-pub fn serve(
-    endpoint: Endpoint,
-    forwards: impl IntoIterator<Item = (&'static [u8], SocketAddr)>,
-) -> Router {
-    let mut builder = Router::builder(endpoint);
-    for (alpn, addr) in forwards {
-        builder = builder.accept(alpn, Forward { addr });
-    }
-    builder.spawn()
+/// Pipe every stream on one ALPN to the loopback socket behind it. One bidi
+/// stream is one client connection.
+#[derive(Debug, Clone)]
+pub struct Forward {
+    addr: SocketAddr,
 }
 
-#[derive(Debug, Clone)]
-struct Forward {
-    addr: SocketAddr,
+impl Forward {
+    pub fn to(addr: SocketAddr) -> Self {
+        Self { addr }
+    }
 }
 
 impl ProtocolHandler for Forward {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        // One bidi stream is one client connection; the loop ends when the
-        // peer's connection does.
+        // The loop ends when the peer's connection does.
         while let Ok((send, recv)) = connection.accept_bi().await {
             let addr = self.addr;
             tokio::spawn(async move {
@@ -103,14 +91,15 @@ async fn carry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iroh::protocol::Router;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // The full path a log client's bytes take: loopback TCP → iroh bidi
-    // stream → loopback TCP, with an echo standing in for the broker.
+    // The full path a database client's bytes take: loopback TCP → iroh bidi
+    // stream → loopback TCP, with an echo standing in for the server.
     #[tokio::test]
     async fn bytes_round_trip_through_the_tunnel() -> Result<()> {
         let echo = TcpListener::bind("127.0.0.1:0").await?;
-        let broker = echo.local_addr()?;
+        let database = echo.local_addr()?;
         tokio::spawn(async move {
             while let Ok((mut tcp, _)) = echo.accept().await {
                 tokio::spawn(async move {
@@ -124,7 +113,9 @@ mod tests {
             .relay_mode(iroh::RelayMode::Disabled)
             .bind()
             .await?;
-        let router = serve(server.clone(), [(LOG_ALPN, broker)]);
+        let router = Router::builder(server.clone())
+            .accept(DATABASE_ALPN, Forward::to(database))
+            .spawn();
         let to = server.addr();
 
         let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -133,13 +124,13 @@ mod tests {
             .await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local = listener.local_addr()?;
-        tokio::spawn(run(client, listener, to, LOG_ALPN));
+        tokio::spawn(run(client, listener, to, DATABASE_ALPN));
 
         let mut tcp = TcpStream::connect(local).await?;
-        tcp.write_all(b"over the log").await?;
-        let mut buf = [0u8; 12];
+        tcp.write_all(b"over the mesh").await?;
+        let mut buf = [0u8; 13];
         tcp.read_exact(&mut buf).await?;
-        assert_eq!(&buf, b"over the log");
+        assert_eq!(&buf, b"over the mesh");
 
         router.shutdown().await?;
         Ok(())

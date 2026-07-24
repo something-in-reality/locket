@@ -3,24 +3,24 @@
 { inputs, withSystem }:
 {
   # The system the image boots on, and the system that builds it. When
-  # they differ, palm-daemon cross-compiles natively — rustc does not
+  # they differ, the member daemon cross-compiles natively — rustc does not
   # survive emulation; everything else substitutes or assembles under it.
   for,
   on ? for,
 }:
 let
-  palm-daemon =
+  member =
     if on == for then
-      withSystem for ({ config, ... }: config.packages.palm-daemon)
+      withSystem for ({ config, ... }: config.packages.member)
     else
-      withSystem on ({ config, ... }: config.packages."palm-daemon-cross-${for}");
+      withSystem on ({ config, ... }: config.packages."member-cross-${for}");
 in
 (inputs.nixpkgs.lib.nixosSystem {
   system = for;
   modules = [
     "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
     # The disk recipe rides as a script, never as config: the ISO keeps
-    # its own mounts, and palm-daemon substitutes the real target device at
+    # its own mounts, and 012-member substitutes the real target device at
     # enrollment.
     inputs.disko.nixosModules.disko
     (import ../hardware/metal/disk.nix "/dev/012-enroll-target")
@@ -47,7 +47,7 @@ in
           ];
           environment.DISKO_SCRIPT = config.system.build.diskoScript;
           serviceConfig = {
-            ExecStart = "${palm-daemon}/bin/012-palm-daemon --enroll disk";
+            ExecStart = "${member}/bin/012-member --enroll disk";
             StandardOutput = "journal+console";
             StandardError = "journal+console";
             Restart = "on-failure";

@@ -1,47 +1,55 @@
-//! Pushed secrets, the receiving end: a loopback listener the member daemon
-//! fronts on the deliver ALPN. Every bundle is verified against the
-//! lock-distributed key before a byte is parsed, then opened with this
-//! host's own identity and installed at its placements.
+//! Pushed secrets, the receiving end: the member accepts the deliver ALPN
+//! and reads palm's one-line bundle straight off the stream. Every bundle is
+//! verified against the lock-distributed key before a byte is parsed, then
+//! opened with this host's own identity and installed at its placements.
 
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use palm::converge::deliver::{Ack, Push, Signed};
 use palm::seed::secret;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::{info, warn};
 
-/// Where the member daemon's deliver tunnel lands.
-const ADDR: &str = "127.0.0.1:8014";
+/// The wire is palm's — its constant names it.
+pub use palm::converge::deliver::ALPN;
 
 /// This host's opener, delivered at birth and every deploy.
 const IDENTITY: &str = "/var/lib/secrets/identity.age";
 
-pub async fn serve() -> Result<()> {
-    let key = match std::env::var("PALM_DELIVER_KEY") {
-        Ok(hex) => verifying_key(&hex)?,
-        // A closure predating the deliver fact: refuse pushes rather than
-        // accept them unverified.
-        Err(_) => {
-            warn!("no deliver key in the environment — pushed secrets refused");
-            return Ok(());
-        }
-    };
-    let listener = TcpListener::bind(ADDR)
-        .await
-        .with_context(|| format!("binding {ADDR}"))?;
-    info!(addr = ADDR, "accepting pushed secrets");
-    loop {
-        let (stream, _) = listener.accept().await.context("accepting a push")?;
-        if let Err(e) = handle(stream, &key).await {
-            warn!(error = format!("{e:#}"), "push refused");
-        }
+/// The deliver door: one verified bundle per stream, one verdict line back.
+#[derive(Debug, Clone)]
+pub struct Door {
+    key: ed25519_dalek::VerifyingKey,
+}
+
+impl Door {
+    pub fn new(key: ed25519_dalek::VerifyingKey) -> Self {
+        Self { key }
     }
 }
 
-async fn handle(stream: TcpStream, key: &ed25519_dalek::VerifyingKey) -> Result<()> {
-    let (recv, mut send) = stream.into_split();
+impl ProtocolHandler for Door {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        while let Ok((send, recv)) = connection.accept_bi().await {
+            let key = self.key;
+            tokio::spawn(async move {
+                if let Err(e) = handle(send, recv, &key).await {
+                    warn!(error = format!("{e:#}"), "push refused");
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
+async fn handle(
+    mut send: SendStream,
+    recv: RecvStream,
+    key: &ed25519_dalek::VerifyingKey,
+) -> Result<()> {
     let mut recv = BufReader::new(recv);
     let mut line = String::new();
     recv.read_line(&mut line)
@@ -61,6 +69,7 @@ async fn handle(stream: TcpStream, key: &ed25519_dalek::VerifyingKey) -> Result<
     let mut verdict = serde_json::to_vec(&ack)?;
     verdict.push(b'\n');
     send.write_all(&verdict).await.ok();
+    send.finish().ok();
     outcome.map(|_| ())
 }
 
@@ -139,7 +148,7 @@ fn run(cmd: &mut std::process::Command) -> Result<()> {
     Ok(())
 }
 
-fn verifying_key(hex_key: &str) -> Result<ed25519_dalek::VerifyingKey> {
+pub fn verifying_key(hex_key: &str) -> Result<ed25519_dalek::VerifyingKey> {
     let bytes: [u8; 32] = hex::decode(hex_key.trim())
         .context("deliver key is not hex")?
         .try_into()

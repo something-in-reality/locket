@@ -22,8 +22,20 @@ pub struct Config {
     pub log: Option<Service>,
     /// The cluster database; absent until the database host exists.
     pub database: Option<Service>,
+    /// The builder role's hosts; absent until the cluster names a builder.
+    /// This member builds when its roster name appears here.
+    pub builder: Option<Builder>,
+    /// The lock-distributed trust for pushed secrets, hex ed25519. Absent,
+    /// pushes are refused rather than accepted unverified.
+    pub deliver_key: Option<String>,
     /// Every cluster member, this one included.
     pub members: Vec<MemberEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Builder {
+    pub hosts: Vec<String>,
 }
 
 /// A loopback service fronted on the mesh: served where it runs, carried to

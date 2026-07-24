@@ -1,5 +1,5 @@
 //! The mesh proof: iggy's wire over an iroh stream end to end — a scratch
-//! broker, a hand-rolled at-home bridge, and `Log::open_mesh` publishing,
+//! broker, a hand-rolled at-home bridge, and `Log::open_mesh_as` publishing,
 //! consuming, and committing between two in-process endpoints. Ignored by
 //! default; `IGGY_SERVER` names the broker binary.
 
@@ -121,7 +121,7 @@ async fn publish_consume_commit_across_the_mesh() {
     let to = home.addr();
     tokio::spawn(bridge(home, broker.addr));
 
-    let log = Log::open_mesh(member().await, to.clone(), ROOT_USER, "iggy")
+    let log = Log::open_mesh_as(member().await, to.clone(), ROOT_USER, "iggy")
         .await
         .unwrap();
     let (topic, consumer) = ("mesh-test", "meshee");
@@ -140,7 +140,7 @@ async fn publish_consume_commit_across_the_mesh() {
     log.commit(consumer, topic, first.offset).await.unwrap();
 
     // A fresh mesh connection resumes past the committed offset.
-    let log = Log::open_mesh(member().await, to, ROOT_USER, "iggy")
+    let log = Log::open_mesh_as(member().await, to, ROOT_USER, "iggy")
         .await
         .unwrap();
     let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();

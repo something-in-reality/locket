@@ -19,7 +19,6 @@ let
         inherit (config.packages)
           palm
           member
-          palm-daemon
           iroh-relay
           iggy-server
           ;

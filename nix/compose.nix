@@ -98,11 +98,10 @@ let
             }
           )
           # The cluster plane, rendered onto the host: what membership *is*
-          # (the daemons) and what the cluster's facts name (log, palm).
+          # (the member daemon) and what the cluster's facts name (log, palm).
           # Injected, not features — membership is not optional, so it is
           # not declarable.
           ./cluster/member.nix
-          ./cluster/palm-daemon.nix
           ./cluster/log.nix
           ./cluster/database.nix
           ./cluster/builder.nix

@@ -276,8 +276,8 @@ pub fn build(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
     converged(&failed)
 }
 
-/// Publish each built closure as a deploy instruction — the record palm-daemon
-/// acts on. A converged host is already switched, so a lost instruction is
+/// Publish each built closure as a deploy instruction — the record the member
+/// daemon acts on. A converged host is already switched, so a lost instruction is
 /// otherwise silent: any failure names the built-but-unpublished hosts and
 /// keeps the nonzero exit.
 fn publish_deploys(

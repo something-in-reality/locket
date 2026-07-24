@@ -4,17 +4,17 @@
 { inputs, withSystem }:
 {
   # The system the image boots on, and the system that builds it. When
-  # they differ, palm-daemon cross-compiles natively — rustc does not
+  # they differ, the member daemon cross-compiles natively — rustc does not
   # survive emulation; everything else substitutes or assembles under it.
   for,
   on ? for,
 }:
 let
-  palm-daemon =
+  member =
     if on == for then
-      withSystem for ({ config, ... }: config.packages.palm-daemon)
+      withSystem for ({ config, ... }: config.packages.member)
     else
-      withSystem on ({ config, ... }: config.packages."palm-daemon-cross-${for}");
+      withSystem on ({ config, ... }: config.packages."member-cross-${for}");
 in
 (inputs.nixpkgs.lib.nixosSystem {
   system = for;
@@ -44,7 +44,7 @@ in
             pkgs.systemd
           ];
           serviceConfig = {
-            ExecStart = "${palm-daemon}/bin/012-palm-daemon --enroll metadata";
+            ExecStart = "${member}/bin/012-member --enroll metadata";
             StandardOutput = "journal+console";
             StandardError = "journal+console";
             Restart = "on-failure";

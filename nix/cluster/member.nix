@@ -1,7 +1,9 @@
-# 012-member: the machine's membership of the cluster — the iroh endpoint.
-# Serves the log and database ALPNs on their hosts and tunnels the loopback
-# sockets everywhere else. The config carries no name of this host: the
-# daemon identifies itself in the roster by endpoint id.
+# 012-member: the machine's membership of the cluster — one daemon owning
+# the iroh endpoint and the roles the lock names: serve the log and database
+# ALPNs at their homes, tunnel the database loopback elsewhere, consume
+# deploy instructions and switch the system, build on the builder host,
+# accept pushed secrets. The config carries no name of this host: the daemon
+# identifies itself in the roster by endpoint id.
 {
   lib,
   pkgs,
@@ -41,10 +43,26 @@ let
       host = databaseHost;
       addr = addrs.database;
     };
+  }
+  // lib.optionalAttrs (config.cluster.builder or null != null) {
+    builder = {
+      inherit (config.cluster.builder) hosts;
+    };
+  }
+  # The lock-distributed trust for pushed secrets: bundles that don't
+  # verify against it are refused before a byte is parsed.
+  // lib.optionalAttrs (config.cluster.deliver_key or null != null) {
+    deliver_key = config.cluster.deliver_key;
   };
   configFile = (pkgs.formats.toml { }).generate "012-member.toml" member;
 in
 {
+  # Every member trusts the cluster's closure signing key — a lock fact,
+  # minted by the builder at build, verified by nix at substitution.
+  nix.settings.trusted-public-keys = lib.optional (
+    config.cluster.signing_key or null != null
+  ) config.cluster.signing_key;
+
   # The mesh's two doors: the fixed QUIC socket and mDNS discovery.
   # Everything else stays closed; every protocol rides these.
   networking.firewall.allowedUDPPorts = [
@@ -52,14 +70,20 @@ in
     8012
   ];
 
+  # Root, no sandbox: converging is switching the system, delivering is
+  # writing at real paths. The log connection is resilient, so no ordering
+  # on the broker.
   systemd.services."012-member" = {
-    description = "012 member (iroh mesh)";
+    description = "012 member";
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    path = [
+      pkgs.nix
+      config.nix.package
+    ];
     serviceConfig = {
       ExecStart = "${pkgs.member}/bin/012-member ${configFile}";
-      DynamicUser = true;
       # The key is delivered root-owned outside the store; systemd
       # hands it to the service read-only.
       LoadCredential = "iroh.key:/var/lib/012-member/iroh.key";
