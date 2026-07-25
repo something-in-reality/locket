@@ -8,7 +8,7 @@ pub mod ssh;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
 
 /// Where the mesh homes: n0's public set, or the cluster's own relay. Parsed
 /// once at each edge from the `"default"`-or-url string the lock and medium
@@ -58,6 +58,27 @@ pub async fn endpoint(
     alpns: Vec<Vec<u8>>,
     port: Option<u16>,
 ) -> Result<Endpoint> {
+    bind(None, relay, alpns, port).await
+}
+
+/// [`endpoint`] with the identity supplied — a session whose id must outlive
+/// the process: the enroll session, whose installer keeps dialing the id its
+/// medium named.
+pub async fn endpoint_with_key(
+    secret: SecretKey,
+    relay: Option<&Relay>,
+    alpns: Vec<Vec<u8>>,
+    port: Option<u16>,
+) -> Result<Endpoint> {
+    bind(Some(secret), relay, alpns, port).await
+}
+
+async fn bind(
+    secret: Option<SecretKey>,
+    relay: Option<&Relay>,
+    alpns: Vec<Vec<u8>>,
+    port: Option<u16>,
+) -> Result<Endpoint> {
     let builder = || -> Result<_> {
         let b = match relay {
             Some(Relay::Default) => Endpoint::builder(presets::N0),
@@ -66,6 +87,10 @@ pub async fn endpoint(
             None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         }
         .alpns(alpns.clone());
+        let b = match &secret {
+            Some(key) => b.secret_key(key.clone()),
+            None => b,
+        };
         Ok(match port {
             Some(port) => b
                 .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))

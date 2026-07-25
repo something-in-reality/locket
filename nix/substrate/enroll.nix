@@ -14,6 +14,7 @@ let
       for,
       on ? for,
       carrier,
+      authorizedKeys ? [ ],
       modules,
     }:
     let
@@ -36,6 +37,14 @@ let
           {
             disko.enableConfig = false;
             networking.hostName = "installer";
+            # A stuck installer must be reachable over the network — enroll
+            # runs as root in a throwaway RAM system, so the operator's key
+            # on root is the one door; never a password.
+            services.openssh = {
+              enable = true;
+              settings.PermitRootLogin = "prohibit-password";
+            };
+            users.users.root.openssh.authorizedKeys.keys = authorizedKeys;
             # The installer waits to be told what it is: it reads the medium
             # its carrier delivers, dials the palm that minted it, and proves
             # the token. One enrollment per boot.
@@ -72,9 +81,10 @@ in
     {
       for,
       on ? for,
+      authorizedKeys ? [ ],
     }:
     (installer {
-      inherit for on;
+      inherit for on authorizedKeys;
       carrier = "disk";
       modules = [
         "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
@@ -89,9 +99,10 @@ in
     {
       for,
       on ? for,
+      authorizedKeys ? [ ],
     }:
     (installer {
-      inherit for on;
+      inherit for on authorizedKeys;
       carrier = "cmdline";
       modules = [
         "${inputs.nixpkgs}/nixos/modules/installer/netboot/netboot-minimal.nix"

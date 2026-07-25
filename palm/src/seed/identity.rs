@@ -96,6 +96,18 @@ pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<Stri
     Ok(Zeroizing::new(format!("{}\n", hex::encode(key.to_bytes()))))
 }
 
+/// The enrol session's iroh key, at `key/enroll` under the host's root —
+/// stable across sessions, so an installer still dialing a killed session's
+/// endpoint id reaches the re-run. Stability is safe: the id was always
+/// public (it rides the medium in the clear); only the token gates
+/// enrolment. A distinct leaf from `key/iroh`, so the session's id is never
+/// the identity it delivers.
+pub fn enroll_key(seed: &Seed, cluster: &str, host: &str) -> Result<iroh_base::SecretKey> {
+    let root = host_root(seed, cluster, host)?;
+    let key = derive(root.as_slice(), "key/enroll")?;
+    Ok(iroh_base::SecretKey::from_bytes(&key))
+}
+
 /// A cluster role's key material — the cache's secrets, the operator's
 /// provider-registration key. Role keys belong to the cluster, not to any
 /// host, so they survive the role moving hosts.
@@ -321,6 +333,15 @@ mod tests {
         assert_ne!(*root, *operator);
         // …and it is deterministic, so a later ceremony re-derives the same leaf.
         assert_eq!(*operator, *operator_log_token(&seed(), "dev").unwrap());
+    }
+
+    #[test]
+    fn the_enroll_session_is_stable_and_not_the_host() {
+        let a = enroll_key(&seed(), "dev", "host-a").unwrap();
+        let b = enroll_key(&seed(), "dev", "host-a").unwrap();
+        assert_eq!(a.to_bytes(), b.to_bytes());
+        // The session delivers the host's identity; it must never hold it.
+        assert_ne!(a.public(), node_id(&seed(), "dev", "host-a").unwrap());
     }
 
     #[test]

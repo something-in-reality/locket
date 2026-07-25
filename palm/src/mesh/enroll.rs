@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
 
 use crate::converge::{build, cloud, nix};
-use crate::mesh::{Relay, endpoint};
+use crate::mesh::{Relay, endpoint_with_key};
 use crate::seed::identity::{self, Seed};
 use crate::seed::secret;
 
@@ -25,13 +25,17 @@ pub const MEDIUM_LABEL: &str = "012-ENROLL";
 pub const MEDIUM_FILE: &str = "enroll.toml";
 
 /// What the operator carries to the installer: which palm to dial and the
-/// one-time proof. Public but single-use — it dies with the palm session
-/// that minted it, so a stale medium authorizes nothing.
+/// one-time proof. Public, and only the token is single-use — it dies with
+/// the session that minted it, so a stale medium authorizes nothing.
 #[derive(Serialize, Deserialize)]
 pub struct Medium {
     pub cluster: String,
     pub host: String,
-    /// The minting palm session's endpoint id — whom the installer dials.
+    /// The enroll session's endpoint id — whom the installer dials.
+    /// Seed-derived, stable per (cluster, host): a re-run answers an
+    /// installer still dialing a killed session's id. Safe to pin — the id
+    /// was always public (it rides this medium in the clear); the token
+    /// alone gates enrolment.
     pub palm: String,
     pub token: String,
     /// The session's direct socket addresses — where the installer dials
@@ -145,6 +149,7 @@ pub fn run(
         })
         .transpose()?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
+    let session_key = identity::enroll_key(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
     // The lock spells the relay as a string; parse once for the endpoint, keep
     // the raw form as the medium's fallback when no home relay is observed.
@@ -160,7 +165,13 @@ pub fn run(
     };
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_ref(), vec![ALPN.to_vec()], Some(SESSION_PORT)).await?;
+        let ep = endpoint_with_key(
+            session_key,
+            relay.as_ref(),
+            vec![ALPN.to_vec()],
+            Some(SESSION_PORT),
+        )
+        .await?;
 
         // Dialable before the medium is written: the medium says where with
         // concrete facts — observed addresses and the observed home relay,
