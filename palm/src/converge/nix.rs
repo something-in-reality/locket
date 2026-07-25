@@ -58,6 +58,36 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
+/// Build the kexec bundle (kernel, initrd, cmdline) for `system` via the
+/// data repo's flake — `lib.enrollKexec`, the installer ISO's netboot twin.
+/// Only the flake pair reaches Nix: the bundle is generic, no lock, no tree.
+pub fn build_kexec(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
+    println!("building the kexec installer for {system}");
+    let flake = store_add_flake(root)?;
+    let jobs = jobs.to_string();
+    let cores = cores.to_string();
+    let expr = format!(
+        "let p = builtins.getFlake \"path:{flake}\"; \
+         in p.lib.enrollKexec {{ for = \"{system}\"; }}",
+    );
+    let out = proc::output(
+        Command::new("nix").args([
+            "build",
+            "--no-link",
+            "--print-out-paths",
+            "--impure",
+            "--max-jobs",
+            jobs.as_str(),
+            "--cores",
+            cores.as_str(),
+            "--expr",
+            &expr,
+        ]),
+        "nix build",
+    )?;
+    Ok(PathBuf::from(out.trim()))
+}
+
 /// Hash the feature tree into a lock pin — no store path recorded, only the
 /// NAR hash. `.secret` files are excluded: nothing secret rides the store.
 /// compose re-materialises the tree at build and `fetchTree` verifies it.

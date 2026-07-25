@@ -24,7 +24,7 @@ use iroh::protocol::Router;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: 012-member <config.toml> | 012-member --enroll <disk|metadata>";
+const USAGE: &str = "usage: 012-member <config.toml> | 012-member --enroll <disk|cmdline|metadata>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -54,9 +54,10 @@ async fn main() -> Result<()> {
             bail!("{USAGE}");
         }
         // The carrier is the image's word, never probed: the installer ISO
-        // says disk, the cloud member image says metadata.
+        // says disk, the kexec bundle says cmdline, the cloud member image
+        // says metadata.
         let carrier: enroll::Carrier = carrier
-            .context("--enroll names the image's carrier: disk or metadata")?
+            .context("--enroll names the image's carrier: disk, cmdline or metadata")?
             .parse()?;
         return enroll::run(carrier).await;
     }

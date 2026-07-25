@@ -1,9 +1,10 @@
 //! Enrollment, the installer side: read the medium, dial the palm that
 //! minted it, prove the token, and become the host it names — import the
 //! closure onto the target disk, write the identity, install, reboot. The
-//! carrier is the image's word: an ISO reads a labeled disk and stamps the
-//! sole free one; a cloud member reads its droplet's user_data and switches
-//! the disk it booted from.
+//! carrier is the image's word: an ISO reads a labeled disk, a kexec'd
+//! installer reads its own kernel cmdline — both stamp the fastest free
+//! disk; a cloud member reads its droplet's user_data and switches the disk
+//! it booted from.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -21,6 +22,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 pub enum Carrier {
     /// A FAT filesystem labeled `012-ENROLL` the operator attaches.
     Disk,
+    /// The kernel cmdline: `enroll.medium=<base64>`, set by the palm that
+    /// kexec'd this installer.
+    Cmdline,
     /// The droplet's user_data, via the provider's cached metadata blob.
     Metadata,
 }
@@ -30,8 +34,9 @@ impl FromStr for Carrier {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "disk" => Ok(Carrier::Disk),
+            "cmdline" => Ok(Carrier::Cmdline),
             "metadata" => Ok(Carrier::Metadata),
-            other => bail!("`{other}` is not an enroll carrier (disk|metadata)"),
+            other => bail!("`{other}` is not an enroll carrier (disk|cmdline|metadata)"),
         }
     }
 }
@@ -39,6 +44,7 @@ impl FromStr for Carrier {
 pub async fn run(carrier: Carrier) -> Result<()> {
     let medium = match carrier {
         Carrier::Disk => read_disk().await?,
+        Carrier::Cmdline => read_cmdline()?,
         Carrier::Metadata => read_metadata().await?,
     };
     println!(
@@ -109,6 +115,28 @@ async fn read_disk() -> Result<Medium> {
     toml::from_str(&text).context("parsing the medium")
 }
 
+/// The kexec carrier delivered the medium with the boot itself: palm
+/// appended it to the kernel cmdline it kexec'd this installer with.
+fn read_cmdline() -> Result<Medium> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline").context("reading the kernel cmdline")?;
+    medium_from_cmdline(&cmdline)
+}
+
+/// `enroll.medium=<base64>` on the cmdline, decoded to the same Medium toml
+/// every other carrier delivers.
+fn medium_from_cmdline(cmdline: &str) -> Result<Medium> {
+    use base64::Engine;
+    let b64 = cmdline
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("enroll.medium="))
+        .context("no enroll.medium= on the kernel cmdline — not a kexec'd installer?")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .context("decoding enroll.medium")?;
+    let text = std::str::from_utf8(&bytes).context("enroll.medium is not utf-8")?;
+    toml::from_str(text).context("parsing the medium")
+}
+
 /// The provider's metadata blob, fetched from 169.254.169.254 and cached by
 /// the member image's own metadata unit; `user_data` carries the medium
 /// payload verbatim.
@@ -136,8 +164,9 @@ async fn read_metadata() -> Result<Medium> {
     toml::from_str(text).context("parsing the medium")
 }
 
-/// Become the offered host, by the carrier's disk story: stamp the sole free
-/// disk (an ISO boot), or switch the very disk the image booted from.
+/// Become the offered host, by the carrier's disk story: stamp the fastest
+/// free disk (a RAM-resident installer), or switch the very disk the image
+/// booted from (a cloud member).
 async fn enact(
     carrier: Carrier,
     _conn: &iroh::endpoint::Connection,
@@ -156,7 +185,7 @@ async fn enact(
         offer.host, offer.cluster, offer.closure
     );
     match carrier {
-        Carrier::Disk => enact_metal(&offer, recv).await,
+        Carrier::Disk | Carrier::Cmdline => enact_metal(&offer, recv).await,
         Carrier::Metadata => enact_cloud(&offer, recv).await,
     }
 }
@@ -223,19 +252,24 @@ async fn release_mounts() -> Result<()> {
     Ok(())
 }
 
-/// The sole disk not in use: every mounted device (the boot medium, the
-/// enroll medium) is excluded; zero or several remainders refuse loudly —
-/// a machine with disks to keep declares its target instead.
+/// The pool takes the fastest free disk — nvme before everything else,
+/// larger as tiebreak; other disks stay untouched; refuse only when no free
+/// disk exists. Every mounted device (the boot medium, the enroll medium)
+/// is in use, children included.
 fn target_disk() -> Result<String> {
+    // -b: SIZE in bytes, so the tiebreak compares numbers, not "477G".
     let out = std::process::Command::new("lsblk")
-        .args(["-J", "-o", "NAME,TYPE,RO,MOUNTPOINTS"])
+        .args(["-J", "-b", "-o", "NAME,TYPE,RO,SIZE,MOUNTPOINTS"])
         .output()
         .context("running lsblk")?;
     if !out.status.success() {
         bail!("lsblk exited with {}", out.status);
     }
     let tree: serde_json::Value = serde_json::from_slice(&out.stdout).context("parsing lsblk")?;
+    pick_disk(&tree)
+}
 
+fn pick_disk(tree: &serde_json::Value) -> Result<String> {
     fn in_use(dev: &serde_json::Value) -> bool {
         let mounted = dev["mountpoints"]
             .as_array()
@@ -245,22 +279,25 @@ fn target_disk() -> Result<String> {
                 .as_array()
                 .is_some_and(|c| c.iter().any(in_use))
     }
+    // Older lsblk spells -b sizes as strings; accept both.
+    fn size(dev: &serde_json::Value) -> u64 {
+        dev["size"]
+            .as_u64()
+            .or_else(|| dev["size"].as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or(0)
+    }
 
-    let candidates: Vec<String> = tree["blockdevices"]
+    let mut free: Vec<(&str, u64)> = tree["blockdevices"]
         .as_array()
         .context("lsblk shape")?
         .iter()
         .filter(|d| d["type"] == "disk" && d["ro"] == false && !in_use(d))
-        .filter_map(|d| d["name"].as_str().map(|n| format!("/dev/{n}")))
+        .filter_map(|d| d["name"].as_str().map(|n| (n, size(d))))
         .collect();
-
-    match candidates.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => bail!("no free disk found — every disk is in use"),
-        many => bail!(
-            "several free disks ({}) — enrollment takes the sole free disk",
-            many.join(", ")
-        ),
+    free.sort_by_key(|(name, size)| (!name.starts_with("nvme"), std::cmp::Reverse(*size)));
+    match free.first() {
+        Some((name, _)) => Ok(format!("/dev/{name}")),
+        None => bail!("no free disk found — every disk is in use"),
     }
 }
 
@@ -410,13 +447,108 @@ async fn sh(program: &str, args: &[&str]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Carrier;
+    use super::{Carrier, medium_from_cmdline, pick_disk};
 
     #[test]
-    fn carrier_is_one_of_two_words() {
+    fn carrier_is_one_of_three_words() {
         assert_eq!("disk".parse::<Carrier>().unwrap(), Carrier::Disk);
+        assert_eq!("cmdline".parse::<Carrier>().unwrap(), Carrier::Cmdline);
         assert_eq!("metadata".parse::<Carrier>().unwrap(), Carrier::Metadata);
         assert!("user-data".parse::<Carrier>().is_err());
         assert!("".parse::<Carrier>().is_err());
+    }
+
+    fn medium_b64() -> String {
+        use base64::Engine;
+        let toml = "cluster = \"dev\"\nhost = \"local-server\"\n\
+                    palm = \"abc123\"\ntoken = \"deadbeef\"\n";
+        base64::engine::general_purpose::STANDARD.encode(toml)
+    }
+
+    #[test]
+    fn cmdline_carries_the_medium() {
+        let cmdline = format!(
+            "init=/nix/store/xxx/init loglevel=4 enroll.medium={} console=ttyS0\n",
+            medium_b64()
+        );
+        let medium = medium_from_cmdline(&cmdline).unwrap();
+        assert_eq!(medium.cluster, "dev");
+        assert_eq!(medium.host, "local-server");
+        assert_eq!(medium.palm, "abc123");
+        assert_eq!(medium.token, "deadbeef");
+    }
+
+    #[test]
+    fn cmdline_without_a_medium_refuses() {
+        let err = medium_from_cmdline("init=/nix/store/xxx/init loglevel=4")
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("enroll.medium"), "{err}");
+    }
+
+    #[test]
+    fn cmdline_with_malformed_base64_refuses() {
+        let err = medium_from_cmdline("enroll.medium=not!!!base64")
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("decoding"), "{err}");
+    }
+
+    fn lsblk(devices: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({ "blockdevices": devices })
+    }
+
+    fn disk(name: &str, size: u64) -> serde_json::Value {
+        serde_json::json!({
+            "name": name, "type": "disk", "ro": false, "size": size,
+            "mountpoints": [null],
+        })
+    }
+
+    #[test]
+    fn nvme_beats_a_bigger_sata() {
+        let tree = lsblk(serde_json::json!([
+            disk("sda", 4_000_000_000_000u64),
+            disk("nvme0n1", 500_000_000_000u64),
+        ]));
+        assert_eq!(pick_disk(&tree).unwrap(), "/dev/nvme0n1");
+    }
+
+    #[test]
+    fn two_nvmes_take_the_larger() {
+        let tree = lsblk(serde_json::json!([
+            disk("nvme0n1", 500_000_000_000u64),
+            disk("nvme1n1", 2_000_000_000_000u64),
+        ]));
+        assert_eq!(pick_disk(&tree).unwrap(), "/dev/nvme1n1");
+    }
+
+    #[test]
+    fn a_single_free_disk_is_taken_as_before() {
+        let tree = lsblk(serde_json::json!([
+            disk("vda", 100_000_000_000u64),
+            // The boot medium: mounted, so in use — never a candidate.
+            {
+                "name": "sr0", "type": "rom", "ro": true, "size": 1_000_000_000u64,
+                "mountpoints": ["/iso"],
+            },
+        ]));
+        assert_eq!(pick_disk(&tree).unwrap(), "/dev/vda");
+    }
+
+    #[test]
+    fn no_free_disk_refuses() {
+        let tree = lsblk(serde_json::json!([{
+            "name": "sda", "type": "disk", "ro": false, "size": 1_000_000_000u64,
+            "mountpoints": [null],
+            "children": [{
+                "name": "sda1", "type": "part", "ro": false, "size": 999_000_000u64,
+                "mountpoints": ["/"],
+            }],
+        }]));
+        let err = pick_disk(&tree).unwrap_err().to_string();
+        assert!(err.contains("no free disk"), "{err}");
     }
 }

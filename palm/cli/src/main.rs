@@ -120,6 +120,12 @@ enum Cmd {
         /// Where to write the medium image (default: `/tmp/enroll-<host>.img`).
         #[arg(long)]
         medium: Option<PathBuf>,
+        /// Kexec a running Linux into the installer instead of writing a
+        /// medium image. The value is an ssh destination, passed verbatim to
+        /// ssh/scp — ~/.ssh/config supplies jumps. Needs passwordless sudo
+        /// on the target.
+        #[arg(long, value_name = "SSH_DESTINATION", conflicts_with = "medium")]
+        kexec: Option<String>,
     },
     /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
     ///
@@ -286,10 +292,11 @@ fn main() -> Result<()> {
             target,
             seed,
             medium,
+            kexec,
         } => {
             let (cluster, host) = split_target(&target)?;
             let seed = Seed::load(&seed)?;
-            enroll::run(&seed, &cluster, &host, medium.as_deref())
+            enroll::run(&seed, &cluster, &host, medium.as_deref(), kexec.as_deref())
         }
         Cmd::Ssh { target } => {
             let (cluster, host) = split_target(&target)?;
