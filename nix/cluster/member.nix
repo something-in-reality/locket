@@ -114,6 +114,11 @@ in
       LoadCredential = "iroh.key:/var/lib/012-member/iroh.key";
       Restart = "on-failure";
       RestartSec = 5;
+      # A build inside the unit dies before the box does: the builder's nix
+      # children live in this cgroup, and an over-hungry compile is a failed
+      # leg, never a lost machine.
+      MemoryHigh = "70%";
+      MemoryMax = "80%";
     };
   };
 }

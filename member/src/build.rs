@@ -27,9 +27,13 @@ pub async fn run(log: Log, host: String, store: Store) -> Result<()> {
             let build = event.decode::<Build>()?;
             let span = tracing::info_span!("build", rev = %remote::short(&build.rev));
             let _guard = span.enter();
-            // A failed build is reported and committed past — the next push
-            // publishes a fresh rev; there is nothing to retry into.
-            if let Err(e) = enact(&log, &store, &build).await {
+            // A superseded instruction is dead work: only the newest rev is
+            // the fleet's target, so anything older commits past unbuilt.
+            if superseded(&log, event.offset).await? {
+                info!("superseded — skipped");
+            } else if let Err(e) = enact(&log, &store, &build, &host).await {
+                // A failed build is reported and committed past — the next
+                // push publishes a fresh rev; there is nothing to retry into.
                 warn!(error = format!("{e:#}"), "build failed");
             }
         }
@@ -38,7 +42,13 @@ pub async fn run(log: Log, host: String, store: Store) -> Result<()> {
     Ok(())
 }
 
-async fn enact(log: &Log, store: &Store, build: &Build) -> Result<()> {
+/// Whether a newer build instruction already stands past `offset`.
+async fn superseded(log: &Log, offset: u64) -> Result<bool> {
+    let events = log.replay(protocol::BUILD).await?;
+    Ok(events.iter().any(|e| e.offset > offset && e.is::<Build>()))
+}
+
+async fn enact(log: &Log, store: &Store, build: &Build, host: &str) -> Result<()> {
     let (root, lock) = tokio::task::block_in_place(|| -> Result<_> {
         let root = remote::prefetch(&build.url, &build.rev)?;
         let path = root
@@ -50,6 +60,13 @@ async fn enact(log: &Log, store: &Store, build: &Build) -> Result<()> {
         let lock: Lock = serde_json::from_str(&text).context("parsing the committed lock")?;
         Ok((root, lock))
     })?;
+
+    // The rev's own lock names its builder; a member the rev does not name
+    // walks away — the role is the fact's, never the running config's.
+    if lock.builder_host().map(HostName::as_str) != Some(host) {
+        info!("this rev names another builder — skipped");
+        return Ok(());
+    }
 
     let lock_path = root
         .join("clusters")
