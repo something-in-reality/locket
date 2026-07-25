@@ -332,8 +332,8 @@ pub struct ServiceDecl {
     pub hosts: Vec<HostName>,
 }
 
-/// `builder = { hosts, jobs, cores }` — carried into the lock verbatim: one
-/// shape, defaults in one place.
+/// `builder = { hosts, jobs, cores, memory }` — carried into the lock
+/// verbatim: one shape, defaults in one place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuilderDecl {
@@ -346,6 +346,11 @@ pub struct BuilderDecl {
     /// whole machine.
     #[serde(default = "default_cores")]
     pub cores: u32,
+    /// The member unit's memory ceiling on builder hosts, in systemd size
+    /// syntax (e.g. `"6G"`), passed through verbatim as `MemoryMax`.
+    /// Absent: no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
 }
 
 pub(crate) fn default_jobs() -> u32 {
@@ -418,6 +423,12 @@ impl Manifest {
                     bail!("cluster names {service} host `{host}` but declares no such host");
                 }
             }
+        }
+        if let Some(builder) = &self.cluster.services.builder
+            && let Some(memory) = &builder.memory
+            && memory.trim().is_empty()
+        {
+            bail!("builder memory is empty — declare a systemd size (e.g. \"6G\") or drop the key");
         }
         if let Some(Relay::Named(name)) = &self.cluster.relay
             && name != "default"
@@ -610,6 +621,34 @@ mod tests {
         let object = m.cluster.services.object.as_ref().unwrap();
         assert_eq!(object.hosts.len(), 2);
         assert_eq!(object.grace_days, 30);
+    }
+
+    #[test]
+    fn the_builder_table_carries_memory() {
+        let m = Manifest::parse(
+            r#"
+            [cluster.services]
+            builder = { hosts = ["a"], memory = "6G" }
+            [hosts.a]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap();
+        let builder = m.cluster.services.builder.as_ref().unwrap();
+        assert_eq!(builder.memory.as_deref(), Some("6G"));
+
+        let err = Manifest::parse(
+            r#"
+            [cluster.services]
+            builder = { hosts = ["a"], memory = " " }
+            [hosts.a]
+            system = "x86_64-linux"
+            features = []
+            "#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("builder memory is empty"), "{err}");
     }
 
     #[test]

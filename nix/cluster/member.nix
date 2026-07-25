@@ -22,6 +22,16 @@ let
       null;
   logHost = hostOf "log";
   databaseHost = hostOf "database";
+  # The builder table's declared ceiling, on builder hosts only — the lock's
+  # verbatim systemd size, rendered below as the unit's MemoryMax.
+  buildMemory =
+    let
+      builder = config.cluster.builder or null;
+    in
+    if builder != null && lib.elem config.networking.hostName builder.hosts then
+      builder.memory or null
+    else
+      null;
   member = {
     key = "/run/credentials/012-member.service/iroh.key";
     # The full roster, this host included — the daemon finds itself by key.
@@ -114,6 +124,10 @@ in
       LoadCredential = "iroh.key:/var/lib/012-member/iroh.key";
       Restart = "on-failure";
       RestartSec = 5;
-    };
+    }
+    # The builder's nix children live in this cgroup, so the declared
+    # ceiling makes an over-hungry compile a failed build, never a lost
+    # machine. Verbatim systemd syntax — no derived MemoryHigh.
+    // lib.optionalAttrs (buildMemory != null) { MemoryMax = buildMemory; };
   };
 }

@@ -129,8 +129,8 @@ async fn main() -> Result<()> {
 /// own deploys, folds the closure and deploy topics behind its substituter
 /// face, and runs GC over the fold; the cluster's named builder also builds,
 /// and a declared holder replicates eagerly. Returns only when a loop dies —
-/// the process restarts onto its committed offsets (the fold has none:
-/// replay).
+/// no committed positions exist anywhere; a restarted loop replays and
+/// re-derives.
 async fn roles(
     endpoint: &mesh::Endpoint,
     roster: &mesh::Roster,
