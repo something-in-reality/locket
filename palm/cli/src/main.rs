@@ -160,8 +160,6 @@ enum Artifact {
     Closure,
     /// A disk image written to the machine's own disk.
     Image,
-    /// kernel + initrd + cmdline, loaded into RAM.
-    Bundle,
 }
 
 impl From<Artifact> for build::Artifact {
@@ -169,7 +167,6 @@ impl From<Artifact> for build::Artifact {
         match a {
             Artifact::Closure => build::Artifact::Closure,
             Artifact::Image => build::Artifact::Image,
-            Artifact::Bundle => build::Artifact::Bundle,
         }
     }
 }

@@ -39,9 +39,6 @@ pub enum Artifact {
     /// A disk image written to the machine's own disk. Boots as the system it
     /// contains and grows to fill the disk.
     Image,
-    /// kernel + initrd + cmdline, loaded into RAM by firmware over the network
-    /// or by a running Linux.
-    Bundle,
 }
 
 /// Build from remote main; no machine is touched. `host` scopes to one —
@@ -61,12 +58,6 @@ pub fn run(seed: &Seed, cluster: &Path, artifact: Artifact, host: Option<&str>) 
                     &resolved.path,
                     name.as_str(),
                     "toplevel",
-                    resolved.lock.jobs(),
-                    resolved.lock.cores(),
-                )?,
-                Artifact::Bundle => nix::build_bundle(
-                    &src.root,
-                    decl.system.as_str(),
                     resolved.lock.jobs(),
                     resolved.lock.cores(),
                 )?,

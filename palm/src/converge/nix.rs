@@ -58,34 +58,16 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
-/// Build the bundle — kernel, initrd and cmdline — for `system`.
-pub fn build_bundle(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
-    build_substrate(root, system, "enrollKexec", "bundle", jobs, cores)
-}
-
-/// Build the disk image for `system`.
+/// Build the disk image for `system` — generic per system: only the flake pair
+/// reaches Nix, so no lock, tree or identity is baked in.
 pub fn build_image(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
-    build_substrate(root, system, "enrollImage", "image", jobs, cores)
-}
-
-/// Build a substrate artifact for `system`. These are generic per system:
-/// only the flake pair reaches Nix, so no lock, tree or identity is baked in.
-/// `what` names the artifact in the progress line.
-fn build_substrate(
-    root: &Path,
-    system: &str,
-    attr: &str,
-    what: &str,
-    jobs: u32,
-    cores: u32,
-) -> Result<PathBuf> {
-    println!("building the {what} for {system}");
+    println!("building the image for {system}");
     let flake = store_add_flake(root)?;
     let jobs = jobs.to_string();
     let cores = cores.to_string();
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         in p.lib.{attr} {{ for = \"{system}\"; }}",
+         in p.lib.image {{ for = \"{system}\"; }}",
     );
     let out = proc::output(
         Command::new("nix").args([

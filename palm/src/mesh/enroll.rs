@@ -1,9 +1,9 @@
 //! Enrollment: an enrolling host receives everything it *is* over one stream —
 //! its identity key and closure #1 as a NAR export. A one-time token reaches
 //! the installer on a medium — a FAT filesystem labeled `012-ENROLL` on
-//! metal, the kernel cmdline of a kexec'd installer, the droplet's user_data
-//! on a cloud member; the installer dials the palm that minted it and proves
-//! the token. No console, no eyes; the seed never travels.
+//! metal, the droplet's user_data on a cloud member; the installer dials the
+//! palm that minted it and proves the token. No console, no eyes; the seed
+//! never travels.
 
 use std::path::Path;
 use std::process::Stdio;

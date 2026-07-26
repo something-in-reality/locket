@@ -1,8 +1,7 @@
 # belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
 # nixosConfigurations (compose.nix), with packagesFor supplying palm's native
-# binaries at each host's architecture. Beside it, the birth artifacts:
-# `enrollImage` and `enrollKexec` (substrate/enroll.nix) — one system rendered
-# two ways, a disk image and a kernel+initrd bundle. `relayImage`
+# binaries at each host's architecture. Beside it, the birth artifact: `image`
+# (substrate/enroll.nix), the disk a machine is born from. `relayImage`
 # (substrate/relay.nix) is the mesh's pre-mesh rendezvous. This module only
 # wires them; the artifacts live in substrate/.
 {
@@ -11,7 +10,6 @@
   ...
 }:
 let
-  enroll = import ./substrate/enroll.nix { inherit inputs withSystem; };
   packagesFor =
     system:
     withSystem system (
@@ -40,8 +38,7 @@ in
         inherit lock packagesFor;
       }).nixosConfigurations;
 
-    enrollImage = enroll.image;
-    enrollKexec = enroll.kexec;
+    image = import ./substrate/enroll.nix { inherit inputs withSystem; };
     relayImage = import ./substrate/relay.nix { inherit inputs withSystem; };
   };
 }
