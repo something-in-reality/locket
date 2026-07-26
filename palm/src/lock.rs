@@ -154,8 +154,8 @@ pub struct User {
     /// file by subpath.
     pub module: Subpath,
     /// The account's uid, derived purely from the name — the same on every
-    /// host and cluster, known before first boot, so enrollment can chown a
-    /// home that doesn't exist yet. Absent only in pre-derivation locks.
+    /// host and cluster, so a file's owner is a fact before the account
+    /// exists. Absent only in pre-derivation locks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
 }
@@ -209,8 +209,8 @@ pub struct Host {
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the
     /// absolute path from `/` (owned by root). Owner is the tree, never
-    /// declared. Secrets are not here — a `.secret` is delivered at push and
-    /// enroll, never a committed artifact nor part of the lock.
+    /// declared. Secrets are not here — a `.secret` is delivered at push,
+    /// never a committed artifact nor part of the lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
 }

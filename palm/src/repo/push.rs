@@ -74,7 +74,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         push_secrets(&mut failed, seed, &resolved, &runtime, &log);
     }
     // Resources are declarations of the same rev; a member droplet the render
-    // adds exists before its enrollment.
+    // adds exists before that host is born.
     leg(&mut failed, "cloud", || {
         cloud::converge(&resolved, &src.local)
     });

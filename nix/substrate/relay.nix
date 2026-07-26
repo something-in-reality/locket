@@ -41,9 +41,8 @@ in
           443
         ];
         networking.firewall.allowedUDPPorts = [ 7842 ]; # QUIC address discovery
-        # Open, deliberately: an enrolling installer dials with an
-        # ephemeral endpoint id no allowlist can hold, and the relay
-        # carries only ciphertext.
+        # Open, deliberately: a relay is the mesh's rendezvous for endpoints
+        # it learns of only as they dial, and it carries only ciphertext.
         systemd.services."012-relay" = {
           description = "iroh relay";
           wantedBy = [ "multi-user.target" ];

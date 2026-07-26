@@ -82,8 +82,8 @@
               strictDeps = true;
             };
           }
-          # Foreign member daemon for enrollment images: rustc dies under qemu
-          # emulation, so a host builds the installer's daemon by cross-compiling
+          # Foreign member daemon for birth images: rustc dies under qemu
+          # emulation, so a host builds the image's daemon by cross-compiling
           # natively.
           // lib.mapAttrs' (
             target: cross:

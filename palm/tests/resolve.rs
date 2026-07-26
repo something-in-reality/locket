@@ -87,7 +87,7 @@ fn resolve_projects_a_minimal_cluster() {
     assert_eq!(host.modules.len(), 4);
 
     // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
-    // .secret files excluded — delivered at push and enroll, not lock entries.
+    // .secret files excluded — delivered at push, not lock entries.
     assert_eq!(host.files.len(), 3);
     let identity = host
         .files

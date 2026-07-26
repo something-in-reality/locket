@@ -1,6 +1,6 @@
 //! Secret delivery: `.secret` files are encrypted at rest to the cluster key
-//! and opened by palm at push and enroll — plaintext only in the
-//! seed-holder's process. No per-host key; placement follows the config model.
+//! and opened by palm at push — plaintext only in the seed-holder's process.
+//! No per-host key; placement follows the config model.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -75,9 +75,9 @@ pub(crate) fn placements(
     Ok(out)
 }
 
-/// Every secret's opened plaintext with its placement — what enrollment
-/// sends so a host is born complete, home trees included: uids are derived
-/// facts of the lock, so ownership is known before the account exists.
+/// Every secret's opened plaintext with its placement — what a push delivers,
+/// home trees included: uids are derived facts of the lock, so ownership is
+/// known before the account exists.
 pub fn born_payloads(
     seed: &Seed,
     root: &Path,

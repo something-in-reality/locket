@@ -1,7 +1,6 @@
 //! The cluster-role table, one home: which host holds each role, the service
 //! state that must survive there, and the derived credential its services
-//! read. resolve maps it into persist facts; push and enroll map it into
-//! deliveries.
+//! read. resolve maps it into persist facts; push maps it into deliveries.
 
 use anyhow::Result;
 use zeroize::Zeroizing;
