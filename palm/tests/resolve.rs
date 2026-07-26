@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use palm::Seed;
-use palm::{FeaturePath, lock::resolve};
+use palm::{FeaturePath, lock::manifest::Provider, lock::resolve};
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
 fn seed() -> Seed {
@@ -151,7 +151,7 @@ fn a_cloud_member_locks_the_machine_it_is_made_from() {
         .placement
         .cloud()
         .expect("the machine to make rides the lock");
-    assert_eq!(cloud.provider, "digital-ocean");
+    assert_eq!(cloud.provider, Provider::DigitalOcean);
     assert_eq!(cloud.size, "s-1vcpu-2gb");
     assert_eq!(cloud.region, "syd1");
     // Persist is a NixOS fact, not a metal one: the declaration is resolved

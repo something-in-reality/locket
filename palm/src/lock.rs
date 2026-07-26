@@ -187,7 +187,10 @@ pub struct Host {
     /// How the host comes into existence; compose derives the machine
     /// description from it.
     pub placement: Placement,
-    /// What survives a reboot, beyond the machine story's base set.
+    /// What survives a reboot, beyond the machine story's base set. Read only
+    /// on a metal member: the pool composes `environment.persistence` from it,
+    /// and a cloud member's hardware module composes none — its stateful disk
+    /// persists everything, so these entries have no reader there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub persist: Vec<Persist>,
     /// The complete feature list: the `[nixos]` features followed by this
