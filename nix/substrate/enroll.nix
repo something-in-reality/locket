@@ -96,6 +96,15 @@ let
           # newborn's own face — the same substituter every grown member has.
           nix.settings.extra-substituters = [ "http://127.0.0.1:8090" ];
 
+          # Birth is unattended, so its console is the whole diagnostic. The
+          # last `console=` becomes /dev/console, so the serial port comes
+          # second — x86_64 would otherwise say everything to a VGA screen no
+          # droplet, headless machine or USB-stick birth has.
+          boot.kernelParams = [
+            "console=tty0"
+            "console=${if pkgs.stdenv.hostPlatform.isx86_64 then "ttyS0" else "ttyAMA0"}"
+          ];
+
           # Nothing installs a boot loader: the UKI at the removable-media
           # path is what the firmware runs.
           boot.loader.grub.enable = false;
