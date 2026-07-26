@@ -68,7 +68,7 @@ pub fn run(
             let decl = &resolved.lock.hosts[name];
             match artifact {
                 Artifact::Closure => {
-                    let out = nix::build(
+                    let toplevel = nix::build(
                         &src.root,
                         &resolved.path,
                         name.as_str(),
@@ -76,7 +76,7 @@ pub fn run(
                         resolved.lock.jobs(),
                         resolved.lock.cores(),
                     )?;
-                    println!("{name}: {}", out.display());
+                    println!("{name}: {}", toplevel.display());
                 }
                 Artifact::Image => {
                     let image = nix::build_image(

@@ -50,7 +50,6 @@ pub fn write(artifact: &Path, medium: &Medium, out: &Path) -> Result<Spent> {
     )
     .with_context(|| format!("parsing {}", manifest.display()))?;
 
-    // Never over the store path: the stamped image is the operator's file.
     let source = artifact.join(&offsets.image);
     std::fs::copy(&source, out)
         .with_context(|| format!("copying {} to {}", source.display(), out.display()))?;
