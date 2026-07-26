@@ -14,6 +14,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
 
 use crate::converge::{build, cloud, nix};
+use crate::lock::manifest::Placement;
 use crate::mesh::{Relay, endpoint_with_key};
 use crate::seed::identity::{self, Seed};
 use crate::seed::secret;
@@ -100,13 +101,7 @@ const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 3600
 /// Enroll `host`: build closure #1, mint the token onto a medium, deliver it
 /// by the chosen carrier, then wait for the installer to dial and prove it.
 /// One success ends the session.
-pub fn run(
-    seed: &Seed,
-    cluster: &Path,
-    host: &str,
-    medium_out: Option<&Path>,
-    kexec: Option<&str>,
-) -> Result<()> {
+pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -> Result<()> {
     let (src, resolved) = build::source(seed, cluster)?;
     if !resolved.lock.hosts.contains_key(host) {
         bail!(
@@ -114,14 +109,8 @@ pub fn run(
             resolved.lock.cluster
         );
     }
-    if resolved.manifest.hosts[host].cloud.is_some() && medium_out.is_some() {
+    if resolved.manifest.hosts[host].placement == Placement::Cloud && medium_out.is_some() {
         bail!("--medium is the disk carrier's flag — `{host}`'s medium rides its droplet");
-    }
-    if resolved.manifest.hosts[host].cloud.is_some() && kexec.is_some() {
-        bail!(
-            "--kexec takes over a running Linux — `{host}` is cloud-declared; \
-             kexec over the provider's stock image is a later leg"
-        );
     }
 
     let toplevel = nix::build(
@@ -136,18 +125,6 @@ pub fn run(
     // retries; without a root the collector can eat it mid-stream.
     let root = std::env::temp_dir().join(format!("enroll-root-{host}"));
     nix::gc_root(&toplevel, &root)?;
-    // The kexec bundle, built before the session opens so a broken build
-    // fails here, not with a live token minted. Delivery consumes it at once.
-    let bundle = kexec
-        .map(|_| {
-            nix::build_kexec(
-                &src.root,
-                resolved.lock.hosts[host].system.as_str(),
-                resolved.lock.jobs(),
-                resolved.lock.cores(),
-            )
-        })
-        .transpose()?;
     let key = identity::key_file(seed, &resolved.lock.cluster, host)?;
     let session_key = identity::enroll_key(seed, &resolved.lock.cluster, host)?;
     let token = mint_token()?;
@@ -191,17 +168,9 @@ pub fn run(
                 .map(|u| u.to_string())
                 .or(relay_decl),
         };
-        // Three clearly distinct carriers, dispatched once on the declaration
-        // and the flag; only the session (token, stream, verdict) is shared.
-        let img_path = if resolved.manifest.hosts[host].cloud.is_some() {
+        // The carrier follows the placement.
+        let img_path = if resolved.manifest.hosts[host].placement == Placement::Cloud {
             place_on_droplet(seed, &resolved, &src.local, host, &medium)?;
-            None
-        } else if let Some(dest) = kexec {
-            place_by_kexec(
-                dest,
-                bundle.as_deref().expect("built with --kexec"),
-                &medium,
-            )?;
             None
         } else {
             Some(place_on_disk(&medium, medium_out, host)?)
@@ -393,66 +362,6 @@ fn place_on_disk(
     println!("{host}: attach the medium to the installer, boot the enroll image");
     println!("{host}: enrollment wipes the installer's fastest free disk");
     Ok(img)
-}
-
-/// The kexec carrier: copy the bundle's kernel and initrd to the running
-/// Linux at `dest` and kexec it into the installer, the medium riding the
-/// kernel cmdline. `dest` goes to ssh/scp verbatim — the operator's
-/// ~/.ssh/config supplies ProxyJump and friends; palm knows no jump
-/// vocabulary. No medium file is written: the token lives only on the
-/// target's cmdline.
-fn place_by_kexec(dest: &str, bundle: &Path, medium: &Medium) -> Result<()> {
-    use base64::Engine;
-    use std::process::Command;
-    // The delivery escalates on the target; probe first so the failure names
-    // the actual requirement instead of a hung prompt.
-    if !Command::new("ssh")
-        .args([dest, "sudo -n true"])
-        .status()
-        .context("running ssh")?
-        .success()
-    {
-        bail!(
-            "`sudo -n true` failed on {dest} — kexec delivery needs \
-             passwordless sudo on the target"
-        );
-    }
-    println!("copying the installer to {dest}:/tmp");
-    crate::proc::run_visible(
-        Command::new("scp")
-            .arg(bundle.join("kernel"))
-            .arg(bundle.join("initrd"))
-            .arg(format!("{dest}:/tmp/")),
-        "copying the installer",
-    )?;
-    let params =
-        std::fs::read_to_string(bundle.join("cmdline")).context("reading the bundle's cmdline")?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(toml::to_string_pretty(medium)?);
-    // base64 and store paths carry no quotes, so single quoting survives the
-    // remote shell intact.
-    let load = format!(
-        "sudo kexec --load /tmp/kernel --initrd=/tmp/initrd \
-         --command-line='{} enroll.medium={}'",
-        params.trim(),
-        b64
-    );
-    crate::proc::run_visible(
-        Command::new("ssh").args([dest, load.as_str()]),
-        "loading the installer for kexec",
-    )?;
-    println!("kexec loaded — booting {dest} into the installer");
-    // The boot drops the connection, so a nonzero exit here is ambiguous;
-    // try the orderly path, fall back to the raw exec, and let the session's
-    // accept loop be the judge — a machine that never dials times the token out.
-    if !Command::new("ssh")
-        .args([dest, "sudo systemctl kexec"])
-        .status()
-        .context("running ssh")?
-        .success()
-    {
-        let _ = Command::new("ssh").args([dest, "sudo kexec -e"]).status();
-    }
-    Ok(())
 }
 
 /// The cloud carrier: the machine and its medium arrive together — the

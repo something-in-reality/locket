@@ -14,8 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::lock::manifest::{
-    AppName, BuilderDecl, CloudDecl, FeaturePath, HostName, ObjectDecl, ServiceDecl, Subpath,
-    System, name_type,
+    AppName, BuilderDecl, CloudDecl, FeaturePath, HostName, ObjectDecl, Placement, ServiceDecl,
+    Subpath, System, name_type,
 };
 use crate::seed::identity::EndpointId;
 
@@ -178,11 +178,14 @@ pub enum PersistKind {
     File,
 }
 
+/// A host as the lock states it. Unknown keys are refused.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Host {
     pub system: System,
-    /// Present: the host is a cloud member. Compose derives the machine
-    /// story from it — the provider's disk layout instead of the pool recipe.
+    /// Where the host lives; compose derives the machine description from it.
+    pub placement: Placement,
+    /// The machine to provision, for a host placed in the cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<CloudDecl>,
     /// What survives a reboot, beyond the pool recipe's base set. Empty on a

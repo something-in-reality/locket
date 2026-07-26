@@ -169,8 +169,8 @@ pub struct ClusterDefaults {
     /// n0's public relays; a table declares our own machine — substrate below
     /// the mesh, belonging to the cluster, not to any host.
     pub relay: Option<Relay>,
-    /// What every cloud member shares: the published member image. Required
-    /// when any host declares `[hosts.<h>.cloud]`.
+    /// What every cloud member shares. Required when any host is placed in
+    /// the cloud.
     pub cloud: Option<CloudDefaults>,
 }
 
@@ -226,9 +226,11 @@ impl ClusterDefaults {
 pub struct ManifestHost {
     /// Declared, not observed — known at the moment of action.
     pub system: System,
-    /// Present: the host is a cloud member — a DigitalOcean droplet whose
-    /// disk the provider supplies. Same identity, same roster, same deploys;
-    /// only the disk story and the enroll carrier differ.
+    /// Where this host lives.
+    pub placement: Placement,
+    /// The machine to provision. Present for cloud placement, absent for
+    /// every other.
+    #[serde(default)]
     pub cloud: Option<CloudDecl>,
     /// Feature paths under `features/`, e.g. `dev` or `users/dyl`. The
     /// cluster features (`[cluster] features`) are prepended at resolve time
@@ -283,11 +285,29 @@ impl RelayDecl {
     }
 }
 
-/// `[hosts.<h>.cloud]` — the host's droplet, DigitalOcean implicit. The
-/// table grows a `provider` key when a second provider exists, not before.
+/// Where a host lives. Determines how it is born, how its disk is described,
+/// and whether it converges a closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    /// A machine whose disk we write. Composes a pool from the disk recipe
+    /// and resolves a persist set.
+    Metal,
+    /// A machine a provider supplies, described by `[hosts.<h>.cloud]`. Its
+    /// disk is stateful: every path persists and no persist set is resolved.
+    Cloud,
+    /// A device running apps under wasmtime. Holds no closure, no generation
+    /// and no pool; apps are exchanged at runtime.
+    Embedded,
+}
+
+/// `[hosts.<h>.cloud]` — the machine to provision for a cloud host, stated in
+/// the provider's own vocabulary. The renderer maps it onto a resource.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudDecl {
+    /// Which provider supplies the machine.
+    pub provider: String,
     pub size: String,
     pub region: String,
 }
@@ -296,8 +316,8 @@ pub struct CloudDecl {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloudDefaults {
-    /// URL of a published `memberImage` build — the generic droplet every
-    /// cloud member boots to enroll. No identity, no cluster facts.
+    /// URL of the published generic image every cloud member boots from.
+    /// No identity, no cluster facts — what a host is arrives on its medium.
     pub image: String,
 }
 
@@ -440,8 +460,10 @@ impl Manifest {
         if self.hosts.contains_key("relay") {
             bail!("`relay` is not a host name — the relay is substrate, declared under [cluster]");
         }
-        if self.cluster.cloud.is_some() && !self.hosts.values().any(|h| h.cloud.is_some()) {
-            bail!("[cluster.cloud] names a member image but no host declares [hosts.<h>.cloud]");
+        if self.cluster.cloud.is_some()
+            && !self.hosts.values().any(|h| h.placement == Placement::Cloud)
+        {
+            bail!("[cluster.cloud] names an image but no host declares placement = \"cloud\"");
         }
         for (app, decl) in &self.apps {
             if decl.source.trim().is_empty() {
@@ -463,21 +485,49 @@ impl Manifest {
             if decl.features.iter().any(|f| f.as_str() == "cloud") {
                 bail!("`cloud` is not a feature name — [hosts.<h>.cloud] declares a cloud member");
             }
-            if decl.cloud.is_some() {
-                if self.cluster.cloud.is_none() {
-                    bail!(
-                        "host `{host}` is a cloud member but [cluster.cloud] names no member image"
-                    );
+            // A cloud table accompanies cloud placement and no other.
+            match decl.placement {
+                Placement::Cloud => {
+                    if decl.cloud.is_none() {
+                        bail!(
+                            "host `{host}` is placed in the cloud but declares no \
+                             [hosts.{host}.cloud] — nothing names the machine to make"
+                        );
+                    }
+                    if self.cluster.cloud.is_none() {
+                        bail!(
+                            "host `{host}` is placed in the cloud but [cluster.cloud] names no image"
+                        );
+                    }
+                    // Persist has one meaning: what outlives the tmpfs root. A
+                    // cloud member's disk is stateful — every path persists by
+                    // construction, so the list has nothing to mean.
+                    if !decl.persist.is_empty() {
+                        bail!(
+                            "host `{host}`: persist is a metal fact — a cloud member's \
+                             disk is stateful, every path persists"
+                        );
+                    }
                 }
-                // Persist has one meaning: what outlives the tmpfs root. A
-                // cloud member's disk is stateful — every path persists by
-                // construction, so the list has nothing to mean.
-                if !decl.persist.is_empty() {
-                    bail!(
-                        "host `{host}`: persist is a metal fact — a cloud member's \
-                         disk is stateful, every path persists"
-                    );
+                Placement::Metal | Placement::Embedded => {
+                    if decl.cloud.is_some() {
+                        bail!(
+                            "host `{host}`: [hosts.{host}.cloud] declares a machine to \
+                             provision, but `{}` hosts are found, not made",
+                            match decl.placement {
+                                Placement::Embedded => "embedded",
+                                _ => "metal",
+                            }
+                        );
+                    }
                 }
+            }
+            // An embedded host has no pool to persist onto.
+            if decl.placement == Placement::Embedded && !decl.persist.is_empty() {
+                bail!(
+                    "host `{host}`: persist names paths on a pool, and an embedded \
+                     host has none — it holds no closure to converge"
+                );
             }
             for p in &decl.persist {
                 if !p.starts_with('/') {
@@ -508,7 +558,7 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use super::Manifest;
+    use super::{Manifest, Placement};
 
     #[test]
     fn a_cloud_member_parses() {
@@ -518,14 +568,18 @@ mod tests {
             image = "https://example.com/member-v1.qcow2.gz"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "cloud"
             features = []
             [hosts.worker.cloud]
+            provider = "digitalocean"
             size = "s-1vcpu-2gb"
             region = "syd1"
             "#,
         )
         .unwrap();
+        assert_eq!(m.hosts["worker"].placement, Placement::Cloud);
         let cloud = m.hosts["worker"].cloud.as_ref().unwrap();
+        assert_eq!(cloud.provider, "digitalocean");
         assert_eq!(cloud.size, "s-1vcpu-2gb");
         assert_eq!(cloud.region, "syd1");
         assert_eq!(
@@ -540,14 +594,16 @@ mod tests {
             r#"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "cloud"
             features = []
             [hosts.worker.cloud]
+            provider = "digitalocean"
             size = "s-1vcpu-2gb"
             region = "syd1"
             "#,
         )
         .unwrap_err();
-        assert!(err.to_string().contains("member image"), "{err}");
+        assert!(err.to_string().contains("names no image"), "{err}");
     }
 
     #[test]
@@ -558,9 +614,11 @@ mod tests {
             image = "https://example.com/member-v1.qcow2.gz"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "cloud"
             features = []
             persist = ["/var/lib/thing"]
             [hosts.worker.cloud]
+            provider = "digitalocean"
             size = "s-1vcpu-2gb"
             region = "syd1"
             "#,
@@ -569,12 +627,15 @@ mod tests {
         assert!(err.to_string().contains("persist is a metal fact"), "{err}");
     }
 
+    // `cloud` is the reserved word: `[hosts.<h>.cloud]` parses as the cloud
+    // table, so a feature by that name could never take settings.
     #[test]
     fn cloud_is_not_a_feature_name() {
         let err = Manifest::parse(
             r#"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "metal"
             features = ["cloud"]
             "#,
         )
@@ -590,6 +651,7 @@ mod tests {
             image = "https://example.com/member-v1.qcow2.gz"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -609,9 +671,11 @@ mod tests {
             database = { hosts = ["a"] }
             [hosts.a]
             system = "aarch64-linux"
+            placement = "metal"
             features = []
             [hosts.b]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -631,6 +695,7 @@ mod tests {
             builder = { hosts = ["a"], memory = "6G" }
             [hosts.a]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -644,6 +709,7 @@ mod tests {
             builder = { hosts = ["a"], memory = " " }
             [hosts.a]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -659,9 +725,11 @@ mod tests {
             log = { hosts = ["a", "b"] }
             [hosts.a]
             system = "aarch64-linux"
+            placement = "metal"
             features = []
             [hosts.b]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -681,6 +749,7 @@ mod tests {
             log = { hosts = [] }
             [hosts.a]
             system = "aarch64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -697,6 +766,7 @@ mod tests {
                 log = "a"
                 [hosts.a]
                 system = "aarch64-linux"
+                placement = "metal"
                 features = []
                 "#,
             )
@@ -713,8 +783,10 @@ mod tests {
                 image = "https://example.com/member-v1.qcow2.gz"
                 [hosts.worker]
                 system = "x86_64-linux"
+                placement = "cloud"
                 features = []
                 [hosts.worker.cloud]
+                provider = "digitalocean"
                 size = "s-1vcpu-2gb"
                 region = "syd1"
                 provider = "aws"

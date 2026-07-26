@@ -1,14 +1,15 @@
-# The enroll installer: the generic RAM-resident system that partitions,
-# imports closure #1, writes identity, reboots. No identity, no secrets, no
-# cluster facts — everything a host *is* arrives at enrollment via the medium.
-# One installer, two deliveries: `image` wraps it as an ISO (the medium rides
-# an attached disk), `kexec` as a netboot bundle (the medium rides the kernel
-# cmdline).
+# One system, rendered two ways. It carries no identity, no secrets and no
+# cluster facts: what a host is arrives on its medium.
+#
+#   image  a raw disk image, written to the disk the machine keeps; the medium
+#          rides an attached volume.
+#   kexec  kernel + initrd + cmdline, loaded into RAM; the medium rides the
+#          kernel cmdline as base64.
 { inputs, withSystem }:
 let
-  # The system the installer boots on, and the system that builds it. When
-  # they differ, the member daemon cross-compiles natively — rustc does not
-  # survive emulation; everything else substitutes or assembles under it.
+  # `for` is the system the artifact boots on, `on` the system building it.
+  # When they differ the member daemon is cross-compiled; everything else
+  # substitutes or assembles under emulation.
   installer =
     {
       for,
@@ -27,9 +28,8 @@ let
     inputs.nixpkgs.lib.nixosSystem {
       system = for;
       modules = [
-        # The disk recipe rides as a script, never as config: the installer
-        # keeps its own mounts, and 012-member substitutes the real target
-        # device at enrollment.
+        # The disk recipe is a script rather than config: the system keeps its
+        # own mounts, and 012-member substitutes the target device.
         inputs.disko.nixosModules.disko
         (import ../hardware/metal/disk.nix "/dev/012-enroll-target")
         (
@@ -37,17 +37,14 @@ let
           {
             disko.enableConfig = false;
             networking.hostName = "installer";
-            # A stuck installer must be reachable over the network — enroll
-            # runs as root in a throwaway RAM system, so the operator's key
-            # on root is the one door; never a password.
+            # Reachable over the network by the operator's key alone.
             services.openssh = {
               enable = true;
               settings.PermitRootLogin = "prohibit-password";
             };
             users.users.root.openssh.authorizedKeys.keys = authorizedKeys;
-            # The installer waits to be told what it is: it reads the medium
-            # its carrier delivers, dials the palm that minted it, and proves
-            # the token. One enrollment per boot.
+            # Reads the medium its carrier delivers and enacts it. One
+            # enrollment per boot.
             systemd.services."012-enroll" = {
               description = "012 enrollment";
               wantedBy = [ "multi-user.target" ];
@@ -76,7 +73,8 @@ let
     };
 in
 {
-  # The attached-media delivery: one bootable ISO, the medium on a labeled disk.
+  # The disk rendering: a raw image holding the system, written to the disk the
+  # machine will keep. Its root grows to fill that disk on first boot.
   image =
     {
       for,
@@ -87,14 +85,46 @@ in
       inherit for on authorizedKeys;
       carrier = "disk";
       modules = [
-        "${inputs.nixpkgs}/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"
-        { isoImage.isoName = inputs.nixpkgs.lib.mkForce "enroll-${for}.iso"; }
+        (
+          { config, lib, pkgs, ... }:
+          {
+            # The image carries its own boot chain.
+            boot.loader.grub.enable = false;
+            boot.loader.systemd-boot.enable = true;
+            boot.loader.efi.canTouchEfiVariables = false;
+            # The root partition takes the rest of the disk at first boot.
+            boot.growPartition = true;
+            fileSystems."/" = {
+              device = "/dev/disk/by-label/nixos";
+              fsType = "ext4";
+              autoResize = true;
+            };
+            fileSystems."/boot" = {
+              device = "/dev/disk/by-label/ESP";
+              fsType = "vfat";
+            };
+            system.build.image = import "${inputs.nixpkgs}/nixos/lib/make-disk-image.nix" {
+              inherit config lib pkgs;
+              name = "012-image-${for}";
+              # Raw: written to a disk unchanged, and accepted wherever a
+              # disk image is uploaded or attached.
+              format = "raw";
+              partitionTableType = "efi";
+              label = "nixos";
+              diskSize = "auto";
+              additionalSpace = "512M";
+              copyChannel = false;
+              installBootLoader = true;
+              touchEFIVars = false;
+            };
+          }
+        )
       ];
-    }).config.system.build.isoImage;
+    }).config.system.build.image;
 
-  # The kexec delivery: kernel + initrd (the squashfs store rides the initrd,
-  # nixpkgs' netboot machinery) + the boot params as a `cmdline` file — palm
-  # appends `enroll.medium=<base64>` and kexecs a running Linux into it.
+  # The RAM rendering: kernel + initrd, the store riding the initrd as a
+  # squashfs, and the boot params as a `cmdline` file. The medium is appended
+  # to those params as `enroll.medium=<base64>`.
   kexec =
     {
       for,

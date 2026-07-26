@@ -10,7 +10,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::lock::manifest::{CloudDecl, Manifest, Relay};
+use crate::lock::manifest::{CloudDecl, Manifest, Placement, Relay};
 use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
@@ -167,10 +167,12 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
         Some(Relay::Owned(decl)) => Some(decl),
         _ => None,
     };
+    // Cloud hosts, paired with the machine each declares.
     let members: Vec<(&str, &CloudDecl)> = manifest
         .hosts
         .iter()
-        .filter_map(|(h, d)| d.cloud.as_ref().map(|c| (h.as_str(), c)))
+        .filter(|(_, d)| d.placement == Placement::Cloud)
+        .filter_map(|(h, d)| d.cloud.as_ref().map(|r| (h.as_str(), r)))
         .collect();
     if relay.is_none() && members.is_empty() {
         return Ok(None);
@@ -314,6 +316,7 @@ mod tests {
             image = "https://example.com/relay-v1.qcow2.gz"
             [hosts.host-a]
             system = "aarch64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -345,8 +348,10 @@ mod tests {
             image = "https://example.com/member-v1.qcow2.gz"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "cloud"
             features = []
             [hosts.worker.cloud]
+            provider = "digitalocean"
             size = "s-1vcpu-2gb"
             region = "syd1"
             "#,
@@ -389,8 +394,10 @@ mod tests {
             image = "https://example.com/member-v1.qcow2.gz"
             [hosts.worker]
             system = "x86_64-linux"
+            placement = "cloud"
             features = []
             [hosts.worker.cloud]
+            provider = "digitalocean"
             size = "s-2vcpu-4gb"
             region = "sgp1"
             "#,
@@ -416,6 +423,7 @@ mod tests {
             relay = "default"
             [hosts.host-a]
             system = "aarch64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -429,6 +437,7 @@ mod tests {
             r#"
             [hosts.host-a]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )
@@ -442,6 +451,7 @@ mod tests {
             r#"
             [hosts.host-a]
             system = "x86_64-linux"
+            placement = "metal"
             features = []
             "#,
         )

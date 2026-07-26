@@ -93,7 +93,10 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Build host closures from remote main, touching no machine.
+    /// Build from remote main, touching no machine.
+    ///
+    /// Every artifact corresponds to a rev on remote main; the working tree is
+    /// not a source.
     Build {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -102,6 +105,9 @@ enum Cmd {
         /// Path to the seed — the lock's identity facts are derived from it.
         #[arg(long)]
         seed: PathBuf,
+        /// Which output form to render.
+        #[arg(long = "as", value_name = "ARTIFACT")]
+        artifact: Artifact,
         /// Build only this host.
         #[arg(long)]
         host: Option<String>,
@@ -120,12 +126,6 @@ enum Cmd {
         /// Where to write the medium image (default: `/tmp/enroll-<host>.img`).
         #[arg(long)]
         medium: Option<PathBuf>,
-        /// Kexec a running Linux into the installer instead of writing a
-        /// medium image. The value is an ssh destination, passed verbatim to
-        /// ssh/scp — ~/.ssh/config supplies jumps. Needs passwordless sudo
-        /// on the target.
-        #[arg(long, value_name = "SSH_DESTINATION", conflicts_with = "medium")]
-        kexec: Option<String>,
     },
     /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
     ///
@@ -151,6 +151,27 @@ enum Cmd {
         #[arg(long)]
         new_seed: PathBuf,
     },
+}
+
+/// The output forms `build --as` names; a CLI mirror of `build::Artifact`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Artifact {
+    /// The host's toplevel.
+    Closure,
+    /// A disk image written to the machine's own disk.
+    Image,
+    /// kernel + initrd + cmdline, loaded into RAM.
+    Bundle,
+}
+
+impl From<Artifact> for build::Artifact {
+    fn from(a: Artifact) -> Self {
+        match a {
+            Artifact::Closure => build::Artifact::Closure,
+            Artifact::Image => build::Artifact::Image,
+            Artifact::Bundle => build::Artifact::Bundle,
+        }
+    }
 }
 
 /// `<cluster-dir>/<host>` — one target, the same shape identity derives from.
@@ -283,20 +304,20 @@ fn main() -> Result<()> {
         Cmd::Build {
             cluster,
             seed,
+            artifact,
             host,
         } => {
             let seed = Seed::load(&seed)?;
-            build::run(&seed, &cluster, host.as_deref())
+            build::run(&seed, &cluster, artifact.into(), host.as_deref())
         }
         Cmd::Enroll {
             target,
             seed,
             medium,
-            kexec,
         } => {
             let (cluster, host) = split_target(&target)?;
             let seed = Seed::load(&seed)?;
-            enroll::run(&seed, &cluster, &host, medium.as_deref(), kexec.as_deref())
+            enroll::run(&seed, &cluster, &host, medium.as_deref())
         }
         Cmd::Ssh { target } => {
             let (cluster, host) = split_target(&target)?;

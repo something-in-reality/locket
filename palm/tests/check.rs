@@ -24,6 +24,7 @@ fn fixture(root: &Path) {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
         "#,
     );

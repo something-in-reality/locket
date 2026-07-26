@@ -31,10 +31,22 @@ pub(crate) fn source(seed: &Seed, cluster: &Path) -> Result<(remote::Source, Res
     Ok((src, resolved))
 }
 
-/// Build host closures from remote main; no machine is touched. `host`
-/// scopes to one — cross-system hosts fail to build locally until remote
-/// builders exist.
-pub fn run(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
+/// The output forms of one system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Artifact {
+    /// The host's toplevel.
+    Closure,
+    /// A disk image written to the machine's own disk. Boots as the system it
+    /// contains and grows to fill the disk.
+    Image,
+    /// kernel + initrd + cmdline, loaded into RAM by firmware over the network
+    /// or by a running Linux.
+    Bundle,
+}
+
+/// Build from remote main; no machine is touched. `host` scopes to one —
+/// cross-system hosts fail to build locally until remote builders exist.
+pub fn run(seed: &Seed, cluster: &Path, artifact: Artifact, host: Option<&str>) -> Result<()> {
     let (src, resolved) = source(seed, cluster)?;
     let mut failed = Vec::new();
     for name in resolved.lock.hosts.keys() {
@@ -42,15 +54,37 @@ pub fn run(seed: &Seed, cluster: &Path, host: Option<&str>) -> Result<()> {
             continue;
         }
         crate::converge::leg(&mut failed, name.as_str(), || {
-            let toplevel = nix::build(
-                &src.root,
-                &resolved.path,
-                name.as_str(),
-                "toplevel",
-                resolved.lock.jobs(),
-                resolved.lock.cores(),
-            )?;
-            println!("{name}: {}", toplevel.display());
+            let decl = &resolved.lock.hosts[name];
+            // An embedded host holds no closure.
+            if decl.placement == crate::lock::manifest::Placement::Embedded {
+                bail!(
+                    "`{name}` is embedded — it converges apps at runtime, not a \
+                     closure; there is no artifact to build"
+                );
+            }
+            let out = match artifact {
+                Artifact::Closure => nix::build(
+                    &src.root,
+                    &resolved.path,
+                    name.as_str(),
+                    "toplevel",
+                    resolved.lock.jobs(),
+                    resolved.lock.cores(),
+                )?,
+                Artifact::Bundle => nix::build_bundle(
+                    &src.root,
+                    decl.system.as_str(),
+                    resolved.lock.jobs(),
+                    resolved.lock.cores(),
+                )?,
+                Artifact::Image => nix::build_image(
+                    &src.root,
+                    decl.system.as_str(),
+                    resolved.lock.jobs(),
+                    resolved.lock.cores(),
+                )?,
+            };
+            println!("{name}: {}", out.display());
             Ok(())
         });
     }

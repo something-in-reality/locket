@@ -33,6 +33,7 @@ fn fixture(root: &Path) {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["dev", "users/dyl"]
         "#,
     );
@@ -136,9 +137,11 @@ fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
 
         [hosts.worker]
         system = "x86_64-linux"
+        placement = "cloud"
         features = ["users/dyl"]
 
         [hosts.worker.cloud]
+        provider = "digitalocean"
         size = "s-1vcpu-2gb"
         region = "syd1"
         "#,
@@ -147,13 +150,17 @@ fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     let host = &resolved.lock.hosts["worker"];
     let cloud = host.cloud.as_ref().expect("the cloud fact rides the lock");
+    assert_eq!(cloud.provider, "digitalocean");
     assert_eq!(cloud.size, "s-1vcpu-2gb");
     assert_eq!(cloud.region, "syd1");
     // A stateful disk persists everything: no persist fact exists, not even
     // the log service's state or the secret destinations metal would derive.
     assert!(host.persist.is_empty());
-    // The rendered lock carries the fact for compose to read.
-    assert!(resolved.lock.to_json().unwrap().contains("\"cloud\""));
+    // The rendered lock carries both facts for compose to read: where the host
+    // lives, and the machine it lives on.
+    let json = resolved.lock.to_json().unwrap();
+    assert!(json.contains("\"placement\""));
+    assert!(json.contains("\"cloud\""));
 }
 
 #[test]
@@ -172,6 +179,7 @@ fn builder_table_threads_jobs_and_cores_into_the_lock() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
         "#,
     );
@@ -199,6 +207,7 @@ fn database_lands_the_host_and_its_persist() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
         "#,
     );
@@ -231,6 +240,7 @@ fn object_defaults_grace() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
         "#,
     );
@@ -257,6 +267,7 @@ fn object_carries_grace() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
         "#,
     );
@@ -290,6 +301,7 @@ fn app_on_a_declared_host_locks() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
 
         [apps.collector]
@@ -320,6 +332,7 @@ fn app_naming_an_undeclared_host_refuses() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
 
         [apps.collector]
@@ -360,6 +373,7 @@ fn app_with_a_spaced_source_refuses() {
 
         [hosts.a]
         system = "aarch64-linux"
+        placement = "metal"
         features = ["users/dyl"]
 
         [apps.collector]
@@ -382,7 +396,7 @@ fn resolve_refuses_a_feature_that_does_not_exist() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"ghost\"]\n",
+        "[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"ghost\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -399,7 +413,7 @@ fn resolve_refuses_a_duplicate_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"dev\", \"dev\"]\n",
+        "[cluster]\nfeatures = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"dev\", \"dev\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -416,7 +430,7 @@ fn resolve_refuses_a_host_redeclaring_a_cluster_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"nix\"]\n",
+        "[cluster]\nfeatures = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"nix\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -433,7 +447,7 @@ fn resolve_refuses_a_cluster_feature_that_does_not_exist() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
+        "[cluster]\nfeatures = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -450,7 +464,7 @@ fn resolve_refuses_a_log_host_the_cluster_does_not_declare() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster.services]\nlog = { hosts = [\"ghost\"] }\n[hosts.a]\nsystem = \"x86_64-linux\"\nfeatures = [\"users/dyl\"]\n",
+        "[cluster.services]\nlog = { hosts = [\"ghost\"] }\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))

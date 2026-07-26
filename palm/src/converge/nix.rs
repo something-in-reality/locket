@@ -58,17 +58,34 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
-/// Build the kexec bundle (kernel, initrd, cmdline) for `system` via the
-/// data repo's flake — `lib.enrollKexec`, the installer ISO's netboot twin.
-/// Only the flake pair reaches Nix: the bundle is generic, no lock, no tree.
-pub fn build_kexec(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
-    println!("building the kexec installer for {system}");
+/// Build the bundle — kernel, initrd and cmdline — for `system`.
+pub fn build_bundle(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
+    build_substrate(root, system, "enrollKexec", "bundle", jobs, cores)
+}
+
+/// Build the disk image for `system`.
+pub fn build_image(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
+    build_substrate(root, system, "enrollImage", "image", jobs, cores)
+}
+
+/// Build a substrate artifact for `system`. These are generic per system:
+/// only the flake pair reaches Nix, so no lock, tree or identity is baked in.
+/// `what` names the artifact in the progress line.
+fn build_substrate(
+    root: &Path,
+    system: &str,
+    attr: &str,
+    what: &str,
+    jobs: u32,
+    cores: u32,
+) -> Result<PathBuf> {
+    println!("building the {what} for {system}");
     let flake = store_add_flake(root)?;
     let jobs = jobs.to_string();
     let cores = cores.to_string();
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         in p.lib.enrollKexec {{ for = \"{system}\"; }}",
+         in p.lib.{attr} {{ for = \"{system}\"; }}",
     );
     let out = proc::output(
         Command::new("nix").args([
