@@ -10,12 +10,12 @@ use crate::lock::manifest::{HostName, Manifest};
 
 use super::locate;
 
-/// Every declared feature — cluster features prepended to each host's — has a
-/// directory under `features/`. Seedless, so `check` and a git hook can hold
+/// Every declared feature — the shared features prepended to each host's — has
+/// a directory under `features/`. Seedless, so `check` and a git hook can hold
 /// the lock-clean invariant without deriving identities.
 pub(super) fn check_feature_dirs(root: &Path, manifest: &Manifest) -> Result<()> {
-    for (host, decl) in &manifest.hosts {
-        for f in manifest.cluster.features.iter().chain(&decl.features) {
+    for (host, decl) in &manifest.nixos.hosts {
+        for f in manifest.nixos.features.iter().chain(&decl.features) {
             if !root.join("features").join(f.as_str()).is_dir() {
                 bail!("host `{host}` declares feature `{f}` but features/{f}/ does not exist");
             }
@@ -48,7 +48,8 @@ pub fn check(cluster: &Path) -> Result<()> {
         .flat_map(|m| m.keys())
         .map(String::as_str)
         .collect();
-    let manifest_hosts: BTreeSet<&str> = manifest.hosts.keys().map(HostName::as_str).collect();
+    let manifest_hosts: BTreeSet<&str> =
+        manifest.nixos.hosts.keys().map(HostName::as_str).collect();
     if lock_hosts != manifest_hosts {
         bail!("lock host set {lock_hosts:?} != manifest host set {manifest_hosts:?}");
     }

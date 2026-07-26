@@ -68,7 +68,7 @@ let
   # relay — are composed in substrate/relay.nix, not here.)
   hardwareModules =
     host:
-    if host ? cloud then
+    if host.placement ? cloud then
       [ ./hardware/cloud/digital-ocean.nix ]
     else
       [

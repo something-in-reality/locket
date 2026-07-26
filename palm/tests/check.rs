@@ -19,12 +19,12 @@ fn fixture(root: &Path) {
         root,
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
         "#,
     );

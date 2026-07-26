@@ -91,7 +91,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
 
     let roles = crate::converge::roles::of_manifest(&manifest);
     let mut hosts = BTreeMap::new();
-    for (host, decl) in &manifest.hosts {
+    for (host, decl) in &manifest.nixos.hosts {
         // Cluster-role state joins the persist set, derived — a cluster fact
         // implies what must survive on its host (the roles table).
         let held: Vec<_> = roles.iter().filter(|r| r.host == Some(host)).collect();
@@ -112,7 +112,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
                 &name,
                 host.as_str(),
                 decl,
-                &manifest.cluster.features,
+                &manifest.nixos.features,
                 &service_state,
             )?,
         );

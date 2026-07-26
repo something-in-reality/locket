@@ -55,13 +55,6 @@ pub fn run(seed: &Seed, cluster: &Path, artifact: Artifact, host: Option<&str>) 
         }
         crate::converge::leg(&mut failed, name.as_str(), || {
             let decl = &resolved.lock.hosts[name];
-            // An embedded host holds no closure.
-            if decl.placement == crate::lock::manifest::Placement::Embedded {
-                bail!(
-                    "`{name}` is embedded — it converges apps at runtime, not a \
-                     closure; there is no artifact to build"
-                );
-            }
             let out = match artifact {
                 Artifact::Closure => nix::build(
                     &src.root,

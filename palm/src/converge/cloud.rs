@@ -10,7 +10,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::lock::manifest::{CloudDecl, Manifest, Placement, Relay};
+use crate::lock::manifest::{CloudDecl, Manifest, Relay};
 use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
@@ -169,10 +169,10 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
     };
     // Cloud hosts, paired with the machine each declares.
     let members: Vec<(&str, &CloudDecl)> = manifest
+        .nixos
         .hosts
         .iter()
-        .filter(|(_, d)| d.placement == Placement::Cloud)
-        .filter_map(|(h, d)| d.cloud.as_ref().map(|r| (h.as_str(), r)))
+        .filter_map(|(h, d)| d.placement.cloud().map(|c| (h.as_str(), c)))
         .collect();
     if relay.is_none() && members.is_empty() {
         return Ok(None);
@@ -244,7 +244,8 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
     }
 
     if !members.is_empty() {
-        // Validated at parse: a cloud member requires the cluster image.
+        // The machine's whole content: a member droplet cannot be declared
+        // without the image it boots from.
         let image = &manifest
             .cluster
             .cloud
@@ -314,9 +315,9 @@ mod tests {
             size = "s-1vcpu-2gb"
             region = "syd1"
             image = "https://example.com/relay-v1.qcow2.gz"
-            [hosts.host-a]
-            system = "aarch64-linux"
+            [nixos.hosts.host-a]
             placement = "metal"
+            architecture = "aarch64"
             features = []
             "#,
         )
@@ -346,14 +347,10 @@ mod tests {
             r#"
             [cluster.cloud]
             image = "https://example.com/member-v1.qcow2.gz"
-            [hosts.worker]
-            system = "x86_64-linux"
-            placement = "cloud"
+            [nixos.hosts.worker]
+            placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
+            architecture = "x86_64"
             features = []
-            [hosts.worker.cloud]
-            provider = "digitalocean"
-            size = "s-1vcpu-2gb"
-            region = "syd1"
             "#,
         )
         .unwrap();
@@ -392,14 +389,10 @@ mod tests {
             image = "https://example.com/relay-v1.qcow2.gz"
             [cluster.cloud]
             image = "https://example.com/member-v1.qcow2.gz"
-            [hosts.worker]
-            system = "x86_64-linux"
-            placement = "cloud"
+            [nixos.hosts.worker]
+            placement = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "sgp1" }
+            architecture = "x86_64"
             features = []
-            [hosts.worker.cloud]
-            provider = "digitalocean"
-            size = "s-2vcpu-4gb"
-            region = "sgp1"
             "#,
         )
         .unwrap();
@@ -421,9 +414,9 @@ mod tests {
             r#"
             [cluster]
             relay = "default"
-            [hosts.host-a]
-            system = "aarch64-linux"
+            [nixos.hosts.host-a]
             placement = "metal"
+            architecture = "aarch64"
             features = []
             "#,
         )
@@ -435,9 +428,9 @@ mod tests {
     fn no_relay_no_render() {
         let manifest = Manifest::parse(
             r#"
-            [hosts.host-a]
-            system = "x86_64-linux"
+            [nixos.hosts.host-a]
             placement = "metal"
+            architecture = "x86_64"
             features = []
             "#,
         )
@@ -449,9 +442,9 @@ mod tests {
     fn dropping_the_relay_writes_the_empty_config() {
         let manifest = Manifest::parse(
             r#"
-            [hosts.host-a]
-            system = "x86_64-linux"
+            [nixos.hosts.host-a]
             placement = "metal"
+            architecture = "x86_64"
             features = []
             "#,
         )

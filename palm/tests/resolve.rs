@@ -25,15 +25,15 @@ fn fixture(root: &Path) {
         root,
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix", "nixos", "network"]
 
         [cluster.services]
         log = { hosts = ["a"] }
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["dev", "users/dyl"]
         "#,
     );
@@ -119,14 +119,14 @@ fn resolve_projects_a_minimal_cluster() {
 }
 
 #[test]
-fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
+fn a_cloud_member_locks_the_machine_it_is_made_from() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
         [cluster.services]
@@ -135,32 +135,32 @@ fn a_cloud_member_locks_its_cloud_fact_and_no_persist() {
         [cluster.cloud]
         image = "https://example.com/member-v1.qcow2.gz"
 
-        [hosts.worker]
-        system = "x86_64-linux"
-        placement = "cloud"
+        [nixos.hosts.worker]
+        placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
+        architecture = "x86_64"
         features = ["users/dyl"]
-
-        [hosts.worker.cloud]
-        provider = "digitalocean"
-        size = "s-1vcpu-2gb"
-        region = "syd1"
+        persist = ["/home/dyl"]
         "#,
     );
 
     let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
     let host = &resolved.lock.hosts["worker"];
-    let cloud = host.cloud.as_ref().expect("the cloud fact rides the lock");
-    assert_eq!(cloud.provider, "digitalocean");
+    // The double is derived; the manifest declared the architecture alone.
+    assert_eq!(host.system.as_str(), "x86_64-linux");
+    let cloud = host
+        .placement
+        .cloud()
+        .expect("the machine to make rides the lock");
+    assert_eq!(cloud.provider, "digital-ocean");
     assert_eq!(cloud.size, "s-1vcpu-2gb");
     assert_eq!(cloud.region, "syd1");
-    // A stateful disk persists everything: no persist fact exists, not even
-    // the log service's state or the secret destinations metal would derive.
-    assert!(host.persist.is_empty());
-    // The rendered lock carries both facts for compose to read: where the host
-    // lives, and the machine it lives on.
+    // Persist is a NixOS fact, not a metal one: the declaration is resolved
+    // wherever a closure is composed.
+    assert!(host.persist.iter().any(|p| p.path == "/home/dyl"));
+    // compose reads the machine story off the placement.
     let json = resolved.lock.to_json().unwrap();
     assert!(json.contains("\"placement\""));
-    assert!(json.contains("\"cloud\""));
+    assert!(json.contains("\"cloud\": \"digital-ocean\""), "{json}");
 }
 
 #[test]
@@ -171,15 +171,15 @@ fn builder_table_threads_jobs_and_cores_into_the_lock() {
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
         [cluster.services]
         builder = { hosts = ["a"], jobs = 8, cores = 4 }
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
         "#,
     );
@@ -199,15 +199,15 @@ fn database_lands_the_host_and_its_persist() {
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
         [cluster.app-services]
         database = { hosts = ["a"] }
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
         "#,
     );
@@ -232,15 +232,15 @@ fn object_defaults_grace() {
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
         [cluster.services]
         object = { hosts = ["a"] }
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
         "#,
     );
@@ -259,15 +259,15 @@ fn object_carries_grace() {
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
         [cluster.services]
         object = { hosts = ["a"], grace-days = 30 }
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
         "#,
     );
@@ -289,19 +289,19 @@ fn data_absent_carries_neither_database_nor_object() {
 }
 
 #[test]
-fn app_on_a_declared_host_locks() {
+fn apps_refuse_at_resolve() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
 
         [apps.collector]
@@ -310,34 +310,31 @@ fn app_on_a_declared_host_locks() {
         "#,
     );
 
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    let app = &resolved.lock.apps["collector"];
-    assert_eq!(app.source, "github:012-dev/collector");
-    assert_eq!(
-        app.hosts.iter().map(|h| h.as_str()).collect::<Vec<_>>(),
-        ["a"]
-    );
+    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
+        .err()
+        .expect("resolve should refuse");
+
+    assert!(err.to_string().contains("apps: not implemented"), "{err:#}");
 }
 
 #[test]
-fn app_naming_an_undeclared_host_refuses() {
+fn runtime_hosts_refuse_at_resolve() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [cluster]
+        [nixos]
         features = ["nix"]
 
-        [hosts.a]
-        system = "aarch64-linux"
+        [nixos.hosts.a]
         placement = "metal"
+        architecture = "aarch64"
         features = ["users/dyl"]
 
-        [apps.collector]
-        source = "github:012-dev/collector"
-        hosts = ["ghost"]
+        [runtime.hosts.sensor]
+        architecture = "aarch64"
         "#,
     );
 
@@ -345,7 +342,10 @@ fn app_naming_an_undeclared_host_refuses() {
         .err()
         .expect("resolve should refuse");
 
-    assert!(err.to_string().contains("ghost"), "{err:#}");
+    assert!(
+        err.to_string().contains("runtime hosts: not implemented"),
+        "{err:#}"
+    );
 }
 
 #[test]
@@ -361,42 +361,13 @@ fn no_apps_is_absent_from_the_lock() {
 }
 
 #[test]
-fn app_with_a_spaced_source_refuses() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [cluster]
-        features = ["nix"]
-
-        [hosts.a]
-        system = "aarch64-linux"
-        placement = "metal"
-        features = ["users/dyl"]
-
-        [apps.collector]
-        source = "github:012-dev/collector extra"
-        hosts = ["a"]
-        "#,
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("spaces"), "{err:#}");
-}
-
-#[test]
 fn resolve_refuses_a_feature_that_does_not_exist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"ghost\"]\n",
+        "[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"ghost\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -413,7 +384,7 @@ fn resolve_refuses_a_duplicate_feature() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = []\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"dev\", \"dev\"]\n",
+        "[nixos]\nfeatures = []\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"dev\", \"dev\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -424,30 +395,30 @@ fn resolve_refuses_a_duplicate_feature() {
 }
 
 #[test]
-fn resolve_refuses_a_host_redeclaring_a_cluster_feature() {
+fn resolve_refuses_a_host_redeclaring_a_nixos_feature() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = [\"nix\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"nix\"]\n",
+        "[nixos]\nfeatures = [\"nix\"]\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"nix\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
         .err()
         .expect("resolve should refuse");
 
-    assert!(err.to_string().contains("cluster features"), "{err:#}");
+    assert!(err.to_string().contains("nixos features"), "{err:#}");
 }
 
 #[test]
-fn resolve_refuses_a_cluster_feature_that_does_not_exist() {
+fn resolve_refuses_a_nixos_feature_that_does_not_exist() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster]\nfeatures = [\"ghost\"]\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"users/dyl\"]\n",
+        "[nixos]\nfeatures = [\"ghost\"]\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
@@ -464,7 +435,7 @@ fn resolve_refuses_a_log_host_the_cluster_does_not_declare() {
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
-        "[cluster.services]\nlog = { hosts = [\"ghost\"] }\n[hosts.a]\nsystem = \"x86_64-linux\"\nplacement = \"metal\"\nfeatures = [\"users/dyl\"]\n",
+        "[cluster.services]\nlog = { hosts = [\"ghost\"] }\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"users/dyl\"]\n",
     );
 
     let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))

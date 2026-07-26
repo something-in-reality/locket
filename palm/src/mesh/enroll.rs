@@ -14,7 +14,6 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
 
 use crate::converge::{build, cloud, nix};
-use crate::lock::manifest::Placement;
 use crate::mesh::{Relay, endpoint_with_key};
 use crate::seed::identity::{self, Seed};
 use crate::seed::secret;
@@ -109,7 +108,12 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
             resolved.lock.cluster
         );
     }
-    if resolved.manifest.hosts[host].placement == Placement::Cloud && medium_out.is_some() {
+    if resolved.manifest.nixos.hosts[host]
+        .placement
+        .cloud()
+        .is_some()
+        && medium_out.is_some()
+    {
         bail!("--medium is the disk carrier's flag — `{host}`'s medium rides its droplet");
     }
 
@@ -169,7 +173,11 @@ pub fn run(seed: &Seed, cluster: &Path, host: &str, medium_out: Option<&Path>) -
                 .or(relay_decl),
         };
         // The carrier follows the placement.
-        let img_path = if resolved.manifest.hosts[host].placement == Placement::Cloud {
+        let img_path = if resolved.manifest.nixos.hosts[host]
+            .placement
+            .cloud()
+            .is_some()
+        {
             place_on_droplet(seed, &resolved, &src.local, host, &medium)?;
             None
         } else {

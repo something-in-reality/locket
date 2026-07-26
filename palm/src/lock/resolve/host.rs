@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use crate::lock::manifest::{FeaturePath, ManifestHost};
+use crate::lock::manifest::{FeaturePath, ManifestHost, System};
 use crate::lock::{Host, Persist, PersistKind, User};
 use crate::seed::identity::{self, Seed};
 
@@ -19,10 +19,10 @@ pub(super) fn resolve_host(
     shared: &[FeaturePath],
     service_state: &[String],
 ) -> Result<Host> {
-    // cluster features first, then this host's; palm injects no feature by name.
+    // shared features first, then this host's; palm injects no feature by name.
     let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
 
-    let system = decl.system;
+    let system = System::linux(decl.architecture);
     let endpoint = identity::node_id(seed, cluster, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
@@ -33,18 +33,12 @@ pub(super) fn resolve_host(
         other => bail!("host `{host}`: settings serialized to {other:?}, expected an object"),
     };
 
-    // Persist facts exist only where a pool recipe is composed.
-    let persist = if decl.placement == crate::lock::manifest::Placement::Metal {
-        let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
-        persist_set(host, &declared, &users, root, &features)?
-    } else {
-        Vec::new()
-    };
+    let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
+    let persist = persist_set(host, &declared, &users, root, &features)?;
 
     Ok(Host {
         system,
-        placement: decl.placement,
-        cloud: decl.cloud.clone(),
+        placement: decl.placement.clone(),
         persist,
         features,
         users,

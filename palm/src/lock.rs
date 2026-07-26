@@ -14,8 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::lock::manifest::{
-    AppName, BuilderDecl, CloudDecl, FeaturePath, HostName, ObjectDecl, Placement, ServiceDecl,
-    Subpath, System, name_type,
+    AppName, BuilderDecl, FeaturePath, HostName, ObjectDecl, Placement, ServiceDecl, Subpath,
+    System, name_type,
 };
 use crate::seed::identity::EndpointId;
 
@@ -182,17 +182,15 @@ pub enum PersistKind {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
+    /// The nix double, derived from the host's declared architecture.
     pub system: System,
-    /// Where the host lives; compose derives the machine description from it.
+    /// How the host comes into existence; compose derives the machine
+    /// description from it.
     pub placement: Placement,
-    /// The machine to provision, for a host placed in the cloud.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cloud: Option<CloudDecl>,
-    /// What survives a reboot, beyond the pool recipe's base set. Empty on a
-    /// cloud member — a stateful disk persists everything.
+    /// What survives a reboot, beyond the machine story's base set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub persist: Vec<Persist>,
-    /// The complete feature list: the cluster features followed by this
+    /// The complete feature list: the `[nixos]` features followed by this
     /// host's declared features. The interpreter receives it verbatim.
     pub features: Vec<FeaturePath>,
     /// Users declared by this host's `users/<name>` features.
