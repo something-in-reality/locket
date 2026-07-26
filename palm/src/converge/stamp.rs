@@ -37,6 +37,12 @@ pub struct Spent {
 /// Write `medium` into a copy of `artifact`'s image at `out`.
 pub fn write(artifact: &Path, medium: &Medium, out: &Path) -> Result<Spent> {
     use base64::Engine;
+    if out.starts_with("/nix/store") {
+        bail!(
+            "{} is a store path — a stamped image is one host's, and the store's bytes are every host's",
+            out.display()
+        );
+    }
     let manifest = artifact.join("offsets.json");
     let offsets: Offsets = serde_json::from_str(
         &std::fs::read_to_string(&manifest)

@@ -15,27 +15,28 @@ Groups in dependency order — each uses only groups above it.
 | `lock` (root) | the artifact nix consumes: facts plus a pin, generated and committed |
 | **`seed/`** | **the seed, its keys, its secrets** |
 | `seed::identity` | one seed → per-host roots → per-protocol keys (HKDF); hosts do no crypto |
-| `seed::secret` | `.secret` files: age-sealed at rest, opened by palm at push and enroll |
+| `seed::secret` | `.secret` files: age-sealed at rest, opened by palm at push |
 | `seed::rotate` | reseal every secret and re-lock every cluster under a new seed |
 | **`repo/`** | **remote main is truth** |
 | `repo::remote` | the local clone is a pointer, never a source of bytes |
 | `repo::push` | the release ceremony: re-author, commit, push, publish the Build fact, deliver secrets |
 | **`converge/`** | **build, deliver, switch** |
 | `converge::nix` | the store edge: build closures, pin the feature tree |
-| `converge::build` | closures from remote main: `source` reads the pushed rev, `run` builds hosts |
+| `converge::build` | artifacts from remote main: `source` reads the pushed rev, `run` builds hosts |
 | `converge::activate` | the machine edge: switch to a built closure |
+| `converge::stamp` | one host's medium into the image's cmdline region — its birth artifact |
 | `converge::cloud` | cloud resources rendered to OpenTofu and applied |
 | `converge::protocol` | the deploy-plane wire: Build / Deploy / Status / PathInfo |
 | `converge::deliver` | secrets resealed per host and pushed over the deliver door |
 | `converge::operator` | the operator principal: a least-privilege broker reader, stood at push |
 | `converge::status` | fold the status topic into the latest outcome per host |
-| **`mesh/`** | **dial, enroll, bridge** |
+| **`mesh/`** | **dial, bridge, the birth medium** |
 | `mesh` (root) | palm's iroh edge: bind an endpoint, dial a peer |
-| `mesh::enroll` | provision a host: identity and closure #1 over one stream |
+| `mesh::enroll` | the medium: what a host is born holding, as a stamped blob |
 | `mesh::ssh` | the stdio bridge behind `ssh -o ProxyCommand` |
 | `proc` | private subprocess plumbing |
 
 ## The verbs
 
-Author (`new`, `secret`, `check`), ship (`push`, `build`), operate (`enroll`, `ssh`,
-`status`), maintain (`rotate`). Each verb's contract is its `--help`.
+Author (`new`, `secret`, `check`), ship (`push`, `build`), operate (`ssh`, `status`),
+maintain (`rotate`). Each verb's contract is its `--help`.

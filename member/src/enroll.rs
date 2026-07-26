@@ -124,6 +124,14 @@ async fn converge(medium: &Medium) -> Result<()> {
         .accept(store::ALPN, blobs.protocol())
         .spawn();
 
+    // A newborn folds off a log that is already running, so the one host it
+    // cannot be is that log — say so rather than dial ourselves forever.
+    if medium.log == endpoint.id() {
+        bail!(
+            "the medium names this host as the cluster's log — nothing to fold a first deploy off"
+        );
+    }
+
     // The closure's facts come off the log, its bytes through this member's
     // own face — read through to a holder, exactly as a grown member reads
     // through to the builder.

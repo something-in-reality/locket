@@ -7,10 +7,10 @@ anywhere else), hosts the apps the lock places here, consumes deploy instruction
 system, builds on the builder host. The store module is the bytes half of the floor: a blob store
 every member serves on the mesh, an index folded from the log's closure facts (recovery is replay),
 and the loopback substituter face nix realises through — the builder ingests each closure's NARs
-and publishes the facts; a nar miss reads through the mesh from the builder. `--enroll` is its
-enrollment mode, alive only in the installer
-images — the seed never comes here. The endpoint id is the member's only runtime identity: the
-daemon loads its key, finds itself in the roster by endpoint, and takes its name from there — no
-hostname anywhere. Discovers nothing; every member and relay is a rendered fact. Links palm for the
-converge-plane semantics and runtime for the app host; the key and the lock stay the only contracts
-that cross a host boundary.
+and publishes the facts; a nar miss reads through the mesh from the builder. `--enroll` is its birth
+mode, alive only in a stamped image's first boot: it reads the medium off the kernel cmdline, writes
+the identity it names, and converges — the seed never comes here. The endpoint id is the member's
+only runtime identity: the daemon loads its key, finds itself in the roster by endpoint, and takes
+its name from there — no hostname anywhere. Discovers nothing; every member and relay is a rendered
+fact. Links palm for the converge-plane semantics and runtime for the app host; the key and the lock
+stay the only contracts that cross a host boundary.

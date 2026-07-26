@@ -9,7 +9,7 @@ contracts that cross a host boundary.
 
 ```
 palm/           library + palm/cli (the palm binary)
-member/         the member daemon (the 012-member binary): the mesh floor and the converge/build/deliver/enroll roles
+member/         the member daemon (the 012-member binary): the mesh floor, the converge/build/deliver roles, and birth
 event-log/      the log client — a thin front over Iggy
 runtime/        the data-plane host library (member seats it on the log) + 012-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)

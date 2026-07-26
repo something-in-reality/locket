@@ -34,7 +34,7 @@ pub mod repo;
 // converge: build, deliver, switch.
 pub mod converge;
 
-// mesh: dial, enroll, bridge.
+// mesh: dial, bridge, and the birth medium.
 pub mod mesh;
 
 mod proc;
