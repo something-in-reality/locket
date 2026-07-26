@@ -86,7 +86,12 @@ in
       carrier = "disk";
       modules = [
         (
-          { config, lib, pkgs, ... }:
+          {
+            config,
+            lib,
+            pkgs,
+            ...
+          }:
           {
             # The image carries its own boot chain.
             boot.loader.grub.enable = false;
