@@ -21,7 +21,8 @@ use crate::store;
 const KEY: &str = "/var/lib/012-member/iroh.key";
 
 /// The provider's metadata blob, fetched from 169.254.169.254 and cached by
-/// the member image's own metadata unit; `user_data` carries the medium.
+/// the unit the provider's own NixOS module brings; `user_data` carries the
+/// medium.
 const METADATA: &str = "/run/do-metadata/v1.json";
 
 /// How the medium arrives — fixed by the image the daemon runs in. The
@@ -103,13 +104,33 @@ fn decode(word: &str) -> Result<Medium> {
 /// 0600, hex — a host is born holding exactly the key the lock publishes for
 /// its name.
 fn write_key(key: &[u8; 32]) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = Path::new(KEY).parent().expect("the key path has a parent");
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let hex = zeroize::Zeroizing::new(format!("{}\n", hex::encode(key)));
-    std::fs::write(KEY, hex.as_bytes()).with_context(|| format!("writing {KEY}"))?;
-    std::fs::set_permissions(KEY, std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("restricting {KEY}"))
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(KEY)
+    {
+        Ok(mut file) => file
+            .write_all(hex.as_bytes())
+            .with_context(|| format!("writing {KEY}")),
+        // Birth restarts until it converges, and one medium derives one key:
+        // a key already here is this key, or this host is already someone.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let held = zeroize::Zeroizing::new(
+                std::fs::read_to_string(KEY).with_context(|| format!("reading {KEY}"))?,
+            );
+            if *held != *hex {
+                bail!("{KEY} holds an identity that is not the medium's");
+            }
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("creating {KEY}")),
+    }
 }
 
 /// Converge as the host the medium names: the identity is its own, and the

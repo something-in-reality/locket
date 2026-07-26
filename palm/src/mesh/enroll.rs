@@ -28,11 +28,13 @@ const DIGEST: usize = 32;
 /// key, which is the host itself: one read of the seed would compromise every
 /// host in the cluster, so the seed stays where it is and only the leaf
 /// travels.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Medium {
     pub cluster: String,
     pub host: String,
-    /// The host's iroh secret — its identity, zeroed on drop at both ends.
+    /// The host's iroh secret — its identity. Zeroed on drop wherever palm
+    /// holds it; the stamped image and the cmdline the newborn boots with hold
+    /// it in the clear, so the image's permissions are its confidentiality.
     pub key: Zeroizing<[u8; 32]>,
     /// Where the mesh homes: `"default"` (n0's public set) or the owned
     /// relay's url, verbatim from the lock.
@@ -42,6 +44,28 @@ pub struct Medium {
     /// The object holders' endpoints — where the newborn reads closure #1's
     /// bytes from.
     pub holders: Vec<EndpointId>,
+}
+
+/// Every field but the key: an `assert_eq!` or a log line must not be the way
+/// an identity escapes.
+impl std::fmt::Debug for Medium {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Medium {
+            cluster,
+            host,
+            key: _,
+            relay,
+            log,
+            holders,
+        } = self;
+        f.debug_struct("Medium")
+            .field("cluster", cluster)
+            .field("host", host)
+            .field("relay", relay)
+            .field("log", log)
+            .field("holders", holders)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Medium {
@@ -56,9 +80,8 @@ impl Medium {
                 .with_context(|| format!("cluster `{cluster}` declares no host `{name}`"))?
                 .endpoint)
         };
-        if !lock.hosts.contains_key(host) {
-            bail!("cluster `{cluster}` declares no host `{host}`");
-        }
+        // The lock's entry for `host` is what makes the name a host at all.
+        endpoint_of(host)?;
         let log = lock.log_host().with_context(|| {
             format!("cluster `{cluster}` runs no log — a newborn would have nothing to converge on")
         })?;
@@ -79,11 +102,12 @@ impl Medium {
     }
 
     /// The framed blob: postcard between a fixed header and the payload's
-    /// blake3, so a truncated or rewritten cmdline is caught before a byte of
-    /// it is believed.
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        let payload = postcard::to_stdvec(self).context("encoding the medium")?;
-        let mut blob = Vec::with_capacity(HEADER + payload.len() + DIGEST);
+    /// blake3, so a truncated or corrupt cmdline is caught before a byte of it
+    /// is believed. The hash is unkeyed — it proves the bytes arrived whole,
+    /// not who wrote them; whoever can rewrite the region can rehash it.
+    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let payload = Zeroizing::new(postcard::to_stdvec(self).context("encoding the medium")?);
+        let mut blob = Zeroizing::new(Vec::with_capacity(HEADER + payload.len() + DIGEST));
         blob.extend_from_slice(&MAGIC);
         blob.extend_from_slice(&VERSION.to_le_bytes());
         blob.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -137,6 +161,15 @@ mod tests {
     fn a_medium_survives_the_wire() {
         let blob = medium().encode().unwrap();
         assert_eq!(Medium::decode(&blob).unwrap(), medium());
+    }
+
+    /// An `assert_eq!` or a `{:?}` must not be how the identity gets out.
+    #[test]
+    fn the_debug_of_a_medium_holds_no_key() {
+        let text = format!("{:?}", medium());
+        assert!(!text.contains("key"), "{text}");
+        assert!(!text.contains(&format!("{:?}", [7u8; 32])), "{text}");
+        assert!(text.contains("dev-3"), "{text}");
     }
 
     #[test]
