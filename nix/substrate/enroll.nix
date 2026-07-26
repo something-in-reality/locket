@@ -2,9 +2,10 @@
 # image. The image is the system — written to a USB stick or to the disk the
 # machine keeps, it boots through the removable-media path
 # (/EFI/BOOT/BOOT<arch>.EFI) with firmware and kernel and nothing between, and
-# systemd-repart grows the root partition to the medium on first boot. Beside
+# systemd-repart grows the root partition to the disk on first boot. Beside
 # the raw image sits offsets.json: where the UKI and its cmdline region lie in
-# those bytes, so a rewriter can reach them without parsing FAT or PE.
+# those bytes, so palm can stamp one host's medium into the cmdline without
+# parsing FAT or PE, and without moving a byte.
 { inputs, withSystem }:
 let
   # The cmdline region is a fixed width, so a rewrite moves no byte of the
@@ -67,30 +68,33 @@ let
           imports = [ "${modulesPath}/image/repart.nix" ];
 
           system.stateVersion = lib.trivial.release;
-          networking.hostName = "installer";
+          # Until the first convergence, the machine has no name of its own —
+          # its name is what the medium says it is.
+          networking.hostName = "newborn";
 
-          # Reads the medium its carrier delivers and enacts it. One
-          # enrollment per boot.
+          # Reads the medium stamped into the cmdline this booted with,
+          # writes the identity it names, and converges.
           systemd.services."012-enroll" = {
-            description = "012 enrollment";
+            description = "012 birth";
             wantedBy = [ "multi-user.target" ];
             wants = [ "network-online.target" ];
             after = [ "network-online.target" ];
             path = [
               pkgs.nix
-              pkgs.util-linux
-              pkgs.e2fsprogs
-              pkgs.nixos-install-tools
               pkgs.systemd
             ];
             serviceConfig = {
-              ExecStart = "${member}/bin/012-member --enroll disk";
+              ExecStart = "${member}/bin/012-member --enroll cmdline";
               StandardOutput = "journal+console";
               StandardError = "journal+console";
               Restart = "on-failure";
               RestartSec = 5;
             };
           };
+
+          # Closure #1 arrives as blobs across the mesh, read through the
+          # newborn's own face — the same substituter every grown member has.
+          nix.settings.extra-substituters = [ "http://127.0.0.1:8090" ];
 
           # Nothing installs a boot loader: the UKI at the removable-media
           # path is what the firmware runs.

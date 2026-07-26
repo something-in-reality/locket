@@ -31,8 +31,8 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
     let relay = Relay::parse_opt(lock.relay.as_deref())?;
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_ref(), Vec::new(), None).await?;
-        let conn = dial(&ep, &id, &[], relay.as_ref(), ALPN).await?;
+        let ep = endpoint(relay.as_ref()).await?;
+        let conn = dial(&ep, &id, relay.as_ref(), ALPN).await?;
         let (send, recv) = conn.open_bi().await.context("opening the ssh stream")?;
         tracing::info!(%host, "dialed sshd over the mesh");
 

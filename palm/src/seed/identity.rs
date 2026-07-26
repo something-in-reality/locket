@@ -88,24 +88,11 @@ pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
     Ok(iroh_key(&root)?.public())
 }
 
-/// The delivered key file body (`/var/lib/012-member/iroh.key`): the host's iroh
-/// secret as 64 hex characters. Enroll writes it; the member daemon reads it.
-pub fn key_file(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
+/// The host's iroh secret in the raw — what the birth medium carries and the
+/// member writes to `/var/lib/012-member/iroh.key`.
+pub fn iroh_secret(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<[u8; 32]>> {
     let root = host_root(seed, cluster, host)?;
-    let key = iroh_key(&root)?;
-    Ok(Zeroizing::new(format!("{}\n", hex::encode(key.to_bytes()))))
-}
-
-/// The enrol session's iroh key, at `key/enroll` under the host's root —
-/// stable across sessions, so an installer still dialing a killed session's
-/// endpoint id reaches the re-run. Stability is safe: the id was always
-/// public (it rides the medium in the clear); only the token gates
-/// enrolment. A distinct leaf from `key/iroh`, so the session's id is never
-/// the identity it delivers.
-pub fn enroll_key(seed: &Seed, cluster: &str, host: &str) -> Result<iroh_base::SecretKey> {
-    let root = host_root(seed, cluster, host)?;
-    let key = derive(root.as_slice(), "key/enroll")?;
-    Ok(iroh_base::SecretKey::from_bytes(&key))
+    Ok(Zeroizing::new(iroh_key(&root)?.to_bytes()))
 }
 
 /// A cluster role's key material — the cache's secrets, the operator's
@@ -335,20 +322,14 @@ mod tests {
         assert_eq!(*operator, *operator_log_token(&seed(), "dev").unwrap());
     }
 
+    /// The medium carries the secret half of exactly the identity the lock
+    /// publishes — a host born on it answers to its own endpoint id.
     #[test]
-    fn the_enroll_session_is_stable_and_not_the_host() {
-        let a = enroll_key(&seed(), "dev", "host-a").unwrap();
-        let b = enroll_key(&seed(), "dev", "host-a").unwrap();
-        assert_eq!(a.to_bytes(), b.to_bytes());
-        // The session delivers the host's identity; it must never hold it.
-        assert_ne!(a.public(), node_id(&seed(), "dev", "host-a").unwrap());
-    }
-
-    #[test]
-    fn key_file_encodes_the_secret() {
-        let text = key_file(&seed(), "dev", "host-a").unwrap();
-        let bytes: [u8; 32] = hex::decode(text.trim()).unwrap().try_into().unwrap();
-        let key = iroh_key(&host_root(&seed(), "dev", "host-a").unwrap()).unwrap();
-        assert_eq!(bytes, key.to_bytes());
+    fn the_born_secret_is_the_published_identity() {
+        let secret = iroh_secret(&seed(), "dev", "host-a").unwrap();
+        assert_eq!(
+            iroh_base::SecretKey::from_bytes(&secret).public(),
+            node_id(&seed(), "dev", "host-a").unwrap()
+        );
     }
 }

@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::converge::{build, status};
 use palm::lock::resolve;
-use palm::mesh::{enroll, ssh};
+use palm::mesh::ssh;
 use palm::repo::push;
 use palm::seed::{rotate, secret};
 use palm::{AppName, Seed};
@@ -24,7 +24,7 @@ use palm::{AppName, Seed};
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
         Ship:    push, build        — release remote main; members converge from the log.\n\
-        Operate: enroll, ssh, status — provision a host, reach its shell, read the plane.\n\
+        Operate: ssh, status        — reach a host's shell, read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
         Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
         need none."
@@ -111,21 +111,11 @@ enum Cmd {
         /// Build only this host.
         #[arg(long)]
         host: Option<String>,
-    },
-    /// Provision a host from the installer image over one mesh stream.
-    ///
-    /// Mints a one-time medium, waits for the installer to dial and prove it,
-    /// then sends the host's identity and closure #1.
-    Enroll {
-        /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`
-        /// — the same shape its identity derives from.
-        target: PathBuf,
-        /// Path to the seed — identity is derived, never carried.
-        #[arg(long)]
-        seed: PathBuf,
-        /// Where to write the medium image (default: `/tmp/enroll-<host>.img`).
-        #[arg(long)]
-        medium: Option<PathBuf>,
+        /// Where to write the host's stamped image — the disk it is born
+        /// from, its medium on the kernel cmdline. One host's artifact, so
+        /// it comes with `--host`.
+        #[arg(long, requires = "host")]
+        out: Option<PathBuf>,
     },
     /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
     ///
@@ -138,8 +128,8 @@ enum Cmd {
     /// Reseal every secret and re-lock every cluster under a new seed.
     ///
     /// Commit and push afterward — the ceremony delivers the new values;
-    /// hosts whose identity must change re-enroll — identity keys never
-    /// ride the log.
+    /// a host whose identity must change is reborn from a freshly stamped
+    /// image — identity keys never ride the log.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
         #[arg(long)]
@@ -303,18 +293,16 @@ fn main() -> Result<()> {
             seed,
             artifact,
             host,
+            out,
         } => {
             let seed = Seed::load(&seed)?;
-            build::run(&seed, &cluster, artifact.into(), host.as_deref())
-        }
-        Cmd::Enroll {
-            target,
-            seed,
-            medium,
-        } => {
-            let (cluster, host) = split_target(&target)?;
-            let seed = Seed::load(&seed)?;
-            enroll::run(&seed, &cluster, &host, medium.as_deref())
+            build::run(
+                &seed,
+                &cluster,
+                artifact.into(),
+                host.as_deref(),
+                out.as_deref(),
+            )
         }
         Cmd::Ssh { target } => {
             let (cluster, host) = split_target(&target)?;

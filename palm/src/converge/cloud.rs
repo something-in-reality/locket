@@ -107,19 +107,19 @@ pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Ensure `host`'s droplet exists and boots with `user_data` — the enroll
-/// medium. Enroll's step, never push's: the payload is session-scoped.
-/// Replacement is the mechanism — a cloud re-enroll is a fresh droplet, as a
-/// metal re-enroll is a wiped disk.
+/// Ensure `host`'s droplet exists and boots with its medium as `user_data` —
+/// a provider hands us no kernel cmdline to stamp, so the same blob rides the
+/// machine's metadata instead. Replacement is the mechanism: a cloud rebirth
+/// is a fresh droplet, as a metal rebirth is a rewritten disk.
 pub fn provision(resolved: &Resolved, root: &Path, host: &str, user_data: &str) -> Result<()> {
     let dir = rendered_dir(resolved, root)
         .with_context(|| format!("no cloud render for cluster `{}`", resolved.lock.cluster))?;
     if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
-        bail!("DIGITALOCEAN_TOKEN is unset — enrolling a cloud member creates its droplet");
+        bail!("DIGITALOCEAN_TOKEN is unset — a cloud member is born with its droplet");
     }
     let (droplet, var) = member(host);
-    // The medium rides the environment, not argv: it carries the one-time
-    // token, and argv is world-readable for the process's lifetime.
+    // The medium rides the environment, not argv: it carries the host's
+    // identity, and argv is world-readable for the process's lifetime.
     apply(
         &dir,
         &[format!("-replace=digitalocean_droplet.{droplet}")],
@@ -266,8 +266,8 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
         let mut variables = Map::new();
         for (host, decl) in &members {
             let (droplet, var) = member(host);
-            // The medium is session-scoped: enroll supplies the variable and
-            // replaces the droplet; every other apply sees the default and
+            // The medium is one host's: provisioning supplies the variable
+            // and replaces the droplet; every other apply sees the default and
             // ignore_changes keeps the standing machine standing.
             variables.insert(
                 var.clone(),
@@ -361,8 +361,8 @@ mod tests {
             "https://example.com/member-v1.qcow2.gz",
             "member_worker",
             "${var.member_worker_user_data}",
-            // The committed render carries no medium: enroll supplies the
-            // variable; drift on it never replaces the machine.
+            // The committed render carries no medium: provisioning supplies
+            // the variable; drift on it never replaces the machine.
             "\"default\": \"\"",
             "\"sensitive\": true",
             "ignore_changes",

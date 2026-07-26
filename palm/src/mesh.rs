@@ -1,14 +1,15 @@
-//! mesh: dial, enroll, bridge. palm's edge onto the 012 iroh mesh — bind an
+//! mesh: dial and bridge. palm's edge onto the 012 iroh mesh — bind an
 //! endpoint, dial a peer, and the relay it homes on. palm shares this shape
 //! with the member daemon but no code — the lock and the key are the only
-//! contracts between them.
+//! contracts between them. Beside it, the birth medium's wire format
+//! (`enroll`), the one blob both sides do share.
 
 pub mod enroll;
 pub mod ssh;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
 
 /// Where the mesh homes: n0's public set, or the cluster's own relay. Parsed
 /// once at each edge from the `"default"`-or-url string the lock and medium
@@ -50,55 +51,17 @@ impl Relay {
 /// Bind an ephemeral endpoint: the given relay, mDNS for the same-LAN case.
 /// `"default"` takes iroh's whole n0 preset — publish and resolve through
 /// n0's discovery; that is what leaning on n0 means. An owned relay stays
-/// minimal: nothing published anywhere. `port` fixes the socket when set
-/// (a session that accepts); otherwise ephemeral. mDNS falls back gracefully
-/// where multicast is unavailable.
-pub async fn endpoint(
-    relay: Option<&Relay>,
-    alpns: Vec<Vec<u8>>,
-    port: Option<u16>,
-) -> Result<Endpoint> {
-    bind(None, relay, alpns, port).await
-}
-
-/// [`endpoint`] with the identity supplied — a session whose id must outlive
-/// the process: the enroll session, whose installer keeps dialing the id its
-/// medium named.
-pub async fn endpoint_with_key(
-    secret: SecretKey,
-    relay: Option<&Relay>,
-    alpns: Vec<Vec<u8>>,
-    port: Option<u16>,
-) -> Result<Endpoint> {
-    bind(Some(secret), relay, alpns, port).await
-}
-
-async fn bind(
-    secret: Option<SecretKey>,
-    relay: Option<&Relay>,
-    alpns: Vec<Vec<u8>>,
-    port: Option<u16>,
-) -> Result<Endpoint> {
-    let builder = || -> Result<_> {
-        let b = match relay {
-            Some(Relay::Default) => Endpoint::builder(presets::N0),
-            Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
-            None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
-        }
-        .alpns(alpns.clone());
-        let b = match &secret {
-            Some(key) => b.secret_key(key.clone()),
-            None => b,
-        };
-        Ok(match port {
-            Some(port) => b
-                .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
-                .context("binding the session port")?,
-            None => b,
-        })
+/// minimal: nothing published anywhere. palm only ever dials, so the
+/// endpoint accepts no protocol and its identity is throwaway. mDNS falls
+/// back gracefully where multicast is unavailable.
+pub async fn endpoint(relay: Option<&Relay>) -> Result<Endpoint> {
+    let builder = || match relay {
+        Some(Relay::Default) => Endpoint::builder(presets::N0),
+        Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
+        None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
     };
-    match builder()?
+    match builder()
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
         .bind()
         .await
@@ -106,16 +69,15 @@ async fn bind(
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
             tracing::warn!(error = %e, "mdns unavailable — no local discovery");
-            builder()?.bind().await.context("binding iroh endpoint")
+            builder().bind().await.context("binding iroh endpoint")
         }
     }
 }
 
-/// Dial `id` at its known socket addresses, taking the relay along.
+/// Dial `id`, taking the relay along.
 pub async fn dial(
     ep: &Endpoint,
     id: &str,
-    addrs: &[std::net::SocketAddr],
     relay: Option<&Relay>,
     alpn: &[u8],
 ) -> Result<iroh::endpoint::Connection> {
@@ -123,9 +85,6 @@ pub async fn dial(
         .parse()
         .with_context(|| format!("`{id}` is not an endpoint id"))?;
     let mut addr = EndpointAddr::new(id);
-    for a in addrs {
-        addr = addr.with_ip_addr(*a);
-    }
     if let Some(relay) = relay {
         addr = relay.attach(addr);
     }

@@ -107,8 +107,8 @@ pub fn push_secrets(
     let id = entry.endpoint.to_string();
     let relay = Relay::parse_opt(resolved.lock.relay.as_deref())?;
     runtime.block_on(async {
-        let ep = endpoint(relay.as_ref(), Vec::new(), None).await?;
-        let conn = dial(&ep, &id, &[], relay.as_ref(), ALPN).await?;
+        let ep = endpoint(relay.as_ref()).await?;
+        let conn = dial(&ep, &id, relay.as_ref(), ALPN).await?;
         let (mut send, recv) = conn.open_bi().await.context("opening the deliver stream")?;
         send.write_all(&line).await.context("pushing the bundle")?;
         send.finish().context("finishing the push")?;

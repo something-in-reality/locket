@@ -35,6 +35,34 @@ pub enum Relay {
     Owned(RelayUrl),
 }
 
+impl Relay {
+    /// Parse the relay as the config and the medium both write it:
+    /// `"default"` for n0's set, otherwise a relay url.
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s {
+            "default" => Relay::Default,
+            url => Relay::Owned(
+                url.parse::<RelayUrl>()
+                    .with_context(|| format!("`{url}` is not a relay url"))?,
+            ),
+        })
+    }
+
+    pub fn parse_opt(s: Option<&str>) -> Result<Option<Self>> {
+        s.map(Relay::parse).transpose()
+    }
+}
+
+/// The dialable address of an endpoint: its id, plus the owned relay when the
+/// cluster has one. Under the default set, n0's discovery resolves the peer's
+/// home — no relay guess rides the address.
+pub fn addr(relay: Option<&Relay>, id: EndpointId) -> EndpointAddr {
+    match relay {
+        Some(Relay::Owned(url)) => EndpointAddr::new(id).with_relay_url(url.clone()),
+        _ => EndpointAddr::new(id),
+    }
+}
+
 impl Roster {
     /// Builds a roster from `(name, endpoint-id)` pairs as they appear in
     /// the lock and in the member config.
@@ -54,18 +82,10 @@ impl Roster {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let relay = relay
-            .map(|url| -> Result<Relay> {
-                match url {
-                    "default" => Ok(Relay::Default),
-                    url => Ok(Relay::Owned(
-                        url.parse::<RelayUrl>()
-                            .with_context(|| format!("`{url}` is not a relay url"))?,
-                    )),
-                }
-            })
-            .transpose()?;
-        Ok(Roster { members, relay })
+        Ok(Roster {
+            members,
+            relay: Relay::parse_opt(relay)?,
+        })
     }
 
     /// The roster member holding `id` — how the daemon learns its own name.
@@ -79,15 +99,9 @@ impl Roster {
             .with_context(|| format!("endpoint {id} is not in the roster"))
     }
 
-    /// The dialable address of a roster member: its key, plus the owned relay
-    /// when the cluster has one. Under the default set, n0's discovery
-    /// resolves the member's home — no relay guess rides the address.
+    /// The dialable address of a roster member, under the cluster's relay.
     pub fn addr_for(&self, member: &Member) -> EndpointAddr {
-        let addr = EndpointAddr::new(member.id);
-        match &self.relay {
-            Some(Relay::Owned(url)) => addr.with_relay_url(url.clone()),
-            _ => addr,
-        }
+        addr(self.relay.as_ref(), member.id)
     }
 
     /// The dialable address of a named member, or `None` when the roster has

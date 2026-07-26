@@ -8,6 +8,7 @@ age.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 bech32.workspace = true
+blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 hex.workspace = true
@@ -16,6 +17,7 @@ iroh.workspace = true
 iroh-base.workspace = true
 iroh-mdns-address-lookup.workspace = true
 libc = "0.2"
+postcard.workspace = true
 event-log = { path = "../event-log" }
 prost = "0.14"
 serde.workspace = true

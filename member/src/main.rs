@@ -1,7 +1,7 @@
 //! 012-member — the member daemon: one endpoint owning the mesh and every
 //! role the cluster's facts hand this host — converge, build, deliver, the
-//! at-home service bridges. `--enroll` is its enrollment mode, alive only in
-//! the installer images. The seed never comes here.
+//! at-home service bridges. `--enroll` is its birth mode, alive only in a
+//! stamped image's first boot. The seed never comes here.
 
 mod app;
 mod bridge;
@@ -24,7 +24,7 @@ use iroh::protocol::Router;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: 012-member <config.toml> | 012-member --enroll <disk|cmdline|metadata>";
+const USAGE: &str = "usage: 012-member <config.toml> | 012-member --enroll <cmdline|metadata>";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -53,11 +53,10 @@ async fn main() -> Result<()> {
         if args.next().is_some() {
             bail!("{USAGE}");
         }
-        // The carrier is the image's word, never probed: the installer ISO
-        // says disk, the kexec bundle says cmdline, the cloud member image
-        // says metadata.
+        // The carrier is the image's word, never probed: a stamped image says
+        // cmdline, a cloud member image says metadata.
         let carrier: enroll::Carrier = carrier
-            .context("--enroll names the image's carrier: disk, cmdline or metadata")?
+            .context("--enroll names the image's carrier: cmdline or metadata")?
             .parse()?;
         return enroll::run(carrier).await;
     }

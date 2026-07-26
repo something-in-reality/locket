@@ -7,8 +7,9 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use crate::Seed;
-use crate::converge::nix;
+use crate::converge::{nix, stamp};
 use crate::lock::resolve::{self, Resolved};
+use crate::mesh::enroll::Medium;
 use crate::repo::remote;
 
 /// Fetch remote main and resolve the cluster from inside the rev — the local
@@ -37,13 +38,26 @@ pub enum Artifact {
     /// The host's toplevel.
     Closure,
     /// A disk image written to the machine's own disk. Boots as the system it
-    /// contains and grows to fill the disk.
+    /// contains and grows to fill the disk. Given a destination, it is
+    /// stamped: the host's medium rides its kernel cmdline, and booting it is
+    /// that host's birth.
     Image,
 }
 
 /// Build from remote main; no machine is touched. `host` scopes to one —
 /// cross-system hosts fail to build locally until remote builders exist.
-pub fn run(seed: &Seed, cluster: &Path, artifact: Artifact, host: Option<&str>) -> Result<()> {
+/// `out` is where a stamped image lands; it names one host's birth artifact,
+/// so it comes with `--as image --host`.
+pub fn run(
+    seed: &Seed,
+    cluster: &Path,
+    artifact: Artifact,
+    host: Option<&str>,
+    out: Option<&Path>,
+) -> Result<()> {
+    if out.is_some() && artifact != Artifact::Image {
+        bail!("--out writes a stamped image — pass `--as image`");
+    }
     let (src, resolved) = source(seed, cluster)?;
     let mut failed = Vec::new();
     for name in resolved.lock.hosts.keys() {
@@ -52,23 +66,41 @@ pub fn run(seed: &Seed, cluster: &Path, artifact: Artifact, host: Option<&str>) 
         }
         crate::converge::leg(&mut failed, name.as_str(), || {
             let decl = &resolved.lock.hosts[name];
-            let out = match artifact {
-                Artifact::Closure => nix::build(
-                    &src.root,
-                    &resolved.path,
-                    name.as_str(),
-                    "toplevel",
-                    resolved.lock.jobs(),
-                    resolved.lock.cores(),
-                )?,
-                Artifact::Image => nix::build_image(
-                    &src.root,
-                    decl.system.as_str(),
-                    resolved.lock.jobs(),
-                    resolved.lock.cores(),
-                )?,
-            };
-            println!("{name}: {}", out.display());
+            match artifact {
+                Artifact::Closure => {
+                    let out = nix::build(
+                        &src.root,
+                        &resolved.path,
+                        name.as_str(),
+                        "toplevel",
+                        resolved.lock.jobs(),
+                        resolved.lock.cores(),
+                    )?;
+                    println!("{name}: {}", out.display());
+                }
+                Artifact::Image => {
+                    let image = nix::build_image(
+                        &src.root,
+                        decl.system.as_str(),
+                        resolved.lock.jobs(),
+                        resolved.lock.cores(),
+                    )?;
+                    match out {
+                        None => println!("{name}: {}", image.display()),
+                        Some(out) => {
+                            let medium = Medium::of(seed, &resolved.lock, name.as_str())?;
+                            let spent = stamp::write(&image, &medium, out)?;
+                            println!(
+                                "{name}: {} — medium {} bytes, cmdline {}/{} bytes",
+                                out.display(),
+                                spent.medium,
+                                spent.cmdline,
+                                spent.region
+                            );
+                        }
+                    }
+                }
+            }
             Ok(())
         });
     }
