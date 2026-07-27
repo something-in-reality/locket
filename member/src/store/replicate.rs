@@ -1,8 +1,8 @@
 //! Replication is the fold: a declared holder eagerly fetches every rooted
 //! blob it lacks and tags it persistently. Sources — the builder and the
 //! other declared holders — come from the config's roster, never from a
-//! fact. Non-holders fetch nothing eagerly; their read-through cache is the
-//! face's.
+//! fact. Non-holders fetch nothing eagerly; they read through the binary
+//! cache instead.
 
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

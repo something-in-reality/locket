@@ -1,12 +1,12 @@
 # member
 
 The member daemon (the `012-member` binary): one program owning the member — the iroh endpoint, its
-router, and every role the lock hands this host. Serves ssh and the deliver door on every member,
+router, and every role the lock hands this host. Serves ssh and the deliver protocol on every member,
 bridges the log and database servers onto their ALPNs at their home hosts (no loopback carry
 anywhere else), hosts the apps the lock places here, consumes deploy instructions and switches the
 system, builds on the builder host. The store module is the bytes half of the floor: a blob store
 every member serves on the mesh, an index folded from the log's closure facts (recovery is replay),
-and the loopback substituter face nix realises through — the builder ingests each closure's NARs
+and the loopback binary cache nix realises through — the builder ingests each closure's NARs
 and publishes the facts; a nar miss reads through the mesh from the builder. `--enroll` is its
 first-boot mode, alive only in a stamped image: it reads the medium off the kernel cmdline, writes
 the identity it names, blanks the medium out of the UKI, then realises and switches into the closure

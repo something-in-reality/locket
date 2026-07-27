@@ -140,18 +140,11 @@ pub fn region(path: &Path, toplevel: &Path) -> Result<Region> {
     Ok(Region { at, text })
 }
 
-/// What a stamp spent: the medium's base64 word, the whole cmdline it landed
-/// in, and the fixed region both had to fit.
-#[derive(Debug)]
-pub struct Spent {
-    pub medium: usize,
-    pub cmdline: usize,
-    pub region: usize,
-}
-
 /// Write `medium` into a copy of `image` at `out`. `toplevel` is the system
-/// `image` boots — how the region announces itself.
-pub fn write(image: &Path, toplevel: &Path, medium: &Medium, out: &Path) -> Result<Spent> {
+/// `image` boots — how the region announces itself. Returns what the stamp
+/// spent: the medium's base64 word, the whole cmdline it landed in, and the
+/// fixed region both had to fit.
+pub fn write(image: &Path, toplevel: &Path, medium: &Medium, out: &Path) -> Result<String> {
     use base64::Engine;
     if out.starts_with("/nix/store") {
         bail!(
@@ -173,11 +166,12 @@ pub fn write(image: &Path, toplevel: &Path, medium: &Medium, out: &Path) -> Resu
     let b64 = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(medium.encode()?));
     let stamped = Zeroizing::new(format!("{} {CMDLINE_KEY}{}", region.head(), *b64));
     let bytes = region.pad(&stamped)?;
-    let spent = Spent {
-        medium: b64.len(),
-        cmdline: stamped.len(),
-        region: region.text.len(),
-    };
+    let spent = format!(
+        "medium {} bytes, cmdline {}/{} bytes",
+        b64.len(),
+        stamped.len(),
+        region.text.len()
+    );
 
     std::fs::copy(image, out)
         .with_context(|| format!("copying {} to {}", image.display(), out.display()))?;
@@ -343,9 +337,14 @@ mod tests {
         let medium = medium();
         let spent = write(&image, toplevel(), &medium, &out).unwrap();
         let want = format!("{HEAD} {CMDLINE_KEY}{}", b64(&medium));
-        assert_eq!(spent.medium, b64(&medium).len());
-        assert_eq!(spent.cmdline, want.len());
-        assert_eq!(spent.region, REGION);
+        assert_eq!(
+            spent,
+            format!(
+                "medium {} bytes, cmdline {}/{REGION} bytes",
+                b64(&medium).len(),
+                want.len()
+            )
+        );
 
         let stamped = std::fs::read(&out).unwrap();
         let source = std::fs::read(&image).unwrap();

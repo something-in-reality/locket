@@ -1,7 +1,7 @@
 //! The store proof: two in-process members' worth of machinery — a blob
 //! ingested on endpoint A, its fact published through a scratch broker, the
-//! fold and face booted on endpoint B, and the nar read back byte-equal
-//! through B's face via mesh read-through. Ignored by default; `IGGY_SERVER`
+//! fold and cache booted on endpoint B, and the nar read back byte-equal
+//! through B's cache via mesh read-through. Ignored by default; `IGGY_SERVER`
 //! names the broker binary, as in event-log/tests/mesh.rs.
 
 use std::net::{SocketAddr, TcpListener as StdTcpListener};
@@ -17,7 +17,7 @@ use palm::converge::protocol::{self, Deploy, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{Store, face, fold, gc, replicate};
+use super::{Store, cache, fold, gc, replicate};
 
 /// A scratch broker on a private port, torn down on drop.
 struct Broker {
@@ -84,7 +84,7 @@ async fn endpoint() -> Endpoint {
 async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream
-        .write_all(format!("GET {path} HTTP/1.0\r\nhost: face\r\n\r\n").as_bytes())
+        .write_all(format!("GET {path} HTTP/1.0\r\nhost: cache\r\n\r\n").as_bytes())
         .await
         .unwrap();
     let mut raw = Vec::new();
@@ -105,7 +105,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
-async fn the_face_serves_a_fact_and_reads_the_nar_through_the_mesh() {
+async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let broker = start_broker();
 
     // Member A holds the blob and serves it on the vendored ALPN.
@@ -137,14 +137,14 @@ async fn the_face_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     };
     log.publish(protocol::CLOSURE, &fact).await.unwrap();
 
-    // Member B: empty blob store, the fold, and the face pointed at A.
+    // Member B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(dir_b.path()).await.unwrap();
     tokio::spawn(fold::run(log.clone(), store_b.index.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let the_face = face::Face::new(store_b.clone(), endpoint().await, Some(holder));
-    tokio::spawn(face::serve(listener, the_face));
+    let the_cache = cache::Cache::new(store_b.clone(), endpoint().await, Some(holder));
+    tokio::spawn(cache::serve(listener, the_cache));
 
     let (status, body) = get(addr, "/nix-cache-info").await;
     assert_eq!(status, 200);

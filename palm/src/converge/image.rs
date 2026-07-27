@@ -83,7 +83,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
             })?;
             // The medium names the closure whether or not it rides along:
             // enrolment realises it from the host's own pool or through its
-            // own face, and that is the same call.
+            // own binary cache, and that is the same call.
             let toplevel = nix::build(
                 &src.root,
                 &resolved.path,
@@ -105,13 +105,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
             );
             let medium = Medium::of(seed, &resolved.lock, host, &toplevel)?;
             let spent = stamp::write(&image.raw, &image.toplevel, &medium, &out)?;
-            println!(
-                "{host}: {} — medium {} bytes, cmdline {}/{} bytes",
-                out.display(),
-                spent.medium,
-                spent.cmdline,
-                spent.region
-            );
+            println!("{host}: {} — {spent}", out.display());
             Ok(())
         }
     }

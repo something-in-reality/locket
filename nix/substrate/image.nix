@@ -192,7 +192,7 @@ let
           };
 
           # Closure #1 is realised from the pool when it rode the image, and
-          # through this machine's own face when it did not.
+          # through this machine's own binary cache when it did not.
           nix.settings.extra-substituters = [ "http://${addrs.substituter}" ];
 
           # Nothing installs a boot loader: the UKI at the removable-media

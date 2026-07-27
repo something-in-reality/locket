@@ -82,8 +82,8 @@ async fn main() -> Result<()> {
     router = router.accept(ssh::ALPN, bridge::Forward::to(ssh::ADDR));
     match &config.deliver_key {
         Some(key) => {
-            let door = deliver::Door::new(deliver::verifying_key(key)?);
-            router = router.accept(deliver::ALPN, door);
+            let handler = deliver::Handler::new(deliver::verifying_key(key)?);
+            router = router.accept(deliver::ALPN, handler);
         }
         // A closure predating the deliver fact: refuse pushes rather than
         // accept them unverified.
@@ -125,8 +125,8 @@ async fn main() -> Result<()> {
 }
 
 /// The roles this member's roster name carries: every member converges its
-/// own deploys, folds the closure and deploy topics behind its substituter
-/// face, and runs GC over the fold; the cluster's named builder also builds,
+/// own deploys, folds the closure and deploy topics behind its binary
+/// cache, and runs GC over the fold; the cluster's named builder also builds,
 /// and a declared holder replicates eagerly. Returns only when a loop dies —
 /// no committed positions exist anywhere; a restarted loop replays and
 /// re-derives.
@@ -209,23 +209,23 @@ async fn roles(
         }
     }
     // The builder is the one guaranteed holder to read through to; the
-    // builder's own face has nowhere further to go.
+    // builder's own cache has nowhere further to go.
     let holder = config
         .builder
         .as_ref()
         .and_then(|b| b.hosts.first())
         .filter(|h| *h != name)
         .and_then(|h| roster.addr_of(h));
-    let listener = tokio::net::TcpListener::bind(store::face::ADDR)
+    let listener = tokio::net::TcpListener::bind(store::cache::ADDR)
         .await
-        .with_context(|| format!("binding the substituter face at {}", store::face::ADDR))?;
-    let face = store::face::Face::new(blob_store.clone(), endpoint.clone(), holder);
+        .with_context(|| format!("binding the binary cache at {}", store::cache::ADDR))?;
+    let cache = store::cache::Cache::new(blob_store.clone(), endpoint.clone(), holder);
     tokio::spawn(async move {
-        if let Err(e) = store::face::serve(listener, face).await {
-            warn!(error = format!("{e:#}"), "the substituter face died");
+        if let Err(e) = store::cache::serve(listener, cache).await {
+            warn!(error = format!("{e:#}"), "the binary cache died");
         }
     });
-    info!(addr = %store::face::ADDR, "serving the substituter face");
+    info!(addr = %store::cache::ADDR, "serving the binary cache");
 
     let log = log::open(endpoint, roster, name, service).await?;
     converge::run(&log, name).await

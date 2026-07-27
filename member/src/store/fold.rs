@@ -1,6 +1,6 @@
 //! The fold: closure and deploy facts → the in-memory state. Recovery is
 //! replay — the consumer starts at offset zero and never commits — and every
-//! derived question (the face's narinfo, the rooted set, grace, held
+//! derived question (the cache's narinfo, the rooted set, grace, held
 //! deploys) is a query over this state, never a transition, so any replay
 //! order converges.
 
@@ -14,7 +14,7 @@ use futures_util::{StreamExt, pin_mut};
 use palm::converge::protocol::{self, Deploy, PathInfo};
 use tracing::warn;
 
-/// The folded state, shared with the face and the duty loops.
+/// The folded state, shared with the cache and the duty loops.
 pub type Index = Arc<RwLock<State>>;
 
 #[derive(Debug, Default, PartialEq)]
@@ -91,7 +91,7 @@ impl State {
         );
     }
 
-    /// The fact for a store hash, as the face and ingest read it.
+    /// The fact for a store hash, as the cache and ingest read it.
     pub fn info(&self, store_hash: &str) -> Option<&PathInfo> {
         self.facts.get(store_hash).map(|fact| &fact.info)
     }

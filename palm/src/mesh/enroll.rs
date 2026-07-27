@@ -38,7 +38,7 @@ pub struct Medium {
     pub key: Zeroizing<[u8; 32]>,
     /// The closure this host starts on. Enrolment realises it and switches, so
     /// the first convergence needs nothing but this host's own store — the
-    /// bytes ride the image's pool or arrive through the substituter face.
+    /// bytes ride the image's pool or arrive through the binary cache.
     pub closure: StorePath,
     /// Where the mesh homes: `"default"` (n0's public set) or the owned
     /// relay's url, verbatim from the lock.

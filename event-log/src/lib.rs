@@ -110,7 +110,7 @@ pub const ROOT_USER: &str = "iggy";
 /// [`Log::open_mesh`] read it. Absent (tests, a box outside any cluster, a host before its first
 /// delivery), the broker's stock credential applies — matching a broker nobody
 /// provisioned. The operator never rides this path: palm opens the log with a
-/// seed-derived or locally-stood credential via [`Log::open_as`].
+/// seed-derived credential via [`Log::open_as`].
 const TOKEN_PATH: &str = "/var/lib/secrets/log.token";
 
 fn credential() -> String {
@@ -127,7 +127,7 @@ impl Log {
     }
 
     /// Connect as `user` with an explicit `credential` — the seed-holder's
-    /// door: palm derives the credential at ceremony time and never touches the
+    /// path: palm derives the credential at ceremony time and never touches the
     /// host's file or the stock fallback.
     pub async fn open_as(addr: &str, user: &str, credential: &str) -> Result<Self> {
         let client =

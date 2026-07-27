@@ -19,19 +19,20 @@ pub use palm::converge::deliver::ALPN;
 /// This host's opener, delivered on every push that names it.
 const IDENTITY: &str = "/var/lib/secrets/identity.age";
 
-/// The deliver door: one verified bundle per stream, one verdict line back.
+/// The deliver protocol: one verified bundle per stream, one verdict line
+/// back.
 #[derive(Debug, Clone)]
-pub struct Door {
+pub struct Handler {
     key: ed25519_dalek::VerifyingKey,
 }
 
-impl Door {
+impl Handler {
     pub fn new(key: ed25519_dalek::VerifyingKey) -> Self {
         Self { key }
     }
 }
 
-impl ProtocolHandler for Door {
+impl ProtocolHandler for Handler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         while let Ok((send, recv)) = connection.accept_bi().await {
             let key = self.key;

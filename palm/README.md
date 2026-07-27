@@ -28,8 +28,8 @@ Groups in dependency order — each uses only groups above it.
 | `converge::stamp` | one host's medium into the image's cmdline region |
 | `converge::cloud` | cloud resources rendered to OpenTofu and applied |
 | `converge::protocol` | the deploy-plane wire: Build / Deploy / Status / PathInfo |
-| `converge::deliver` | secrets resealed per host and pushed over the deliver door |
-| `converge::operator` | the operator principal: a least-privilege broker reader, stood at push |
+| `converge::deliver` | secrets resealed per host and pushed over the deliver protocol |
+| `converge::operator` | the operator principal: a least-privilege broker reader, provisioned at push |
 | `converge::roles` | which host holds each role, its state paths and its derived credential |
 | `converge::status` | fold the status topic into the latest outcome per host |
 | **`mesh/`** | **dial, bridge, the medium** |

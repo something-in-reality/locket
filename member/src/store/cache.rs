@@ -1,7 +1,7 @@
-//! The nix face: a loopback HTTP binary cache rendered from the index and
+//! The binary cache: a loopback HTTP cache rendered from the index and
 //! streamed from the blob store — nix is a foreign consumer, adapted at its
-//! home. A nar miss reads through the mesh from the builder, the one
-//! guaranteed holder, and stays cached locally.
+//! home. A nar miss reads through the mesh from the upstream holder and stays
+//! cached locally.
 
 use std::convert::Infallible;
 use std::io;
@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use super::Store;
 use crate::mesh::{Endpoint, EndpointAddr};
 
-/// Where the face binds — every NixOS member's own substituter.
+/// Where the cache binds — every NixOS member's own substituter.
 pub const ADDR: &str = "127.0.0.1:8090";
 
 /// Below cache.nixos.org (40): public paths come from the public cache,
@@ -35,47 +35,47 @@ const PRIORITY: u32 = 41;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
-/// The substituter face over one member's store module.
-pub struct Face {
+/// The binary cache over one member's store module.
+pub struct Cache {
     store: Store,
     endpoint: Endpoint,
-    /// Where a nar miss reads through to; `None` on the builder itself,
-    /// where a miss is a real miss.
-    builder: Option<EndpointAddr>,
+    /// Where a nar miss reads through to; `None` on the builder itself, and
+    /// wherever no holder is known — there a miss is a real miss.
+    upstream: Option<EndpointAddr>,
 }
 
-impl Face {
-    pub fn new(store: Store, endpoint: Endpoint, builder: Option<EndpointAddr>) -> Self {
+impl Cache {
+    pub fn new(store: Store, endpoint: Endpoint, upstream: Option<EndpointAddr>) -> Self {
         Self {
             store,
             endpoint,
-            builder,
+            upstream,
         }
     }
 }
 
-/// Serve the face on `listener`, forever.
-pub async fn serve(listener: TcpListener, face: Face) -> Result<()> {
-    let face = Arc::new(face);
+/// Serve the cache on `listener`, forever.
+pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
+    let cache = Arc::new(cache);
     loop {
-        let (stream, _) = listener.accept().await.context("accepting on the face")?;
-        let face = face.clone();
+        let (stream, _) = listener.accept().await.context("accepting on the cache")?;
+        let cache = cache.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                let face = face.clone();
-                async move { Ok::<_, Infallible>(respond(&face, req.uri().path()).await) }
+                let cache = cache.clone();
+                async move { Ok::<_, Infallible>(respond(&cache, req.uri().path()).await) }
             });
             if let Err(e) = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
-                debug!(error = %e, "face connection");
+                debug!(error = %e, "cache connection");
             }
         });
     }
 }
 
-async fn respond(face: &Face, path: &str) -> Response<Body> {
+async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     if path == "/nix-cache-info" {
         return text(format!("StoreDir: /nix/store\nPriority: {PRIORITY}\n"));
     }
@@ -83,7 +83,7 @@ async fn respond(face: &Face, path: &str) -> Response<Body> {
         .strip_prefix("/nar/")
         .and_then(|p| p.strip_suffix(".nar"))
     {
-        return match nar(face, hex).await {
+        return match nar(cache, hex).await {
             Ok(response) => response,
             Err(e) => {
                 // Unreachable holder or a fetch failure is a miss, not an
@@ -98,7 +98,7 @@ async fn respond(face: &Face, path: &str) -> Response<Body> {
         .strip_prefix('/')
         .and_then(|p| p.strip_suffix(".narinfo"))
     {
-        let fact = face
+        let fact = cache
             .store
             .index
             .read()
@@ -136,27 +136,28 @@ fn narinfo(fact: &PathInfo) -> String {
 
 /// Stream a nar from the local blob store, reading through the mesh first
 /// when this member doesn't hold it.
-async fn nar(face: &Face, hex: &str) -> Result<Response<Body>> {
+async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     let Ok(hash) = Hash::from_str(hex) else {
         return Ok(not_found());
     };
-    if !face.store.blobs.blobs().has(hash).await? {
-        let Some(builder) = &face.builder else {
+    if !cache.store.blobs.blobs().has(hash).await? {
+        let Some(upstream) = &cache.upstream else {
             return Ok(not_found());
         };
-        let connection = face
+        let connection = cache
             .endpoint
-            .connect(builder.clone(), iroh_blobs::ALPN)
+            .connect(upstream.clone(), iroh_blobs::ALPN)
             .await
-            .context("dialing the builder")?;
-        face.store
+            .context("dialing the upstream cache")?;
+        cache
+            .store
             .blobs
             .remote()
             .fetch(connection, hash)
             .await
             .context("fetching over the mesh")?;
     }
-    let stream = ReaderStream::new(face.store.blobs.reader(hash)).map_ok(Frame::data);
+    let stream = ReaderStream::new(cache.store.blobs.reader(hash)).map_ok(Frame::data);
     Ok(Response::builder()
         .header("content-type", "application/x-nix-nar")
         .body(UnsyncBoxBody::new(StreamBody::new(stream)))

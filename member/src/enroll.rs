@@ -180,7 +180,7 @@ fn uki(arch: &str) -> Result<PathBuf> {
 /// Converge as the host the medium names: the identity is its own, and the
 /// medium names the closure it starts on. `nix` realises that closure
 /// from the local store when the bytes came aboard the image, and through
-/// this member's own substituter face when they did not — one call either
+/// this member's own binary cache when they did not — one call either
 /// way. The log is the second convergence's business, not this one's.
 async fn converge(medium: &Medium) -> Result<()> {
     let relay = mesh::Relay::parse_opt(medium.relay.as_deref())?;
@@ -196,17 +196,17 @@ async fn converge(medium: &Medium) -> Result<()> {
         .accept(store::ALPN, blobs.protocol())
         .spawn();
 
-    let listener = TcpListener::bind(store::face::ADDR)
+    let listener = TcpListener::bind(store::cache::ADDR)
         .await
-        .with_context(|| format!("binding the substituter face at {}", store::face::ADDR))?;
+        .with_context(|| format!("binding the binary cache at {}", store::cache::ADDR))?;
     let holder = medium
         .holders
         .first()
         .map(|id| mesh::addr(relay.as_ref(), *id));
-    let face = store::face::Face::new(blobs, endpoint.clone(), holder);
+    let cache = store::cache::Cache::new(blobs, endpoint.clone(), holder);
     tokio::spawn(async move {
-        if let Err(e) = store::face::serve(listener, face).await {
-            warn!(error = format!("{e:#}"), "the substituter face died");
+        if let Err(e) = store::cache::serve(listener, cache).await {
+            warn!(error = format!("{e:#}"), "the binary cache died");
         }
     });
 

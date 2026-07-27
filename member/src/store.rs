@@ -1,9 +1,9 @@
 //! The store module: bytes as the member's floor protocol — a blob store
 //! every member serves on the mesh, an index folded from closure and deploy
-//! facts, the loopback substituter face nix reads through, the holder's
+//! facts, the loopback binary cache nix reads through, the holder's
 //! replication duty, and GC over the fold.
 
-pub mod face;
+pub mod cache;
 pub mod fold;
 pub mod gc;
 pub mod ingest;

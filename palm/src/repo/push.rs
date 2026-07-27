@@ -1,6 +1,6 @@
 //! `palm push`: the release ceremony, the plane's one trigger. Refuse a dirty
 //! tree, re-author every cluster, commit what changed, push — then the log
-//! legs: publish the Build fact the builder consumes, stand the operator,
+//! legs: publish the Build fact the builder consumes, provision the operator,
 //! push secrets to every enrolled host, converge cloud resources. Members
 //! converge themselves from the Deploy facts the builder publishes.
 
@@ -16,7 +16,7 @@ use crate::Seed;
 use crate::converge::{build, cloud, converged, deliver, leg, nix, operator, protocol};
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
-use crate::seed::secret;
+use crate::seed::{identity, secret};
 
 /// The sealed push credential at the repo root: one token, explicit, opened
 /// only for the moment of the push. Each request carries exactly one
@@ -70,7 +70,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         leg(&mut failed, "build", || {
             publish_build(&runtime, &log, &src, &resolved)
         });
-        ensure_operator_standing(seed, &resolved, &runtime, &log);
+        ensure_operator_reader(seed, &resolved, &runtime, &log);
         push_secrets(&mut failed, seed, &resolved, &runtime, &log);
     }
     // Resources are declarations of the same rev; a member droplet the render
@@ -189,23 +189,25 @@ fn publish_build(
 /// Provision the operator's read-only log reader, so a later `palm status`
 /// authenticates as it off the seed. Best effort every ceremony: a broker not
 /// yet listening is a report, not a stop — the next ceremony re-provisions.
-fn ensure_operator_standing(
+fn ensure_operator_reader(
     seed: &Seed,
     resolved: &Resolved,
     runtime: &tokio::runtime::Runtime,
     log: &Result<Log>,
 ) {
-    let stood = live(log)
-        .and_then(|log| runtime.block_on(operator::stand(seed, &resolved.lock.cluster, log)));
-    if let Err(e) = stood {
-        println!("operator: standing not renewed — {e:#}");
+    let provisioned = live(log).and_then(|log| {
+        let token = identity::operator_log_token(seed, &resolved.lock.cluster)?;
+        runtime.block_on(log.ensure_reader(identity::OPERATOR_LOG_USER, token.trim()))
+    });
+    if let Err(e) = provisioned {
+        println!("operator: log reader not provisioned — {e:#}");
     }
 }
 
 /// Push resealed secrets to every enrolled host — a host is enrolled once it
 /// has ever spoken on the status topic; one that never has is skipped, and its
 /// secrets arrive on the first push after it speaks. The host palm stands on is
-/// enrolled like any other: its member's deliver door answers on the mesh.
+/// enrolled like any other: its member's deliver handler answers on the mesh.
 /// Failures join the honest exit — a converged closure over stale secrets is
 /// not a finished release, and an unreadable set fails as its own `secrets` leg.
 fn push_secrets(

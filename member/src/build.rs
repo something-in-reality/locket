@@ -198,7 +198,7 @@ async fn enact(log: &Log, store: &Store, me: &str, state: &mut State) -> Result<
 
 /// One host's build-and-publish: build the closure, sign it, ingest it into
 /// the blob store, publish its facts, then its deploy instruction — a member
-/// substituting through the face finds every fact already on the log.
+/// substituting through the cache finds every fact already on the log.
 async fn enact_host(
     log: &Log,
     store: &Store,
