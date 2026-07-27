@@ -5,7 +5,7 @@
 use std::num::NonZeroU64;
 
 use anyhow::{Context, Result};
-use event_log::{Cursor, Event, Log};
+use event_log::{Cursor, Log};
 use futures_util::StreamExt;
 use futures_util::stream::select_all;
 
@@ -74,7 +74,6 @@ pub async fn run(
     let mut handled = 0u64;
 
     while let Some(event) = events.next().await {
-        let event: Event = event.context("reading a topic")?;
         let (topic, offset) = (event.topic.clone(), event.offset);
         let mut attempts = 0u32;
 

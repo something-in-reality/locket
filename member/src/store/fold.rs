@@ -8,7 +8,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use event_log::{Cursor, Log};
 use futures_util::{StreamExt, pin_mut};
 use palm::converge::protocol::{self, Deploy, PathInfo};
@@ -220,7 +220,6 @@ async fn facts(log: Log, index: Index) -> Result<()> {
     let stream = log.consume("store", protocol::CLOSURE, Cursor::Beginning)?;
     pin_mut!(stream);
     while let Some(event) = stream.next().await {
-        let event = event.context("reading the closure topic")?;
         if event.is::<PathInfo>() {
             match event.decode::<PathInfo>() {
                 Ok(fact) => {
@@ -244,7 +243,6 @@ async fn deploys(log: Log, index: Index) -> Result<()> {
     let stream = log.consume("store", protocol::DEPLOY, Cursor::Beginning)?;
     pin_mut!(stream);
     while let Some(event) = stream.next().await {
-        let event = event.context("reading the deploy topic")?;
         if event.is::<Deploy>() {
             match event.decode::<Deploy>() {
                 Ok(deploy) => {

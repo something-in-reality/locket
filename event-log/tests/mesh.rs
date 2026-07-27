@@ -79,7 +79,7 @@ async fn publish_consume_commit_across_the_mesh() {
 
     let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
     futures_util::pin_mut!(stream);
-    let first = stream.next().await.unwrap().unwrap();
+    let first = stream.next().await.unwrap();
     assert_eq!(first.decode::<Ping>().unwrap().generation, 1);
     log.commit(consumer, topic, first.offset).await.unwrap();
 
@@ -89,6 +89,6 @@ async fn publish_consume_commit_across_the_mesh() {
         .unwrap();
     let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
     futures_util::pin_mut!(stream);
-    let second = stream.next().await.unwrap().unwrap();
+    let second = stream.next().await.unwrap();
     assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
 }

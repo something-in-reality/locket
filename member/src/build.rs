@@ -127,15 +127,14 @@ pub async fn run(log: Log, host: String, store: Store) -> Result<()> {
         if let Err(e) = enact(&log, &store, &host, &mut state).await {
             warn!(error = format!("{e:#}"), "build failed");
         }
-        let event = match live.next().await {
-            Some(event) => event.context("reading the build fold")?,
-            None => return Ok(()),
+        let Some(event) = live.next().await else {
+            return Ok(());
         };
         fold(&mut state, &event);
         // Drain what is already at hand before deriving: a batch folds
         // whole, so a Build superseded within it never builds.
         while let Some(Some(event)) = poll_immediate(live.next()).await {
-            fold(&mut state, &event.context("reading the build fold")?);
+            fold(&mut state, &event);
         }
     }
 }

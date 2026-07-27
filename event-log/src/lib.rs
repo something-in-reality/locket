@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use async_stream::try_stream;
+use async_stream::stream;
 use futures_util::Stream;
 use iggy::prelude::*;
 use tokio::sync::Mutex;
@@ -289,9 +289,10 @@ impl Log {
         Ok(())
     }
 
-    /// Read `topic` from `from`, then tail it. Resilient by design: a topic
-    /// with no producer yet, or a transient poll error, reads as "nothing
-    /// yet" — a consumer may start before its producer. `consumer` names the
+    /// Read `topic` from `from`, then tail it. Resilient by design, which the
+    /// item type states: a topic with no producer yet, or a transient poll
+    /// error, reads as "nothing yet" — a consumer may start before its
+    /// producer, and nothing but a drop ends the stream. `consumer` names the
     /// broker-side position [`Cursor::Resume`] reads and
     /// [`commit`](Log::commit) writes.
     pub fn consume(
@@ -299,7 +300,7 @@ impl Log {
         consumer: &str,
         topic: &str,
         from: Cursor,
-    ) -> Result<impl Stream<Item = Result<Event>>> {
+    ) -> Result<impl Stream<Item = Event>> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -312,7 +313,7 @@ impl Log {
         // it auto-commits on receipt — before the effect, which is not the
         // at-least-once `commit` states. Here a topic may be younger than its
         // consumer, retries ride inside the stream, and only `commit` commits.
-        Ok(try_stream! {
+        Ok(stream! {
             let mut next = start_offset(client.as_ref(), &consumer, &stream_id, &topic_id, from).await;
             loop {
                 match client
@@ -703,12 +704,12 @@ mod tests {
 
         let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
         futures_util::pin_mut!(stream);
-        let first = stream.next().await.unwrap().unwrap();
+        let first = stream.next().await.unwrap();
         log.commit(consumer, topic, first.offset).await.unwrap();
 
         let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
         futures_util::pin_mut!(stream);
-        let second = stream.next().await.unwrap().unwrap();
+        let second = stream.next().await.unwrap();
         assert_eq!(second.decode::<Ping>().unwrap().generation, 2);
     }
 
@@ -725,7 +726,7 @@ mod tests {
 
         let stream = log.consume("t", topic, Cursor::Beginning).unwrap();
         futures_util::pin_mut!(stream);
-        let first = stream.next().await.unwrap().unwrap();
+        let first = stream.next().await.unwrap();
         assert_eq!(first.decode::<Ping>().unwrap(), ping);
     }
 }

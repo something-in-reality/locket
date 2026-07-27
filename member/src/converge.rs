@@ -73,11 +73,11 @@ pub async fn run(log: &Log, host: &str) -> Result<()> {
     let stream = log.consume(host, protocol::DEPLOY, Cursor::At(from))?;
     pin_mut!(stream);
     while let Some(event) = stream.next().await {
-        fold(&mut state, &event.context("reading the deploy topic")?);
+        fold(&mut state, &event);
         // Drain what is already at hand before deriving: a batch folds
         // whole, so a Deploy superseded within it never switches.
         while let Some(Some(event)) = poll_immediate(stream.next()).await {
-            fold(&mut state, &event.context("reading the deploy topic")?);
+            fold(&mut state, &event);
         }
         converge(log, &state).await?;
     }
