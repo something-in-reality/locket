@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow};
 use iroh_blobs::Hash;
 use tracing::{info, warn};
 
-use super::{Store, gc};
+use super::{ALPN, Store, gc};
 use crate::mesh::{Endpoint, EndpointAddr};
 
 /// How often the holder reconciles its holdings against the fold.
@@ -90,7 +90,7 @@ async fn fetch(
         .await
         .context("pinning the blob for the fetch")?;
     let connection = endpoint
-        .connect(source.clone(), iroh_blobs::ALPN)
+        .connect(source.clone(), ALPN)
         .await
         .context("dialing the source")?;
     store

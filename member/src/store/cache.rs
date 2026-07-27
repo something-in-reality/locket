@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
-use super::Store;
+use super::{ALPN, Store};
 use crate::mesh::{Endpoint, EndpointAddr};
 
 /// Where the cache binds — every NixOS member's own substituter.
@@ -157,7 +157,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         };
         let connection = cache
             .endpoint
-            .connect(upstream.clone(), iroh_blobs::ALPN)
+            .connect(upstream.clone(), ALPN)
             .await
             .context("dialing the upstream cache")?;
         cache
