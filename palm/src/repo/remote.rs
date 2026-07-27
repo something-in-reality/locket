@@ -25,6 +25,25 @@ pub struct Source {
 /// Fetch the remote main of the data repo the local clone points at.
 pub fn fetch(cluster: &Path) -> Result<Source> {
     let (local, name) = resolve::locate(cluster)?;
+    fetch_from(local, &name)
+}
+
+/// The pushed tree alone, for a verb that names no cluster: the generic image
+/// is one architecture's, not one cluster's, so the repo is the one palm
+/// stands in — git's own answer for where that is.
+pub fn fetch_tree_here() -> Result<PathBuf> {
+    let cwd = std::env::current_dir().context("reading the working directory")?;
+    let local = PathBuf::from(git(&cwd, &["rev-parse", "--show-toplevel"])?.trim());
+    if !local.join("clusters").is_dir() {
+        bail!(
+            "{} holds no clusters/ — palm stands outside a data repo",
+            local.display()
+        );
+    }
+    Ok(fetch_from(local, "")?.root)
+}
+
+fn fetch_from(local: PathBuf, name: &str) -> Result<Source> {
     let remote = remote(&local)?;
     let url = git(&local, &["remote", "get-url", &remote])?;
     let ls = git(&local, &["ls-remote", &remote, "refs/heads/main"])?;
@@ -35,7 +54,7 @@ pub fn fetch(cluster: &Path) -> Result<Source> {
         .to_string();
     let root = prefetch(url.trim(), &rev)?;
     Ok(Source {
-        cluster: root.join("clusters").join(&name),
+        cluster: root.join("clusters").join(name),
         root,
         local,
         url: url.trim().to_string(),

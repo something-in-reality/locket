@@ -110,6 +110,19 @@ pub enum Architecture {
     Aarch64,
 }
 
+impl Architecture {
+    /// Every architecture, so a reader over the set cannot miss one.
+    pub const ALL: [Architecture; 2] = [Architecture::X86_64, Architecture::Aarch64];
+
+    /// The word a host declares — and the word `palm image` takes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Architecture::X86_64 => "x86_64",
+            Architecture::Aarch64 => "aarch64",
+        }
+    }
+}
+
 /// The nix system double a host's closure is built for. Derived from the
 /// declared architecture, never written down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

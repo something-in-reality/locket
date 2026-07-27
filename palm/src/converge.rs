@@ -6,6 +6,7 @@ pub mod activate;
 pub mod build;
 pub mod cloud;
 pub mod deliver;
+pub mod image;
 pub mod nix;
 pub mod operator;
 pub mod protocol;

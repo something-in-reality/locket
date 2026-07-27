@@ -27,6 +27,22 @@ struct Offsets {
     cmdline_size: usize,
 }
 
+/// The raw image inside a build's output — repart writes exactly one, beside
+/// its own report.
+pub fn raw(artifact: &Path) -> Result<std::path::PathBuf> {
+    let mut found = std::fs::read_dir(artifact)
+        .with_context(|| format!("reading {}", artifact.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|x| x == "raw"));
+    let raw = found
+        .next()
+        .with_context(|| format!("{} holds no raw image", artifact.display()))?;
+    if found.next().is_some() {
+        bail!("{} holds more than one raw image", artifact.display());
+    }
+    Ok(raw)
+}
+
 /// What a stamp spent: the medium's base64 word, the whole cmdline it landed
 /// in, and the fixed region both had to fit.
 #[derive(Debug)]

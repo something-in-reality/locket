@@ -73,7 +73,8 @@ it wrote (palm's one auto-commit), and pushes — lock freshness is by
 construction — then publishes the Build fact, delivers secrets to every born
 host over the mesh, and converges cloud resources. The builder consumes the
 Build and publishes a Deploy per host; each host's 012-member converges
-itself. `palm build` builds closures from remote main, touching no machine.
+itself. `palm image` takes the disk a machine is born from — one generic image
+per architecture, or one host's, stamped with its medium.
 
 ## ssh
 

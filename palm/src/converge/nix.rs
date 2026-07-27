@@ -59,15 +59,27 @@ pub fn build(
 }
 
 /// Build the disk image for `system` — generic per system: only the flake pair
-/// reaches Nix, so no lock, tree or identity is baked in.
-pub fn build_image(root: &Path, system: &str, jobs: u32, cores: u32) -> Result<PathBuf> {
+/// reaches Nix, so no lock, tree or identity is baked in. `closure` is one
+/// host's toplevel, shipped in the image's pool so a genesis machine converges
+/// with no log to read it from.
+pub fn build_image(
+    root: &Path,
+    system: &str,
+    closure: Option<&Path>,
+    jobs: u32,
+    cores: u32,
+) -> Result<PathBuf> {
     println!("building the image for {system}");
     let flake = store_add_flake(root)?;
     let jobs = jobs.to_string();
     let cores = cores.to_string();
+    let closure = closure.map_or_else(
+        || "null".to_string(),
+        |path| format!("\"{}\"", path.display()),
+    );
     let expr = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         in p.lib.image {{ for = \"{system}\"; }}",
+         in p.lib.image {{ for = \"{system}\"; closure = {closure}; }}",
     );
     let out = proc::output(
         Command::new("nix").args([

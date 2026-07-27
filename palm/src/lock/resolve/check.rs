@@ -53,5 +53,9 @@ pub fn check(cluster: &Path) -> Result<()> {
     if lock_hosts != manifest_hosts {
         bail!("lock host set {lock_hosts:?} != manifest host set {manifest_hosts:?}");
     }
+    println!(
+        "cluster `{name}`: {} hosts — manifest, features and lock agree",
+        manifest_hosts.len()
+    );
     Ok(())
 }

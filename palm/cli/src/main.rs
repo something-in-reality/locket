@@ -8,7 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::converge::{build, status};
+use palm::converge::{image, status};
 use palm::lock::resolve;
 use palm::mesh::ssh;
 use palm::repo::push;
@@ -23,7 +23,7 @@ use palm::{AppName, Seed};
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
-        Ship:    push, build        — release remote main; members converge from the log.\n\
+        Ship:    push, image        — release remote main; take the disk a host is born from.\n\
         Operate: ssh, status        — reach a host's shell, read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
         Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
@@ -93,28 +93,30 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Build from remote main, touching no machine.
+    /// Take the disk a machine is born from, off remote main.
     ///
-    /// Every artifact corresponds to a rev on remote main; the working tree is
-    /// not a source.
-    Build {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the lock's identity facts are derived from it.
+    /// `palm image <arch>` is the generic artifact — one per architecture, no
+    /// identity, what a provider uploads. `palm image <cluster-dir>/<host>` is
+    /// that same image with the host's medium stamped into its kernel
+    /// cmdline; booting it is that host's birth.
+    Image {
+        /// `x86_64` | `aarch64`, or `<cluster-dir>/<host>` — a named host
+        /// carries its architecture in the manifest.
+        #[arg(value_name = "ARCH|CLUSTER/HOST")]
+        target: image::Target,
+        /// Path to the seed — the medium's identity key derives from it.
         #[arg(long)]
         seed: PathBuf,
-        /// Which output form to render.
-        #[arg(long = "as", value_name = "ARTIFACT")]
-        artifact: Artifact,
-        /// Build only this host.
+        /// Ship the host's closure in the image's pool, so its first
+        /// convergence reads no bytes off the mesh.
+        #[arg(long, conflicts_with = "http_boot")]
+        with_closure: bool,
+        /// Serve the image for a birth window rather than writing a disk.
         #[arg(long)]
-        host: Option<String>,
-        /// Where to write the host's stamped image — the disk it is born
-        /// from, its medium on the kernel cmdline. One host's artifact, so
-        /// it comes with `--host`.
-        #[arg(long, requires = "host")]
+        http_boot: bool,
+        /// Where to write it (default: `<arch>.img`, or
+        /// `<cluster>-<host>[-bootstrap].img`).
+        #[arg(long)]
         out: Option<PathBuf>,
     },
     /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
@@ -141,24 +143,6 @@ enum Cmd {
         #[arg(long)]
         new_seed: PathBuf,
     },
-}
-
-/// The output forms `build --as` names; a CLI mirror of `build::Artifact`.
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum Artifact {
-    /// The host's toplevel.
-    Closure,
-    /// A disk image written to the machine's own disk.
-    Image,
-}
-
-impl From<Artifact> for build::Artifact {
-    fn from(a: Artifact) -> Self {
-        match a {
-            Artifact::Closure => build::Artifact::Closure,
-            Artifact::Image => build::Artifact::Image,
-        }
-    }
 }
 
 /// `<cluster-dir>/<host>` — one target, the same shape identity derives from.
@@ -288,21 +272,18 @@ fn main() -> Result<()> {
             let seed = Seed::load(&seed)?;
             status::run(&seed, &cluster)
         }
-        Cmd::Build {
-            cluster,
+        Cmd::Image {
+            target,
             seed,
-            artifact,
-            host,
+            with_closure,
+            http_boot,
             out,
         } => {
+            if http_boot {
+                bail!("http boot: not implemented");
+            }
             let seed = Seed::load(&seed)?;
-            build::run(
-                &seed,
-                &cluster,
-                artifact.into(),
-                host.as_deref(),
-                out.as_deref(),
-            )
+            image::run(&seed, &target, with_closure, out.as_deref())
         }
         Cmd::Ssh { target } => {
             let (cluster, host) = split_target(&target)?;
