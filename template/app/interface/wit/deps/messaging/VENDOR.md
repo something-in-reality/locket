@@ -10,4 +10,4 @@ a sync-typed handle forbids exactly that ("cannot block a synchronous task befor
 Upstream is a dormant 0.2 draft that predates 0.3; reconcile at its 0.3 rebase.
 
 Vendored, not fetched: builds read these files, never the network. Re-vendor by re-fetching the five
-files from the commit above. The world the template targets is `incoming-handler` (see wit/world.wit).
+files from the commit above. The world the template targets is `incoming-handler` (see template/app/interface/wit/world.wit).

@@ -4,8 +4,8 @@ The 012 platform: `palm` (author & release — manifest → resolve → lock →
 each member pulls Deploy facts off the log and converges its host), `member` (the member daemon:
 the iroh mesh),
 `event-log` (the iggy log client), `runtime` (the wasmtime app host), `wit/` (vendored interfaces),
-`template/` (the app scaffold `palm new` stamps). `~/infra` is the data repo palm reads; palm and
-member share no code — the key and the lock are the only contracts that cross a host boundary.
+`template/` (the app scaffold `palm new` stamps). `~/infra` is the data repo palm reads; member links
+palm for the lock, the medium, the deploy-plane wire and the converge steps.
 
 Design authority lives in `~/docs/transcripts/` and its rulings, not in this file's history.
 Invariants and the app grammar are under active design (transcripts/001): treat prior claims of

@@ -1,6 +1,6 @@
 # The manifest: the app's irreducible facts, authored once. Everything else derives — build.rs
-# generates the topic constants (code cannot name a topic except through here), the replay
-# harness enforces these as grants, and the lock will read them at resolve.
+# generates the topic constants (code cannot name a topic except through here), and the replay
+# harness enforces them as grants.
 
 name = "app-template"
 consume = ["readings"]
