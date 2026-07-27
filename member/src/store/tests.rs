@@ -94,7 +94,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 
     let (status, body) = get(addr, "/nix-cache-info").await;
     assert_eq!(status, 200);
-    assert_eq!(body, b"StoreDir: /nix/store\nPriority: 41\n");
+    assert_eq!(body, b"StoreDir: /nix/store\nPriority: 30\n");
 
     // The narinfo appears once the fold catches the fact up.
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -29,9 +29,11 @@ use crate::mesh::{Endpoint, EndpointAddr};
 /// Where the cache binds — every NixOS member's own substituter.
 pub const ADDR: &str = "127.0.0.1:8090";
 
-/// Below cache.nixos.org (40): public paths come from the public cache,
-/// cluster closures from here.
-const PRIORITY: u32 = 41;
+/// Nix asks substituters in ascending priority and cache.nixos.org is 40.
+/// Either cache 404s on the other's paths, so the order decides only who pays
+/// the miss: under 40 a public path costs a loopback 404, over it every
+/// cluster path costs an internet round-trip.
+const PRIORITY: u32 = 30;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
