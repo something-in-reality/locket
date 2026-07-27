@@ -1,14 +1,14 @@
 //! The binary cache: a loopback HTTP cache rendered from the index and
 //! streamed from the blob store — nix is a foreign consumer, adapted at its
-//! home. A nar miss reads through the mesh from the upstream holder and stays
-//! cached locally.
+//! home. A nar miss reads through the mesh from the first upstream that
+//! serves it and stays cached locally.
 
 use std::convert::Infallible;
 use std::io;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use futures_util::{StreamExt, TryStreamExt};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -41,13 +41,13 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
-    /// Where a nar miss reads through to; `None` on the builder itself, and
-    /// wherever no holder is known — there a miss is a real miss.
-    upstream: Option<EndpointAddr>,
+    /// Where a nar miss reads through to, tried in order — the same roster
+    /// sources a holder replicates from. Empty, a miss is a real miss.
+    upstream: Vec<EndpointAddr>,
 }
 
 impl Cache {
-    pub fn new(store: Store, endpoint: Endpoint, upstream: Option<EndpointAddr>) -> Self {
+    pub fn new(store: Store, endpoint: Endpoint, upstream: Vec<EndpointAddr>) -> Self {
         Self {
             store,
             endpoint,
@@ -154,21 +154,14 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .await
         .context("pinning the nar for the response")?;
     if !cache.store.blobs.blobs().has(hash).await? {
-        let Some(upstream) = &cache.upstream else {
-            return Ok(not_found());
-        };
-        let connection = cache
-            .endpoint
-            .connect(upstream.clone(), ALPN)
-            .await
-            .context("dialing the upstream cache")?;
-        cache
-            .store
-            .blobs
-            .remote()
-            .fetch(connection, hash)
-            .await
-            .context("fetching over the mesh")?;
+        let mut outcome = Err(anyhow!("no upstream is known"));
+        for upstream in &cache.upstream {
+            outcome = read_through(cache, upstream, hash).await;
+            if outcome.is_ok() {
+                break;
+            }
+        }
+        outcome?;
     }
     let stream = ReaderStream::new(cache.store.blobs.reader(hash))
         .map_ok(Frame::data)
@@ -177,6 +170,24 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .header("content-type", "application/x-nix-nar")
         .body(UnsyncBoxBody::new(StreamBody::new(stream)))
         .expect("static response"))
+}
+
+/// One read-through attempt: the blob is the whole request, so a source that
+/// cannot serve it leaves the next one to try.
+async fn read_through(cache: &Cache, upstream: &EndpointAddr, hash: Hash) -> Result<()> {
+    let connection = cache
+        .endpoint
+        .connect(upstream.clone(), ALPN)
+        .await
+        .context("dialing the upstream cache")?;
+    cache
+        .store
+        .blobs
+        .remote()
+        .fetch(connection, hash)
+        .await
+        .context("fetching over the mesh")?;
+    Ok(())
 }
 
 fn text(body: String) -> Response<Body> {

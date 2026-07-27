@@ -178,25 +178,11 @@ async fn roles(
         grace,
     });
 
+    let sources = sources(config, roster, name);
+
     // A declared holder eagerly fetches every rooted blob it lacks, from the
     // builder or another holder — location from the roster, never a fact.
     if object.is_some_and(|o| o.hosts.iter().any(|h| h == name)) {
-        let mut names: Vec<&str> = Vec::new();
-        if let Some(builder) = &config.builder {
-            names.extend(builder.hosts.iter().map(String::as_str));
-        }
-        if let Some(object) = object {
-            names.extend(object.hosts.iter().map(String::as_str));
-        }
-        let mut sources = Vec::new();
-        for host in names {
-            if host != name
-                && let Some(addr) = roster.addr_of(host)
-                && !sources.contains(&addr)
-            {
-                sources.push(addr);
-            }
-        }
         if sources.is_empty() {
             warn!("declared holder with no other source — replication idle");
         } else {
@@ -204,22 +190,14 @@ async fn roles(
             tokio::spawn(store::replicate::run(
                 blob_store.clone(),
                 endpoint.clone(),
-                sources,
+                sources.clone(),
             ));
         }
     }
-    // The builder is the one guaranteed holder to read through to; the
-    // builder's own cache has nowhere further to go.
-    let holder = config
-        .builder
-        .as_ref()
-        .and_then(|b| b.hosts.first())
-        .filter(|h| *h != name)
-        .and_then(|h| roster.addr_of(h));
     let listener = tokio::net::TcpListener::bind(store::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", store::cache::ADDR))?;
-    let cache = store::cache::Cache::new(blob_store.clone(), endpoint.clone(), holder);
+    let cache = store::cache::Cache::new(blob_store.clone(), endpoint.clone(), sources);
     tokio::spawn(async move {
         if let Err(e) = store::cache::serve(listener, cache).await {
             warn!(error = format!("{e:#}"), "the binary cache died");
@@ -229,4 +207,29 @@ async fn roles(
 
     let log = log::open(endpoint, roster, name, service).await?;
     converge::run(&log, name).await
+}
+
+/// Where blobs come from, in the order to ask: the builder, then the declared
+/// holders, never this member. The holder's eager replication and the cache's
+/// read-through ask the same question, so they read the same answer — a
+/// holder is a member whose whole job is to hold, and a builder that is down
+/// must not be the reason nothing can be substituted.
+fn sources(config: &Config, roster: &mesh::Roster, name: &str) -> Vec<mesh::EndpointAddr> {
+    let mut names: Vec<&str> = Vec::new();
+    if let Some(builder) = &config.builder {
+        names.extend(builder.hosts.iter().map(String::as_str));
+    }
+    if let Some(object) = &config.object {
+        names.extend(object.hosts.iter().map(String::as_str));
+    }
+    let mut sources = Vec::new();
+    for host in names {
+        if host != name
+            && let Some(addr) = roster.addr_of(host)
+            && !sources.contains(&addr)
+        {
+            sources.push(addr);
+        }
+    }
+    sources
 }

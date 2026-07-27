@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use event_log::fixture::Broker;
 use event_log::{Log, ROOT_USER};
 use iroh::protocol::Router;
-use iroh::{Endpoint, RelayMode, endpoint::presets};
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, endpoint::presets};
 use iroh_blobs::Hash;
 use palm::converge::protocol::{self, Deploy, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -88,7 +88,10 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     tokio::spawn(fold::run(log.clone(), store_b.index.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let the_cache = cache::Cache::new(store_b.clone(), endpoint().await, Some(holder));
+    // A source nobody is listening on, ahead of the one that holds the blob:
+    // the read-through tries the list in order, not its head alone.
+    let dead = EndpointAddr::new(SecretKey::from_bytes(&[7u8; 32]).public());
+    let the_cache = cache::Cache::new(store_b.clone(), endpoint().await, vec![dead, holder]);
     tokio::spawn(cache::serve(listener, the_cache));
 
     let (status, body) = get(addr, "/nix-cache-info").await;

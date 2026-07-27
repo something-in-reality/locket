@@ -199,11 +199,12 @@ async fn converge(medium: &Medium) -> Result<()> {
     let listener = TcpListener::bind(store::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", store::cache::ADDR))?;
-    let holder = medium
+    let holders = medium
         .holders
-        .first()
-        .map(|id| mesh::addr(relay.as_ref(), *id));
-    let cache = store::cache::Cache::new(blobs, endpoint.clone(), holder);
+        .iter()
+        .map(|id| mesh::addr(relay.as_ref(), *id))
+        .collect();
+    let cache = store::cache::Cache::new(blobs, endpoint.clone(), holders);
     tokio::spawn(async move {
         if let Err(e) = store::cache::serve(listener, cache).await {
             warn!(error = format!("{e:#}"), "the binary cache died");
