@@ -15,8 +15,17 @@ use anyhow::{Context, Result, bail};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 
 use crate::host::{AppHost, Database, Sink, Stdout, Tape, database::Connector};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Role};
 use crate::{consume, host};
+
+/// The database half of a replay: the ephemeral server, the app's schema annex, and the role
+/// the host opens connections under. One value, so the three arrive together or not at all —
+/// the idempotence gate below reads the server and its baseline dump from the same `Some`.
+struct Fixture {
+    server: database::Ephemeral,
+    schema: String,
+    role: Role,
+}
 
 /// Replay every fixture under `<app>/tests/fixtures` and diff each transcript; `update`
 /// rewrites the committed transcripts instead (reviewed like a schema change).
@@ -28,25 +37,20 @@ pub async fn run(app: &Path, component: &Path, update: bool) -> Result<()> {
         bail!("no fixtures: the replay tape is the app's contract, commit at least one");
     }
 
-    // A database role brings the whole kit: the ephemeral server, its schema
-    // annex, and the grant the host opens connections under.
-    let (server, schema, database) = match &manifest.database {
+    let fixture = match manifest.database {
         Some(role) => {
             let server = database::Ephemeral::start().await?;
             let path = app.join("interface/schema/schema.sql");
             let schema = std::fs::read_to_string(&path).with_context(|| {
                 format!("a database role demands its annex: {}", path.display())
             })?;
-            let database = Database {
-                role: *role,
-                connector: Connector::Socket {
-                    dir: server.socket.clone(),
-                    database: manifest.name.clone(),
-                },
-            };
-            (Some(server), Some(schema), Some(database))
+            Some(Fixture {
+                server,
+                schema,
+                role,
+            })
         }
-        None => (None, None, None),
+        None => None,
     };
 
     let engine = host::engine()?;
@@ -58,36 +62,44 @@ pub async fn run(app: &Path, component: &Path, update: bool) -> Result<()> {
         component,
         Sink::Tape(tape.clone()),
         manifest.produce.clone(),
-        database,
+        fixture.as_ref().map(|f| Database {
+            role: f.role,
+            connector: Connector::Socket {
+                dir: f.server.socket.clone(),
+                database: manifest.name.clone(),
+            },
+        }),
         Stdout::Capture(stdout.clone()),
     )?;
 
     for scenario in scenarios {
         let events = fixture::load(&scenario, pool.as_ref(), &manifest)?;
-        // Idempotence is gated, not trusted: a single-delivery pass fixes the
-        // baseline end state, then the transcript pass redelivers every
-        // committed event — the two table dumps must match.
-        let mut baseline = None;
-        if let (Some(server), Some(schema)) = (&server, &schema) {
-            server.recreate(&manifest.name, schema).await?;
-            transcript::replay(&host, &events, &tape, &stdout, pool.as_ref(), false).await?;
-            baseline = Some(server.dump(&manifest.name).await?);
-            server.recreate(&manifest.name, schema).await?;
-        }
-        let mut text =
-            transcript::replay(&host, &events, &tape, &stdout, pool.as_ref(), true).await?;
-        if let Some(server) = &server {
-            let dump = server.dump(&manifest.name).await?;
-            if baseline.as_deref().is_some_and(|b| b != dump) {
-                bail!(
-                    "{} is not idempotent — redelivery changed the tables\n\
-                     --- single delivery ---\n{}--- with redelivery ---\n{dump}",
-                    scenario.display(),
-                    baseline.unwrap_or_default(),
-                );
+        let replay = async |redeliver| {
+            transcript::replay(&host, &events, &tape, &stdout, pool.as_ref(), redeliver).await
+        };
+        let text = match &fixture {
+            // Idempotence is gated, not trusted: a single-delivery pass fixes the
+            // baseline end state, then the transcript pass redelivers every
+            // committed event — the two table dumps must match.
+            Some(f) => {
+                f.server.recreate(&manifest.name, &f.schema).await?;
+                replay(false).await?;
+                let baseline = f.server.dump(&manifest.name).await?;
+                f.server.recreate(&manifest.name, &f.schema).await?;
+                let mut text = replay(true).await?;
+                let dump = f.server.dump(&manifest.name).await?;
+                if baseline != dump {
+                    bail!(
+                        "{} is not idempotent — redelivery changed the tables\n\
+                         --- single delivery ---\n{baseline}--- with redelivery ---\n{dump}",
+                        scenario.display(),
+                    );
+                }
+                text.push_str(&dump);
+                text
             }
-            text.push_str(&dump);
-        }
+            None => replay(true).await?,
+        };
         assert_transcript(&scenario.with_extension("transcript"), &text, update)?;
     }
     Ok(())

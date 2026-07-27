@@ -42,14 +42,14 @@ pub enum Outcome {
 
 /// Tick the shared engine's epoch forever so a stuck handle reaches its deadline. One ticker
 /// per process, whichever seat drives it.
-pub fn tick(engine: &wasmtime::Engine) -> tokio::task::JoinHandle<()> {
+pub fn tick(engine: &wasmtime::Engine) {
     let engine = engine.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(crate::host::EPOCH_TICK).await;
             engine.increment_epoch();
         }
-    })
+    });
 }
 
 /// Consume `topics` under the app's durable consumer, delivering each event and committing
