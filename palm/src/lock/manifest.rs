@@ -372,9 +372,8 @@ impl Serialize for Placement {
     }
 }
 
-/// Dispatched on the shape written, never by trying variants in turn: a
-/// table's own field errors are the operator's, and an untagged enum would
-/// swallow every one of them.
+/// Dispatched on the shape written, so a table's own field errors reach the
+/// operator by name.
 impl<'de> Deserialize<'de> for Placement {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Shape;

@@ -85,9 +85,9 @@ impl prost::Name for PathInfo {
     const PACKAGE: &'static str = "palm.v1";
 }
 
-/// Build every host of `cluster` at `rev` of the repo at `url`, push the
-/// closures to the cache, and publish a [`Deploy`] per host. What `palm
-/// deploy` publishes when the cluster names a builder — palm sheds building.
+/// Build every host of `cluster` at `rev` of the repo at `url`, ingest the
+/// closures into the object store, and publish a [`Deploy`] per host. What
+/// `palm push` publishes when the cluster names a builder.
 #[derive(Clone, PartialEq, prost::Message)]
 pub struct Build {
     #[prost(string, tag = "1")]

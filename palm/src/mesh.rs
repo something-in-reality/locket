@@ -1,8 +1,7 @@
 //! mesh: dial and bridge. palm's edge onto the 012 iroh mesh — bind an
-//! endpoint, dial a peer, and the relay it homes on. palm shares this shape
-//! with the member daemon but no code — the lock and the key are the only
-//! contracts between them. Beside it, the birth medium's wire format
-//! (`enroll`), the one blob both sides do share.
+//! endpoint, dial a peer, and the relay it homes on; the member daemon binds
+//! its own, from the key it keeps. Beside it, the birth medium's wire format
+//! (`enroll`), which palm writes and the daemon reads.
 
 pub mod enroll;
 pub mod ssh;

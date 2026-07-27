@@ -9,9 +9,7 @@ use anyhow::{Context, Result};
 use crate::lock::Lock;
 use crate::mesh::{Relay, dial, endpoint};
 
-/// The ssh forwarding ALPN the member daemon serves on every host. A wire
-/// constant, not shared code — palm and the member daemon meet only at the
-/// lock and the key.
+/// The ssh forwarding ALPN the member daemon serves on every host.
 const ALPN: &[u8] = b"012/ssh/0";
 
 /// Bridge stdin/stdout to `host`'s sshd over the mesh, reading
@@ -36,11 +34,8 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
         let (send, recv) = conn.open_bi().await.context("opening the ssh stream")?;
         tracing::info!(%host, "dialed sshd over the mesh");
 
-        // stdin/stdout is one duplex, the mesh stream the other; copy both ways
-        // until EOF — the same pipe the member daemon runs against sshd at the far
-        // end. The
-        // ssh client speaks its ident string first, so the far side's stream
-        // opens without waiting on the server.
+        // The ssh client speaks its ident string first, so the far side's
+        // stream opens without waiting on the server.
         let mut local = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
         let mut stream = tokio::io::join(recv, send);
         tokio::io::copy_bidirectional(&mut local, &mut stream)

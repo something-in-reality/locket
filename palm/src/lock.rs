@@ -52,8 +52,8 @@ pub struct Pin {
     nar_hash: NarHash,
 }
 
-/// The flake.lock node type. Only `path` exists today; the field pins the
-/// `"type": "path"` discriminator `fetchTree` dispatches on.
+/// The flake.lock node type: the field pins the `"type": "path"`
+/// discriminator `fetchTree` dispatches on.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum PinKind {

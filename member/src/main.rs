@@ -105,8 +105,7 @@ async fn main() -> Result<()> {
         info!(service = "database", addr = %database.addr, "serving");
     }
     // The store module runs on every member: it serves whatever blobs it
-    // holds on iroh-blobs' own ALPN. Durability duties arrive with the
-    // lock's object service, later.
+    // holds on iroh-blobs' own ALPN.
     let blob_store = store::Store::open(Path::new(store::STATE)).await?;
     router = router.accept(store::ALPN, blob_store.protocol());
     let router = router.spawn();

@@ -135,7 +135,6 @@ pub fn pin_tree(root: &Path) -> Result<Pin> {
     Ok(Pin::of(NarHash::try_from(out.trim().to_string())?))
 }
 
-/// Ensure `path` is present in the local store, substituting when it isn't.
 /// Sign a closure with the delivered signing key: provenance minted where
 /// the bytes are made, riding the narinfo from here on.
 pub fn sign(toplevel: &Path, key_file: &Path) -> Result<()> {
@@ -148,6 +147,7 @@ pub fn sign(toplevel: &Path, key_file: &Path) -> Result<()> {
     )
 }
 
+/// Ensure `path` is present in the local store, substituting when it isn't.
 pub fn realise(path: &Path) -> Result<()> {
     if path.exists() {
         return Ok(());
