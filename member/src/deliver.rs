@@ -110,8 +110,11 @@ fn install_bundle(line: &str, key: &ed25519_dalek::VerifyingKey) -> Result<usize
 fn install(f: &palm::converge::deliver::Sealed, plain: &[u8]) -> Result<()> {
     use std::io::Write;
     for dir in &f.dirs {
-        run(std::process::Command::new("install")
-            .args(["-d", "-m", "755", "-o", &f.owner, "-g", &f.group, dir]))?;
+        palm::proc::run(
+            std::process::Command::new("install")
+                .args(["-d", "-m", "755", "-o", &f.owner, "-g", &f.group, dir]),
+            "install -d",
+        )?;
     }
     let mut child = std::process::Command::new("install")
         .args([
@@ -136,14 +139,6 @@ fn install(f: &palm::converge::deliver::Sealed, plain: &[u8]) -> Result<()> {
         .context("writing plaintext")?;
     if !child.wait().context("waiting for install")?.success() {
         bail!("install failed");
-    }
-    Ok(())
-}
-
-fn run(cmd: &mut std::process::Command) -> Result<()> {
-    let status = cmd.status().context("running install -d")?;
-    if !status.success() {
-        bail!("install -d exited with {status}");
     }
     Ok(())
 }

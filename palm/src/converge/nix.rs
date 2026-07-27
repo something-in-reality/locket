@@ -139,7 +139,7 @@ pub fn pin_tree(root: &Path) -> Result<Pin> {
 /// Sign a closure with the delivered signing key: provenance minted where
 /// the bytes are made, riding the narinfo from here on.
 pub fn sign(toplevel: &Path, key_file: &Path) -> Result<()> {
-    proc::run_visible(
+    proc::run(
         Command::new("nix")
             .args(["store", "sign", "--recursive", "--key-file"])
             .arg(key_file)
@@ -152,7 +152,7 @@ pub fn realise(path: &Path) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    proc::run_visible(
+    proc::run(
         Command::new("nix-store").arg("--realise").arg(path),
         "realising the closure",
     )

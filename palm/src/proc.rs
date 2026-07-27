@@ -1,5 +1,5 @@
-//! Subprocess plumbing shared by every module that shells out: run to
-//! completion, bail on nonzero.
+//! Subprocess plumbing shared by everything that shells out — palm, its cli
+//! and the member daemon: run to completion, bail on nonzero.
 
 use std::process::{Command, Stdio};
 
@@ -19,7 +19,7 @@ pub(crate) fn output(cmd: &mut Command, what: &str) -> Result<String> {
 
 /// Run a subprocess to completion with stdout/stderr inherited, bailing on a
 /// nonzero exit.
-pub(crate) fn run_visible(cmd: &mut Command, what: &str) -> Result<()> {
+pub fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

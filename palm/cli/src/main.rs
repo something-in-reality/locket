@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 use palm::converge::{image, status};
 use palm::lock::resolve;
 use palm::mesh::ssh;
+use palm::proc::run;
 use palm::repo::push;
 use palm::seed::{rotate, secret};
 use palm::{AppName, Seed};
@@ -225,15 +226,6 @@ fn new(name: &str, dir: Option<&Path>) -> Result<()> {
         "git commit",
     )?;
     println!("git initialized");
-    Ok(())
-}
-
-/// Run a scaffold shell-out to completion, bailing on a nonzero exit.
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
-    let status = cmd.status().with_context(|| format!("running {what}"))?;
-    if !status.success() {
-        bail!("{what} exited with {status}");
-    }
     Ok(())
 }
 

@@ -138,7 +138,7 @@ fn rendered_dir(resolved: &Resolved, root: &Path) -> Option<PathBuf> {
 /// `tofu init` then `tofu apply` in `dir`, with apply's extra arguments and
 /// environment.
 fn apply(dir: &Path, extra: &[String], envs: &[(String, String)]) -> Result<()> {
-    proc::run_visible(
+    proc::run(
         Command::new("tofu")
             .current_dir(dir)
             .args(["init", "-input=false"]),
@@ -152,7 +152,7 @@ fn apply(dir: &Path, extra: &[String], envs: &[(String, String)]) -> Result<()> 
     for (k, v) in envs {
         apply.env(k, v);
     }
-    proc::run_visible(&mut apply, "tofu apply")
+    proc::run(&mut apply, "tofu apply")
 }
 
 /// The tofu name of `host`'s droplet resource and its user_data variable.

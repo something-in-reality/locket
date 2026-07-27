@@ -37,7 +37,7 @@ pub mod converge;
 // mesh: dial, bridge, and the birth medium.
 pub mod mesh;
 
-mod proc;
+pub mod proc;
 
 pub use lock::manifest::{AppName, FeaturePath, HostName, Manifest, Subpath, System};
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};

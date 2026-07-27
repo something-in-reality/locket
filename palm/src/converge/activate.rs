@@ -14,13 +14,13 @@ pub fn current_generation() -> Option<PathBuf> {
 
 /// Sets the system profile and switches into the new configuration.
 pub fn activate(toplevel: &Path) -> Result<()> {
-    proc::run_visible(
+    proc::run(
         proc::escalate("nix-env")
             .args(["--profile", "/nix/var/nix/profiles/system", "--set"])
             .arg(toplevel),
         "setting system profile",
     )?;
-    proc::run_visible(
+    proc::run(
         proc::escalate(toplevel.join("bin/switch-to-configuration")).arg("switch"),
         "switch-to-configuration",
     )
