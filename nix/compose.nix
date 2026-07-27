@@ -5,9 +5,8 @@
   nixpkgs,
   impermanence,
   lock,
-  # Builds palm's own native packages ({ member, iroh-relay }) for a system;
-  # compose adds them to pkgs as an overlay, so features reach them as ordinary
-  # packages (pkgs.member, pkgs.iroh-relay).
+  # The plane's own binaries for a system; compose adds them to pkgs as an
+  # overlay, so features and the cluster modules reach them as ordinary packages.
   packagesFor,
 }:
 let
@@ -35,7 +34,7 @@ let
       lib.recursiveUpdate (apply (v.system or { })) (apply (v.nixos or { }));
 
   # Render a `users/<name>` feature's `user = {…}` into the module system; a declared shell enables its program.
-  # The uid is the lock's derived fact — files a host is born with already carry it.
+  # The uid is the lock's derived fact — a delivered file carries it before the account exists.
   userModule =
     user: decl:
     { pkgs, ... }:
@@ -84,7 +83,6 @@ let
           {
             networking.hostName = name;
             nixpkgs.hostPlatform = host.system;
-            # palm's binaries join pkgs so features reach them as pkgs.member, pkgs.iroh-relay.
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
           }
           # The resolved cluster facts, read-only: palm derived and validated them
@@ -97,7 +95,8 @@ let
             }
           )
           # The cluster plane, rendered onto the host: what membership *is*
-          # (the member daemon) and what the cluster's facts name (log, palm).
+          # (the member daemon) and what the cluster's facts name (log,
+          # database, builder).
           # Injected, not features — membership is not optional, so it is
           # not declarable.
           ./cluster/member.nix

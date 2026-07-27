@@ -1,6 +1,6 @@
-//! Secret delivery: `.secret` files are encrypted at rest to the cluster key
-//! and opened by palm at push — plaintext only in the seed-holder's process.
-//! No per-host key; placement follows the config model.
+//! Secret delivery: a `.secret` is sealed at rest to the cluster recipient,
+//! opened by palm at push — plaintext only in the seed-holder's process — and
+//! resealed per host, so only the destination's delivered opener reads it.
 
 use std::io::{Read, Write};
 use std::path::Path;

@@ -284,7 +284,8 @@ impl Log {
     /// Read `topic` from `from`, then tail it. Resilient by design: a topic
     /// with no producer yet, or a transient poll error, reads as "nothing
     /// yet" — a consumer may start before its producer. `consumer` names the
-    /// durable offset position (the host, for the daemons).
+    /// broker-side position [`Cursor::Resume`] reads and
+    /// [`commit`](Log::commit) writes.
     pub fn consume(
         &self,
         consumer: &str,
@@ -369,11 +370,11 @@ impl Log {
                 .await
             {
                 Ok(p) => p,
-                // A topic nobody has produced to yet replays as empty.
+                // Unchecked: every failure reads as an empty topic.
                 Err(_) if !checked => return Ok(out),
                 Err(e) => {
-                    // An unborn topic still reads as empty; anything else —
-                    // broker down, stream gone mid-read — must surface.
+                    // A topic nobody has produced to reads as empty; anything
+                    // else — broker down, stream gone mid-read — must surface.
                     match self.client.get_topic(&stream_id, &topic_id).await {
                         Ok(None) => return Ok(out),
                         _ => return Err(e).with_context(|| format!("replaying `{topic}`")),

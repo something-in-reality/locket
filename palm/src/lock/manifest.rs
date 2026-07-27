@@ -151,9 +151,6 @@ impl System {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Manifest: clusters/<name>/cluster.toml, exactly as written.
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -189,12 +186,13 @@ pub struct Nixos {
 }
 
 /// `[runtime]` — hosts running a bare runtime: no closure, no generation, no
-/// pool; apps are exchanged at runtime. Declarable, not yet resolvable.
+/// pool; apps are exchanged at runtime. Declarable; resolution refuses a
+/// cluster that declares one.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Runtime {
-    /// `[runtime.hosts.<name>]`. The entry's own shape is undesigned, so the
-    /// grammar admits any table and resolution refuses the cluster.
+    /// `[runtime.hosts.<name>]` — any table: resolution refuses the cluster
+    /// before the shape is read.
     #[serde(default)]
     pub hosts: BTreeMap<HostName, toml::Table>,
 }
@@ -234,9 +232,8 @@ pub struct ClusterDefaults {
 
 impl ClusterDefaults {
     /// Each declared service: its grammar name, its hosts, and whether it may
-    /// name more than one host today. The grammar is plural everywhere; a
-    /// service that cannot yet be plural refuses at parse, so the manifest
-    /// crosses the distributed transition without changing.
+    /// name more than one host. The grammar is plural everywhere; a service
+    /// held to one host refuses at parse rather than being spelled singular.
     fn declared(&self) -> impl Iterator<Item = (&'static str, &[HostName], bool)> {
         [
             ("log", self.services.log.as_ref().map(|s| &s.hosts), false),
@@ -698,7 +695,7 @@ mod tests {
     /// TOML 1.1 admits newlines, comments and trailing commas inside an inline
     /// table, which is how the roster spells a host. A `toml` below
     /// spec-1.1.0 fails here rather than in production, where the manifest
-    /// would simply stop parsing.
+    /// would stop parsing.
     #[test]
     fn a_multi_line_inline_host_is_the_table_header_form() {
         let inline = Manifest::parse(

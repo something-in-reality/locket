@@ -24,7 +24,7 @@ use crate::store::{Store, ingest};
 #[derive(Debug, Default, PartialEq)]
 struct State {
     /// The newest Build by log offset — the fleet's one target. A superseded
-    /// Build is simply not the newest.
+    /// Build is not the newest.
     target: Option<(u64, Build)>,
     /// Every (host, rev) a Deploy fact exists for — a set union, so any
     /// replay order and any redelivery converge.

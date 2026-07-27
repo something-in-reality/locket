@@ -393,8 +393,7 @@ impl ToSql for Null {
     to_sql_checked!();
 }
 
-/// The v1 parameter surface: the scalar types a projection needs. The rest of the variant
-/// space (dates, ranges, arrays, decimals) waits for an app that needs it.
+/// The parameter types the host carries; anything else is refused by name.
 fn to_sql_params(params: &[ParameterValue]) -> Result<Vec<Box<dyn ToSql + Sync + Send>>, Error> {
     params
         .iter()

@@ -13,7 +13,7 @@
 }:
 let
   addrs = import ./addrs.nix;
-  # Validation holds each service to one host today; head is the whole list.
+  # Validation holds each service to one host, so head is the whole list.
   hostOf =
     service:
     if (config.cluster.${service} or null) != null then
@@ -85,8 +85,8 @@ let
   configFile = (pkgs.formats.toml { }).generate "012-member.toml" member;
 in
 {
-  # Every member trusts the cluster's closure signing key — a lock fact,
-  # minted by the builder at build, verified by nix at substitution.
+  # Every member trusts the cluster's closure signing key: a derived lock
+  # fact, verified by nix at substitution.
   nix.settings.trusted-public-keys = lib.optional (
     config.cluster.signing_key or null != null
   ) config.cluster.signing_key;

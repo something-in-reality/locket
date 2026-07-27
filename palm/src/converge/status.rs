@@ -21,8 +21,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         serde_json::from_str(&text).with_context(|| format!("parsing {}", lock_path.display()))?;
 
     // The operator reader row the last ceremony provisioned; its credential is
-    // re-derived from the seed here. A wrong seed simply fails auth at the
-    // broker.
+    // re-derived from the seed here. A wrong seed fails auth at the broker.
     let token = identity::operator_log_token(seed, &lock.cluster)?;
 
     let latest = tokio::runtime::Runtime::new()?.block_on(async {

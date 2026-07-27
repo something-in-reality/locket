@@ -8,36 +8,14 @@
 //! and the push ceremony. One library; `palm/cli` (the tool) is its thin
 //! binary, and the member daemon links it for the converge-plane semantics.
 //!
-//! Flow, one direction only:
-//!
-//! ```text
-//! clusters/<c>/cluster.toml + features/            (human-written declarations)
-//!        │
-//!        ▼  `palm` — the one reader: walk, validate, derive, enumerate
-//! clusters/<c>/cluster.lock                        (generated, committed, never hand-edited)
-//!        │
-//!        ▼  nix/compose.nix — the one interpreter
-//! nixosConfigurations                      (closures)
-//! ```
-//!
-//! Modules are grouped in dependency order: each group uses only groups above it.
+//! Modules are declared in dependency order: each uses only those above it.
 
-// lock: manifest in, lock out — the pure core and its one reader.
-pub mod lock;
-
-// seed: the seed, its keys, its secrets.
-pub mod seed;
-
-// repo: remote main is truth.
-pub mod repo;
-
-// converge: build, deliver, switch.
 pub mod converge;
-
-// mesh: dial, bridge, and the birth medium.
+pub mod lock;
 pub mod mesh;
-
 pub mod proc;
+pub mod repo;
+pub mod seed;
 
 pub use lock::manifest::{AppName, FeaturePath, HostName, Manifest, Subpath, System};
 pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};

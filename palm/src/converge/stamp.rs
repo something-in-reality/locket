@@ -1,5 +1,5 @@
-//! Stamping: the generic image plus one host's medium is that host's birth
-//! artifact. The bytes say where the cmdline is — the image's own
+//! Stamping: the generic image plus one host's medium is that host's own
+//! disk. The bytes say where the cmdline is — the image's own
 //! `init=<toplevel>/init` lies in the region and nowhere else — so the
 //! rewrite moves no byte and touches no filesystem.
 
@@ -81,8 +81,8 @@ pub(crate) fn raw(artifact: &Path) -> Result<PathBuf> {
     Ok(raw)
 }
 
-/// Find the cmdline region of `path` — a raw image, or the UKI a machine was
-/// born from. `toplevel` is the system the image boots, and
+/// Find the cmdline region of `path` — a raw image, or the UKI a machine
+/// booted. `toplevel` is the system the image boots, and
 /// `init=<toplevel>/init` is the one string that lies in the region and
 /// nowhere else in those bytes: more than one hit is corruption, not
 /// ambiguity, and is refused rather than patched.
@@ -165,7 +165,7 @@ pub fn write(image: &Path, toplevel: &Path, medium: &Medium, out: &Path) -> Resu
     let region = region(image, toplevel)?;
     if region.text.contains(CMDLINE_KEY) {
         bail!(
-            "{} is already stamped — a birth image is one host's, and this one is spoken for",
+            "{} is already stamped — an image is one host's, and this one is spoken for",
             image.display()
         );
     }
@@ -289,8 +289,7 @@ mod tests {
         assert!(!out.exists(), "a refused stamp left {}", out.display());
     }
 
-    /// A second hit is corruption, not a choice of regions — the assertion
-    /// that has twice caught an image whose UKI was written wrong.
+    /// A second hit is corruption, not a choice of regions.
     #[test]
     fn more_than_one_marker_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -305,7 +304,7 @@ mod tests {
         assert!(!out.exists(), "a refused stamp left {}", out.display());
     }
 
-    /// A birth image is one host's: a region already naming a medium is
+    /// An image is one host's: a region already naming a medium is
     /// spoken for, not a blank to overwrite.
     #[test]
     fn an_already_stamped_image_is_refused() {
@@ -365,7 +364,7 @@ mod tests {
         let mode = std::fs::metadata(&out).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "{mode:o}");
 
-        // The medium a newborn would read back out is the one stamped in.
+        // The medium the machine reads back out is the one stamped in.
         let word = landed
             .split_whitespace()
             .find_map(|w| w.strip_prefix(CMDLINE_KEY))

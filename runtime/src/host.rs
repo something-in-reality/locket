@@ -196,8 +196,7 @@ impl WasiView for State {
     }
 }
 
-/// Where an app's bytes come from. v1 knows configured paths; the release fold adds a
-/// content-addressed variant here without touching the host.
+/// Where an app's bytes come from.
 pub enum Source {
     Path(PathBuf),
 }

@@ -149,8 +149,8 @@
           }
         );
 
-        # The template's stamped WIT deps are a hand-maintained copy of the
-        # vendored source; no tool stamps them yet, so drift would land unseen.
+        # The template's WIT deps are a copy of the vendored source; this diff
+        # is what holds the two equal.
         wit-template-drift = pkgs.runCommand "wit-template-drift" { } ''
           for dep in messaging postgres; do
             diff -r ${inputs.self}/wit/deps/$dep \
