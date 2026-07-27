@@ -95,7 +95,8 @@
           };
         };
       # The template app: one derivation feeding both the replay check and the
-      # loop proof's component.
+      # loop proof's component. `src` is a path literal — buildApp's fileset
+      # demands a path value.
       templateApp = inputs.self.lib.buildApp {
         inherit system;
         src = ../../template/app;
