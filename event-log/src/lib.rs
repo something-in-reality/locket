@@ -363,6 +363,7 @@ impl Log {
         let consumer = Consumer::new(Identifier::named("replay")?);
         let mut out = Vec::new();
         let mut next = 0;
+        let mut head = None;
         loop {
             let polled = match self
                 .client
@@ -392,12 +393,20 @@ impl Log {
                     }
                 }
             };
+            // The partition's head rides every poll; the first one taken is
+            // the read's bound. Without it the drain ends at the first empty
+            // poll instead, so a producer still appending stretches the read
+            // and what it returns is no prefix of the log in particular.
+            let head = *head.get_or_insert(polled.current_offset);
             if polled.messages.is_empty() {
                 return Ok(out);
             }
             for m in polled.messages {
                 next = m.header.offset + 1;
                 out.push(event(topic, m));
+            }
+            if next > head {
+                return Ok(out);
             }
         }
     }
@@ -606,17 +615,17 @@ mod tests {
     impl BinaryClient for Scripted {}
 
     /// One poll answer on iggy's wire: partition, the partition's head, the
-    /// count, then the messages — offsets running from zero.
-    fn polled(payloads: &[&[u8]], head: u64) -> Bytes {
+    /// count, then the messages, offsets running from `from`.
+    fn polled(payloads: &[&[u8]], from: u64, head: u64) -> Bytes {
         let mut out = BytesMut::new();
         out.put_u32_le(PARTITION_ID);
         out.put_u64_le(head);
         out.put_u32_le(payloads.len() as u32);
-        for (offset, payload) in payloads.iter().enumerate() {
+        for (n, payload) in payloads.iter().enumerate() {
             let payload = Bytes::copy_from_slice(payload);
             let message = IggyMessage {
                 header: IggyMessageHeader {
-                    offset: offset as u64,
+                    offset: from + n as u64,
                     payload_length: payload.len() as u32,
                     ..Default::default()
                 },
@@ -633,7 +642,7 @@ mod tests {
     #[tokio::test]
     async fn a_partial_checked_replay_is_an_error_not_an_empty_topic() {
         let log = Scripted::log([
-            Ok(polled(&[b"one"], 9)),
+            Ok(polled(&[b"one"], 0, 9)),
             Err(IggyError::Disconnected),
             // The topic lookup that follows: absent.
             Ok(Bytes::new()),
@@ -643,6 +652,21 @@ mod tests {
             format!("{err:#}").contains("replaying `closure`"),
             "{err:#}"
         );
+    }
+
+    /// The head the first poll reported bounds the read: a producer still
+    /// appending cannot stretch a replay past the prefix it began on.
+    #[tokio::test]
+    async fn a_replay_stops_at_the_head_the_first_poll_reported() {
+        let log = Scripted::log([
+            Ok(polled(&[b"one", b"two"], 0, 1)),
+            // Appended mid-drain, and never asked for.
+            Ok(polled(&[b"three"], 2, 2)),
+            Ok(polled(&[], 3, 2)),
+        ]);
+        let events = log.replay("closure").await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events.last().unwrap().offset, 1);
     }
 
     /// The case the guard must not break: nothing read at all, and the topic
