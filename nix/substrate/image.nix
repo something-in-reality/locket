@@ -54,9 +54,8 @@ let
               "the cmdline is ${toString (lib.stringLength head)} bytes and the region palm rewrites is ${toString region}";
             pkgs.writeText "012-cmdline" (head + lib.strings.replicate (region - lib.stringLength head) " ");
 
-          # The enroll system's own store, carried by the thing that boots it.
-          # It rides beside the initrd rather than inside it: a store holding
-          # the initrd cannot also be held by it.
+          # The enroll system's own store, carried by the thing that boots it:
+          # a squashfs file in the initramfs, mounted and overlaid at /nix.
           store = pkgs.callPackage "${modulesPath}/../lib/make-squashfs.nix" {
             fileName = "012-store";
             storeContents = [ config.system.build.toplevel ];
@@ -148,6 +147,8 @@ let
             (import ../hardware/metal/pool.nix { inherit (inputs) impermanence; })
           ];
 
+          # Derived, alone in this tree: the enroll system converges into
+          # another system before it has a second boot to be compatible with.
           system.stateVersion = lib.trivial.release;
           # Until the first convergence, the machine has no name of its own —
           # its name is what the medium says it is.

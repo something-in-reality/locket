@@ -34,7 +34,7 @@ in
         };
       in
       {
-        system.stateVersion = inputs.nixpkgs.lib.trivial.release;
+        system.stateVersion = "25.11";
         networking.hostName = "relay";
         networking.firewall.allowedTCPPorts = [
           80 # ACME HTTP-01

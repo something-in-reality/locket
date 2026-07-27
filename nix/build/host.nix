@@ -1,6 +1,7 @@
 # The native host plane: the daemon every buildable host runs (member), the
-# deploy tool (palm), and the cluster relay binary. All build from the
-# workspace through palm's shared crane toolchain (nix/build/toolchain.nix).
+# deploy tool (palm), the replay harness, and the two foreign binaries a
+# cluster's services are — the log node and the relay. All build through palm's
+# shared crane toolchain (nix/build/toolchain.nix).
 # The plane's own binaries are Linux; darwin is an operator seat, and carries
 # palm and the replay harness alone.
 { ... }:

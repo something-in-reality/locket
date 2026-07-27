@@ -127,7 +127,7 @@ in
     }
     # The builder's nix children live in this cgroup, so the declared
     # ceiling makes an over-hungry compile a failed build, never a lost
-    # machine. Verbatim systemd syntax — no derived MemoryHigh.
+    # machine.
     // lib.optionalAttrs (buildMemory != null) { MemoryMax = buildMemory; };
   };
 }
