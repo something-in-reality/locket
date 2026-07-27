@@ -3,71 +3,17 @@
 //! commit-on-Ok advanced the offset, rows landed, and the produced topic filled. Ignored by
 //! default — wired by `tests/loop-proof.sh`.
 
-use std::net::TcpListener;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use event_log::{Cursor, Log};
+use event_log::fixture::Broker;
+use event_log::{Cursor, Log, ROOT_USER};
 use futures_util::StreamExt;
 use runtime::consume::{self, Outcome};
 use runtime::harness::{database::Ephemeral, messages};
 use runtime::host::{self, AppHost, Database, Sink, Stdout, database::Connector};
 use runtime::manifest::Manifest;
-
-/// A scratch broker on a private port, torn down on drop. Never the cluster's :8012.
-struct Broker {
-    child: Child,
-    addr: String,
-    _data: tempfile::TempDir,
-}
-
-impl Drop for Broker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn start_broker() -> Broker {
-    let server = std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");
-    let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    // WebSocket off: it collides on a fixed port and its critical-task failure aborts metadata init.
-    let child = Command::new(server)
-        .env("IGGY_SYSTEM_PATH", data.path().join(".iggy"))
-        .env("IGGY_TCP_ADDRESS", &addr)
-        .env("IGGY_TCP_ENABLED", "true")
-        .env("IGGY_HTTP_ENABLED", "false")
-        .env("IGGY_QUIC_ENABLED", "false")
-        .env("IGGY_WEBSOCKET_ENABLED", "false")
-        .env("IGGY_ROOT_USERNAME", "iggy")
-        .env("IGGY_ROOT_PASSWORD", "iggy")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn iggy-server");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while std::net::TcpStream::connect(&addr).is_err() {
-        assert!(Instant::now() < deadline, "broker never bound {addr}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Broker {
-        child,
-        addr,
-        _data: data,
-    }
-}
 
 #[tokio::test]
 #[ignore = "needs iggy-server + postgres + a built component; run via tests/loop-proof.sh"]
@@ -83,8 +29,10 @@ async fn loop_proof() {
         .expect("the template declares messages");
     let schema = std::fs::read_to_string(template.join("interface/schema/schema.sql")).unwrap();
 
-    let broker = start_broker();
-    let log = Log::open(&broker.addr).await.unwrap();
+    let broker = Broker::start();
+    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
+        .await
+        .unwrap();
     for (site, kwh) in [("site-a", 40), ("site-a", 2), ("site-b", 7)] {
         let descriptor = messages::descriptor(&pool, "template.Reading").unwrap();
         let payload =

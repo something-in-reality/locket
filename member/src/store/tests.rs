@@ -4,11 +4,11 @@
 //! through B's cache via mesh read-through. Ignored by default; `IGGY_SERVER`
 //! names the broker binary, as in event-log/tests/mesh.rs.
 
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
-use std::process::{Child, Command};
+use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use event_log::fixture::Broker;
 use event_log::{Log, ROOT_USER};
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
@@ -18,58 +18,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{Store, cache, fold, gc, replicate};
-
-/// A scratch broker on a private port, torn down on drop.
-struct Broker {
-    child: Child,
-    addr: SocketAddr,
-    _data: tempfile::TempDir,
-}
-
-impl Drop for Broker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    StdTcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn start_broker() -> Broker {
-    let server = std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");
-    let data = tempfile::tempdir().unwrap();
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let child = Command::new(server)
-        .env("IGGY_SYSTEM_PATH", data.path().join(".iggy"))
-        .env("IGGY_TCP_ADDRESS", &addr)
-        .env("IGGY_TCP_ENABLED", "true")
-        .env("IGGY_HTTP_ENABLED", "false")
-        .env("IGGY_QUIC_ENABLED", "false")
-        .env("IGGY_WEBSOCKET_ENABLED", "false")
-        .env("IGGY_ROOT_USERNAME", "iggy")
-        .env("IGGY_ROOT_PASSWORD", "iggy")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn iggy-server");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while std::net::TcpStream::connect(&addr).is_err() {
-        assert!(Instant::now() < deadline, "broker never bound {addr}");
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Broker {
-        child,
-        addr: addr.parse().unwrap(),
-        _data: data,
-    }
-}
 
 async fn endpoint() -> Endpoint {
     Endpoint::builder(presets::Minimal)
@@ -106,7 +54,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
 async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
-    let broker = start_broker();
+    let broker = Broker::start();
 
     // Member A holds the blob and serves it on the vendored ALPN.
     let dir_a = tempfile::tempdir().unwrap();
@@ -120,7 +68,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
         .spawn();
 
     // The fact travels the log, never naming a location.
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, "iggy")
+    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
         .await
         .unwrap();
     let store_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -186,7 +134,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
 async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
-    let broker = start_broker();
+    let broker = Broker::start();
 
     // Member A holds the blob and serves it on the vendored ALPN.
     let dir_a = tempfile::tempdir().unwrap();
@@ -200,7 +148,7 @@ async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
         .spawn();
 
     // The log carries the fact and the Deploy that roots it.
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, "iggy")
+    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
         .await
         .unwrap();
     let store_hash = "a".repeat(32);

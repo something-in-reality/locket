@@ -33,5 +33,6 @@ wasmtime-wasi.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+event-log = { path = "../event-log", features = ["fixture"] }
 # `wat` only for tests: the clock-trap proof hand-writes its component.
 wasmtime = { workspace = true, features = ["wat"] }

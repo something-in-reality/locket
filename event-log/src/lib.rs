@@ -5,6 +5,8 @@
 //! loopback socket ([`LOCAL`]); every other member speaks the same wire over
 //! the mesh on [`ALPN`], which the log host bridges to that socket.
 
+#[cfg(feature = "fixture")]
+pub mod fixture;
 mod mesh;
 
 use std::collections::{BTreeMap, HashSet};

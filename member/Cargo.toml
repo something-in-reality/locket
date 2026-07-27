@@ -28,6 +28,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+event-log = { path = "../event-log", features = ["fixture"] }
 tempfile.workspace = true
 
 [[bin]]

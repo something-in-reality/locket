@@ -2146,6 +2146,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "bytes",
+ "event-log",
  "futures-util",
  "iggy",
  "iggy_common",
