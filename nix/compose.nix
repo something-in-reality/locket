@@ -13,25 +13,7 @@ let
   # fetchTree verifies the tree against the pin's NAR hash; a drifted tree fails here.
   tree = (builtins.fetchTree lock.pin).outPath;
 
-  # Route class fragments: system. (every OS), nixos. (Linux). Unclassed keys fail loudly.
-  route =
-    raw:
-    { pkgs, ... }@args:
-    let
-      v = if lib.isFunction raw then raw args else raw;
-      apply = frag: if lib.isFunction frag then frag args else frag;
-      unclassed = lib.filter (
-        k:
-        !(lib.elem k [
-          "system"
-          "nixos"
-        ])
-      ) (lib.attrNames v);
-    in
-    if unclassed != [ ] then
-      throw "a module has unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
-    else
-      lib.recursiveUpdate (apply (v.system or { })) (apply (v.nixos or { }));
+  route = import ./route.nix { inherit lib; };
 
   # Render a `users/<name>` feature's `user = {…}` into the module system; a declared shell enables its program.
   # The uid is the lock's derived fact — a delivered file carries it before the account exists.

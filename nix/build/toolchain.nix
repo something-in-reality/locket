@@ -1,4 +1,4 @@
-# palm's native build foundation: toolchain, crane, dev shell, and workspace
+# palm's native build foundation: toolchain, crane, dev shell, and the flake's
 # checks. host.nix consumes `config.palmBuild`. The outer function captures
 # palm's inputs; the inner is the flake-parts module.
 {
@@ -148,6 +148,39 @@
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }
         );
+
+        # A feature defining one option in both classes must yield both
+        # definitions: the halves are merged by the module system, not by an
+        # attrset update that would keep the last one alone.
+        route-merge =
+          let
+            route = import ../route.nix { inherit lib; };
+            merged = evaluated.config.environment.systemPackages;
+            evaluated = lib.evalModules {
+              specialArgs.pkgs = { };
+              modules = [
+                {
+                  options.environment.systemPackages = lib.mkOption {
+                    type = lib.types.listOf lib.types.str;
+                    default = [ ];
+                  };
+                }
+                (route {
+                  system.environment.systemPackages = [ "from-system" ];
+                  nixos =
+                    { pkgs, ... }:
+                    {
+                      environment.systemPackages = [ "from-nixos" ];
+                    };
+                })
+              ];
+            };
+          in
+          assert lib.all (p: lib.elem p merged) [
+            "from-system"
+            "from-nixos"
+          ];
+          pkgs.runCommand "route-merge" { } "touch $out";
 
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.
