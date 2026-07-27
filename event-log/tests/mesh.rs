@@ -1,7 +1,6 @@
 //! The mesh proof: iggy's wire over an iroh stream end to end — a scratch
 //! broker, a hand-rolled at-home bridge, and `Log::open_mesh_as` publishing,
-//! consuming, and committing between two in-process endpoints. Ignored by
-//! default; `IGGY_SERVER` names the broker binary.
+//! consuming, and committing between two in-process endpoints.
 
 use std::net::SocketAddr;
 
@@ -55,7 +54,6 @@ async fn member() -> Endpoint {
 }
 
 #[tokio::test]
-#[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
 async fn publish_consume_commit_across_the_mesh() {
     let broker = Broker::start();
     let home = Endpoint::builder(presets::Minimal)

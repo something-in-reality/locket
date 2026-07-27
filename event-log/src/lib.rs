@@ -521,22 +521,21 @@ mod tests {
         assert!(named("deploy").is_ok());
     }
 
-    // The broker's state is durable: a fresh topic and consumer per run keep
-    // the live tests repeatable against a deployed log.
-    fn unique(name: &str) -> String {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        format!("{name}-{nanos}")
+    async fn scratch(broker: &fixture::Broker) -> Log {
+        Log::open_as(
+            &broker.addr.to_string(),
+            ROOT_USER,
+            fixture::Broker::CREDENTIAL,
+        )
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
-    #[ignore = "needs a running iggy-server"]
     async fn commit_then_resume() {
-        let topic = &unique("resume-test");
-        let consumer = &unique("resumer");
-        let log = Log::open(LOCAL).await.unwrap();
+        let (topic, consumer) = ("resume-test", "resumer");
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
         for generation in [1, 2] {
             let ping = Ping {
                 host: "a".into(),
@@ -557,10 +556,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs a running iggy-server"]
     async fn publish_then_replay() {
-        let topic = &unique("replay-test");
-        let log = Log::open(LOCAL).await.unwrap();
+        let topic = "replay-test";
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
         let ping = Ping {
             host: "a".into(),
             generation: 1,

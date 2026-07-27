@@ -51,6 +51,28 @@
           # tape seat, run by every app's replay check (nix/build/app.nix).
           replay = "-p runtime --bin 012-replay";
         }
+        // {
+          # The log node, from the Apache Iggy monorepo at the server tag that
+          # pairs with the `iggy` client the log crate speaks. Its own lockfile,
+          # outside the workspace; hwloc is needed at build and runtime.
+          # Built on darwin too: it is what the log crate's tests run against,
+          # and the gate runs them on every system.
+          iggy-server = craneLib.buildPackage {
+            pname = "iggy-server";
+            version = "0.8.0";
+            src = pkgs.fetchFromGitHub {
+              owner = "apache";
+              repo = "iggy";
+              tag = "server-0.8.0";
+              hash = "sha256-WeqS6XVnDiTJlSs+AdOmBrQIZh5reW9YWbzm0sk34o0=";
+            };
+            cargoExtraArgs = "--package server --bin iggy-server";
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.hwloc ];
+            doCheck = false;
+            strictDeps = true;
+          };
+        }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           {
             member = workspaceBin "member" "-p member";
@@ -60,25 +82,6 @@
               version = irohRelayVersion;
               src = irohRelaySrc;
               cargoExtraArgs = "--features server";
-              doCheck = false;
-              strictDeps = true;
-            };
-
-            # The log node, from the Apache Iggy monorepo at the server tag that
-            # pairs with the `iggy` client the log crate speaks. Its own lockfile,
-            # outside the workspace; hwloc is needed at build and runtime.
-            iggy-server = craneLib.buildPackage {
-              pname = "iggy-server";
-              version = "0.8.0";
-              src = pkgs.fetchFromGitHub {
-                owner = "apache";
-                repo = "iggy";
-                tag = "server-0.8.0";
-                hash = "sha256-WeqS6XVnDiTJlSs+AdOmBrQIZh5reW9YWbzm0sk34o0=";
-              };
-              cargoExtraArgs = "--package server --bin iggy-server";
-              nativeBuildInputs = [ pkgs.pkg-config ];
-              buildInputs = [ pkgs.hwloc ];
               doCheck = false;
               strictDeps = true;
             };

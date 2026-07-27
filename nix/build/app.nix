@@ -57,7 +57,9 @@ withSystem system (
       }
     );
 
-    # What 012-replay reads beside the component: the manifest, the annexes, both tapes.
+    # What a host reads beside the component: the manifest, the annexes, both tapes. 012-replay
+    # takes it as its first argument; runtime's loop proof reads the same directory, so neither
+    # depends on an unfiltered checkout being there.
     contract = lib.fileset.toSource {
       root = src;
       fileset = lib.fileset.unions [
@@ -68,7 +70,7 @@ withSystem system (
     };
   in
   {
-    inherit component;
+    inherit component contract;
     checks = {
       inherit component;
       fmt = craneLib.cargoFmt common;

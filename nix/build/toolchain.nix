@@ -94,6 +94,24 @@
             cargoArtifacts = craneCross.buildDepsOnly base;
           };
         };
+      # The template app: one derivation feeding both the replay check and the
+      # loop proof's component.
+      templateApp = inputs.self.lib.buildApp {
+        inherit system;
+        src = ../../template/app;
+      };
+
+      # What the cross-machine proofs need from outside the workspace: a log
+      # node to spawn and the real component to load. The dev shell and
+      # `checks.nextest` carry the same set, so a bare `cargo nextest run` and
+      # the gate run the same suite — no test is ignored in one and not the
+      # other. Ephemeral postgres comes from PATH, so it rides
+      # `nativeBuildInputs` instead.
+      crossMachine = {
+        IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
+        RUNTIME_TEST_COMPONENT = "${templateApp.component}/lib/app-template.wasm";
+        RUNTIME_TEST_CONTRACT = "${templateApp.contract}";
+      };
     in
     {
       _module.args.pkgs = pkgs;
@@ -103,16 +121,21 @@
         cross = lib.mapAttrs (t: _: crossFor t) (lib.filterAttrs (s: _: s != system) crossPkgsFor);
       };
 
-      devShells.default = pkgs.mkShell {
-        packages = [
-          toolchain
-          pkgs.cargo-nextest
-          pkgs.wasm-tools
-          pkgs.sccache
-        ];
-        # One warm compiler cache under every checkout; targets stay per-worktree.
-        RUSTC_WRAPPER = "sccache";
-      };
+      devShells.default = pkgs.mkShell (
+        crossMachine
+        // {
+          packages = [
+            toolchain
+            pkgs.cargo-nextest
+            pkgs.wasm-tools
+            pkgs.sccache
+            # initdb and postgres, for the tests that start an ephemeral one.
+            pkgs.postgresql
+          ];
+          # One warm compiler cache under every checkout; targets stay per-worktree.
+          RUSTC_WRAPPER = "sccache";
+        }
+      );
 
       # crane's dependency-only build: the store path a fresh worktree on the same
       # Cargo.lock substitutes instead of recompiling every dependency.
@@ -135,10 +158,16 @@
       };
 
       checks = {
+        # The whole suite, the cross-machine proofs included: a scratch broker,
+        # an ephemeral postgres and paired iroh endpoints all live on the
+        # sandbox's loopback. Nothing is `#[ignore]`d, so this check and a bare
+        # `cargo nextest run` in the dev shell are the same run.
         nextest = craneLib.cargoNextest (
           args
+          // crossMachine
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
+            nativeBuildInputs = [ pkgs.postgresql ];
           }
         );
 
@@ -229,12 +258,8 @@
         '';
 
         # The template is the contract's proof: replay its committed tapes through the real
-        # host on every landing. A path literal — buildApp's fileset demands a path value.
-        template-replay =
-          (inputs.self.lib.buildApp {
-            inherit system;
-            src = ../../template/app;
-          }).checks.replay;
+        # host on every landing.
+        template-replay = templateApp.checks.replay;
       };
 
       treefmt = {

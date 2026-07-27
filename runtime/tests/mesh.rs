@@ -1,6 +1,6 @@
 //! The connector proof: the postgres wire over one iroh bidi stream end to end — an
 //! ephemeral postgres behind a hand-rolled at-home bridge, `Connector::Mesh` dialing from a
-//! second in-process endpoint. Ignored by default; needs initdb/postgres on PATH.
+//! second in-process endpoint.
 
 use std::path::PathBuf;
 
@@ -34,7 +34,6 @@ async fn bridge(endpoint: Endpoint, socket: PathBuf) {
 }
 
 #[tokio::test]
-#[ignore = "needs postgres; initdb/postgres on PATH (nix shell nixpkgs#postgresql)"]
 async fn the_connector_rides_one_iroh_stream() {
     let postgres = Ephemeral::start().await.unwrap();
     // The role and database the connector derives from (app, role) — trust

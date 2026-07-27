@@ -1,8 +1,7 @@
 //! The store proof: two in-process members' worth of machinery — a blob
 //! ingested on endpoint A, its fact published through a scratch broker, the
 //! fold and cache booted on endpoint B, and the nar read back byte-equal
-//! through B's cache via mesh read-through. Ignored by default; `IGGY_SERVER`
-//! names the broker binary, as in event-log/tests/mesh.rs.
+//! through B's cache via mesh read-through.
 
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -52,7 +51,6 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
 async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let broker = Broker::start();
 
@@ -132,7 +130,6 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs iggy-server; IGGY_SERVER names the binary"]
 async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
     let broker = Broker::start();
 

@@ -1,10 +1,9 @@
 //! The loop proof: an ephemeral broker, an ephemeral postgres, the real template component,
 //! and the production consume loop. Publish three readings, run with `take = 3`, and prove
-//! commit-on-Ok advanced the offset, rows landed, and the produced topic filled. Ignored by
-//! default — wired by `tests/loop-proof.sh`.
+//! commit-on-Ok advanced the offset, rows landed, and the produced topic filled.
 
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use event_log::fixture::Broker;
@@ -16,13 +15,16 @@ use runtime::host::{self, AppHost, Database, Sink, Stdout, database::Connector};
 use runtime::manifest::Manifest;
 
 #[tokio::test]
-#[ignore = "needs iggy-server + postgres + a built component; run via tests/loop-proof.sh"]
 async fn loop_proof() {
     let component = PathBuf::from(
         std::env::var("RUNTIME_TEST_COMPONENT")
             .expect("RUNTIME_TEST_COMPONENT: component .wasm path"),
     );
-    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../template/app");
+    // The contract as a host receives it — a built directory, not a checkout: the
+    // workspace source a gate compiles from carries no app.toml, .proto or .sql.
+    let template = PathBuf::from(
+        std::env::var("RUNTIME_TEST_CONTRACT").expect("RUNTIME_TEST_CONTRACT: app contract dir"),
+    );
     let manifest = Manifest::load(&template).unwrap();
     let pool = messages::compile(&template.join("interface/messages"))
         .unwrap()
