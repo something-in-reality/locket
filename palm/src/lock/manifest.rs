@@ -507,10 +507,13 @@ pub(crate) fn default_cores() -> u32 {
 /// `object = { hosts, grace-days }` — the durable holders and the days a
 /// tombstoned object lingers before collection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(deny_unknown_fields)]
 pub struct ObjectDecl {
     pub hosts: Vec<HostName>,
-    #[serde(default = "default_grace_days")]
+    /// Written `grace-days` in the manifest, as its other multi-word keys
+    /// are; written `grace_days` everywhere the lock is read, so the
+    /// interpreter and the daemon's config spell one fact one way.
+    #[serde(default = "default_grace_days", alias = "grace-days")]
     pub grace_days: u32,
 }
 

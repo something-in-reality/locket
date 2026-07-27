@@ -40,7 +40,7 @@ let
       endpoint = host.endpoint;
     }) config.cluster.hosts;
   }
-  // lib.optionalAttrs (config.cluster.relay != null) {
+  // lib.optionalAttrs (config.cluster.relay or null != null) {
     relay = config.cluster.relay;
   }
   // lib.optionalAttrs (logHost != null) {
@@ -65,8 +65,7 @@ let
   # every rooted blob eagerly.
   // lib.optionalAttrs (config.cluster.object or null != null) {
     object = {
-      inherit (config.cluster.object) hosts;
-      grace_days = config.cluster.object."grace-days";
+      inherit (config.cluster.object) hosts grace_days;
     };
   }
   # Placement, verbatim: every app with its hosts. The daemon filters by its
