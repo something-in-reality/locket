@@ -658,6 +658,65 @@ mod tests {
         );
     }
 
+    /// TOML 1.1 admits newlines, comments and trailing commas inside an inline
+    /// table, which is how the roster spells a host. A `toml` below
+    /// spec-1.1.0 fails here rather than in production, where the manifest
+    /// would simply stop parsing.
+    #[test]
+    fn a_multi_line_inline_host_is_the_table_header_form() {
+        let inline = Manifest::parse(
+            r#"
+            [nixos]
+            features = ["base"]
+
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+
+            [nixos.hosts]
+            local-server = {
+              placement    = "metal",
+              architecture = "x86_64",
+              features     = ["dev", "users/dyl"],
+              persist      = ["/home/dyl"],
+            }
+            worker = {
+              placement    = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "syd1" },
+              architecture = "aarch64",
+              # The roster reserves `mac` here, commented, for UEFI HTTP boot.
+              features     = ["dev"],
+            }
+            "#,
+        )
+        .unwrap();
+
+        let headers = Manifest::parse(
+            r#"
+            [nixos]
+            features = ["base"]
+
+            [cluster.cloud]
+            image = "https://example.com/member-v1.qcow2.gz"
+
+            [nixos.hosts.local-server]
+            placement    = "metal"
+            architecture = "x86_64"
+            features     = ["dev", "users/dyl"]
+            persist      = ["/home/dyl"]
+
+            [nixos.hosts.worker]
+            placement    = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "syd1" }
+            architecture = "aarch64"
+            features     = ["dev"]
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(inline.nixos.hosts.len(), 2);
+        // Derived `Debug` renders the whole tree, so one comparison covers
+        // every field the two spellings could differ on.
+        assert_eq!(format!("{inline:?}"), format!("{headers:?}"));
+    }
+
     #[test]
     fn architecture_derives_the_nix_double() {
         let m = Manifest::parse(BOTH_PLACEMENTS).unwrap();
