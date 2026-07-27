@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame};
@@ -140,6 +140,17 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     let Ok(hash) = Hash::from_str(hex) else {
         return Ok(not_found());
     };
+    // A sweep runs on its own schedule, and only what is tagged survives one.
+    // The pin spans the read-through — a stalled download writes nothing, so
+    // nothing shields its partial data — and the response after it, whose
+    // last frame can be minutes behind its first.
+    let pinned = cache
+        .store
+        .blobs
+        .tags()
+        .temp_tag(hash)
+        .await
+        .context("pinning the nar for the response")?;
     if !cache.store.blobs.blobs().has(hash).await? {
         let Some(upstream) = &cache.upstream else {
             return Ok(not_found());
@@ -157,7 +168,9 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
             .await
             .context("fetching over the mesh")?;
     }
-    let stream = ReaderStream::new(cache.store.blobs.reader(hash)).map_ok(Frame::data);
+    let stream = ReaderStream::new(cache.store.blobs.reader(hash))
+        .map_ok(Frame::data)
+        .scan(pinned, |_pinned, frame| std::future::ready(Some(frame)));
     Ok(Response::builder()
         .header("content-type", "application/x-nix-nar")
         .body(UnsyncBoxBody::new(StreamBody::new(stream)))

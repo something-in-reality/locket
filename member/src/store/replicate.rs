@@ -79,6 +79,16 @@ async fn fetch(
     source: &EndpointAddr,
     blob: Hash,
 ) -> Result<()> {
+    // A sweep runs on its own schedule, and the fs store shields only what it
+    // has written since the sweep began: a stalled fetch — a bad relay, a
+    // slow holder — writes nothing and loses its partial data. Pin the blob
+    // until the persistent tag below takes over.
+    let _pinned = store
+        .blobs
+        .tags()
+        .temp_tag(blob)
+        .await
+        .context("pinning the blob for the fetch")?;
     let connection = endpoint
         .connect(source.clone(), iroh_blobs::ALPN)
         .await
