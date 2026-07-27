@@ -41,7 +41,7 @@ pub enum Outcome {
 }
 
 /// Tick the shared engine's epoch forever so a stuck handle reaches its deadline. One ticker
-/// per process, whichever seat drives it.
+/// per process, whichever caller drives it.
 pub fn tick(engine: &wasmtime::Engine) {
     let engine = engine.clone();
     tokio::spawn(async move {

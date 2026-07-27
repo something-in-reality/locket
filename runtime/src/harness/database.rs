@@ -112,7 +112,7 @@ impl Ephemeral {
         Ok(())
     }
 
-    /// Every public table's rows, rendered and sorted — the state the tape left behind.
+    /// Every public table's rows, rendered and sorted — the state the scenario left behind.
     pub async fn dump(&self, database: &str) -> Result<String> {
         let client = self.client(database).await?;
         let tables = client

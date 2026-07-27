@@ -78,6 +78,12 @@ pub fn content_type_for(full_name: &str) -> String {
     format!("application/x-protobuf; type={full_name}")
 }
 
+/// `content_type_for` read backwards: the message a content type names, or `None` when it
+/// names none.
+pub fn message_name(content_type: &str) -> Option<&str> {
+    content_type.split("type=").nth(1)
+}
+
 fn content_type<M: prost::Name>() -> String {
     content_type_for(&M::full_name())
 }

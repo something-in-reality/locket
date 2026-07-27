@@ -1,10 +1,11 @@
 # runtime
 
-The data-plane host, once, seated twice: the member daemon applies apps to the log (consume
-→ handle → commit-on-Ok), `012-replay` applies the same host to fixture tapes and writes the
-transcript the app commits as its contract. Same linker, grants, retry/park policy, and
-deterministic floor (deterministic-wasi-ctx + trap clocks) in both seats — replay tests the
-production host, not a mirror.
+The data-plane host: the loop that applies an app to the log (consume → handle →
+commit-on-Ok), and the linker, grants, retry/park policy and deterministic floor
+(deterministic-wasi-ctx + trap clocks) it runs under. `012-replay` is the only caller
+built — it applies that host to committed fixtures and writes the transcript the app commits
+as its contract. Nothing places an app on a member yet: `member` links this crate for
+`host::database::ALPN`, to serve the database bridge at its home, and nothing else.
 
 An app is a function: `handle: event → effects`. The host owns the loop, the offsets, and
 every capability behind the world's imports — wasi:messaging producer (topic grants) and
@@ -17,4 +18,4 @@ Modules: `host` (wasmtime, one linker, the floor, the grant boundary),
 `host/messaging` + `host/database` (the capability implementations; the database
 connector speaks postgres over one iroh stream to the database member), `consume` (the loop:
 retry, park-on-poison), `manifest`, `replay` (the `012-replay` binary) + `harness/` (the
-second seat: fixtures, transcript, ephemeral postgres).
+what 012-replay runs: fixtures, transcript, ephemeral postgres).

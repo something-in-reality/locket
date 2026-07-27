@@ -1,6 +1,6 @@
-//! The input tape: one TOML file per scenario, events authored as prototext (bytes derived
-//! from the messages annex) or raw hex for the poison cases. Offsets derive from position;
-//! an explicit offset expresses redelivery.
+//! The replay's input: one TOML file per scenario under `tests/fixtures`, events authored as
+//! prototext (bytes derived from the messages annex) or raw hex for the poison cases. Offsets
+//! derive from position; an explicit offset expresses redelivery.
 
 use std::path::Path;
 
@@ -13,7 +13,7 @@ use crate::manifest::Manifest;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Tape {
+struct Scenario {
     #[serde(default, rename = "event")]
     events: Vec<Authored>,
 }
@@ -41,9 +41,9 @@ pub fn load(
 ) -> Result<Vec<event_log::Event>> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading fixture {}", path.display()))?;
-    let tape: Tape =
+    let scenario: Scenario =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    if tape.events.is_empty() {
+    if scenario.events.is_empty() {
         bail!(
             "{}: a fixture without events proves nothing",
             path.display()
@@ -52,7 +52,7 @@ pub fn load(
 
     let mut events = Vec::new();
     let mut next: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
-    for (i, authored) in tape.events.iter().enumerate() {
+    for (i, authored) in scenario.events.iter().enumerate() {
         let context = || format!("{} event {i}", path.display());
         if !manifest.consume.contains(&authored.topic) {
             bail!(

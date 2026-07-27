@@ -1,4 +1,4 @@
-//! Fixture-replay: the app's contract, executed. Authored fixture tapes go through the real
+//! Fixture-replay: the app's contract, executed. Authored fixtures go through the real
 //! component on the real host — SQL against an ephemeral postgres running the app's schema —
 //! and every observable effect lands in a transcript diffed against the committed one.
 //! At-least-once is enforced, not documented: every committed event is redelivered, and the
@@ -34,7 +34,7 @@ pub async fn run(app: &Path, component: &Path, update: bool) -> Result<()> {
     let pool = messages::compile(&app.join("interface/messages"))?;
     let scenarios = scenarios(&app.join("tests/fixtures"))?;
     if scenarios.is_empty() {
-        bail!("no fixtures: the replay tape is the app's contract, commit at least one");
+        bail!("no fixtures: a replayed fixture is the app's contract, commit at least one");
     }
 
     let fixture = match manifest.database {

@@ -1,6 +1,6 @@
-//! The wasmtime host, seated twice: the member daemon drives it from the log, 012-replay
-//! from a fixture tape. One linker, one grant boundary, one WASI floor — trapping clocks, seeded
-//! random, nothing ambient — so an app's behavior is a function of its events in both seats.
+//! The wasmtime host: one linker, one grant boundary, one WASI floor — trapping clocks,
+//! seeded random, nothing ambient — so an app's behavior is a function of its events.
+//! `012-replay` is its only caller; nothing places an app on a member yet.
 
 pub mod database;
 pub mod messaging;
@@ -71,8 +71,8 @@ pub enum SqlEffect {
 
 pub type Tape = Arc<Mutex<Vec<Effect>>>;
 
-/// Where produced events land: the log (production) or the tape (replay). SQL executes for
-/// real in both seats; the tape additionally records it.
+/// Where produced events land: the log, or the tape a replay renders its transcript from.
+/// SQL executes for real either way; the tape additionally records it.
 #[derive(Clone)]
 pub enum Sink {
     Log(event_log::Log),
@@ -224,38 +224,38 @@ impl AppHost {
     ) -> Result<Self> {
         let bytes = std::fs::read(component)
             .with_context(|| format!("reading component {}", component.display()))?;
-        let loaded = lift(Component::new(engine, bytes))
+        let loaded = to_anyhow(Component::new(engine, bytes))
             .with_context(|| format!("loading component {}", component.display()))?;
         let mut linker = Linker::<State>::new(engine);
-        lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
+        to_anyhow(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
         deny_clocks(&mut linker).context("deny clocks")?;
         // A grant is a linked host, and nothing else: `instantiate_pre` walks every
         // import and refuses each one no definition answers, so an ungranted
         // capability cannot be reached — including one nobody anticipated.
         // `types` is outside the grants: the exported `handle` takes a
         // `types.message`, so every app imports it whatever it was granted.
-        lift(wit_types::add_to_linker::<_, HasSelf<_>>(
+        to_anyhow(wit_types::add_to_linker::<_, HasSelf<_>>(
             &mut linker,
             |s| s,
         ))
         .context("link messaging types")?;
         if !produce.is_empty() {
-            lift(wit_producer::add_to_linker::<_, HasSelf<_>>(
+            to_anyhow(wit_producer::add_to_linker::<_, HasSelf<_>>(
                 &mut linker,
                 |s| s,
             ))
             .context("link producer")?;
         }
         if database.is_some() {
-            lift(wit_postgres::add_to_linker::<_, HasSelf<_>>(
+            to_anyhow(wit_postgres::add_to_linker::<_, HasSelf<_>>(
                 &mut linker,
                 |s| s,
             ))
             .context("link database")?;
         }
-        let instance = lift(linker.instantiate_pre(&loaded))
+        let instance = to_anyhow(linker.instantiate_pre(&loaded))
             .with_context(|| format!("linking under {}", grants(&produce, database.as_ref())))?;
-        let pre = lift(AppPre::new(instance)).context("pre-instantiate")?;
+        let pre = to_anyhow(AppPre::new(instance)).context("pre-instantiate")?;
         Ok(AppHost {
             engine: engine.clone(),
             pre,
@@ -276,8 +276,8 @@ impl AppHost {
         let mut store = Store::new(&self.engine, State::new(&self.binding));
         // Instantiation runs the component's init; give it the same deadline a handle gets.
         store.set_epoch_deadline(HANDLE_TIMEOUT_TICKS);
-        let app =
-            lift(self.pre.instantiate_async(&mut store).await).context("instantiate component")?;
+        let app = to_anyhow(self.pre.instantiate_async(&mut store).await)
+            .context("instantiate component")?;
         Ok(Instance { store, app })
     }
 }
@@ -301,12 +301,12 @@ fn grants(produce: &[String], database: Option<&Database>) -> String {
 pub fn engine() -> Result<Engine> {
     let mut config = Config::new();
     config.epoch_interruption(true);
-    lift(Engine::new(&config))
+    to_anyhow(Engine::new(&config))
 }
 
 /// wasmtime's `Error` is not `std::error::Error` (trait coherence forbids the impl), so
-/// anyhow's `.context` cannot attach to it directly; lift it first. One home for the cast.
-fn lift<T>(result: wasmtime::Result<T>) -> Result<T> {
+/// anyhow's `.context` cannot attach to it directly; convert it first. One home for the cast.
+fn to_anyhow<T>(result: wasmtime::Result<T>) -> Result<T> {
     result.map_err(anyhow::Error::from)
 }
 
@@ -395,7 +395,7 @@ mod tests {
     async fn a_clock_call_traps() {
         let engine = engine().unwrap();
         let mut linker = Linker::<State>::new(&engine);
-        lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).unwrap();
+        to_anyhow(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).unwrap();
         deny_clocks(&mut linker).unwrap();
         let component = Component::new(
             &engine,

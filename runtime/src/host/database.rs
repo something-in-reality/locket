@@ -31,11 +31,12 @@ pub struct HostConnection {
     client: Arc<tokio_postgres::Client>,
 }
 
-/// How the host reaches postgres, credential in hand. `Mesh` is the deployed shape: dial the
-/// database member on the database ALPN and hand tokio_postgres the joined bidi stream —
-/// no loopback carry anywhere; the password is delivered beside the unit like log.token, so
-/// the seed-derived leaf drops into that file without touching this seam. `Socket` is the
-/// harness's ephemeral server, trust-authenticated over a unix socket.
+/// How the host reaches postgres, credential in hand. `Mesh` dials the database member on the
+/// database ALPN and hands tokio_postgres the joined bidi stream — no loopback carry anywhere;
+/// the password is delivered beside the unit like log.token, so the seed-derived leaf drops
+/// into that file without touching this seam. Nothing constructs it yet: member serves this
+/// ALPN but places no app. `Socket` is the harness's ephemeral server, trust-authenticated
+/// over a unix socket.
 pub enum Connector {
     Mesh {
         endpoint: iroh::Endpoint,

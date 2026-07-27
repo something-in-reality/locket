@@ -1,4 +1,4 @@
-//! The output tape: every observable effect of the fixture, in order, as text. Replay runs
+//! The replay's output: every observable effect of a scenario, in order, as text. Replay runs
 //! the production policy verbatim — retry with a fresh instance, park on the cap — so the
 //! transcript shows at-least-once semantics, partial effects and all.
 
@@ -82,7 +82,7 @@ pub async fn replay(
 
 fn header(event: &event_log::Event) -> String {
     let what = match &event.content_type {
-        Some(ct) => ct.split("type=").nth(1).unwrap_or(ct).to_owned(),
+        Some(ct) => messages::message_name(ct).unwrap_or(ct).to_owned(),
         None => format!("raw {} bytes", event.payload.len()),
     };
     let mut line = format!("{} offset={} {what}", event.topic, event.offset);

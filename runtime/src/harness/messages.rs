@@ -30,7 +30,7 @@ pub fn compile(dir: &Path) -> Result<Option<DescriptorPool>> {
     Ok(Some(pool))
 }
 
-pub use event_log::content_type_for as content_type;
+pub use event_log::{content_type_for as content_type, message_name};
 
 pub fn descriptor(pool: &DescriptorPool, full_name: &str) -> Result<MessageDescriptor> {
     pool.get_message_by_name(full_name)
@@ -46,7 +46,7 @@ pub fn encode(descriptor: MessageDescriptor, text: &str) -> Result<Vec<u8>> {
 /// Wire bytes back to single-line prototext for the transcript; `None` when the content type
 /// names no known message.
 pub fn decode(pool: Option<&DescriptorPool>, content_type: &str, payload: &[u8]) -> Option<String> {
-    let full_name = content_type.split("type=").nth(1)?;
+    let full_name = message_name(content_type)?;
     let descriptor = pool?.get_message_by_name(full_name)?;
     match DynamicMessage::decode(descriptor, payload) {
         Ok(message) => Some(format!("{full_name}{{{}}}", message.to_text_format())),
@@ -57,7 +57,7 @@ pub fn decode(pool: Option<&DescriptorPool>, content_type: &str, payload: &[u8])
 /// Refuse a produce of a type the annex doesn't declare — produced messages are the app's
 /// public interface, and an undeclared one has no contract.
 pub fn check_declared(pool: Option<&DescriptorPool>, content_type: &str) -> Result<()> {
-    let Some(full_name) = content_type.split("type=").nth(1) else {
+    let Some(full_name) = message_name(content_type) else {
         return Ok(());
     };
     let declared = pool.is_some_and(|p| p.get_message_by_name(full_name).is_some());
