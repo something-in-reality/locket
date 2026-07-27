@@ -27,7 +27,7 @@
   );
 
   config.perSystem =
-    { system, ... }:
+    { config, system, ... }:
     let
       pkgs = import inputs.nixpkgs {
         inherit system;
@@ -118,16 +118,18 @@
       # Cargo.lock substitutes instead of recompiling every dependency.
       packages.deps = cargoArtifacts;
 
-      # Push that path to the cluster cache after a landing, so the next worktree's
-      # `nix flake check` substitutes the deps. Precondition (operator, set once):
-      # attic login 012 http://127.0.0.1:8090/012 <push-token>.
-      apps.push-deps = {
+      # `nix run .#fmt` — the whole tree, in the order the gates read it:
+      # cargo's own formatter for Rust, then treefmt for everything else.
+      apps.fmt = {
         type = "app";
         program = lib.getExe (
           pkgs.writeShellApplication {
-            name = "push-deps";
-            runtimeInputs = [ pkgs.attic-client ];
-            text = "attic push 012 ${cargoArtifacts}";
+            name = "fmt";
+            runtimeInputs = [ toolchain ];
+            text = ''
+              cargo fmt --all
+              ${lib.getExe config.formatter}
+            '';
           }
         );
       };
@@ -176,7 +178,6 @@
         projectRootFile = "flake.nix";
         programs.nixfmt.enable = true;
         programs.rustfmt.enable = true;
-        programs.taplo.enable = true;
       };
     };
 }
