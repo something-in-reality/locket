@@ -12,7 +12,7 @@ use iroh_blobs::Hash;
 use palm::converge::protocol::PathInfo;
 use serde::Deserialize;
 
-use super::{Store, gc};
+use super::{Store, fold, gc};
 
 /// `nix path-info --json`'s per-path record — the narinfo fields.
 #[derive(Deserialize)]
@@ -36,7 +36,8 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
     for (path, info) in paths {
-        let store_hash = hash_of(&path)?;
+        let store_hash =
+            fold::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
         let known = store
             .index
             .read()
@@ -112,15 +113,6 @@ fn dump(path: &str) -> Result<Vec<u8>> {
         bail!("nix-store --dump {path} exited with {}", out.status);
     }
     Ok(out.stdout)
-}
-
-/// The 32-character store hash of a `/nix/store/<hash>-<name>` path.
-fn hash_of(path: &str) -> Result<String> {
-    let base = base_name(path)?;
-    match base.split_once('-') {
-        Some((hash, _)) if hash.len() == 32 => Ok(hash.to_string()),
-        _ => bail!("`{path}` carries no store hash"),
-    }
 }
 
 fn base_name(path: &str) -> Result<String> {

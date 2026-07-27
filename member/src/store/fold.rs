@@ -192,7 +192,7 @@ impl State {
 }
 
 /// The 32-character store hash of a base name or full `/nix/store` path.
-fn store_hash(name: &str) -> Option<String> {
+pub(super) fn store_hash(name: &str) -> Option<String> {
     let base = name.strip_prefix("/nix/store/").unwrap_or(name);
     match base.split_once('-') {
         Some((hash, _)) if hash.len() == 32 => Some(hash.to_string()),
