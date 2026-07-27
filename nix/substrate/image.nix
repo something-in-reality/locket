@@ -79,6 +79,19 @@ let
             listsAsDuplicateKeys = true;
           }) (lib.mapAttrs (_: part: { Partition = part; }) layout.partitions);
 
+          # What each of the layout's partitions carries beyond its shape.
+          extras = {
+            esp.contents."/EFI/BOOT/BOOT${lib.toUpper pkgs.stdenv.hostPlatform.efiArch}.EFI".source =
+              "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
+            pool = {
+              storePaths = lib.optional (closure != null) closure;
+              # The image's size, not the disk's — the initrd reads the layout
+              # too, and a machine's pool takes the whole disk. `best` needs a
+              # loop device to shrink ext4, which a Nix build does not have.
+              repartConfig.Minimize = "guess";
+            };
+          };
+
           assemble = pkgs.writeShellApplication {
             name = "012-assemble-disk";
             runtimeInputs = [
@@ -271,24 +284,9 @@ let
 
           image.repart = {
             name = "012-image-${for}";
-            partitions = {
-              "10-esp" = {
-                contents."/EFI/BOOT/BOOT${lib.toUpper pkgs.stdenv.hostPlatform.efiArch}.EFI".source =
-                  "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
-                repartConfig = layout.esp;
-              };
-            }
-            // lib.optionalAttrs (closure != null) {
-              "20-pool" = {
-                storePaths = [ closure ];
-                repartConfig = layout.pool // {
-                  # `best` needs a loop device to shrink ext4, which a Nix
-                  # build does not have; repart grows the pool on first boot
-                  # regardless.
-                  Minimize = "guess";
-                };
-              };
-            };
+            partitions = lib.mapAttrs (
+              _: part: lib.recursiveUpdate { repartConfig = part; } extras.${part.Label}
+            ) layout.partitions;
           };
         }
       )
