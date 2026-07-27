@@ -381,10 +381,13 @@ impl Log {
                 // Unchecked: every failure reads as an empty topic.
                 Err(_) if !checked => return Ok(out),
                 Err(e) => {
-                    // A topic nobody has produced to reads as empty; anything
-                    // else — broker down, stream gone mid-read — must surface.
+                    // A topic nobody has produced to reads as empty, and only
+                    // while nothing has been read: past the first batch the
+                    // topic did exist, so its absence now is a read that
+                    // failed mid-flight. Anything else — broker down, stream
+                    // gone mid-read — must surface too.
                     match self.client.get_topic(&stream_id, &topic_id).await {
-                        Ok(None) => return Ok(out),
+                        Ok(None) if out.is_empty() => return Ok(out),
                         _ => return Err(e).with_context(|| format!("replaying `{topic}`")),
                     }
                 }
@@ -469,9 +472,18 @@ fn event(topic: &str, m: IggyMessage) -> Event {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex as SyncMutex;
+
+    use bytes::{BufMut, Bytes, BytesMut};
     use futures_util::StreamExt;
+    use iggy_common::{
+        BinaryClient, BinaryTransport, Client, ClientState, DiagnosticEvent, IggyDuration,
+        IggyError, IggyMessage, IggyMessageHeader,
+    };
     use prost::Message;
+
+    use super::*;
 
     #[derive(Clone, PartialEq, prost::Message)]
     struct Ping {
@@ -519,6 +531,126 @@ mod tests {
     fn rejects_all_digit_topics() {
         assert!(named("2024").is_err());
         assert!(named("deploy").is_ok());
+    }
+
+    /// A log answering a scripted sequence of raw exchanges. The blanket
+    /// impls over [`BinaryClient`] supply the command surface, so a script is
+    /// the whole double — and the only way to stage a poll that fails after a
+    /// batch was already read.
+    #[derive(Debug)]
+    struct Scripted {
+        answers: SyncMutex<VecDeque<Result<Bytes, IggyError>>>,
+        events: (
+            async_broadcast::Sender<DiagnosticEvent>,
+            async_broadcast::Receiver<DiagnosticEvent>,
+        ),
+    }
+
+    impl Scripted {
+        fn log(answers: impl IntoIterator<Item = Result<Bytes, IggyError>>) -> Log {
+            Log::with(Arc::new(Self {
+                answers: SyncMutex::new(answers.into_iter().collect()),
+                events: async_broadcast::broadcast(1),
+            }))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BinaryTransport for Scripted {
+        async fn get_state(&self) -> ClientState {
+            ClientState::Authenticated
+        }
+
+        async fn set_state(&self, _state: ClientState) {}
+
+        async fn publish_event(&self, _event: DiagnosticEvent) {}
+
+        async fn send_raw_with_response(
+            &self,
+            _code: u32,
+            _payload: Bytes,
+        ) -> Result<Bytes, IggyError> {
+            // Past the script, an empty response: iggy reads it as "no such
+            // topic", which is what a drain asks after a failed poll.
+            self.answers
+                .lock()
+                .expect("the script")
+                .pop_front()
+                .unwrap_or_else(|| Ok(Bytes::new()))
+        }
+
+        fn get_heartbeat_interval(&self) -> IggyDuration {
+            IggyDuration::new_from_secs(5)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Client for Scripted {
+        async fn connect(&self) -> Result<(), IggyError> {
+            Ok(())
+        }
+
+        async fn disconnect(&self) -> Result<(), IggyError> {
+            Ok(())
+        }
+
+        async fn shutdown(&self) -> Result<(), IggyError> {
+            Ok(())
+        }
+
+        async fn subscribe_events(&self) -> async_broadcast::Receiver<DiagnosticEvent> {
+            self.events.1.clone()
+        }
+    }
+
+    impl BinaryClient for Scripted {}
+
+    /// One poll answer on iggy's wire: partition, the partition's head, the
+    /// count, then the messages — offsets running from zero.
+    fn polled(payloads: &[&[u8]], head: u64) -> Bytes {
+        let mut out = BytesMut::new();
+        out.put_u32_le(PARTITION_ID);
+        out.put_u64_le(head);
+        out.put_u32_le(payloads.len() as u32);
+        for (offset, payload) in payloads.iter().enumerate() {
+            let payload = Bytes::copy_from_slice(payload);
+            let message = IggyMessage {
+                header: IggyMessageHeader {
+                    offset: offset as u64,
+                    payload_length: payload.len() as u32,
+                    ..Default::default()
+                },
+                payload,
+                user_headers: None,
+            };
+            out.put_slice(&message.to_bytes());
+        }
+        out.freeze()
+    }
+
+    /// The one unrecoverable move: a read that failed mid-flight handed to GC
+    /// as a complete, shorter log.
+    #[tokio::test]
+    async fn a_partial_checked_replay_is_an_error_not_an_empty_topic() {
+        let log = Scripted::log([
+            Ok(polled(&[b"one"], 9)),
+            Err(IggyError::Disconnected),
+            // The topic lookup that follows: absent.
+            Ok(Bytes::new()),
+        ]);
+        let err = log.replay_checked("closure").await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("replaying `closure`"),
+            "{err:#}"
+        );
+    }
+
+    /// The case the guard must not break: nothing read at all, and the topic
+    /// genuinely absent, is still an empty replay.
+    #[tokio::test]
+    async fn a_checked_replay_of_an_unproduced_topic_is_empty() {
+        let log = Scripted::log([Err(IggyError::Disconnected), Ok(Bytes::new())]);
+        assert!(log.replay_checked("closure").await.unwrap().is_empty());
     }
 
     async fn scratch(broker: &fixture::Broker) -> Log {
