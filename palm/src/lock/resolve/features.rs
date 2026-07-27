@@ -64,42 +64,80 @@ fn derived_uid(name: &str) -> u32 {
     3000 + (u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 27000)
 }
 
-pub(super) fn place_files(
-    root: &Path,
-    features: &[FeaturePath],
-    users: &[User],
-) -> Result<Vec<File>> {
-    let humans: Vec<String> = users
-        .iter()
-        .map(|u| u.name.clone())
-        .filter(|n| n != "root")
-        .collect();
+/// One file a feature places, and whether it is a `.secret` — the two kinds
+/// differ in how they travel, never in where they land.
+struct Placed {
+    secret: bool,
+    file: File,
+}
+
+/// Every file the features place, both kinds, in one walk: the tree names the
+/// destination and the owner, a `users/<name>` feature's `home/` tree lands in
+/// that user's home and any other's in each human's, and a `root/` tree lands
+/// at the absolute path from `/`. The `.secret` suffix marks the file, never
+/// its destination, so it comes off here.
+fn placed(root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<Vec<Placed>> {
     let mut out = Vec::new();
     for f in features {
         let unit = root.join("features").join(f.as_str());
         for p in walk(&unit)? {
-            if p.extension().is_some_and(|x| x == "secret") {
+            let Some((tree, sub)) = tree_of(&unit, &p) else {
                 continue;
-            }
-            match tree_of(&unit, &p) {
-                Some(("home", sub)) => {
+            };
+            let secret = p.extension().is_some_and(|x| x == "secret");
+            let sub = sub.strip_suffix(".secret").unwrap_or(&sub).to_string();
+            let src = rel(root, &p)?;
+            match tree {
+                "home" => {
                     let targets = match f.as_str().strip_prefix("users/") {
                         Some(user) => vec![user.to_string()],
-                        None => humans.clone(),
+                        None => humans.to_vec(),
                     };
                     for u in &targets {
-                        out.push(placed_home(u, rel(root, &p)?, &sub));
+                        out.push(Placed {
+                            secret,
+                            file: placed_home(u, src.clone(), &sub),
+                        });
                     }
                 }
-                Some(("root", sub)) => out.push(placed_root(rel(root, &p)?, &sub)),
-                _ => {}
+                // tree_of names one of two trees; the other is `root`.
+                _ => out.push(Placed {
+                    secret,
+                    file: placed_root(src, &sub),
+                }),
             }
         }
     }
     Ok(out)
 }
 
-pub fn placed_home(user: &str, src: String, sub: &str) -> File {
+/// The files composed into the closure — everything a push does not deliver.
+pub(super) fn place_files(
+    root: &Path,
+    features: &[FeaturePath],
+    humans: &[String],
+) -> Result<Vec<File>> {
+    Ok(placed(root, features, humans)?
+        .into_iter()
+        .filter(|p| !p.secret)
+        .map(|p| p.file)
+        .collect())
+}
+
+/// The files a push delivers, at the destinations the tree gives them.
+pub(crate) fn secrets(
+    root: &Path,
+    features: &[FeaturePath],
+    humans: &[String],
+) -> Result<Vec<File>> {
+    Ok(placed(root, features, humans)?
+        .into_iter()
+        .filter(|p| p.secret)
+        .map(|p| p.file)
+        .collect())
+}
+
+fn placed_home(user: &str, src: String, sub: &str) -> File {
     let base = format!("/home/{user}");
     File {
         src,

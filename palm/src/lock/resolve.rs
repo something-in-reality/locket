@@ -17,8 +17,7 @@ mod host;
 mod tree;
 
 pub use check::check;
-pub use features::{placed_home, placed_root};
-pub use tree::{rel, tree_of, walk};
+pub(crate) use features::secrets;
 
 use check::check_feature_dirs;
 use host::resolve_host;

@@ -20,7 +20,7 @@ const TREES: [&str; 2] = ["home", "root"];
 /// The placement tree `p` belongs to and its relative path within it; `None`
 /// for non-placement files. Skips components before the tree, so features can
 /// group modules (`git/home/`, `nix/root/`) without shadowing it.
-pub fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
+pub(super) fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
     let rel = p.strip_prefix(unit).ok()?;
     let mut comps = rel.components();
     let tree = comps
@@ -31,7 +31,7 @@ pub fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
 
 /// Every file under a tree, in deterministic order (sorted per directory) — the
 /// module and placement enumerations are built on it.
-pub fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
     WalkDir::new(dir)
         .sort_by_file_name()
         .into_iter()
@@ -45,7 +45,7 @@ pub fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-pub fn rel(root: &Path, p: &Path) -> Result<String> {
+pub(super) fn rel(root: &Path, p: &Path) -> Result<String> {
     Ok(p.strip_prefix(root)
         .with_context(|| format!("{} lies outside the repo", p.display()))?
         .to_string_lossy()

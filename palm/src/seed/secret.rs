@@ -11,45 +11,8 @@ use zeroize::Zeroizing;
 
 use crate::lock::File;
 use crate::lock::manifest::FeaturePath;
-use crate::lock::resolve::{placed_home, placed_root, rel, tree_of, walk};
+use crate::lock::resolve::secrets;
 use crate::seed::identity::{self, Seed};
-
-// Reuses non-secret placement primitives so secret and config placement share
-// one model — the tree is the sole source of destination and owner.
-pub(crate) fn placements(
-    root: &Path,
-    features: &[FeaturePath],
-    humans: &[String],
-) -> Result<Vec<File>> {
-    let mut out = Vec::new();
-    for f in features {
-        let unit = root.join("features").join(f.as_str());
-        for p in walk(&unit)? {
-            if p.extension().is_none_or(|x| x != "secret") {
-                continue;
-            }
-            let Some((tree, sub)) = tree_of(&unit, &p) else {
-                continue;
-            };
-            let sub = sub.strip_suffix(".secret").unwrap_or(&sub).to_string();
-            let src = rel(root, &p)?;
-            match tree {
-                "home" => {
-                    let targets = match f.as_str().strip_prefix("users/") {
-                        Some(user) => vec![user.to_string()],
-                        None => humans.to_vec(),
-                    };
-                    for u in &targets {
-                        out.push(placed_home(u, src.clone(), &sub));
-                    }
-                }
-                "root" => out.push(placed_root(src.clone(), &sub)),
-                _ => {}
-            }
-        }
-    }
-    Ok(out)
-}
 
 /// Every secret's opened plaintext with its placement — what a push delivers,
 /// home trees included: uids are derived facts of the lock, so ownership is
@@ -63,7 +26,7 @@ pub fn born_payloads(
     let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
         .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
     let mut out = Vec::new();
-    for f in placements(root, features, humans)? {
+    for f in secrets(root, features, humans)? {
         let sealed =
             std::fs::read(root.join(&f.src)).with_context(|| format!("reading {}", f.src))?;
         let plain = decrypt(&sealed, &identity)

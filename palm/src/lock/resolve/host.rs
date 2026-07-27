@@ -26,7 +26,13 @@ pub(super) fn resolve_host(
     let endpoint = identity::node_id(seed, cluster, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
-    let files = place_files(root, &features, &users)?;
+    // A feature naming no user places its `home/` tree in each of these.
+    let humans: Vec<String> = users
+        .iter()
+        .map(|u| u.name.clone())
+        .filter(|n| n != "root")
+        .collect();
+    let files = place_files(root, &features, &humans)?;
 
     let settings = match serde_json::to_value(&decl.settings)? {
         serde_json::Value::Object(map) => map,
@@ -34,7 +40,7 @@ pub(super) fn resolve_host(
     };
 
     let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
-    let persist = persist_set(host, &declared, &users, root, &features)?;
+    let persist = persist_set(host, &declared, &users, &humans, root, &features)?;
 
     Ok(Host {
         system,
@@ -57,6 +63,7 @@ fn persist_set(
     host: &str,
     declared: &[String],
     users: &[User],
+    humans: &[String],
     root: &Path,
     features: &[FeaturePath],
 ) -> Result<Vec<Persist>> {
@@ -83,12 +90,7 @@ fn persist_set(
             mode,
         });
     }
-    let humans: Vec<String> = users
-        .iter()
-        .map(|u| u.name.clone())
-        .filter(|n| n != "root")
-        .collect();
-    for f in crate::seed::secret::placements(root, features, &humans)? {
+    for f in super::features::secrets(root, features, humans)? {
         set.push(Persist {
             path: f.dst,
             kind: PersistKind::File,
