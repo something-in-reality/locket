@@ -97,9 +97,8 @@ pub struct Lock {
     pub signing_key: Option<String>,
     /// The delivery verifying key, hex — hosts check pushed secret bundles
     /// against it. A derived fact, like the signing key: the lock distributes
-    /// the trust, the seed holds the pen. Absent only in pre-derivation locks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deliver_key: Option<String>,
+    /// the trust, the seed holds the pen.
+    pub deliver_key: String,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. None: direct paths and mDNS only.
     pub relay: Option<String>,
@@ -149,9 +148,8 @@ pub struct User {
     pub module: Subpath,
     /// The account's uid, derived purely from the name — the same on every
     /// host and cluster, so a file's owner is a fact before the account
-    /// exists. Absent only in pre-derivation locks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uid: Option<u32>,
+    /// exists.
+    pub uid: u32,
 }
 
 /// One thing that survives a reboot on a pool host. Declared directories and

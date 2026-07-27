@@ -26,7 +26,7 @@ pub(super) fn enumerate_modules(
                 users.push(User {
                     name: user.to_string(),
                     module: subpath(root, &default_nix)?,
-                    uid: Some(derived_uid(user)),
+                    uid: derived_uid(user),
                 });
                 Some(default_nix)
             }
@@ -46,7 +46,7 @@ pub(super) fn enumerate_modules(
                     "uid collision: `{}` and `{}` both derive {} — rename one",
                     a.name,
                     b.name,
-                    a.uid.unwrap_or_default()
+                    a.uid
                 );
             }
         }

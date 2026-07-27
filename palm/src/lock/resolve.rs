@@ -131,7 +131,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
             .as_ref()
             .map(|_| crate::seed::identity::nix_signing_key(seed, &name))
             .transpose()?,
-        deliver_key: Some(crate::seed::identity::deliver_key(seed, &name)?),
+        deliver_key: crate::seed::identity::deliver_key(seed, &name)?,
         relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.
