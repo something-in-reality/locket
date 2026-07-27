@@ -14,6 +14,7 @@ let
   # rest of the distance is headroom.
   region = 1792;
   layout = import ../hardware/metal/layout.nix;
+  addrs = import ../cluster/addrs.nix;
 in
 # `for` is the system the image boots on, `on` the system building it. When
 # they differ the member daemon is cross-compiled; everything else builds for
@@ -158,6 +159,7 @@ let
         {
           imports = [
             "${modulesPath}/image/repart.nix"
+            ../hardware/metal/boot.nix
             (import ../hardware/metal/pool.nix { inherit (inputs) impermanence; })
           ];
 
@@ -188,36 +190,24 @@ let
 
           # Closure #1 is realised from the pool when it rode the image, and
           # through this machine's own face when it did not.
-          nix.settings.extra-substituters = [ "http://127.0.0.1:8090" ];
-
-          # Enrolment is unattended, so its console is the whole diagnostic.
-          # The last `console=` becomes /dev/console, so the serial port comes
-          # second — x86_64 would otherwise say everything to a VGA screen no
-          # droplet, headless machine or USB stick has.
-          boot.kernelParams = [
-            "console=tty0"
-            "console=${if pkgs.stdenv.hostPlatform.isx86_64 then "ttyS0" else "ttyAMA0"}"
-          ];
+          nix.settings.extra-substituters = [ "http://${addrs.substituter}" ];
 
           # Nothing installs a boot loader: the UKI at the removable-media
           # path is what the firmware runs, and the first converge installs
           # the machine's own from there.
           boot.loader.grub.enable = false;
+          boot.loader.systemd-boot.enable = lib.mkForce false;
           boot.uki.settings.UKI.Cmdline = "@${cmdline}";
           boot.uki.settings.UKI.Initrd = lib.mkForce "${ramdisk}/${config.system.boot.loader.initrdFile}";
 
-          # The medium is whatever the machine was handed: a USB stick, a
-          # virtio disk on a hypervisor or a droplet, or the SATA/NVMe drive
-          # the defaults already cover. x86_64 builds virtio as modules, so an
-          # initrd without these never finds its own disk.
+          # Beyond the boot contract's set: the loop device and squashfs the
+          # store rides in, and the virtio transports a generic image meets on
+          # a hypervisor.
           boot.initrd.availableKernelModules = [
             "loop"
             "squashfs"
-            "uas"
-            "virtio_blk"
             "virtio_mmio"
             "virtio_net"
-            "virtio_pci"
             "virtio_scsi"
           ];
 
