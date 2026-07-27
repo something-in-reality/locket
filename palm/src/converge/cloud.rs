@@ -10,7 +10,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::lock::manifest::{CloudDecl, Manifest, Relay};
+use crate::lock::manifest::{Manifest, Relay};
 use crate::lock::resolve::Resolved;
 use crate::proc;
 use crate::seed::identity::{self, Seed};
@@ -167,14 +167,8 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
         Some(Relay::Owned(decl)) => Some(decl),
         _ => None,
     };
-    // Cloud hosts, paired with the machine each declares.
-    let members: Vec<(&str, &CloudDecl)> = manifest
-        .nixos
-        .hosts
-        .iter()
-        .filter_map(|(h, d)| d.placement.cloud().map(|c| (h.as_str(), c)))
-        .collect();
-    if relay.is_none() && members.is_empty() {
+    let fleet = manifest.fleet();
+    if relay.is_none() && fleet.is_none() {
         return Ok(None);
     }
 
@@ -243,28 +237,25 @@ fn render(seed: &Seed, manifest: &Manifest, cluster: &str) -> Result<Option<Stri
         );
     }
 
-    if !members.is_empty() {
-        // The machine's whole content: a member droplet cannot be declared
-        // without the image it boots from.
-        let image = &manifest
-            .cluster
-            .cloud
-            .as_ref()
-            .context("[cluster.cloud] names no member image")?
-            .image;
-        let mut regions: Vec<&str> = members.iter().map(|(_, c)| c.region.as_str()).collect();
+    if let Some(fleet) = fleet {
+        let mut regions: Vec<&str> = fleet
+            .members
+            .iter()
+            .map(|(_, c)| c.region.as_str())
+            .collect();
         regions.sort_unstable();
         regions.dedup();
         images.insert(
             "member".into(),
             json!({
                 "name": "012-member",
-                "url": image,
+                "url": fleet.image,
                 "regions": regions,
             }),
         );
         let mut variables = Map::new();
-        for (host, decl) in &members {
+        for (host, decl) in &fleet.members {
+            let host = host.as_str();
             let (droplet, var) = member(host);
             // The medium is one host's: provisioning supplies the variable
             // and replaces the droplet; every other apply sees the default and

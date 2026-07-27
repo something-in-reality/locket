@@ -428,6 +428,13 @@ pub struct CloudDefaults {
     pub image: String,
 }
 
+/// The cluster's cloud fleet: the image its members boot from and the hosts a
+/// provider makes, read as one value.
+pub struct Fleet<'a> {
+    pub image: &'a str,
+    pub members: Vec<(&'a HostName, &'a CloudDecl)>,
+}
+
 /// `[cluster.services]` — what the cluster is. Every service names its hosts
 /// in the one shape; services with knobs extend it, none escape it.
 #[derive(Debug, Default, Deserialize)]
@@ -518,6 +525,24 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(text).context("parsing cluster manifest")?;
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// The cloud fleet, or `None` when the cluster places no host in the
+    /// cloud. `validate` holds the image and a cloud placement to a
+    /// biconditional, so the two arrive together — a renderer reading this
+    /// cannot meet a member without an image and has nothing left to refuse.
+    pub fn fleet(&self) -> Option<Fleet<'_>> {
+        let members: Vec<(&HostName, &CloudDecl)> = self
+            .nixos
+            .hosts
+            .iter()
+            .filter_map(|(host, decl)| decl.placement.cloud().map(|c| (host, c)))
+            .collect();
+        let image = self.cluster.cloud.as_ref()?;
+        (!members.is_empty()).then(|| Fleet {
+            image: &image.image,
+            members,
+        })
     }
 
     /// Invariants the types can't express alone: relations between fields.
@@ -715,6 +740,26 @@ mod tests {
         // Derived `Debug` renders the whole tree, so one comparison covers
         // every field the two spellings could differ on.
         assert_eq!(format!("{inline:?}"), format!("{headers:?}"));
+    }
+
+    #[test]
+    fn the_fleet_carries_its_image_with_its_members() {
+        let m = Manifest::parse(BOTH_PLACEMENTS).unwrap();
+        let fleet = m.fleet().unwrap();
+        assert_eq!(fleet.image, "https://example.com/member-v1.qcow2.gz");
+        assert_eq!(fleet.members.len(), 1);
+        assert_eq!(fleet.members[0].0.as_str(), "there");
+
+        let metal_only = Manifest::parse(
+            r#"
+            [nixos.hosts.here]
+            placement = "metal"
+            architecture = "aarch64"
+            features = []
+            "#,
+        )
+        .unwrap();
+        assert!(metal_only.fleet().is_none());
     }
 
     #[test]
