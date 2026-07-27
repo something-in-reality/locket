@@ -165,8 +165,10 @@ fn deny_clocks(linker: &mut Linker<State>) -> Result<()> {
     }
 
     linker.allow_shadowing(true);
-    // @0.2.12 is wasmtime-wasi's vendored WIT: shadowing reuses its instance
-    // entries, so every semver-compatible import keeps resolving here.
+    // These versions must be wasmtime-wasi's vendored WIT, or shadowing silently
+    // becomes definition: a bumped dependency creates a *new* instance beside the
+    // real clocks, `allow_shadowing` swallows it, and clocks stop trapping.
+    // `a_clock_call_traps` hand-writes the same version, so it is the guard.
     let mut wall = linker.instance("wasi:clocks/wall-clock@0.2.12")?;
     wall.func_wrap("now", |_, ()| deny::<(Datetime,)>("wall-clock.now"))?;
     wall.func_wrap("resolution", |_, ()| {
@@ -243,13 +245,36 @@ impl AppHost {
     ) -> Result<Self> {
         let loaded = lift(Component::new(engine, source.bytes()?))
             .with_context(|| format!("loading component {}", source.describe()))?;
-        check_grants(engine, &loaded, &produce, database.as_ref())?;
         let mut linker = Linker::<State>::new(engine);
         lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
         deny_clocks(&mut linker).context("deny clocks")?;
-        lift(App::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s))
-            .context("link capability hosts")?;
-        let pre = lift(AppPre::new(linker.instantiate_pre(&loaded)?)).context("pre-instantiate")?;
+        // A grant is a linked host, and nothing else: `instantiate_pre` walks every
+        // import and refuses each one no definition answers, so an ungranted
+        // capability cannot be reached — including one nobody anticipated.
+        // `types` is outside the grants: the exported `handle` takes a
+        // `types.message`, so every app imports it whatever it was granted.
+        lift(wit_types::add_to_linker::<_, HasSelf<_>>(
+            &mut linker,
+            |s| s,
+        ))
+        .context("link messaging types")?;
+        if !produce.is_empty() {
+            lift(wit_producer::add_to_linker::<_, HasSelf<_>>(
+                &mut linker,
+                |s| s,
+            ))
+            .context("link producer")?;
+        }
+        if database.is_some() {
+            lift(wit_postgres::add_to_linker::<_, HasSelf<_>>(
+                &mut linker,
+                |s| s,
+            ))
+            .context("link database")?;
+        }
+        let instance = lift(linker.instantiate_pre(&loaded))
+            .with_context(|| format!("linking under {}", grants(&produce, database.as_ref())))?;
+        let pre = lift(AppPre::new(instance)).context("pre-instantiate")?;
         Ok(AppHost {
             engine: engine.clone(),
             pre,
@@ -276,23 +301,18 @@ impl AppHost {
     }
 }
 
-/// A world import is a claim on a grant; refuse at load the imports the grants don't cover,
-/// so a misplaced app fails loudly before its first event.
-fn check_grants(
-    engine: &Engine,
-    component: &Component,
-    produce: &[String],
-    database: Option<&Database>,
-) -> Result<()> {
-    for (import, _) in component.component_type().imports(engine) {
-        if import.starts_with("spin:postgres/postgres@") && database.is_none() {
-            anyhow::bail!("world imports {import} but no database role is granted");
-        }
-        if import.starts_with("wasi:messaging/producer@") && produce.is_empty() {
-            anyhow::bail!("world imports {import} but no produce topics are granted");
-        }
-    }
-    Ok(())
+/// The app's grants as one sentence, so the linker's "no matching implementation" names the
+/// capability the app lacks beside the ones it holds.
+fn grants(produce: &[String], database: Option<&Database>) -> String {
+    format!(
+        "the app's grants — produce: {}, database: {}",
+        if produce.is_empty() {
+            "none".to_owned()
+        } else {
+            produce.join(", ")
+        },
+        database.map_or("none", |d| d.role.noun()),
+    )
 }
 
 /// The engine every app on this host shares. Epoch interruption is the cancellation floor;
@@ -357,6 +377,36 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The grant boundary is the linker's own: an import nothing granted has no
+    // definition, so `instantiate_pre` refuses it by name — and the context says
+    // which grants the app does hold.
+    #[test]
+    fn an_ungranted_import_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let component = dir.path().join("app.wat");
+        std::fs::write(
+            &component,
+            r#"(component
+              (import "spin:postgres/postgres@4.2.0"
+                (instance (export "open" (func (param "address" string)))))
+            )"#,
+        )
+        .unwrap();
+        let err = AppHost::load(
+            &engine().unwrap(),
+            &Source::Path(component),
+            Sink::Tape(Tape::default()),
+            Vec::new(),
+            None,
+            Stdout::Inherit,
+        )
+        .err()
+        .expect("an ungranted import must not link");
+        let report = format!("{err:#}");
+        assert!(report.contains("spin:postgres/postgres@4.2.0"), "{report}");
+        assert!(report.contains("database: none"), "{report}");
+    }
 
     // The floor's clock cut is a linker shadow, not a ctx clock — prove a
     // guest clock call actually traps through the shadowed definition.
