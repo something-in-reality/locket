@@ -1,24 +1,45 @@
-# The pool layout: the disk recipe's mounts, /nix and /persist bound from the
-# pool, and the persist set — the readable list of what survives a reboot.
-# Everything else is reborn at boot.
-{ disko, impermanence }:
+# The pool: the layout's two partitions mounted, a tmpfs root so a reboot is a
+# reinstall, /nix and /persist bound out of the pool, and the persist set — the
+# readable list of what survives that reboot. Everything else is reborn at boot.
+{ impermanence }:
 { config, lib, ... }:
 let
+  layout = import ./layout.nix;
+  by = part: "/dev/disk/by-partlabel/${part.Label}";
+
   # The host's persist facts from the lock: declared directories plus every
   # delivered secret's destination, ownership derived by palm.
   facts = config.cluster.hosts.${config.networking.hostName}.persist or [ ];
   of = kind: lib.filter (p: p.kind == kind) facts;
 in
 {
-  imports = [
-    disko.nixosModules.disko
-    impermanence.nixosModules.impermanence
-    (import ./disk.nix "/dev/012-enroll-target")
-  ];
+  imports = [ impermanence.nixosModules.impermanence ];
 
-  # The binds' source: stage 1 must mount the pool before anything bound
-  # from it.
-  fileSystems."/pool".neededForBoot = true;
+  fileSystems."/" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [
+      "defaults"
+      "size=50%"
+      "mode=0755"
+    ];
+  };
+
+  fileSystems."/boot" = {
+    device = by layout.esp;
+    fsType = layout.esp.Format;
+    options = [ "umask=0077" ];
+  };
+
+  # The binds' source: stage 1 must mount the pool before anything bound from
+  # it. autoResize because repart grows the partition and not the filesystem
+  # in it.
+  fileSystems."/pool" = {
+    device = by layout.pool;
+    fsType = layout.pool.Format;
+    neededForBoot = true;
+    autoResize = true;
+  };
 
   fileSystems."/nix" = {
     device = "/pool/nix";
