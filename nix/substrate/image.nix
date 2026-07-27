@@ -123,19 +123,23 @@ let
               }
 
               disk=""
-              if [ -r "$loader" ]; then
+              if [ -d /sys/firmware/efi ]; then
                 # systemd-stub publishes the partition the firmware loaded the
-                # UKI from, which is where the ESP is — not a guess. efivarfs
-                # prefixes four attribute bytes, and the value is UTF-16LE:
-                # for an ASCII UUID, the same bytes with the NULs taken out.
-                # The firmware spells it in capitals and udev in lower case.
+                # UKI from, which is where the ESP is — not a guess. Its absence
+                # is an HTTP boot or an unmounted efivarfs, and neither makes
+                # the one-disk rule below true.
+                [ -r "$loader" ] || refuse "an EFI boot with no LoaderDevicePartUUID"
+                # efivarfs prefixes four attribute bytes, and the value is
+                # UTF-16LE: for an ASCII UUID, the same bytes with the NULs
+                # taken out. The firmware spells it in capitals and udev in
+                # lower case.
                 uuid=$(tail -c +5 "$loader" | tr -d '\0' | tr '[:upper:]' '[:lower:]')
                 part="/dev/disk/by-partuuid/$uuid"
                 [ -b "$part" ] || refuse "booted from partition $uuid, which this machine does not have"
                 disk=$(parent "$(readlink -f "$part")") || refuse "partition $uuid is a whole disk"
                 echo "012: booted from $part; assembling $disk"
               else
-                # Netbooted: nothing was loaded off a disk, and the only safe
+                # No EFI: nothing was loaded off a disk, and the only safe
                 # reading of "the disk" is that there is exactly one.
                 count=0
                 for sys in /sys/block/*; do
@@ -145,8 +149,8 @@ let
                   disk="/dev/''${sys##*/}"
                   count=$((count + 1))
                 done
-                [ "$count" -eq 1 ] || refuse "netbooted, and this machine has $count non-removable disks"
-                echo "012: netbooted; the one disk is $disk"
+                [ "$count" -eq 1 ] || refuse "no EFI, and this machine has $count non-removable disks"
+                echo "012: no EFI; the one disk is $disk"
               fi
 
               systemd-repart --definitions=/etc/repart.d --dry-run=no --empty=allow "$disk"
