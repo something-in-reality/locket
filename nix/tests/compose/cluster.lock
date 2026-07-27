@@ -1,0 +1,163 @@
+{
+  "cluster": "fixture",
+  "log": {
+    "hosts": [
+      "metal"
+    ]
+  },
+  "database": {
+    "hosts": [
+      "metal"
+    ]
+  },
+  "builder": {
+    "hosts": [
+      "metal"
+    ],
+    "jobs": 8,
+    "cores": 4,
+    "memory": "6G"
+  },
+  "object": {
+    "hosts": [
+      "metal"
+    ],
+    "grace_days": 30
+  },
+  "signing_key": "fixture:WztfuPbdnsfmD/gsYbfIJupFsdcKyP+W8vQX6XdPrZ0=",
+  "deliver_key": "e4bbfa094160e02bb23e1835ab18b46f031506f25ffcdfa9c728710bcf5e94e1",
+  "relay": "default",
+  "pin": {
+    "type": "path",
+    "narHash": "sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk="
+  },
+  "hosts": {
+    "cloud": {
+      "system": "x86_64-linux",
+      "placement": {
+        "cloud": "digital-ocean",
+        "size": "s-1vcpu-2gb",
+        "region": "syd1"
+      },
+      "persist": [
+        {
+          "path": "/run/secrets/token",
+          "kind": "file",
+          "user": "root",
+          "group": "root",
+          "mode": "0600"
+        }
+      ],
+      "features": [
+        "base",
+        "users/dyl"
+      ],
+      "users": [
+        {
+          "name": "dyl",
+          "module": "features/users/dyl/default.nix",
+          "uid": 19906
+        }
+      ],
+      "settings": {},
+      "endpoint": "01b22c4905a6ff21aca64fa00e18b3028653a5d99a30ae63eba72ca44e4921a1",
+      "modules": [
+        "features/base/default.nix"
+      ],
+      "files": [
+        {
+          "src": "features/base/root/etc/issue",
+          "dst": "/etc/issue",
+          "owner": "root",
+          "group": "root",
+          "dirs": []
+        },
+        {
+          "src": "features/users/dyl/home/.config/git/config",
+          "dst": "/home/dyl/.config/git/config",
+          "owner": "dyl",
+          "group": "users",
+          "dirs": [
+            "/home/dyl/.config",
+            "/home/dyl/.config/git"
+          ]
+        }
+      ]
+    },
+    "metal": {
+      "system": "aarch64-linux",
+      "placement": "metal",
+      "persist": [
+        {
+          "path": "/home/dyl",
+          "kind": "dir",
+          "user": "dyl",
+          "group": "users",
+          "mode": "0700"
+        },
+        {
+          "path": "/var/lib/private/012-log",
+          "kind": "dir",
+          "user": "root",
+          "group": "root",
+          "mode": "0755"
+        },
+        {
+          "path": "/var/lib/postgresql",
+          "kind": "dir",
+          "user": "root",
+          "group": "root",
+          "mode": "0755"
+        },
+        {
+          "path": "/run/secrets/token",
+          "kind": "file",
+          "user": "root",
+          "group": "root",
+          "mode": "0600"
+        }
+      ],
+      "features": [
+        "base",
+        "editor",
+        "users/dyl"
+      ],
+      "users": [
+        {
+          "name": "dyl",
+          "module": "features/users/dyl/default.nix",
+          "uid": 19906
+        }
+      ],
+      "settings": {
+        "editor": {
+          "program": "helix"
+        }
+      },
+      "endpoint": "017902dd1e70e0e116191fe68d33f9b7f7a9e534ce3f33c49b3cbbc2d039e3d0",
+      "modules": [
+        "features/base/default.nix",
+        "features/editor/default.nix"
+      ],
+      "files": [
+        {
+          "src": "features/base/root/etc/issue",
+          "dst": "/etc/issue",
+          "owner": "root",
+          "group": "root",
+          "dirs": []
+        },
+        {
+          "src": "features/users/dyl/home/.config/git/config",
+          "dst": "/home/dyl/.config/git/config",
+          "owner": "dyl",
+          "group": "users",
+          "dirs": [
+            "/home/dyl/.config",
+            "/home/dyl/.config/git"
+          ]
+        }
+      ]
+    }
+  }
+}

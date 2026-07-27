@@ -182,6 +182,36 @@
           ];
           pkgs.runCommand "route-merge" { } "touch $out";
 
+        # The lock palm writes is a lock compose can read: the committed
+        # fixture is the lock `palm/tests/resolve.rs` asserts resolve emits,
+        # carried through the one interpreter to every host's toplevel. Both
+        # architectures and both placements, since compose forks on
+        # `placement ? cloud`. Evaluation only — forcing `drvPath`
+        # instantiates, never builds. It is the one gate whose absence is
+        # discovered after `palm push` has made a rev truth.
+        lock-composes =
+          let
+            lock = builtins.fromJSON (builtins.readFile ../tests/compose/cluster.lock);
+            # What palm injects at build time (converge/nix.rs): the committed
+            # lock carries the hash alone, the build supplies the tree it
+            # re-materialised, and fetchTree verifies one against the other.
+            # `nix hash path nix/tests/compose/tree` re-pins an edited fixture.
+            pinned = lock // {
+              pin = lock.pin // {
+                path = "${../tests/compose/tree}";
+              };
+            };
+            drvPaths = lib.mapAttrsToList (_: host: host.config.system.build.toplevel.drvPath) (
+              inputs.self.lib.composeLock pinned
+            );
+          in
+          builtins.addErrorContext (
+            "the lock palm writes is not a lock compose can read — "
+            + "nix/tests/compose/cluster.lock is the lock palm/tests/resolve.rs asserts resolve "
+            + "emits, and lib.composeLock must interpret it; a break here is discovered after "
+            + "`palm push` has made a rev truth"
+          ) (builtins.deepSeq drvPaths (pkgs.runCommand "lock-composes" { } "touch $out"));
+
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.
         wit-template-drift = pkgs.runCommand "wit-template-drift" { } ''
