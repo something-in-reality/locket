@@ -2,6 +2,7 @@
 //! the feature tree, realise and root paths.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -212,8 +213,19 @@ fn copy_pinnable(src: &Path, dst: &Path) -> Result<()> {
                 fs::create_dir_all(parent)
                     .with_context(|| format!("creating {}", parent.display()))?;
             }
-            fs::copy(entry.path(), &to)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
+            // The walk does not follow links; `fs::copy` does. Copying one
+            // writes its target's bytes under its name, and git stores a link
+            // — so the staged tree would hash differently from every tree
+            // `fetchTree` derives from the rev, and every build would die
+            // there.
+            if entry.file_type().is_symlink() {
+                let target = fs::read_link(entry.path())
+                    .with_context(|| format!("reading the link {}", entry.path().display()))?;
+                symlink(&target, &to).with_context(|| format!("linking {}", to.display()))?;
+            } else {
+                fs::copy(entry.path(), &to)
+                    .with_context(|| format!("copying {}", entry.path().display()))?;
+            }
         }
     }
     Ok(())
@@ -227,4 +239,50 @@ fn store_add(path: &Path, name: &str) -> Result<String> {
         "nix store add",
     )?;
     Ok(out.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A NAR distinguishes a link from its target, so a staged link copied as
+    /// a regular file hashes differently from the tree `fetchTree` derives
+    /// from the rev — and the pin agrees with no tree at all. A link to a
+    /// directory fails loudly; a link to a file diverges in silence.
+    #[test]
+    fn a_staged_link_is_still_a_link() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::create_dir(src.path().join("dir")).unwrap();
+        fs::write(src.path().join("dir/real"), b"bytes").unwrap();
+        fs::write(src.path().join("dir/key.secret"), b"secret").unwrap();
+        for (name, target) in [
+            ("to-file", "dir/real"),
+            ("to-dir", "dir"),
+            ("to-nowhere", "dir/gone"),
+            ("key.secret", "dir/key.secret"),
+        ] {
+            symlink(target, src.path().join(name)).unwrap();
+        }
+
+        let staged = dst.path().join("features");
+        copy_pinnable(src.path(), &staged).unwrap();
+
+        for (name, target) in [
+            ("to-file", "dir/real"),
+            ("to-dir", "dir"),
+            ("to-nowhere", "dir/gone"),
+        ] {
+            let link = staged.join(name);
+            assert!(
+                link.symlink_metadata().unwrap().file_type().is_symlink(),
+                "{name} was staged as a regular file"
+            );
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new(target));
+        }
+        assert_eq!(fs::read(staged.join("dir/real")).unwrap(), b"bytes");
+        // Nothing secret rides the store, by name — a link is no exception.
+        assert!(staged.join("key.secret").symlink_metadata().is_err());
+        assert!(!staged.join("dir/key.secret").exists());
+    }
 }
