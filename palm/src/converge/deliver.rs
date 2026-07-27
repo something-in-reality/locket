@@ -193,4 +193,65 @@ mod tests {
         assert!(vk.verify(b"payload", &sig).is_ok());
         assert!(vk.verify(b"tampered", &sig).is_err());
     }
+
+    /// Delivery is every host's, not a role's: a host holding nothing is still
+    /// pushed its own opener, so `/var/lib/secrets` is a member fact and the
+    /// hardware persists it unconditionally.
+    #[test]
+    fn a_host_holding_no_role_is_delivered_its_opener() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let write = |rel: &str, body: &str| {
+            let path = repo.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture dirs");
+            std::fs::write(path, body).expect("fixture file");
+        };
+        write("features/base/default.nix", "{ }\n");
+        write(
+            "clusters/dev/cluster.toml",
+            r#"
+            [nixos]
+            features = ["base"]
+
+            [cluster.services]
+            log = { hosts = ["a"] }
+            builder = { hosts = ["a"] }
+
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            features = []
+
+            [nixos.hosts.b]
+            placement = "metal"
+            architecture = "aarch64"
+            features = []
+            "#,
+        );
+
+        let seed = Seed::test_only([7u8; 32]);
+        let resolved = crate::lock::resolve::resolve(&seed, &repo.path().join("clusters/dev"))
+            .expect("resolve");
+        let destinations = |host| {
+            derived(&seed, &resolved, host)
+                .expect("derived")
+                .into_iter()
+                .map(|(dst, _)| dst)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            destinations("b"),
+            [
+                "/var/lib/secrets/identity.age",
+                "/var/lib/secrets/log.token"
+            ]
+        );
+        // The role-carried credentials land beside them, on the host that holds
+        // the role — the same directory, a longer list.
+        assert!(
+            destinations("a").contains(&"/var/lib/secrets/nix-signing.key".to_string()),
+            "{:?}",
+            destinations("a")
+        );
+    }
 }

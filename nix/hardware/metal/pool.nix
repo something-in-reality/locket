@@ -11,6 +11,29 @@ let
   # delivered secret's destination, ownership derived by palm.
   facts = config.cluster.hosts.${config.networking.hostName}.persist or [ ];
   of = kind: lib.filter (p: p.kind == kind) facts;
+
+  # What survives on any member, then what this host's lock adds.
+  directories = [
+    { directory = "/var/lib/nixos"; }
+    # The identity key's home — every member holds one.
+    { directory = "/var/lib/012-member"; }
+    # Where every delivered credential lands — every member is pushed at
+    # least its own opener. The files are 0600, so the directory is root's.
+    {
+      directory = "/var/lib/secrets";
+      mode = "0700";
+    }
+    { directory = "/var/lib/systemd"; }
+    { directory = "/var/log"; }
+  ]
+  ++ map (p: {
+    directory = p.path;
+    inherit (p) user group mode;
+  }) (of "dir");
+
+  # A file inside a persisted directory rides that mount; a second mount over
+  # the same path would race the first.
+  covered = p: lib.any (d: lib.hasPrefix "${d.directory}/" p.path) directories;
 in
 {
   imports = [ impermanence.nixosModules.impermanence ];
@@ -56,17 +79,7 @@ in
 
   environment.persistence."/persist" = {
     hideMounts = true;
-    directories = [
-      "/var/lib/nixos"
-      # The identity key's home — every member holds one.
-      "/var/lib/012-member"
-      "/var/lib/systemd"
-      "/var/log"
-    ]
-    ++ map (p: {
-      directory = p.path;
-      inherit (p) user group mode;
-    }) (of "dir");
+    inherit directories;
     files = [
       "/etc/machine-id"
       "/etc/ssh/ssh_host_ed25519_key"
@@ -77,6 +90,6 @@ in
     ++ map (p: {
       file = p.path;
       parentDirectory = { inherit (p) user group; };
-    }) (of "file");
+    }) (lib.filter (p: !covered p) (of "file"));
   };
 }

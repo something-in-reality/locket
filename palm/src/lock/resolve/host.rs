@@ -89,13 +89,6 @@ fn persist_set(
         .filter(|n| n != "root")
         .collect();
     for f in crate::seed::secret::placements(root, features, &humans)? {
-        // A secret already inside a persisted directory rides that mount.
-        if set
-            .iter()
-            .any(|p| f.dst.starts_with(&format!("{}/", p.path)))
-        {
-            continue;
-        }
         set.push(Persist {
             path: f.dst,
             kind: PersistKind::File,

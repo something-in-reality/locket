@@ -94,16 +94,11 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
     for (host, decl) in &manifest.nixos.hosts {
         // Cluster-role state joins the persist set, derived — a cluster fact
         // implies what must survive on its host (the roles table).
-        let held: Vec<_> = roles.iter().filter(|r| r.host == Some(host)).collect();
-        let mut service_state: Vec<String> = held
+        let service_state: Vec<String> = roles
             .iter()
+            .filter(|r| r.host == Some(host))
             .flat_map(|r| r.state.iter().map(|s| (*s).to_string()))
             .collect();
-        // Derived credentials land under /var/lib/secrets and must outlive
-        // tmpfs like any delivered secret.
-        if held.iter().any(|r| r.credential.is_some()) {
-            service_state.push("/var/lib/secrets".into());
-        }
         hosts.insert(
             host.clone(),
             resolve_host(
