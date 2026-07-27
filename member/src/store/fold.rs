@@ -19,8 +19,7 @@ pub type Index = Arc<RwLock<State>>;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct State {
-    /// The closure topic by store hash. The hash determines the path's
-    /// content, so re-delivery repeats the same fact.
+    /// The closure topic by store hash, newest fact per hash.
     facts: HashMap<String, Fact>,
     /// Every Deploy per host, keyed by log offset — the newest roots, the
     /// rest are supersession history the grace window reads.
@@ -30,8 +29,11 @@ pub struct State {
 #[derive(Debug, PartialEq)]
 struct Fact {
     info: PathInfo,
-    /// Newest publication time on the log (μs) — a rebuild refreshes the
-    /// expiry window of a never-deployed path.
+    /// Where this fact sits on the closure topic — one partition, so the
+    /// offset totally orders the facts for a store hash.
+    offset: u64,
+    /// Its publication time on the log (μs) — a rebuild refreshes the expiry
+    /// window of a never-deployed path.
     ts: u64,
 }
 
@@ -65,16 +67,19 @@ pub struct Held {
 }
 
 impl State {
-    /// Fold one closure fact in: an idempotent insert keyed by store hash,
-    /// keeping the newest publication time.
-    pub fn fact(&mut self, info: PathInfo, ts: u64) {
+    /// Fold one closure fact in, keyed by store hash: the newest wins whole.
+    /// The store hash fixes the path's content but not its narinfo — a
+    /// re-sign under a rotated cluster key publishes the same hash with
+    /// different `Sig` lines, and a member trusting only the new key rejects
+    /// the path if the fold keeps the first set.
+    pub fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
         match self.facts.entry(info.store_hash.clone()) {
-            Entry::Occupied(mut have) => {
-                let fact = have.get_mut();
-                fact.ts = fact.ts.max(ts);
+            Entry::Occupied(mut have) if offset > have.get().offset => {
+                have.insert(Fact { info, offset, ts });
             }
+            Entry::Occupied(_) => {}
             Entry::Vacant(slot) => {
-                slot.insert(Fact { info, ts });
+                slot.insert(Fact { info, offset, ts });
             }
         }
     }
@@ -207,10 +212,12 @@ async fn facts(log: Log, index: Index) -> Result<()> {
         let event = event.context("reading the closure topic")?;
         if event.is::<PathInfo>() {
             match event.decode::<PathInfo>() {
-                Ok(fact) => index
-                    .write()
-                    .expect("index lock")
-                    .fact(fact, event.timestamp),
+                Ok(fact) => {
+                    index
+                        .write()
+                        .expect("index lock")
+                        .fact(fact, event.offset, event.timestamp)
+                }
                 Err(e) => warn!(
                     error = format!("{e:#}"),
                     offset = event.offset,
@@ -298,10 +305,10 @@ mod tests {
     #[test]
     fn the_newest_deploy_roots_the_references_closure() {
         let mut state = State::default();
-        state.fact(fact(1, &[2]), 100);
-        state.fact(fact(2, &[3, 2]), 100);
-        state.fact(fact(3, &[]), 100);
-        state.fact(fact(4, &[]), 100);
+        state.fact(fact(1, &[2]), 0, 100);
+        state.fact(fact(2, &[3, 2]), 1, 100);
+        state.fact(fact(3, &[]), 2, 100);
+        state.fact(fact(4, &[]), 3, 100);
         state.deploy(deploy("a", 1), 0, 200);
 
         let live = state.liveness(GRACE, 300);
@@ -316,9 +323,9 @@ mod tests {
     #[test]
     fn a_superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
         let mut state = State::default();
-        state.fact(fact(1, &[2]), 100);
-        state.fact(fact(2, &[]), 100);
-        state.fact(fact(5, &[2]), 100);
+        state.fact(fact(1, &[2]), 0, 100);
+        state.fact(fact(2, &[]), 1, 100);
+        state.fact(fact(5, &[2]), 2, 100);
         state.deploy(deploy("a", 1), 0, 1000);
         state.deploy(deploy("a", 5), 1, 2000);
 
@@ -340,7 +347,7 @@ mod tests {
     fn a_held_deploy_resolves_as_facts_land() {
         let mut state = State::default();
         state.deploy(deploy("a", 1), 0, 200);
-        state.fact(fact(1, &[2]), 100);
+        state.fact(fact(1, &[2]), 0, 100);
 
         let live = state.liveness(GRACE, 300);
         assert_eq!(rooted(&live), vec![1]);
@@ -353,7 +360,7 @@ mod tests {
             }]
         );
 
-        state.fact(fact(2, &[]), 250);
+        state.fact(fact(2, &[]), 1, 250);
         let live = state.liveness(GRACE, 300);
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![1, 2]);
@@ -364,10 +371,10 @@ mod tests {
     #[test]
     fn a_never_deployed_fact_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
-        state.fact(fact(4, &[]), 100);
+        state.fact(fact(4, &[]), 0, 100);
         assert!(state.liveness(GRACE, 101 + GRACE).grace.is_empty());
 
-        state.fact(fact(4, &[]), 500);
+        state.fact(fact(4, &[]), 1, 500);
         assert_eq!(
             state.liveness(GRACE, 101 + GRACE).grace,
             BTreeMap::from([(hash(4), 500 + GRACE)])
@@ -375,15 +382,26 @@ mod tests {
     }
 
     /// Reversed, rotated, and every event delivered twice: state and the
-    /// liveness derived from it must not notice.
+    /// liveness derived from it must not notice. Every path appears twice,
+    /// re-signed under a rotated key the second time, so the fold has two
+    /// different facts per store hash to converge on rather than one fact
+    /// repeated.
     #[test]
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {
-            Fact(PathInfo, u64),
+            Fact(PathInfo, u64, u64),
             Deploy(Deploy, u64, u64),
         }
+        let signed = |n: u8, key: &str| PathInfo {
+            signatures: vec![format!("{key}:{n}")],
+            ..fact(n, &[(n + 1) % 8])
+        };
         let events: Vec<Ev> = (0..8)
-            .map(|n| Ev::Fact(fact(n, &[(n + 1) % 8]), 100 + u64::from(n)))
+            .map(|n| Ev::Fact(signed(n, "retired"), u64::from(n), 100 + u64::from(n)))
+            .chain(
+                (0..8)
+                    .map(|n| Ev::Fact(signed(n, "cluster"), 8 + u64::from(n), 200 + u64::from(n))),
+            )
             .chain([
                 Ev::Deploy(deploy("a", 1), 0, 1000),
                 Ev::Deploy(deploy("a", 3), 1, 2000),
@@ -391,7 +409,7 @@ mod tests {
             ])
             .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
-            Ev::Fact(info, ts) => state.fact(info.clone(), *ts),
+            Ev::Fact(info, offset, ts) => state.fact(info.clone(), *offset, *ts),
             Ev::Deploy(d, offset, ts) => state.deploy(d.clone(), *offset, *ts),
         };
 
@@ -413,5 +431,11 @@ mod tests {
             ordered.liveness(GRACE, 4000),
             shuffled.liveness(GRACE, 4000)
         );
+        // And what converged is the re-signed fact, whatever order it
+        // arrived in: a member trusting only the current key must be served
+        // the current signatures.
+        for state in [&ordered, &shuffled] {
+            assert_eq!(state.info(&hash(3)).unwrap().signatures, ["cluster:3"]);
+        }
     }
 }

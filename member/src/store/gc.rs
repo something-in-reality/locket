@@ -81,7 +81,7 @@ pub async fn mark(sweep: Sweep) -> Result<HashSet<Hash>> {
     let mut state = fold::State::default();
     for event in sweep.log.replay_checked(protocol::CLOSURE).await? {
         if event.is::<PathInfo>() {
-            state.fact(event.decode()?, event.timestamp);
+            state.fact(event.decode()?, event.offset, event.timestamp);
         }
     }
     for event in sweep.log.replay_checked(protocol::DEPLOY).await? {
