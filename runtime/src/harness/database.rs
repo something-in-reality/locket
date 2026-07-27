@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Ephemeral {
     child: Child,
@@ -18,6 +19,23 @@ pub struct Ephemeral {
 
 impl Drop for Ephemeral {
     fn drop(&mut self) {
+        // The postmaster releases its SysV shared-memory segment from an exit handler, so a
+        // SIGKILLed one strands the segment; the key is the data directory's inode, and the
+        // directory is a fresh tempdir, so no later postmaster recognises the stale segment
+        // as its own and reclaims it. macOS caps the system at 32 (`kern.sysv.shmmni`), which
+        // a couple of dozen runs exhaust — after which `initdb` fails for want of shared
+        // memory in whatever test runs next. SIGQUIT is the stop mode that reaches the
+        // handler without waiting on connections a replay still holds; SIGKILL stays as the
+        // deadline's fallback, so a wedged postmaster costs a segment and not the suite.
+        unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGQUIT) };
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
