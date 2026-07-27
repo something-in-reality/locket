@@ -66,6 +66,15 @@ pub struct Held {
     pub missing: Vec<String>,
 }
 
+impl Liveness {
+    /// The one merge rule for the grace map: a hash reached by several routes
+    /// keeps the latest deadline any of them asks for.
+    fn hold(&mut self, hash: String, deadline: u64) {
+        let slot = self.grace.entry(hash).or_default();
+        *slot = (*slot).max(deadline);
+    }
+}
+
 impl State {
     /// Fold one closure fact in, keyed by store hash: the newest wins whole.
     /// The store hash fixes the path's content but not its narinfo — a
@@ -133,14 +142,12 @@ impl State {
             }
         }
         for (hash, fact) in &self.facts {
-            if !live.rooted.contains(hash) && !live.grace.contains_key(hash) {
-                let deadline = fact.ts.saturating_add(grace);
-                if deadline > now {
-                    live.grace.insert(hash.clone(), deadline);
-                }
+            let deadline = fact.ts.saturating_add(grace);
+            if deadline > now {
+                live.hold(hash.clone(), deadline);
             }
         }
-        // A path both rooted and in some superseded closure is rooted.
+        // Rooted wins over grace, by whichever route grace claimed it.
         for hash in &live.rooted {
             live.grace.remove(hash);
         }
@@ -148,7 +155,7 @@ impl State {
     }
 
     /// One closure walk from `toplevel` over the references graph, into the
-    /// rooted set (`deadline` none) or the grace map (latest deadline wins).
+    /// rooted set (`deadline` none) or the grace map.
     fn walk(&self, host: &str, toplevel: &str, deadline: Option<u64>, live: &mut Liveness) {
         let mut missing = Vec::new();
         let mut queue = Vec::new();
@@ -175,10 +182,7 @@ impl State {
                 None => {
                     live.rooted.insert(hash);
                 }
-                Some(deadline) => {
-                    let slot = live.grace.entry(hash).or_default();
-                    *slot = (*slot).max(deadline);
-                }
+                Some(deadline) => live.hold(hash, deadline),
             }
         }
         if !missing.is_empty() {
