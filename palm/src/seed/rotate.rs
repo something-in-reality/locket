@@ -1,7 +1,7 @@
 //! Seed rotation: everything the seed derives — identities, the secret
 //! recipient — re-derives under the new one. Every `.secret` in the repo is
 //! resealed and every cluster re-locked; delivery rides the push that
-//! follows. A host whose identity must change is born again from a freshly
+//! follows. A host whose identity must change re-enrols from a freshly
 //! stamped image — new identity keys never ride the log.
 
 use std::path::Path;

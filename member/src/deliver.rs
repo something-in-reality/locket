@@ -16,7 +16,7 @@ use tracing::{info, warn};
 /// The wire is palm's — its constant names it.
 pub use palm::converge::deliver::ALPN;
 
-/// This host's opener, delivered at birth and every deploy.
+/// This host's opener, delivered on every push that names it.
 const IDENTITY: &str = "/var/lib/secrets/identity.age";
 
 /// The deliver door: one verified bundle per stream, one verdict line back.
@@ -90,8 +90,9 @@ fn install_bundle(line: &str, key: &ed25519_dalek::VerifyingKey) -> Result<usize
         .map_err(|_| anyhow::anyhow!("signature does not verify — not palm's push"))?;
 
     let push: Push = serde_json::from_slice(&payload).context("parsing the bundle")?;
-    let identity = std::fs::read_to_string(IDENTITY)
-        .with_context(|| format!("reading {IDENTITY} — was this host born complete?"))?;
+    let identity = std::fs::read_to_string(IDENTITY).with_context(|| {
+        format!("reading {IDENTITY} — has this host been delivered its opener?")
+    })?;
     let mut installed = 0;
     for f in &push.files {
         let sealed = b64

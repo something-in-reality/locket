@@ -1,6 +1,6 @@
 # The pool: the layout's two partitions mounted, a tmpfs root so a reboot is a
 # reinstall, /nix and /persist bound out of the pool, and the persist set — the
-# readable list of what survives that reboot. Everything else is reborn at boot.
+# readable list of what survives that reboot. Everything else starts empty.
 { impermanence }:
 { config, lib, ... }:
 let

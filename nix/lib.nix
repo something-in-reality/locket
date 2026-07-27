@@ -1,9 +1,9 @@
 # belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
 # nixosConfigurations (compose.nix), with packagesFor supplying palm's native
-# binaries at each host's architecture. Beside it, the birth artifact: `image`
-# (substrate/image.nix), the disk a machine is born from. `relayImage`
-# (substrate/relay.nix) is the mesh's pre-mesh rendezvous. This module only
-# wires them; the artifacts live in substrate/.
+# binaries at each host's architecture. Beside it, `image` (substrate/image.nix),
+# the disk a machine boots, and `relayImage` (substrate/relay.nix), the mesh's
+# pre-mesh rendezvous. This module only wires them; the artifacts live in
+# substrate/.
 {
   inputs,
   withSystem,

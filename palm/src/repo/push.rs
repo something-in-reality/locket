@@ -1,7 +1,7 @@
 //! `palm push`: the release ceremony, the plane's one trigger. Refuse a dirty
 //! tree, re-author every cluster, commit what changed, push — then the log
 //! legs: publish the Build fact the builder consumes, stand the operator,
-//! push secrets to every born host, converge cloud resources. Members
+//! push secrets to every enrolled host, converge cloud resources. Members
 //! converge themselves from the Deploy facts the builder publishes.
 
 use std::collections::BTreeSet;
@@ -74,7 +74,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         push_secrets(&mut failed, seed, &resolved, &runtime, &log);
     }
     // Resources are declarations of the same rev; a member droplet the render
-    // adds exists before that host is born.
+    // adds exists before that host enrols.
     leg(&mut failed, "cloud", || {
         cloud::converge(&resolved, &src.local)
     });
@@ -202,12 +202,12 @@ fn ensure_operator_standing(
     }
 }
 
-/// Push resealed secrets to every born host — a host is born once it has ever
-/// spoken on the status topic; a declared-but-unborn host is skipped, its
-/// secrets arrive at birth. The host palm stands on is a born host like any
-/// other: its member's deliver door answers on the mesh. Failures join the
-/// honest exit — a converged closure over stale secrets is not a finished
-/// release, and an unreadable born set fails as its own `secrets` leg.
+/// Push resealed secrets to every enrolled host — a host is enrolled once it
+/// has ever spoken on the status topic; one that never has is skipped, and its
+/// secrets arrive on the first push after it speaks. The host palm stands on is
+/// enrolled like any other: its member's deliver door answers on the mesh.
+/// Failures join the honest exit — a converged closure over stale secrets is
+/// not a finished release, and an unreadable set fails as its own `secrets` leg.
 fn push_secrets(
     failed: &mut Vec<String>,
     seed: &Seed,
@@ -228,7 +228,7 @@ fn push_secrets(
     let born = match born {
         Ok(born) => born,
         Err(e) => {
-            println!("secrets: born hosts unknown — {e:#}");
+            println!("secrets: enrolled hosts unknown — {e:#}");
             failed.push("secrets".to_string());
             return;
         }

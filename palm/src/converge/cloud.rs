@@ -109,13 +109,13 @@ pub fn converge(resolved: &Resolved, root: &Path) -> Result<()> {
 
 /// Ensure `host`'s droplet exists and boots with its medium as `user_data` —
 /// a provider hands us no kernel cmdline to stamp, so the same blob rides the
-/// machine's metadata instead. Replacement is the mechanism: a cloud rebirth
-/// is a fresh droplet, as a metal rebirth is a rewritten disk.
+/// machine's metadata instead. Replacement is the mechanism: re-enrolling in
+/// the cloud is a fresh droplet, as on metal it is a rewritten disk.
 pub fn provision(resolved: &Resolved, root: &Path, host: &str, user_data: &str) -> Result<()> {
     let dir = rendered_dir(resolved, root)
         .with_context(|| format!("no cloud render for cluster `{}`", resolved.lock.cluster))?;
     if std::env::var_os("DIGITALOCEAN_TOKEN").is_none() {
-        bail!("DIGITALOCEAN_TOKEN is unset — a cloud member is born with its droplet");
+        bail!("DIGITALOCEAN_TOKEN is unset — a cloud member enrols with its droplet");
     }
     let (droplet, var) = member(host);
     // The medium rides the environment, not argv: it carries the host's

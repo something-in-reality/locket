@@ -125,7 +125,7 @@ fn switch(deploy: &Deploy) -> Status {
 }
 
 /// The one switch: realise the closure, then activate it — a member's newest
-/// deploy and a newborn's first closure take the same two steps.
+/// deploy and an enrolling host's first closure take the same two steps.
 pub(crate) fn apply(toplevel: &Path) -> Result<()> {
     nix::realise(toplevel)?;
     activate::activate(toplevel)?;

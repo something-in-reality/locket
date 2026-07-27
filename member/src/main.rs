@@ -1,7 +1,7 @@
 //! 012-member — the member daemon: one endpoint owning the mesh and every
 //! role the cluster's facts hand this host — converge, build, deliver, the
-//! at-home service bridges. `--enroll` is its birth mode, alive only in a
-//! stamped image's first boot. The seed never comes here.
+//! at-home service bridges. `--enroll` is its first-boot mode, alive only in a
+//! stamped image. The seed never comes here.
 
 mod app;
 mod bridge;

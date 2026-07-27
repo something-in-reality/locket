@@ -1,5 +1,5 @@
-//! `palm image`: the birth artifact. One generic image per architecture —
-//! what a provider uploads — and one host's, which is that same image with
+//! `palm image`: the disk a machine boots. One generic image per architecture
+//! — what a provider uploads — and one host's, which is that same image with
 //! the host's medium stamped into its kernel cmdline.
 
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ impl FromStr for Target {
     }
 }
 
-/// Build the birth artifact `target` names and write it to `out`. The generic
+/// Build the image `target` names and write it to `out`. The generic
 /// form holds no identity; the host form is stamped, and `closure` ships that
 /// host's toplevel in the image's pool so its first convergence reads no
 /// bytes off the mesh.
@@ -81,9 +81,9 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                     resolved.lock.cluster
                 )
             })?;
-            // The medium names the closure whether or not it rides along: a
-            // newborn realises it from its own pool or through its own face,
-            // and that is the same call.
+            // The medium names the closure whether or not it rides along:
+            // enrolment realises it from the host's own pool or through its
+            // own face, and that is the same call.
             let toplevel = nix::build(
                 &src.root,
                 &resolved.path,

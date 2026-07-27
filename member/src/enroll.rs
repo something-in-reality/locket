@@ -1,7 +1,7 @@
-//! Birth: the image this daemon boots was stamped with one host's medium, so
-//! the first boot reads it, writes the identity it names, and switches into
+//! Enrolment: the image this daemon boots was stamped with one host's medium,
+//! so the first boot reads it, writes the identity it names, and switches into
 //! the closure the medium names. The log is what every convergence from the
-//! second onward folds off; birth needs none of it.
+//! second onward folds off; the first needs none of it.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -62,7 +62,7 @@ pub async fn run(carrier: Carrier) -> Result<()> {
         Some(cmdline) => medium_from_cmdline(cmdline)?,
         None => read_metadata().await?,
     };
-    info!(cluster = %medium.cluster, host = %medium.host, "born of the medium");
+    info!(cluster = %medium.cluster, host = %medium.host, "enrolling from the medium");
     write_key(&medium.key)?;
     // The identity is in /persist now, so the copy the disk carries has done
     // its one job — and it is a permanent identity in a place anyone who
@@ -112,7 +112,7 @@ fn decode(word: &str) -> Result<Medium> {
 }
 
 /// The identity, at the path the composed system loads it from: root-owned,
-/// 0600, hex — a host is born holding exactly the key the lock publishes for
+/// 0600, hex — a host enrols holding exactly the key the lock publishes for
 /// its name.
 fn write_key(key: &[u8; 32]) -> Result<()> {
     use std::io::Write;
@@ -129,7 +129,7 @@ fn write_key(key: &[u8; 32]) -> Result<()> {
         Ok(mut file) => file
             .write_all(hex.as_bytes())
             .with_context(|| format!("writing {KEY}")),
-        // Birth restarts until it converges, and one medium derives one key:
+        // Enrolment restarts until it converges, and one medium derives one key:
         // a key already here is this key, or this host is already someone.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let held = zeroize::Zeroizing::new(
@@ -181,10 +181,10 @@ fn uki(arch: &str) -> Result<PathBuf> {
 }
 
 /// Converge as the host the medium names: the identity is its own, and the
-/// medium names the closure it starts life on. `nix` realises that closure
+/// medium names the closure it starts on. `nix` realises that closure
 /// from the local store when the bytes came aboard the image, and through
 /// this member's own substituter face when they did not — one call either
-/// way. The log is the second convergence's business, not birth's.
+/// way. The log is the second convergence's business, not this one's.
 async fn converge(medium: &Medium) -> Result<()> {
     let relay = mesh::Relay::parse_opt(medium.relay.as_deref())?;
     let endpoint = mesh::endpoint(SecretKey::from_bytes(&medium.key), relay.as_ref()).await?;

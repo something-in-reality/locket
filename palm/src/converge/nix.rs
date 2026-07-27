@@ -58,7 +58,7 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
-/// A built birth artifact: the raw disk, and the toplevel its cmdline names —
+/// A built image: the raw disk, and the toplevel its cmdline names —
 /// the string palm finds the cmdline region by (`stamp`).
 pub struct Image {
     pub raw: PathBuf,

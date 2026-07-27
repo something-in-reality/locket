@@ -1,6 +1,6 @@
 //! Pushed secrets: the one secrets path. palm reseals every secret a host
 //! carries to that host's own recipient, signs the bundle, and pushes it over
-//! the deliver door — every born host alike, the one palm stands on included,
+//! the deliver door — every enrolled host alike, the one palm stands on included,
 //! so `rotate` moves values, not just envelopes.
 
 use anyhow::{Context, Result, bail};

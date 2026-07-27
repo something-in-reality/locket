@@ -1,7 +1,7 @@
-//! The medium: what a host is born holding, stamped into its birth image's
-//! kernel cmdline. Every field is derived from the lock at stamp time — the
-//! seed never travels, and a newborn with no lock still knows where the
-//! cluster is reachable.
+//! The medium: what a host enrols holding, stamped into its image's kernel
+//! cmdline. Every field is derived from the lock at stamp time — the seed
+//! never travels, and a host with no lock still knows where the cluster is
+//! reachable.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -16,15 +16,15 @@ pub const CMDLINE_KEY: &str = "enroll.medium=";
 /// The blob's first eight bytes — a medium is recognised before it is read.
 const MAGIC: [u8; 8] = *b"012BIRTH";
 
-/// The wire version. A reader refuses anything else: fields arrive as the
-/// birth story grows, and a newborn must never guess at a shape it predates.
+/// The wire version. A reader refuses anything else: fields arrive as
+/// enrolment grows, and a member must never guess at a shape it predates.
 const VERSION: u16 = 2;
 
 /// magic(8) || version(u16) || length(u32) || postcard(payload) || blake3(payload)(32)
 const HEADER: usize = 8 + 2 + 4;
 const DIGEST: usize = 32;
 
-/// What a host is born holding. Nothing here is a secret except the identity
+/// What a host enrols holding. Nothing here is a secret except the identity
 /// key, which is the host itself: one read of the seed would compromise every
 /// host in the cluster, so the seed stays where it is and only the leaf
 /// travels.
@@ -33,20 +33,19 @@ pub struct Medium {
     pub cluster: String,
     pub host: String,
     /// The host's iroh secret — its identity. Zeroed on drop wherever palm
-    /// holds it; the stamped image and the cmdline the newborn boots with hold
+    /// holds it; the stamped image and the cmdline the machine boots with hold
     /// it in the clear, so the image's permissions are its confidentiality.
     pub key: Zeroizing<[u8; 32]>,
-    /// The closure this host starts life on. A newborn realises it and
-    /// switches, so its first convergence needs nothing but its own store —
-    /// the bytes ride the image's pool or arrive through the substituter face.
+    /// The closure this host starts on. Enrolment realises it and switches, so
+    /// the first convergence needs nothing but this host's own store — the
+    /// bytes ride the image's pool or arrive through the substituter face.
     pub closure: StorePath,
     /// Where the mesh homes: `"default"` (n0's public set) or the owned
     /// relay's url, verbatim from the lock.
     pub relay: Option<String>,
-    /// The log host's endpoint — the newborn folds its first deploy off it.
     pub log: EndpointId,
-    /// The object holders' endpoints — where the newborn reads closure #1's
-    /// bytes from.
+    /// The object holders' endpoints — where the first closure's bytes are
+    /// read from when they did not ride the image.
     pub holders: Vec<EndpointId>,
 }
 
@@ -75,7 +74,7 @@ impl std::fmt::Debug for Medium {
 }
 
 impl Medium {
-    /// The medium `host` is born holding: the lock, the seed's derivation of
+    /// The medium `host` enrols holding: the lock, the seed's derivation of
     /// that host's identity, and the closure palm built for it.
     pub fn of(seed: &Seed, lock: &Lock, host: &str, closure: &std::path::Path) -> Result<Self> {
         let cluster = &lock.cluster;
@@ -89,7 +88,7 @@ impl Medium {
         // The lock's entry for `host` is what makes the name a host at all.
         endpoint_of(host)?;
         let log = lock.log_host().with_context(|| {
-            format!("cluster `{cluster}` runs no log — a newborn would have nothing to converge on")
+            format!("cluster `{cluster}` runs no log — a member would have nothing to converge on")
         })?;
         let holders = lock
             .object

@@ -17,8 +17,8 @@ rec {
     Format = "ext4";
     Label = "pool";
     # Stage 1 mounts over these before anything can create them, and a pool
-    # repart has just formatted holds nothing at all. `.work` is the birth
-    # image's overlay workdir — it writes the store through to this partition
+    # repart has just formatted holds nothing at all. `.work` is the enroll
+    # system's overlay workdir — it writes the store through to this partition
     # while its own still lies in RAM (substrate/image.nix).
     MakeDirectories = "/nix/store /nix/var /nix/.work /persist";
   };

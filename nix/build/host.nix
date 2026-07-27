@@ -82,7 +82,7 @@
               strictDeps = true;
             };
           }
-          # Foreign member daemon for birth images: rustc dies under qemu
+          # Foreign member daemon for the disk image: rustc dies under qemu
           # emulation, so a host builds the image's daemon by cross-compiling
           # natively.
           // lib.mapAttrs' (
