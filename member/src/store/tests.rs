@@ -79,7 +79,6 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
         signatures: vec!["cluster:c2ln".into()],
         ca: None,
         blob_hash: tag.hash.to_string(),
-        blob_size: nar.len() as u64,
     };
     log.publish(protocol::CLOSURE, &fact).await.unwrap();
 
@@ -159,7 +158,6 @@ async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
         signatures: vec![],
         ca: None,
         blob_hash: tag.hash.to_string(),
-        blob_size: nar.len() as u64,
     };
     log.publish(protocol::CLOSURE, &fact).await.unwrap();
     log.publish(
@@ -287,7 +285,6 @@ async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
             signatures: vec![],
             ca: None,
             blob_hash: rooted.hash.to_string(),
-            blob_size: 6,
         },
     )
     .await

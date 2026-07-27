@@ -215,7 +215,6 @@ mod tests {
             signatures: vec!["cluster:yAmLy1DqHoaHyx+cNR/7ak9szhj7zh7WL5A1maqH/9Q==".into()],
             ca: None,
             blob_hash: "0b".repeat(32),
-            blob_size: 8848,
         };
         assert_eq!(
             narinfo(&fact),
@@ -240,7 +239,6 @@ mod tests {
             signatures: vec![],
             ca: Some("fixed:r:sha256:BBBB".into()),
             blob_hash: "0c".repeat(32),
-            blob_size: 1,
         };
         assert_eq!(
             narinfo(&fact),

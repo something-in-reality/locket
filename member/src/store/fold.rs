@@ -288,7 +288,6 @@ mod tests {
             signatures: vec![format!("cluster:{n}")],
             ca: None,
             blob_hash: format!("{n:064x}"),
-            blob_size: u64::from(n) * 100,
         }
     }
 

@@ -51,7 +51,6 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
             }
         }
         let nar = tokio::task::block_in_place(|| dump(&path))?;
-        let blob_size = nar.len() as u64;
         // Persistent, not temporary. A sweep reads its roots only after the
         // protect callback returns, and that callback's replay was taken
         // before these facts existed — so between here and the publish below
@@ -82,7 +81,6 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
             signatures: info.signatures,
             ca: info.ca,
             blob_hash: blob.to_string(),
-            blob_size,
             store_path: path,
         });
     }

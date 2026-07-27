@@ -76,8 +76,6 @@ pub struct PathInfo {
     /// BLAKE3 hash (hex) of the NAR bytes in the blob store.
     #[prost(string, tag = "8")]
     pub blob_hash: String,
-    #[prost(uint64, tag = "9")]
-    pub blob_size: u64,
 }
 
 impl prost::Name for PathInfo {
