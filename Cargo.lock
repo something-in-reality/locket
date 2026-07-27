@@ -4715,6 +4715,7 @@ dependencies = [
  "iroh-base",
  "iroh-mdns-address-lookup",
  "libc",
+ "memchr",
  "postcard",
  "prost",
  "serde",

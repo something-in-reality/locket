@@ -58,6 +58,13 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
+/// A built birth artifact: the raw disk, and the toplevel its cmdline names —
+/// the string palm finds the cmdline region by (`stamp`).
+pub struct Image {
+    pub raw: PathBuf,
+    pub toplevel: PathBuf,
+}
+
 /// Build the disk image for `system` — generic per system: only the flake pair
 /// reaches Nix, so no lock, tree or identity is baked in. `closure` is one
 /// host's toplevel, shipped in the image's pool so a genesis machine converges
@@ -68,7 +75,7 @@ pub fn build_image(
     closure: Option<&Path>,
     jobs: u32,
     cores: u32,
-) -> Result<PathBuf> {
+) -> Result<Image> {
     println!("building the image for {system}");
     let flake = store_add_flake(root)?;
     let jobs = jobs.to_string();
@@ -77,9 +84,11 @@ pub fn build_image(
         || "null".to_string(),
         |path| format!("\"{}\"", path.display()),
     );
-    let expr = format!(
+    // Parenthesised: selection binds tighter than application, so the
+    // toplevel's expression is this one with `.toplevel` on the outside.
+    let image = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         in p.lib.image {{ for = \"{system}\"; closure = {closure}; }}",
+         in (p.lib.image {{ for = \"{system}\"; closure = {closure}; }})",
     );
     let out = proc::output(
         Command::new("nix").args([
@@ -92,11 +101,24 @@ pub fn build_image(
             "--cores",
             cores.as_str(),
             "--expr",
-            &expr,
+            &image,
         ]),
         "nix build",
     )?;
-    Ok(PathBuf::from(out.trim()))
+    let toplevel = proc::output(
+        Command::new("nix").args([
+            "eval",
+            "--raw",
+            "--impure",
+            "--expr",
+            &(image + ".toplevel"),
+        ]),
+        "nix eval",
+    )?;
+    Ok(Image {
+        raw: crate::converge::stamp::raw(Path::new(out.trim()))?,
+        toplevel: PathBuf::from(toplevel.trim()),
+    })
 }
 
 /// Hash the feature tree into a lock pin — no store path recorded, only the

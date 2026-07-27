@@ -58,7 +58,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
             }
             let root = remote::fetch_tree_here()?;
             let system = System::linux(*arch);
-            let artifact = nix::build_image(
+            let image = nix::build_image(
                 &root,
                 system.as_str(),
                 None,
@@ -69,7 +69,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                 || PathBuf::from(format!("{}.img", arch.as_str())),
                 Path::to_path_buf,
             );
-            copy(&artifact, &out)?;
+            copy(&image.raw, &out)?;
             println!("{}: {}", system.as_str(), out.display());
             Ok(())
         }
@@ -93,7 +93,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                     )
                 })
                 .transpose()?;
-            let artifact = nix::build_image(
+            let image = nix::build_image(
                 &src.root,
                 decl.system.as_str(),
                 toplevel.as_deref(),
@@ -105,7 +105,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                 Path::to_path_buf,
             );
             let medium = Medium::of(seed, &resolved.lock, host)?;
-            let spent = stamp::write(&artifact, &medium, &out)?;
+            let spent = stamp::write(&image.raw, &image.toplevel, &medium, &out)?;
             println!(
                 "{host}: {} — medium {} bytes, cmdline {}/{} bytes",
                 out.display(),
@@ -124,15 +124,14 @@ fn default_name(cluster: &str, host: &str, closure: bool) -> String {
     format!("{cluster}-{host}{suffix}.img")
 }
 
-/// Lift the raw image out of the store, writable — a store path is every
-/// host's, and what leaves here is one artifact's.
-fn copy(artifact: &Path, out: &Path) -> Result<()> {
+/// Lift the raw image out of the store, writable — the store's copy is
+/// read-only and every host's; what leaves here is an artifact to upload.
+fn copy(raw: &Path, out: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let raw = stamp::raw(artifact)?;
-    std::fs::copy(&raw, out)
+    std::fs::copy(raw, out)
         .with_context(|| format!("copying {} to {}", raw.display(), out.display()))?;
     std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o644))
-        .with_context(|| format!("opening {} to its owner", out.display()))
+        .with_context(|| format!("restricting {}", out.display()))
 }
 
 #[cfg(test)]

@@ -4,18 +4,15 @@
 # (hardware/metal), so an identity written at birth is still there after the
 # first reboot. The disk itself does not ship: the UKI carries the enroll
 # system's whole store in its initrd, and systemd-repart in the initrd writes
-# the partitions onto whatever disk the machine turns out to have. Beside the
-# raw image sits offsets.json: where the UKI and its cmdline region lie in
-# those bytes, so palm can stamp one host's medium into the cmdline without
-# parsing FAT or PE, and without moving a byte.
+# the partitions onto whatever disk the machine turns out to have. The bytes
+# say where the cmdline is: `init=<toplevel>/init` occurs exactly once in the
+# image, so palm finds the region by the words the image itself booted with.
 { inputs, withSystem }:
 let
   # The cmdline region is a fixed width, so a rewrite moves no byte of the
-  # image, and carries a sentinel to assert against before the padding is
-  # touched. The kernel's COMMAND_LINE_SIZE is 2048 on both architectures;
-  # the rest of the distance is headroom.
+  # image. The kernel's COMMAND_LINE_SIZE is 2048 on both architectures; the
+  # rest of the distance is headroom.
   region = 1792;
-  sentinel = "012.pad=cmdline-region-6c1f9e2b";
   layout = import ../hardware/metal/layout.nix;
 in
 # `for` is the system the image boots on, `on` the system building it. When
@@ -48,7 +45,7 @@ let
           ...
         }:
         let
-          head = "init=${config.system.build.toplevel}/init ${toString config.boot.kernelParams} ${sentinel}";
+          head = "init=${config.system.build.toplevel}/init ${toString config.boot.kernelParams}";
           # ukify collapses a cmdline given as a string and would eat the
           # padding; the @path form is copied verbatim. The build fails here
           # rather than at boot when the region outgrows what the kernel reads.
@@ -324,65 +321,13 @@ let
     ];
   };
 
-  inherit (nixos) config pkgs;
-  uki = "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
-
-  # Every offset is a byte offset into the raw image. FAT promises no
-  # contiguity, so the UKI must be found whole and once: a fragmenting future
-  # fails the build instead of shipping a manifest that lies.
-  manifest = pkgs.writeText "offsets.py" ''
-    import json
-    import mmap
-    import sys
-
-    import pefile
-
-    image, uki, esp = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    body = open(uki, "rb").read()
-    head = body[: 1 << 16]
-
-    with open(image, "rb") as f:
-        span = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        hits = []
-        at = span.find(head)
-        while at != -1:
-            hits.append(at)
-            at = span.find(head, at + 1)
-        if len(hits) != 1:
-            sys.exit("the UKI head lies in the image %d times, not once" % len(hits))
-        offset = hits[0]
-        if span[offset : offset + len(body)] != body:
-            sys.exit("the UKI is fragmented in the image at %d" % offset)
-
-    pe = pefile.PE(uki, fast_load=True)
-    cmdline = next(s for s in pe.sections if s.Name.rstrip(b"\0") == b".cmdline")
-
-    json.dump(
-        {
-            "image": image.rsplit("/", 1)[-1],
-            "esp_offset": esp,
-            "uki_offset": offset,
-            "cmdline_offset": offset + cmdline.PointerToRawData,
-            "cmdline_size": cmdline.Misc_VirtualSize,
-            "cmdline_header_offset": offset + cmdline.get_file_offset(),
-        },
-        sys.stdout,
-        indent=2,
-    )
-  '';
+  inherit (nixos) config;
 in
-pkgs.runCommand "012-image-${for}"
-  {
-    nativeBuildInputs = [
-      pkgs.jq
-      (pkgs.python3.withPackages (ps: [ ps.pefile ]))
-    ];
-  }
-  ''
-    mkdir -p $out
-    ln -s ${config.system.build.image}/${config.image.fileName} $out/${config.image.fileName}
-    esp=$(jq -e '.[] | select(.type == "esp") | .offset' \
-      ${config.system.build.image}/repart-output.json)
-    python3 ${manifest} \
-      ${config.system.build.image}/${config.image.fileName} ${uki} "$esp" > $out/offsets.json
-  ''
+# The toplevel rides along because it is the needle: palm searches the
+# finished bytes for `init=<toplevel>/init`, which lies in the cmdline region
+# and nowhere else.
+config.system.build.image.overrideAttrs (prev: {
+  passthru = prev.passthru // {
+    inherit (config.system.build) toplevel;
+  };
+})
