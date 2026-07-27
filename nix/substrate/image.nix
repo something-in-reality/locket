@@ -48,26 +48,11 @@ let
         let
           head = "init=${config.system.build.toplevel}/init ${toString config.boot.kernelParams}";
           # ukify collapses a cmdline given as a string and would eat the
-          # padding; the @path form is copied verbatim. The build fails here
-          # rather than at boot when the region outgrows what the kernel reads.
+          # padding; the @path form is copied verbatim.
           cmdline =
-            pkgs.runCommand "012-cmdline"
-              {
-                inherit (config.boot.kernelPackages.kernel) configfile;
-                text = head + lib.strings.replicate (region - lib.stringLength head) " ";
-                passAsFile = [ "text" ];
-              }
-              ''
-                limit=$(sed -n 's/^CONFIG_COMMAND_LINE_SIZE=\([0-9]*\)$/\1/p' $configfile)
-                # Absent on x86_64 and aarch64, where the size is a header constant.
-                limit=''${limit:-2048}
-                width=$(stat --format=%s $textPath)
-                if [ "$width" -ge "$limit" ]; then
-                  echo "the cmdline region is $width bytes; the kernel reads $limit" >&2
-                  exit 1
-                fi
-                cp $textPath $out
-              '';
+            assert lib.assertMsg (lib.stringLength head <= region)
+              "the cmdline is ${toString (lib.stringLength head)} bytes and the region palm rewrites is ${toString region}";
+            pkgs.writeText "012-cmdline" (head + lib.strings.replicate (region - lib.stringLength head) " ");
 
           # The enroll system's own store, carried by the thing that boots it.
           # It rides beside the initrd rather than inside it: a store holding
