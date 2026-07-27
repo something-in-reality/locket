@@ -81,22 +81,21 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                     resolved.lock.cluster
                 )
             })?;
-            let toplevel = closure
-                .then(|| {
-                    nix::build(
-                        &src.root,
-                        &resolved.path,
-                        host,
-                        "toplevel",
-                        resolved.lock.jobs(),
-                        resolved.lock.cores(),
-                    )
-                })
-                .transpose()?;
+            // The medium names the closure whether or not it rides along: a
+            // newborn realises it from its own pool or through its own face,
+            // and that is the same call.
+            let toplevel = nix::build(
+                &src.root,
+                &resolved.path,
+                host,
+                "toplevel",
+                resolved.lock.jobs(),
+                resolved.lock.cores(),
+            )?;
             let image = nix::build_image(
                 &src.root,
                 decl.system.as_str(),
-                toplevel.as_deref(),
+                closure.then_some(toplevel.as_path()),
                 resolved.lock.jobs(),
                 resolved.lock.cores(),
             )?;
@@ -104,7 +103,7 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                 || PathBuf::from(default_name(&resolved.lock.cluster, host, closure)),
                 Path::to_path_buf,
             );
-            let medium = Medium::of(seed, &resolved.lock, host)?;
+            let medium = Medium::of(seed, &resolved.lock, host, &toplevel)?;
             let spent = stamp::write(&image.raw, &image.toplevel, &medium, &out)?;
             println!(
                 "{host}: {} — medium {} bytes, cmdline {}/{} bytes",

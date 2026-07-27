@@ -224,6 +224,10 @@ mod tests {
             cluster: "dev".into(),
             host: "dev-3".into(),
             key: Zeroizing::new([7u8; 32]),
+            closure: crate::lock::StorePath::try_from(
+                "/nix/store/aaaa-nixos-system-dev-3".to_string(),
+            )
+            .unwrap(),
             relay: Some("default".into()),
             log: iroh_base::SecretKey::from_bytes(&[1u8; 32]).public(),
             holders: vec![iroh_base::SecretKey::from_bytes(&[2u8; 32]).public()],

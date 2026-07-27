@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::lock::Lock;
+use crate::lock::{Lock, StorePath};
 use crate::seed::identity::{self, EndpointId, Seed};
 
 /// The cmdline word the blob rides on, base64 of [`Medium::encode`].
@@ -18,7 +18,7 @@ const MAGIC: [u8; 8] = *b"012BIRTH";
 
 /// The wire version. A reader refuses anything else: fields arrive as the
 /// birth story grows, and a newborn must never guess at a shape it predates.
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 
 /// magic(8) || version(u16) || length(u32) || postcard(payload) || blake3(payload)(32)
 const HEADER: usize = 8 + 2 + 4;
@@ -36,6 +36,10 @@ pub struct Medium {
     /// holds it; the stamped image and the cmdline the newborn boots with hold
     /// it in the clear, so the image's permissions are its confidentiality.
     pub key: Zeroizing<[u8; 32]>,
+    /// The closure this host starts life on. A newborn realises it and
+    /// switches, so its first convergence needs nothing but its own store —
+    /// the bytes ride the image's pool or arrive through the substituter face.
+    pub closure: StorePath,
     /// Where the mesh homes: `"default"` (n0's public set) or the owned
     /// relay's url, verbatim from the lock.
     pub relay: Option<String>,
@@ -54,6 +58,7 @@ impl std::fmt::Debug for Medium {
             cluster,
             host,
             key: _,
+            closure,
             relay,
             log,
             holders,
@@ -61,6 +66,7 @@ impl std::fmt::Debug for Medium {
         f.debug_struct("Medium")
             .field("cluster", cluster)
             .field("host", host)
+            .field("closure", closure)
             .field("relay", relay)
             .field("log", log)
             .field("holders", holders)
@@ -69,9 +75,9 @@ impl std::fmt::Debug for Medium {
 }
 
 impl Medium {
-    /// The medium `host` is born holding, from the lock and the seed's
-    /// derivation of that host's identity.
-    pub fn of(seed: &Seed, lock: &Lock, host: &str) -> Result<Self> {
+    /// The medium `host` is born holding: the lock, the seed's derivation of
+    /// that host's identity, and the closure palm built for it.
+    pub fn of(seed: &Seed, lock: &Lock, host: &str, closure: &std::path::Path) -> Result<Self> {
         let cluster = &lock.cluster;
         let endpoint_of = |name: &str| -> Result<EndpointId> {
             Ok(lock
@@ -95,6 +101,7 @@ impl Medium {
             cluster: cluster.clone(),
             host: host.to_string(),
             key: identity::iroh_secret(seed, cluster, host)?,
+            closure: StorePath::try_from(closure.display().to_string())?,
             relay: lock.relay.clone(),
             log: endpoint_of(log.as_str())?,
             holders,
@@ -151,6 +158,7 @@ mod tests {
             cluster: "dev".into(),
             host: "dev-3".into(),
             key: Zeroizing::new([7u8; 32]),
+            closure: StorePath::try_from("/nix/store/aaaa-nixos-system-dev-3".to_string()).unwrap(),
             relay: Some("default".into()),
             log: iroh_base::SecretKey::from_bytes(&[1u8; 32]).public(),
             holders: vec![iroh_base::SecretKey::from_bytes(&[2u8; 32]).public()],

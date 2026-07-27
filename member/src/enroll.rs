@@ -1,15 +1,15 @@
 //! Birth: the image this daemon boots was stamped with one host's medium, so
-//! the first boot reads it, writes the identity it names, and converges.
-//! Birth is the first convergence — the fold that follows is the one every
-//! member runs forever after.
+//! the first boot reads it, writes the identity it names, and switches into
+//! the closure the medium names. The log is what every convergence from the
+//! second onward folds off; birth needs none of it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use event_log::Log;
 use iroh::protocol::Router;
+use palm::converge::stamp;
 use palm::mesh::enroll::{CMDLINE_KEY, Medium};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -19,6 +19,10 @@ use crate::store;
 
 /// The identity's home, as every composed member reads it back.
 const KEY: &str = "/var/lib/012-member/iroh.key";
+
+/// Where the machine mounts its ESP (`hardware/metal/pool.nix`). The UKI it
+/// booted lies there, and the medium lies in the UKI.
+const ESP: &str = "/boot";
 
 /// The provider's metadata blob, fetched from 169.254.169.254 and cached by
 /// the unit the provider's own NixOS module brings; `user_data` carries the
@@ -46,20 +50,27 @@ impl FromStr for Carrier {
 }
 
 pub async fn run(carrier: Carrier) -> Result<()> {
-    let medium = match carrier {
-        Carrier::Cmdline => read_cmdline()?,
-        Carrier::Metadata => read_metadata().await?,
+    // The stamped cmdline: `enroll.medium=<base64>`, written into the image's
+    // fixed cmdline region by the palm that built it.
+    let cmdline = match carrier {
+        Carrier::Cmdline => {
+            Some(std::fs::read_to_string("/proc/cmdline").context("reading the kernel cmdline")?)
+        }
+        Carrier::Metadata => None,
+    };
+    let medium = match &cmdline {
+        Some(cmdline) => medium_from_cmdline(cmdline)?,
+        None => read_metadata().await?,
     };
     info!(cluster = %medium.cluster, host = %medium.host, "born of the medium");
     write_key(&medium.key)?;
+    // The identity is in /persist now, so the copy the disk carries has done
+    // its one job — and it is a permanent identity in a place anyone who
+    // reads the disk can find. Blanking it makes the exposure this one boot.
+    if let Some(cmdline) = &cmdline {
+        blank(cmdline)?;
+    }
     converge(&medium).await
-}
-
-/// The stamped cmdline: `enroll.medium=<base64>`, written into the image's
-/// fixed cmdline region by the palm that built it.
-fn read_cmdline() -> Result<Medium> {
-    let cmdline = std::fs::read_to_string("/proc/cmdline").context("reading the kernel cmdline")?;
-    medium_from_cmdline(&cmdline)
 }
 
 fn medium_from_cmdline(cmdline: &str) -> Result<Medium> {
@@ -133,9 +144,47 @@ fn write_key(key: &[u8; 32]) -> Result<()> {
     }
 }
 
+/// Blank the medium out of the UKI's cmdline region, leaving the words the
+/// image booted with. The region is found the way palm found it to write it:
+/// by the `init=` the running kernel was handed.
+fn blank(cmdline: &str) -> Result<()> {
+    let uki = uki(std::env::consts::ARCH)?;
+    let region = stamp::region(&uki, booted(cmdline)?)?;
+    let bytes = region.pad(region.head())?;
+    region.patch(&uki, &bytes)?;
+    info!(uki = %uki.display(), "the medium is off the disk");
+    Ok(())
+}
+
+/// The system this kernel booted, from the `init=` it was handed — the string
+/// palm found the cmdline region by, read back off the running machine.
+fn booted(cmdline: &str) -> Result<&Path> {
+    let init = cmdline
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("init="))
+        .context("no init= on the kernel cmdline — this is not a 012 image")?;
+    Path::new(init)
+        .parent()
+        .context("the cmdline's init= names no system")
+}
+
+/// The UKI the firmware ran, at the removable-media path the image writes it
+/// to. Patching the file through the mount, rather than the partition under
+/// it, is what keeps the write coherent with the filesystem holding it.
+fn uki(arch: &str) -> Result<PathBuf> {
+    let file = match arch {
+        "aarch64" => "BOOTAA64.EFI",
+        "x86_64" => "BOOTX64.EFI",
+        other => bail!("`{other}` has no removable-media boot path"),
+    };
+    Ok(Path::new(ESP).join("EFI/BOOT").join(file))
+}
+
 /// Converge as the host the medium names: the identity is its own, and the
-/// medium says where the cluster is — the log its first deploy folds off, and
-/// the holders its first closure's bytes come from.
+/// medium names the closure it starts life on. `nix` realises that closure
+/// from the local store when the bytes came aboard the image, and through
+/// this member's own substituter face when they did not — one call either
+/// way. The log is the second convergence's business, not birth's.
 async fn converge(medium: &Medium) -> Result<()> {
     let relay = mesh::Relay::parse_opt(medium.relay.as_deref())?;
     let endpoint = mesh::endpoint(SecretKey::from_bytes(&medium.key), relay.as_ref()).await?;
@@ -145,25 +194,6 @@ async fn converge(medium: &Medium) -> Result<()> {
         .accept(store::ALPN, blobs.protocol())
         .spawn();
 
-    // A newborn folds off a log that is already running, so the one host it
-    // cannot be is that log — say so rather than dial ourselves forever.
-    if medium.log == endpoint.id() {
-        bail!(
-            "the medium names this host as the cluster's log — nothing to fold a first deploy off"
-        );
-    }
-
-    // The closure's facts come off the log, its bytes through this member's
-    // own face — read through to a holder, exactly as a grown member reads
-    // through to the builder.
-    let broker = mesh::addr(relay.as_ref(), medium.log);
-    let index = blobs.index.clone();
-    let fold = Log::open_mesh(endpoint.clone(), broker.clone()).await?;
-    tokio::spawn(async move {
-        if let Err(e) = store::fold::run(fold, index).await {
-            warn!(error = format!("{e:#}"), "the store fold died");
-        }
-    });
     let listener = TcpListener::bind(store::face::ADDR)
         .await
         .with_context(|| format!("binding the substituter face at {}", store::face::ADDR))?;
@@ -178,8 +208,9 @@ async fn converge(medium: &Medium) -> Result<()> {
         }
     });
 
-    let log = Log::open_mesh(endpoint.clone(), broker).await?;
-    let outcome = crate::converge::run(&log, &medium.host).await;
+    let closure = Path::new(medium.closure.as_str());
+    info!(closure = %closure.display(), "switching into the first closure");
+    let outcome = crate::converge::apply(closure);
     router.shutdown().await.ok();
     endpoint.close().await;
     outcome
@@ -187,7 +218,10 @@ async fn converge(medium: &Medium) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Carrier, medium_from_cmdline};
+    use std::path::Path;
+
+    use super::{Carrier, booted, medium_from_cmdline, uki};
+    use palm::lock::StorePath;
     use palm::mesh::enroll::Medium;
 
     fn stamped(medium: &Medium) -> String {
@@ -200,6 +234,7 @@ mod tests {
             cluster: "dev".into(),
             host: "dev-3".into(),
             key: zeroize::Zeroizing::new([9u8; 32]),
+            closure: StorePath::try_from("/nix/store/aaaa-nixos-system-dev-3".to_string()).unwrap(),
             relay: None,
             log: iroh::SecretKey::from_bytes(&[3u8; 32]).public(),
             holders: Vec::new(),
@@ -239,5 +274,31 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("decoding"), "{err}");
+    }
+
+    /// The blank has to find the same region palm stamped, and the only thing
+    /// the running machine has to find it by is its own `init=`.
+    #[test]
+    fn the_cmdline_names_the_system_it_booted() {
+        assert_eq!(
+            booted("init=/nix/store/xxx-nixos-system/init console=tty0").unwrap(),
+            Path::new("/nix/store/xxx-nixos-system")
+        );
+        assert!(booted("console=tty0 enroll.medium=AA==").is_err());
+    }
+
+    /// The removable-media path the image writes its UKI to
+    /// (`substrate/image.nix`), which is the file the blank patches.
+    #[test]
+    fn the_uki_lies_where_the_image_wrote_it() {
+        assert_eq!(
+            uki("aarch64").unwrap(),
+            Path::new("/boot/EFI/BOOT/BOOTAA64.EFI")
+        );
+        assert_eq!(
+            uki("x86_64").unwrap(),
+            Path::new("/boot/EFI/BOOT/BOOTX64.EFI")
+        );
+        assert!(uki("riscv64").is_err());
     }
 }
