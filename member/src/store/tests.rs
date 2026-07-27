@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use event_log::fixture::Broker;
-use event_log::{Log, ROOT_USER};
+use event_log::{At, Log, ROOT_USER};
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, endpoint::presets};
 use iroh_blobs::Hash;
@@ -66,9 +66,13 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
         .spawn();
 
     // The fact travels the log, never naming a location.
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open_as(
+        At::Local(broker.addr.to_string()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap();
     let store_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let fact = PathInfo {
         store_path: format!("/nix/store/{store_hash}-hello-1.0"),
@@ -147,9 +151,13 @@ async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
         .spawn();
 
     // The log carries the fact and the Deploy that roots it.
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open_as(
+        At::Local(broker.addr.to_string()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap();
     let store_hash = "a".repeat(32);
     let store_path = format!("/nix/store/{store_hash}-hello-1.0");
     let fact = PathInfo {
@@ -263,9 +271,13 @@ async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
 async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
     const GRACE: u64 = 7 * 86_400_000_000;
     let broker = Broker::start();
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open_as(
+        At::Local(broker.addr.to_string()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_every(dir.path(), Duration::from_millis(200))

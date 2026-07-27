@@ -25,9 +25,12 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let token = identity::operator_log_token(seed, &lock.cluster)?;
 
     let latest = tokio::runtime::Runtime::new()?.block_on(async {
-        let log =
-            event_log::Log::open_as(event_log::LOCAL, identity::OPERATOR_LOG_USER, token.trim())
-                .await?;
+        let log = event_log::Log::open_as(
+            event_log::At::Local(event_log::LOCAL.to_string()),
+            identity::OPERATOR_LOG_USER,
+            token.trim(),
+        )
+        .await?;
         let mut latest: BTreeMap<String, Status> = BTreeMap::new();
         for e in log.replay(crate::converge::protocol::STATUS).await? {
             if let Ok(s) = e.decode::<Status>() {

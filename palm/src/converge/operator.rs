@@ -3,7 +3,7 @@
 //! invocation.
 
 use anyhow::Result;
-use event_log::Log;
+use event_log::{At, Log};
 
 use crate::Seed;
 use crate::seed::identity;
@@ -13,5 +13,10 @@ use crate::seed::identity;
 /// never depend on a delivered file or the stock fallback.
 pub(crate) async fn root_log(seed: &Seed, cluster: &str) -> Result<Log> {
     let token = identity::log_token(seed, cluster)?;
-    Log::open_as(event_log::LOCAL, event_log::ROOT_USER, token.trim()).await
+    Log::open_as(
+        At::Local(event_log::LOCAL.to_string()),
+        event_log::ROOT_USER,
+        token.trim(),
+    )
+    .await
 }

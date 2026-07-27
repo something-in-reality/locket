@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use event_log::fixture::Broker;
-use event_log::{Cursor, Log, ROOT_USER};
+use event_log::{At, Cursor, Log, ROOT_USER};
 use futures_util::StreamExt;
 use runtime::consume::{self, Outcome};
 use runtime::harness::{database::Ephemeral, messages};
@@ -32,9 +32,13 @@ async fn loop_proof() {
     let schema = std::fs::read_to_string(template.join("interface/schema/schema.sql")).unwrap();
 
     let broker = Broker::start();
-    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open_as(
+        At::Local(broker.addr.to_string()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap();
     for (site, kwh) in [("site-a", 40), ("site-a", 2), ("site-b", 7)] {
         let descriptor = messages::descriptor(&pool, "template.Reading").unwrap();
         let payload =

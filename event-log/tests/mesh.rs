@@ -1,11 +1,11 @@
 //! The mesh proof: iggy's wire over an iroh stream end to end — a scratch
-//! broker, a hand-rolled at-home bridge, and `Log::open_mesh_as` publishing,
+//! broker, a hand-rolled at-home bridge, and `Log::open_as` at `At::Mesh` publishing,
 //! consuming, and committing between two in-process endpoints.
 
 use std::net::SocketAddr;
 
 use event_log::fixture::Broker;
-use event_log::{ALPN, Cursor, Log, ROOT_USER};
+use event_log::{ALPN, At, Cursor, Log, ROOT_USER};
 use futures_util::StreamExt;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use tokio::net::TcpStream;
@@ -65,9 +65,13 @@ async fn publish_consume_commit_across_the_mesh() {
     let to = home.addr();
     tokio::spawn(bridge(home, broker.addr));
 
-    let log = Log::open_mesh_as(member().await, to.clone(), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open_as(
+        At::Mesh(member().await, to.clone()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap();
     let (topic, consumer) = ("mesh-test", "meshee");
     for generation in [1, 2] {
         let ping = Ping {
@@ -84,7 +88,7 @@ async fn publish_consume_commit_across_the_mesh() {
     log.commit(consumer, topic, first.offset).await.unwrap();
 
     // A fresh mesh connection resumes past the committed offset.
-    let log = Log::open_mesh_as(member().await, to, ROOT_USER, Broker::CREDENTIAL)
+    let log = Log::open_as(At::Mesh(member().await, to), ROOT_USER, Broker::CREDENTIAL)
         .await
         .unwrap();
     let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();

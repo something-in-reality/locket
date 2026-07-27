@@ -114,8 +114,8 @@ pub struct Log {
 /// authenticate as it. The operator's seedless legs open as a lesser reader.
 pub const ROOT_USER: &str = "iggy";
 
-/// The delivered log credential every cluster host carries; [`Log::open`] and
-/// [`Log::open_mesh`] read it. Absent (tests, a box outside any cluster, a host before its first
+/// The delivered log credential every cluster host carries; [`Log::open`]
+/// reads it. Absent (tests, a box outside any cluster, a host before its first
 /// delivery), the broker's stock credential applies — matching a broker nobody
 /// provisioned. The operator never rides this path: palm opens the log with a
 /// seed-derived credential via [`Log::open_as`].
@@ -127,49 +127,45 @@ fn credential() -> String {
         .unwrap_or_else(|_| "iggy".to_string())
 }
 
+/// Which transport reaches the broker. At the log's home that is the socket
+/// it binds ([`LOCAL`]); anywhere else it is iggy's own wire on [`ALPN`], one
+/// bidi stream from this member's endpoint to the log host's address — its id
+/// plus whatever relay or direct addresses are known.
+pub enum At {
+    Local(String),
+    Mesh(iroh::Endpoint, iroh::EndpointAddr),
+}
+
 impl Log {
-    /// Connect to the log at `addr` (typically [`LOCAL`]) as the broker root
-    /// with the delivered file credential — the host path.
-    pub async fn open(addr: &str) -> Result<Self> {
-        Self::open_as(addr, ROOT_USER, &credential()).await
+    /// Connect as the broker root with the delivered file credential — the
+    /// host path.
+    pub async fn open(at: At) -> Result<Self> {
+        Self::open_as(at, ROOT_USER, &credential()).await
     }
 
     /// Connect as `user` with an explicit `credential` — the seed-holder's
     /// path: palm derives the credential at ceremony time and never touches the
     /// host's file or the stock fallback.
-    pub async fn open_as(addr: &str, user: &str, credential: &str) -> Result<Self> {
-        let client =
-            IggyClient::from_connection_string(&format!("iggy://{user}:{credential}@{addr}"))
+    pub async fn open_as(at: At, user: &str, credential: &str) -> Result<Self> {
+        let (client, broker): (Arc<dyn Client>, String) = match at {
+            At::Local(addr) => {
+                let client = IggyClient::from_connection_string(&format!(
+                    "iggy://{user}:{credential}@{addr}"
+                ))
                 .context("iggy connection string")?;
+                (Arc::new(client), addr)
+            }
+            At::Mesh(endpoint, addr) => {
+                let id = addr.id.to_string();
+                let client = mesh::MeshClient::new(endpoint, addr, user, credential);
+                (Arc::new(client), id)
+            }
+        };
         tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
             .await
-            .with_context(|| format!("the log at {addr} did not answer"))?
+            .with_context(|| format!("the log at {broker} did not answer"))?
             .context("connect to the log")?;
-        Ok(Self::with(Arc::new(client)))
-    }
-
-    /// Connect to the log across the mesh as the broker root with the
-    /// delivered file credential — the host path, away from the log's home.
-    pub async fn open_mesh(endpoint: iroh::Endpoint, broker: iroh::EndpointAddr) -> Result<Self> {
-        Self::open_mesh_as(endpoint, broker, ROOT_USER, &credential()).await
-    }
-
-    /// Connect to the log across the mesh as `user`: iggy's wire on [`ALPN`],
-    /// one bidi stream from this member's `endpoint` to the log host at
-    /// `broker` — its id plus whatever relay or direct addresses are known.
-    pub async fn open_mesh_as(
-        endpoint: iroh::Endpoint,
-        broker: iroh::EndpointAddr,
-        user: &str,
-        credential: &str,
-    ) -> Result<Self> {
-        let id = broker.id;
-        let client = mesh::MeshClient::new(endpoint, broker, user, credential);
-        tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
-            .await
-            .with_context(|| format!("the log at {id} did not answer"))?
-            .context("connect to the log")?;
-        Ok(Self::with(Arc::new(client)))
+        Ok(Self::with(client))
     }
 
     fn with(client: Arc<dyn Client>) -> Self {
@@ -681,7 +677,7 @@ mod tests {
 
     async fn scratch(broker: &fixture::Broker) -> Log {
         Log::open_as(
-            &broker.addr.to_string(),
+            At::Local(broker.addr.to_string()),
             ROOT_USER,
             fixture::Broker::CREDENTIAL,
         )
