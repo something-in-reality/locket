@@ -92,7 +92,9 @@ pub enum Cursor {
 }
 
 /// A handle to the log — one connection, loopback or mesh, behind one API.
-/// Cloning shares the connection and the topic cache.
+/// Cloning shares the connection and the topic cache; the connection serialises
+/// every exchange on it, so concurrent users — a tailing poll beside a publish —
+/// each need a handle opened of their own, never a clone.
 #[derive(Clone)]
 pub struct Log {
     client: Arc<dyn Client>,
