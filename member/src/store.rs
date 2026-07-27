@@ -12,6 +12,7 @@ pub mod replicate;
 mod tests;
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use iroh_blobs::BlobsProtocol;
@@ -42,10 +43,16 @@ impl Store {
     ///
     /// [`arm`]: Store::arm
     pub async fn open(dir: &Path) -> Result<Self> {
+        Self::open_every(dir, gc::INTERVAL).await
+    }
+
+    /// [`open`](Store::open) with the sweep interval named — the store proof
+    /// runs real sweeps in milliseconds rather than hours.
+    pub(crate) async fn open_every(dir: &Path, interval: Duration) -> Result<Self> {
         let armed = gc::Armed::default();
         let mut options = Options::new(dir);
         options.gc = Some(GcConfig {
-            interval: gc::INTERVAL,
+            interval,
             add_protected: Some(gc::protect(
                 armed.clone(),
                 tokio::runtime::Handle::current(),

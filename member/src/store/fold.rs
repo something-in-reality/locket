@@ -101,6 +101,13 @@ impl State {
         self.facts.get(store_hash).map(|fact| &fact.info)
     }
 
+    /// Every blob a fact names — the blobs this fold is entitled to judge.
+    /// A blob outside it is one the log has said nothing about, which a
+    /// replay cannot tell from one whose facts have not landed yet.
+    pub fn blobs(&self) -> impl Iterator<Item = &str> {
+        self.facts.values().map(|fact| fact.info.blob_hash.as_str())
+    }
+
     /// Derive liveness: the newest Deploy per host roots its closure —
     /// the transitive closure over the references graph. A superseded
     /// closure stays in grace until `grace` (μs) after the fact time of the

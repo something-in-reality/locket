@@ -119,18 +119,29 @@ pub async fn mark(sweep: Sweep) -> Result<HashSet<Hash>> {
         keep.insert(blob(hash)?);
     }
 
+    // What this replay may judge: a blob some fact names. Ingest writes its
+    // tag before it publishes, so a `root/…` tag on a blob no fact names is
+    // a build in flight that this replay is simply too old to see — and
+    // deleting it deletes bytes no member can fetch back. An unparsable blob
+    // ref names no tag either way.
+    let known: HashSet<Hash> = state
+        .blobs()
+        .filter_map(|blob| Hash::from_str(blob).ok())
+        .collect();
+
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
-    // else. Deleting a superseded ref's tag is its move into the grace
-    // window; any other persistent tag (ingest history) would root a leak.
+    // else the fold can account for. Deleting a superseded ref's tag is its
+    // move into the grace window, where `keep` carries it.
     let tags = sweep.blobs.tags();
     let mut have = BTreeSet::new();
     let listing = tags.list().await.context("listing tags")?;
     futures_util::pin_mut!(listing);
     while let Some(tag) = listing.next().await {
         let tag = tag.context("reading a tag")?;
-        if rooted.contains(&tag.hash) && tag.name.as_ref() == root_tag(&tag.hash).as_bytes() {
+        let ours = tag.name.as_ref() == root_tag(&tag.hash).as_bytes();
+        if ours && rooted.contains(&tag.hash) {
             have.insert(tag.hash);
-        } else {
+        } else if !ours || known.contains(&tag.hash) {
             tags.delete(tag.name.clone())
                 .await
                 .with_context(|| format!("deleting tag {}", tag.name))?;

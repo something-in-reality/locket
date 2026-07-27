@@ -220,13 +220,10 @@ async fn enact_host(
         nix::sign(&toplevel, Path::new(SIGNING_KEY))?;
         Ok(toplevel)
     })?;
-    let (facts, fresh) = ingest::closure(store, &toplevel).await?;
+    let facts = ingest::closure(store, &toplevel).await?;
     for fact in &facts {
         log.publish(protocol::CLOSURE, fact).await?;
     }
-    // The facts are on the log: a sweep's replay now sees them and grace
-    // runs from their timestamps — the temp tags' in-flight duty is done.
-    drop(fresh);
     if !facts.is_empty() {
         info!(host = %host, paths = facts.len(), "closure ingested, facts published");
     }

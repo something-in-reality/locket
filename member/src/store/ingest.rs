@@ -9,11 +9,10 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use iroh_blobs::Hash;
-use iroh_blobs::api::TempTag;
 use palm::converge::protocol::PathInfo;
 use serde::Deserialize;
 
-use super::Store;
+use super::{Store, gc};
 
 /// `nix path-info --json`'s per-path record — the narinfo fields.
 #[derive(Deserialize)]
@@ -29,16 +28,13 @@ struct Info {
     ca: Option<String>,
 }
 
-/// Ingest `toplevel`'s closure and return the facts to publish, plus the
-/// temp tags shielding the fresh blobs from a sweep until the facts land on
-/// the log — the caller drops them after publishing. A path the index
-/// already carries whose blob this store already holds is skipped — its fact
-/// is on the log; correctness never depends on the skip, since
+/// Ingest `toplevel`'s closure and return the facts to publish. A path the
+/// index already carries whose blob this store already holds is skipped —
+/// its fact is on the log; correctness never depends on the skip, since
 /// re-publication is idempotent by store hash.
-pub async fn closure(store: &Store, toplevel: &Path) -> Result<(Vec<PathInfo>, Vec<TempTag>)> {
+pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
-    let mut fresh = Vec::new();
     for (path, info) in paths {
         let store_hash = hash_of(&path)?;
         let known = store
@@ -56,12 +52,24 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<(Vec<PathInfo>, V
         }
         let nar = tokio::task::block_in_place(|| dump(&path))?;
         let blob_size = nar.len() as u64;
-        let tag = store
+        // Persistent, not temporary. A sweep reads its roots only after the
+        // protect callback returns, and that callback's replay was taken
+        // before these facts existed — so between here and the publish below
+        // a tag is the only thing that says these bytes are wanted. The temp
+        // tag holds the gap until the persistent one is written.
+        let held = store
             .blobs
             .add_bytes(nar)
             .temp_tag()
             .await
             .with_context(|| format!("ingesting the nar of {path}"))?;
+        let blob = held.hash();
+        store
+            .blobs
+            .tags()
+            .set(gc::root_tag(&blob), blob)
+            .await
+            .with_context(|| format!("tagging the nar of {path}"))?;
         facts.push(PathInfo {
             store_hash,
             nar_hash: info.nar_hash,
@@ -73,13 +81,12 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<(Vec<PathInfo>, V
                 .collect::<Result<_>>()?,
             signatures: info.signatures,
             ca: info.ca,
-            blob_hash: tag.hash().to_string(),
+            blob_hash: blob.to_string(),
             blob_size,
             store_path: path,
         });
-        fresh.push(tag);
     }
-    Ok((facts, fresh))
+    Ok(facts)
 }
 
 /// The whole closure's narinfo fields in one query.

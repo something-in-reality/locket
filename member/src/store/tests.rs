@@ -251,3 +251,111 @@ async fn a_holder_replicates_the_rooted_blob_and_the_sweep_marks_it() {
     let err = gc::mark(sweep).await.unwrap_err();
     assert!(err.to_string().contains("await facts"), "{err:#}");
 }
+
+/// The ingest race, run rather than argued. iroh calls the protect callback
+/// and reads its roots only afterwards, so a sweep whose closure drain
+/// finished before a build's facts were published sees a tag for a blob no
+/// fact names. Those bytes exist nowhere else until the facts land: the
+/// sweep must keep them. This drives the real GC loop — the protect
+/// callback, the mark, the tag reconcile and the sweep itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
+    const GRACE: u64 = 7 * 86_400_000_000;
+    let broker = Broker::start();
+    let log = Log::open_as(&broker.addr.to_string(), ROOT_USER, Broker::CREDENTIAL)
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_every(dir.path(), Duration::from_millis(200))
+        .await
+        .unwrap();
+
+    // A rooted closure, so the fold completes and the sweep is not aborted
+    // by a held deploy.
+    let rooted = store.blobs.add_bytes(b"rooted".to_vec()).await.unwrap();
+    let store_hash = "a".repeat(32);
+    let store_path = format!("/nix/store/{store_hash}-hello-1.0");
+    log.publish(
+        protocol::CLOSURE,
+        &PathInfo {
+            store_path: store_path.clone(),
+            store_hash,
+            nar_hash: "sha256-AAAA".into(),
+            nar_size: 6,
+            references: vec![],
+            signatures: vec![],
+            ca: None,
+            blob_hash: rooted.hash.to_string(),
+            blob_size: 6,
+        },
+    )
+    .await
+    .unwrap();
+    log.publish(
+        protocol::DEPLOY,
+        &Deploy {
+            host: "b".into(),
+            closure: store_path,
+            rev: "r1".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // A build in flight: ingest has tagged the blob and has not published
+    // its fact yet.
+    let ingested = store
+        .blobs
+        .add_bytes(b"just built".to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    let fresh = ingested.hash();
+    store
+        .blobs
+        .tags()
+        .set(gc::root_tag(&fresh), fresh)
+        .await
+        .unwrap();
+    drop(ingested);
+
+    // A blob nothing tags and no fact names: the sweep's own evidence.
+    let untagged = store
+        .blobs
+        .add_bytes(b"nobody wants this".to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    let stray = untagged.hash();
+    drop(untagged);
+
+    store.arm(gc::Sweep {
+        log,
+        blobs: store.blobs.clone(),
+        grace: GRACE,
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while store.blobs.blobs().has(stray).await.unwrap() {
+        assert!(Instant::now() < deadline, "no sweep ever completed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        store.blobs.blobs().has(fresh).await.unwrap(),
+        "the sweep deleted a blob ingest had tagged and no member can fetch back"
+    );
+    assert!(store.blobs.blobs().has(rooted.hash).await.unwrap());
+    // And the reconcile left ingest's tag alone rather than replacing it.
+    assert_eq!(
+        store
+            .blobs
+            .tags()
+            .get(gc::root_tag(&fresh))
+            .await
+            .unwrap()
+            .expect("the fresh ingest keeps its tag")
+            .hash,
+        fresh
+    );
+}
