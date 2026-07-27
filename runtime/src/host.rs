@@ -5,7 +5,7 @@
 pub mod database;
 pub mod messaging;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -198,27 +198,6 @@ impl WasiView for State {
     }
 }
 
-/// Where an app's bytes come from.
-pub enum Source {
-    Path(PathBuf),
-}
-
-impl Source {
-    fn bytes(&self) -> Result<Vec<u8>> {
-        match self {
-            Source::Path(path) => {
-                std::fs::read(path).with_context(|| format!("reading component {}", path.display()))
-            }
-        }
-    }
-
-    fn describe(&self) -> String {
-        match self {
-            Source::Path(path) => path.display().to_string(),
-        }
-    }
-}
-
 /// Everything one app's instances are built from: the pre-instantiated component (imports
 /// resolved once, so post-trap rebuilds are cheap) and its grants.
 pub struct AppHost {
@@ -237,14 +216,16 @@ struct Binding {
 impl AppHost {
     pub fn load(
         engine: &Engine,
-        source: &Source,
+        component: &Path,
         sink: Sink,
         produce: Vec<String>,
         database: Option<Database>,
         stdout: Stdout,
     ) -> Result<Self> {
-        let loaded = lift(Component::new(engine, source.bytes()?))
-            .with_context(|| format!("loading component {}", source.describe()))?;
+        let bytes = std::fs::read(component)
+            .with_context(|| format!("reading component {}", component.display()))?;
+        let loaded = lift(Component::new(engine, bytes))
+            .with_context(|| format!("loading component {}", component.display()))?;
         let mut linker = Linker::<State>::new(engine);
         lift(wasmtime_wasi::p2::add_to_linker_async(&mut linker)).context("link wasi")?;
         deny_clocks(&mut linker).context("deny clocks")?;
@@ -395,7 +376,7 @@ mod tests {
         .unwrap();
         let err = AppHost::load(
             &engine().unwrap(),
-            &Source::Path(component),
+            &component,
             Sink::Tape(Tape::default()),
             Vec::new(),
             None,

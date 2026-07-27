@@ -13,8 +13,8 @@ irreducible facts; build.rs derives the rest; the harness enforces both directio
 every event twice to gate idempotence, and executes SQL against an ephemeral postgres running
 the app's schema.
 
-Modules: `host` (wasmtime, one linker, the floor, and `Source` — where an app's bytes come
-from), `host/messaging` + `host/database` (the capability implementations; the database
+Modules: `host` (wasmtime, one linker, the floor, the grant boundary),
+`host/messaging` + `host/database` (the capability implementations; the database
 connector speaks postgres over one iroh stream to the database member), `consume` (the loop:
 retry, park-on-poison), `manifest`, `replay` (the `012-replay` binary) + `harness/` (the
 second seat: fixtures, transcript, ephemeral postgres).

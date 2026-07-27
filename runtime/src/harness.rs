@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 
-use crate::host::{AppHost, Database, Sink, Source, Stdout, Tape, database::Connector};
+use crate::host::{AppHost, Database, Sink, Stdout, Tape, database::Connector};
 use crate::manifest::Manifest;
 use crate::{consume, host};
 
@@ -55,7 +55,7 @@ pub async fn run(app: &Path, component: &Path, update: bool) -> Result<()> {
     let stdout = MemoryOutputPipe::new(1 << 20);
     let host = AppHost::load(
         &engine,
-        &Source::Path(component.to_path_buf()),
+        component,
         Sink::Tape(tape.clone()),
         manifest.produce.clone(),
         database,

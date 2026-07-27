@@ -13,7 +13,7 @@ use event_log::{Cursor, Log};
 use futures_util::StreamExt;
 use runtime::consume::{self, Outcome};
 use runtime::harness::{database::Ephemeral, messages};
-use runtime::host::{self, AppHost, Database, Sink, Source, Stdout, database::Connector};
+use runtime::host::{self, AppHost, Database, Sink, Stdout, database::Connector};
 use runtime::manifest::Manifest;
 
 /// A scratch broker on a private port, torn down on drop. Never the cluster's :8012.
@@ -105,7 +105,7 @@ async fn loop_proof() {
     consume::tick(&engine);
     let host = AppHost::load(
         &engine,
-        &Source::Path(component),
+        &component,
         Sink::Log(log.clone()),
         manifest.produce.clone(),
         Some(Database {
