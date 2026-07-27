@@ -1,5 +1,6 @@
-# The metal boot contract: systemd-boot on EFI, a broad initrd module set so
-# hardware binds at boot — no per-host hardware config exists anywhere.
+# The metal boot contract: systemd-boot on EFI, the console the kernel speaks
+# on, and the initrd modules nixpkgs' default set omits — no per-host hardware
+# config exists anywhere.
 { pkgs, ... }:
 {
   boot.loader.systemd-boot.enable = true;
@@ -11,16 +12,12 @@
     "console=tty0"
     (if pkgs.stdenv.hostPlatform.isAarch64 then "console=ttyAMA0,115200" else "console=ttyS0,115200")
   ];
+  # boot.initrd.includeDefaultModules already carries SATA, NVMe, SCSI and USB
+  # HID; USB mass storage and virtio are outside it.
   boot.initrd.availableKernelModules = [
-    "ahci"
-    "nvme"
-    "sd_mod"
-    "sr_mod"
     "uas"
     "usb_storage"
-    "usbhid"
     "virtio_blk"
     "virtio_pci"
-    "xhci_pci"
   ];
 }
