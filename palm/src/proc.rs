@@ -5,20 +5,6 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-/// Run to completion with stderr inherited and stdout discarded, bailing on a
-/// nonzero exit.
-pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<()> {
-    let status = cmd
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| format!("running {what}"))?;
-    if !status.success() {
-        bail!("{what} exited with {status}");
-    }
-    Ok(())
-}
-
 /// Run to completion with stdout captured as the value, stderr inherited.
 pub(crate) fn output(cmd: &mut Command, what: &str) -> Result<String> {
     let out = cmd

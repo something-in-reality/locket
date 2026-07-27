@@ -158,20 +158,6 @@ pub fn realise(path: &Path) -> Result<()> {
     )
 }
 
-/// Root `path` at `link`, so the collector cannot eat a closure a session
-/// still holds open. The caller removes the link when the session ends.
-pub fn gc_root(path: &Path, link: &Path) -> Result<()> {
-    let _ = fs::remove_file(link);
-    proc::run(
-        Command::new("nix-store")
-            .arg("--add-root")
-            .arg(link)
-            .arg("-r")
-            .arg(path),
-        "nix-store --add-root",
-    )
-}
-
 // Only the flake pair enters the store: evaluation sees the repo's declared
 // inputs (belmont, nixpkgs) via flake.lock, never local state or secrets.
 fn store_add_flake(root: &Path) -> Result<String> {

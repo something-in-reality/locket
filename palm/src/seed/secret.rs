@@ -4,39 +4,15 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::str::FromStr;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use zeroize::Zeroizing;
 
 use crate::lock::File;
 use crate::lock::manifest::FeaturePath;
 use crate::lock::resolve::{placed_home, placed_root, rel, tree_of, walk};
 use crate::seed::identity::{self, Seed};
-
-/// Decrypt every `.secret` the host's features carry and write plaintext to its
-/// tree-derived destination. `humans` are non-root users; a `home/` secret is
-/// delivered to each, a `root/` secret once at `/`. Returns the delivered
-/// destinations, so the caller reports the whole delivery as one fact.
-pub fn deliver(
-    seed: &Seed,
-    root: &Path,
-    features: &[FeaturePath],
-    humans: &[String],
-) -> Result<Vec<String>> {
-    let identity = age::x25519::Identity::from_str(&identity::secret_identity(seed)?)
-        .map_err(|e| anyhow!("cluster secret identity: {e}"))?;
-    let placements = placements(root, features, humans)?;
-    for f in &placements {
-        let sealed =
-            std::fs::read(root.join(&f.src)).with_context(|| format!("reading {}", f.src))?;
-        let plain = decrypt(&sealed, &identity)
-            .with_context(|| format!("{} — is it sealed to the cluster secret key?", f.src))?;
-        write_secret(&plain, f)?;
-    }
-    Ok(placements.into_iter().map(|f| f.dst).collect())
-}
 
 // Reuses non-secret placement primitives so secret and config placement share
 // one model — the tree is the sole source of destination and owner.
@@ -148,55 +124,6 @@ fn decrypt(sealed: &[u8], identity: &age::x25519::Identity) -> Result<Zeroizing<
         .read_to_end(&mut plain)
         .context("reading decrypted stream")?;
     Ok(plain)
-}
-
-fn write_secret(plain: &[u8], f: &File) -> Result<()> {
-    for dir in &f.dirs {
-        run(
-            Command::new("sudo").args([
-                "install", "-d", "-m", "755", "-o", &f.owner, "-g", &f.group, dir,
-            ]),
-            "creating secret directory",
-        )?;
-    }
-    let mut child = Command::new("sudo")
-        .args([
-            "install",
-            "-D",
-            "-m",
-            "600",
-            "-o",
-            &f.owner,
-            "-g",
-            &f.group,
-            "/dev/stdin",
-            &f.dst,
-        ])
-        .stdin(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("installing secret {}", f.dst))?;
-    child
-        .stdin
-        .take()
-        .context("secret install: no stdin")?
-        .write_all(plain)
-        .context("writing secret plaintext")?;
-    if !child
-        .wait()
-        .context("waiting for secret install")?
-        .success()
-    {
-        bail!("installing secret to {} failed", f.dst);
-    }
-    Ok(())
-}
-
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
-    let status = cmd.status().with_context(|| format!("running {what}"))?;
-    if !status.success() {
-        bail!("{what} exited with {status}");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
