@@ -183,7 +183,7 @@ let
           boot.loader.grub.enable = false;
           boot.loader.systemd-boot.enable = lib.mkForce false;
           boot.uki.settings.UKI.Cmdline = "@${cmdline}";
-          boot.uki.settings.UKI.Initrd = lib.mkForce "${ramdisk}/${config.system.boot.loader.initrdFile}";
+          boot.uki.settings.UKI.Initrd = "${ramdisk}/${config.system.boot.loader.initrdFile}";
 
           # Beyond the boot contract's set: the loop device and squashfs the
           # store rides in, and the virtio transports a generic image meets on
@@ -270,8 +270,6 @@ let
 
           image.repart = {
             name = "012-image-${for}";
-            # OVMF cannot read an image of 4096-byte sectors.
-            sectorSize = 512;
             partitions = {
               "10-esp" = {
                 contents."/EFI/BOOT/BOOT${lib.toUpper pkgs.stdenv.hostPlatform.efiArch}.EFI".source =

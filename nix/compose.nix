@@ -91,7 +91,7 @@ let
         # Per-host feature settings, fed into the schema each feature declares as
         # `options.settings.<feature>` (typed and validated there).
         ++ lib.optional (host.settings != { }) { config.settings = host.settings; }
-        ++ lib.optional ((host.files or [ ]) != [ ]) (placeModule host.files);
+        ++ [ (placeModule (host.files or [ ])) ];
     };
 in
 {
