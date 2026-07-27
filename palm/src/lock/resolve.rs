@@ -121,14 +121,6 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
     let lock = Lock {
         cluster: name.clone(),
         log: manifest.cluster.services.log.clone(),
-        // The operator reader exists exactly when a broker does — one principal,
-        // declared from the seed's grammar, its password never leaving the seed.
-        operator_log: manifest
-            .cluster
-            .services
-            .log
-            .as_ref()
-            .map(|_| crate::seed::identity::OPERATOR_LOG_USER.to_string()),
         database: manifest.cluster.app_services.database.clone(),
         builder: manifest.cluster.services.builder.clone(),
         object: manifest.cluster.services.object.clone(),

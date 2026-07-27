@@ -20,17 +20,15 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let lock: Lock =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", lock_path.display()))?;
 
-    // The operator reader row the last ceremony provisioned: the username is a
-    // lock fact, its credential re-derived from the seed here. A wrong seed
-    // simply fails auth at the broker.
-    let user = lock
-        .operator_log
-        .as_deref()
-        .unwrap_or(identity::OPERATOR_LOG_USER);
+    // The operator reader row the last ceremony provisioned; its credential is
+    // re-derived from the seed here. A wrong seed simply fails auth at the
+    // broker.
     let token = identity::operator_log_token(seed, &lock.cluster)?;
 
     let latest = tokio::runtime::Runtime::new()?.block_on(async {
-        let log = event_log::Log::open_as(event_log::LOCAL, user, token.trim()).await?;
+        let log =
+            event_log::Log::open_as(event_log::LOCAL, identity::OPERATOR_LOG_USER, token.trim())
+                .await?;
         let mut latest: BTreeMap<String, Status> = BTreeMap::new();
         for e in log.replay(crate::converge::protocol::STATUS).await? {
             if let Ok(s) = e.decode::<Status>() {

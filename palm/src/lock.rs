@@ -77,12 +77,6 @@ pub struct Lock {
     /// hosts and points every tunnel there. Absent: no broker, no tunnels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<ServiceDecl>,
-    /// The operator's log principal: the broker username `palm status`
-    /// authenticates as — the read-only reader the push ceremony provisions.
-    /// A PUBLIC fact; the password is a seed-derived leaf, never here. Present
-    /// iff the cluster runs a log.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_log: Option<String>,
     /// `[cluster.app-services] database`, verbatim; compose enables postgres
     /// on its hosts and every member reaches it over the mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
