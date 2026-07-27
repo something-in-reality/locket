@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use iroh::SecretKey;
 
 use crate::lock::Lock;
 use crate::mesh::{Relay, dial, endpoint};
@@ -29,7 +30,7 @@ pub fn run(cluster: &Path, host: &str) -> Result<()> {
     let relay = Relay::parse_opt(lock.relay.as_deref())?;
 
     tokio::runtime::Runtime::new()?.block_on(async {
-        let ep = endpoint(relay.as_ref()).await?;
+        let ep = endpoint(SecretKey::generate(), relay.as_ref(), 0).await?;
         let conn = dial(&ep, &id, relay.as_ref(), ALPN).await?;
         let (send, recv) = conn.open_bi().await.context("opening the ssh stream")?;
         tracing::info!(%host, "dialed sshd over the mesh");

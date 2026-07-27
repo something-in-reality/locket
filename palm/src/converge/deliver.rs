@@ -4,6 +4,7 @@
 //! so `rotate` moves values, not just envelopes.
 
 use anyhow::{Context, Result, bail};
+use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -107,7 +108,7 @@ pub fn push_secrets(
     let id = entry.endpoint.to_string();
     let relay = Relay::parse_opt(resolved.lock.relay.as_deref())?;
     runtime.block_on(async {
-        let ep = endpoint(relay.as_ref()).await?;
+        let ep = endpoint(SecretKey::generate(), relay.as_ref(), 0).await?;
         let conn = dial(&ep, &id, relay.as_ref(), ALPN).await?;
         let (mut send, recv) = conn.open_bi().await.context("opening the deliver stream")?;
         send.write_all(&line).await.context("pushing the bundle")?;

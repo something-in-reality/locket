@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
     // The key is the identity; the name is the roster's word for it.
     let name = roster.identify(secret.public())?.name.clone();
 
-    let endpoint = mesh::endpoint(secret, roster.relay.as_ref()).await?;
+    let endpoint = mesh::endpoint(secret, roster.relay.as_ref(), mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");
 
     // One router — an endpoint accepts a single ALPN set: ssh on every

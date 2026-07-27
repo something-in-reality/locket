@@ -132,10 +132,7 @@ fn write_key(key: &[u8; 32]) -> Result<()> {
         // Enrolment restarts until it converges, and one medium derives one key:
         // a key already here is this key, or this host is already someone.
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let held = zeroize::Zeroizing::new(
-                std::fs::read_to_string(KEY).with_context(|| format!("reading {KEY}"))?,
-            );
-            if *held != *hex {
+            if *palm::seed::read_key(Path::new(KEY))? != *key {
                 bail!("{KEY} holds an identity that is not the medium's");
             }
             Ok(())
@@ -187,7 +184,12 @@ fn uki(arch: &str) -> Result<PathBuf> {
 /// way. The log is the second convergence's business, not this one's.
 async fn converge(medium: &Medium) -> Result<()> {
     let relay = mesh::Relay::parse_opt(medium.relay.as_deref())?;
-    let endpoint = mesh::endpoint(SecretKey::from_bytes(&medium.key), relay.as_ref()).await?;
+    let endpoint = mesh::endpoint(
+        SecretKey::from_bytes(&medium.key),
+        relay.as_ref(),
+        mesh::PORT,
+    )
+    .await?;
     info!(id = %endpoint.id(), "joined the mesh");
     let blobs = store::Store::open(Path::new(store::STATE)).await?;
     let router = Router::builder(endpoint.clone())

@@ -1,18 +1,19 @@
-//! mesh: dial and bridge. palm's edge onto the 012 iroh mesh — bind an
-//! endpoint, dial a peer, and the relay it homes on; the member daemon binds
-//! its own, from the key it keeps. Beside it, the medium's wire format
-//! (`enroll`), which palm writes and the daemon reads.
+//! mesh: the 012 iroh mesh, from both edges — palm binds a throwaway endpoint
+//! to dial a peer, the member daemon binds its own from the key it keeps.
+//! Beside it, the medium's wire format (`enroll`), which palm writes and the
+//! daemon reads.
 
 pub mod enroll;
 pub mod ssh;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
 
 /// Where the mesh homes: n0's public set, or the cluster's own relay. Parsed
 /// once at each edge from the `"default"`-or-url string the lock and medium
 /// spell.
+#[derive(Debug, Clone)]
 pub enum Relay {
     Default,
     Owned(RelayUrl),
@@ -35,32 +36,38 @@ impl Relay {
     pub fn parse_opt(s: Option<&str>) -> Result<Option<Self>> {
         s.map(Relay::parse).transpose()
     }
+}
 
-    /// Attach the relay to a dial address. Only the owned relay is an
-    /// address; under the default set, n0's discovery resolves the peer's
-    /// home — dials carry no relay guess.
-    fn attach(&self, addr: EndpointAddr) -> EndpointAddr {
-        match self {
-            Relay::Owned(url) => addr.with_relay_url(url.clone()),
-            Relay::Default => addr,
-        }
+/// The dialable address of an endpoint: its id, plus the owned relay when the
+/// cluster has one. Under the default set, n0's discovery resolves the peer's
+/// home — no relay guess rides the address.
+pub fn addr(relay: Option<&Relay>, id: EndpointId) -> EndpointAddr {
+    match relay {
+        Some(Relay::Owned(url)) => EndpointAddr::new(id).with_relay_url(url.clone()),
+        _ => EndpointAddr::new(id),
     }
 }
 
-/// Bind an ephemeral endpoint: the given relay, mDNS for the same-LAN case.
-/// `"default"` takes iroh's whole n0 preset — publish and resolve through
-/// n0's discovery; that is what leaning on n0 means. An owned relay stays
-/// minimal: nothing published anywhere. palm only ever dials, so the
-/// endpoint accepts no protocol and its identity is throwaway. mDNS falls
-/// back gracefully where multicast is unavailable.
-pub async fn endpoint(relay: Option<&Relay>) -> Result<Endpoint> {
-    let builder = || match relay {
-        Some(Relay::Default) => Endpoint::builder(presets::N0),
-        Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
-            .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
-        None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+/// Bind an endpoint under `secret`'s identity at `port` — 0 for an ephemeral
+/// socket, the member's fixed one where the firewall must name it.
+/// `"default"` takes iroh's whole n0 preset — publish and resolve through n0's
+/// discovery; an owned relay stays minimal, nothing published anywhere. No
+/// protocol is accepted here; a caller that serves one mounts its own router.
+/// mDNS falls back gracefully where multicast is unavailable (cloud hosts,
+/// build sandboxes).
+pub async fn endpoint(secret: SecretKey, relay: Option<&Relay>, port: u16) -> Result<Endpoint> {
+    let builder = || -> Result<_> {
+        match relay {
+            Some(Relay::Default) => Endpoint::builder(presets::N0),
+            Some(Relay::Owned(url)) => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(RelayMap::from(url.clone()))),
+            None => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+        }
+        .secret_key(secret.clone())
+        .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
+        .context("binding the mesh port")
     };
-    match builder()
+    match builder()?
         .address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder())
         .bind()
         .await
@@ -68,7 +75,7 @@ pub async fn endpoint(relay: Option<&Relay>) -> Result<Endpoint> {
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
             tracing::warn!(error = %e, "mdns unavailable — no local discovery");
-            builder().bind().await.context("binding iroh endpoint")
+            builder()?.bind().await.context("binding iroh endpoint")
         }
     }
 }
@@ -83,11 +90,7 @@ pub async fn dial(
     let id = id
         .parse()
         .with_context(|| format!("`{id}` is not an endpoint id"))?;
-    let mut addr = EndpointAddr::new(id);
-    if let Some(relay) = relay {
-        addr = relay.attach(addr);
-    }
-    ep.connect(addr, alpn)
+    ep.connect(addr(relay, id), alpn)
         .await
         .context("dialing — is the peer on this network?")
 }

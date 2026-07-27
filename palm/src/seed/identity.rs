@@ -2,10 +2,9 @@
 //! Derivation is deterministic; hosts receive ready key files at deploy and
 //! perform no cryptography themselves.
 
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -34,19 +33,15 @@ impl Seed {
     /// The location is the caller's to supply — the seed lives wherever the
     /// seed-holder keeps it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).with_context(|| {
-            format!(
+        if !path.exists() {
+            bail!(
                 "no seed at {p} — mint the root of trust once:\n  \
                  (umask 077; head -c 32 /dev/urandom | od -An -tx1 \
                  | tr -d ' \\n' > {p})",
                 p = path.display()
-            )
-        })?;
-        let bytes: [u8; 32] = hex::decode(text.trim())
-            .with_context(|| format!("{} is not valid hex", path.display()))?
-            .try_into()
-            .map_err(|b: Vec<u8>| anyhow!("{} is {} bytes, want 32", path.display(), b.len()))?;
-        Ok(Seed(Zeroizing::new(bytes)))
+            );
+        }
+        Ok(Seed(crate::seed::read_key(path)?))
     }
 }
 
