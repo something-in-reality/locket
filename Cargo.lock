@@ -4369,6 +4369,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "anyhow",
+ "belmont-log",
  "hex",
  "hkdf",
  "iroh-base",
@@ -4378,6 +4379,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "toml 1.1.4+spec-1.1.0",
  "walkdir",
  "zeroize",

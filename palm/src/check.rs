@@ -2,7 +2,9 @@
 //! selections exist, and the committed lock is the one the declaration
 //! re-authors. Possible precisely because the lock stores no derived facts:
 //! everything but the nixpkgs resolution re-derives without a seed, and the
-//! resolution is held to its declared branch.
+//! resolution is held to its declared branch. `verify` is the shared
+//! implementation — `check` fronts it for CI, `apply` and the ceremonies
+//! call it before acting.
 
 use std::fs;
 use std::path::Path;
@@ -10,9 +12,13 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use protocol::Lock;
 
+use crate::resolve::Resolved;
 use crate::{nix, resolve};
 
-pub fn check(cluster: &Path) -> Result<()> {
+/// The lock-clean invariant, verified: the committed lock parses, and it is
+/// byte-for-byte the lock the working declaration re-authors under a
+/// re-derived tree pin. Returns the resolution for callers that act on it.
+pub fn verify(cluster: &Path) -> Result<Resolved> {
     let (root, name) = resolve::locate(cluster)?;
 
     let lock_path = root.join("clusters").join(&name).join("cluster.lock");
@@ -44,8 +50,14 @@ pub fn check(cluster: &Path) -> Result<()> {
              palm apply re-authors it"
         );
     }
+    Ok(resolved)
+}
+
+pub fn check(cluster: &Path) -> Result<()> {
+    let resolved = verify(cluster)?;
     println!(
-        "cluster `{name}`: {} hosts — declaration, tree and lock agree",
+        "cluster `{}`: {} hosts — declaration, tree and lock agree",
+        resolved.lock.cluster,
         resolved.lock.hosts.len()
     );
     Ok(())

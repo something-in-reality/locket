@@ -282,12 +282,29 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        // The ceremonies land with the last half of the rebuild.
-        Cmd::Build { .. } => bail!("build: arrives with the ceremony half of the rebuild"),
-        Cmd::Apply { .. } => bail!("apply: arrives with the ceremony half of the rebuild"),
-        Cmd::Release { .. } => bail!("release: arrives with the ceremony half of the rebuild"),
-        Cmd::Status { .. } => bail!("status: arrives with the ceremony half of the rebuild"),
-        Cmd::Update { .. } => bail!("update: arrives with the ceremony half of the rebuild"),
+        Cmd::Build {
+            target,
+            with_closure,
+            out,
+            seed,
+        } => {
+            let seed = Seed::load(&seed)?;
+            let target: palm::build::Target = target.parse()?;
+            palm::build::run(&seed, &target, with_closure, out.as_deref())
+        }
+        Cmd::Apply { cluster, seed } => {
+            let seed = Seed::load(&seed)?;
+            palm::apply::run(&seed, &cluster)
+        }
+        Cmd::Release { cluster, seed } => {
+            let seed = Seed::load(&seed)?;
+            palm::release::run(&seed, &cluster)
+        }
+        Cmd::Status { cluster, seed } => {
+            let seed = Seed::load(&seed)?;
+            palm::status::run(&seed, &cluster)
+        }
+        Cmd::Update { cluster } => palm::apply::update(&cluster),
     }
 }
 

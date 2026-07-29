@@ -73,5 +73,14 @@ pub mod resolve;
 
 pub mod secrets;
 
+pub mod dial;
+pub mod image;
+pub mod repo;
+
+pub mod apply;
+pub mod build;
+pub mod release;
+pub mod status;
+
 pub use manifest::Manifest;
 pub use seed::Seed;

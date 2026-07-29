@@ -96,6 +96,20 @@ pub fn operator_endpoint_key(seed: &Seed, cluster: &str) -> iroh_base::SecretKey
     iroh_base::SecretKey::from_bytes(&role_key(seed, cluster, "operator/endpoint"))
 }
 
+/// Where the cluster's services are, derived: each service host's endpoint
+/// id under its root. `release` publishes this in `Build`; `palm build`
+/// renders the same values into a genesis closure — same derivation, two
+/// consumers, no copy at rest.
+pub fn topology(seed: &Seed, lock: &protocol::Lock) -> protocol::Topology {
+    let ids = |hosts: &[String]| -> Vec<mesh::identity::EndpointId> {
+        hosts
+            .iter()
+            .map(|host| mesh::identity::endpoint_id(&host_root(seed, &lock.cluster, host)))
+            .collect()
+    };
+    protocol::Topology::of(&ids(lock.log_hosts()), &ids(lock.object_hosts()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
