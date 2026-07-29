@@ -40,12 +40,29 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 const CONTENT_TYPE: &str = "content-type";
 
 /// A dead broker costs this much at open, not a hang: the connect is
-/// bounded here for both transports. Past the open, boundedness lives where
-/// the wire crosses machines: the mesh transport (`crate::mesh`) deadlines
-/// its dial and every exchange. The loopback transport speaks to a broker
-/// unit beside it, whose failure mode is the unit's death — which ends the
-/// exchange — rather than distance.
+/// bounded here for both transports.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Every exchange past the open is bounded end to end. The value sits above
+/// the mesh transport's whole heal budget — its own exchange deadline, a
+/// re-dial, and the one retry — so on the mesh the inner deadline fires and
+/// heals first, and this one catches the transport with no deadline of its
+/// own: the loopback broker, whose wedge would otherwise hold a duty's
+/// publish or replay forever.
+const EXCHANGE: Duration = Duration::from_secs(90);
+
+/// Bound one exchange by [`EXCHANGE`], keeping the broker's error type so a
+/// caller can still read the benign statuses. A deadline reads as the
+/// transport failing — which for the caller it has.
+async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Result<T, IggyError> {
+    match tokio::time::timeout(EXCHANGE, exchange).await {
+        Ok(answer) => answer,
+        Err(_) => {
+            tracing::warn!("the log did not answer an exchange within {EXCHANGE:?}");
+            Err(IggyError::Disconnected)
+        }
+    }
+}
 
 /// An appended record. The broker assigns `offset` and `timestamp`; a
 /// consumer is a position in this sequence.
@@ -86,11 +103,36 @@ pub enum Cursor {
 /// Cloning shares the connection and the topic cache; the connection
 /// serialises every exchange on it, so concurrent users — a tailing poll
 /// beside a publish — each need a handle opened of their own, never a clone.
+///
+/// The last handle's drop shuts the client down. Connections are dialed at
+/// the moment of use — a sweep's mark, a duty's round — and the loopback
+/// client parks a heartbeat task that only a shutdown ends, so a handle
+/// that merely fell out of scope must still release its socket and task.
 #[derive(Clone)]
 pub struct Log {
     client: Arc<dyn Client>,
     /// Topics known to exist — existence is checked once per topic per handle.
     topics: Arc<Mutex<HashSet<String>>>,
+    /// Held for its drop alone.
+    _tether: Arc<Tether>,
+}
+
+/// The shutdown a dropped connection owes, spawned because drop sites sit
+/// inside the runtime whose duty just ended. Outside any runtime — a
+/// process already exiting — the operating system collects the socket.
+struct Tether {
+    client: Arc<dyn Client>,
+}
+
+impl Drop for Tether {
+    fn drop(&mut self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let client = self.client.clone();
+            runtime.spawn(async move {
+                client.shutdown().await.ok();
+            });
+        }
+    }
 }
 
 /// Which transport reaches the broker. At the log's home that is the socket
@@ -131,8 +173,9 @@ impl Log {
 
     fn with(client: Arc<dyn Client>) -> Self {
         Self {
-            client,
+            client: client.clone(),
             topics: Arc::new(Mutex::new(HashSet::new())),
+            _tether: Arc::new(Tether { client }),
         }
     }
 
@@ -177,16 +220,19 @@ impl Log {
             )])),
         };
         let id = Identifier::named(username)?;
-        if self.client.get_user(&id).await?.is_some() {
-            self.client
-                .delete_user(&id)
+        if deadline(self.client.get_user(&id)).await?.is_some() {
+            deadline(self.client.delete_user(&id))
                 .await
                 .context("replacing the log member")?;
         }
-        self.client
-            .create_user(username, password, UserStatus::Active, Some(permissions))
-            .await
-            .context("creating the log member")?;
+        deadline(self.client.create_user(
+            username,
+            password,
+            UserStatus::Active,
+            Some(permissions),
+        ))
+        .await
+        .context("creating the log member")?;
         Ok(())
     }
 
@@ -219,15 +265,14 @@ impl Log {
             }
             None => builder.build()?,
         };
-        self.client
-            .send_messages(
-                &Identifier::named(STREAM)?,
-                &Identifier::named(topic)?,
-                &Partitioning::balanced(),
-                &mut [message],
-            )
-            .await
-            .context("publish")?;
+        deadline(self.client.send_messages(
+            &Identifier::named(STREAM)?,
+            &Identifier::named(topic)?,
+            &Partitioning::balanced(),
+            &mut [message],
+        ))
+        .await
+        .context("publish")?;
         Ok(())
     }
 
@@ -236,14 +281,12 @@ impl Log {
     /// success: the stream exists, under the id the winner was given.
     async fn stream(&self) -> Result<u32> {
         let named = Identifier::named(STREAM)?;
-        if let Some(stream) = self.client.get_stream(&named).await? {
+        if let Some(stream) = deadline(self.client.get_stream(&named)).await? {
             return Ok(stream.id);
         }
-        match self.client.create_stream(STREAM).await {
+        match deadline(self.client.create_stream(STREAM)).await {
             Ok(stream) => Ok(stream.id),
-            Err(IggyError::StreamNameAlreadyExists(_)) => self
-                .client
-                .get_stream(&named)
+            Err(IggyError::StreamNameAlreadyExists(_)) => deadline(self.client.get_stream(&named))
                 .await?
                 .map(|stream| stream.id)
                 .context("the log stream that just existed"),
@@ -261,24 +304,23 @@ impl Log {
         }
         self.stream().await?;
         let stream_id = Identifier::named(STREAM)?;
-        if self
-            .client
-            .get_topic(&stream_id, &Identifier::named(topic)?)
-            .await?
-            .is_none()
+        if deadline(
+            self.client
+                .get_topic(&stream_id, &Identifier::named(topic)?),
+        )
+        .await?
+        .is_none()
         {
-            match self
-                .client
-                .create_topic(
-                    &stream_id,
-                    topic,
-                    PARTITION_COUNT,
-                    CompressionAlgorithm::None,
-                    None,
-                    IggyExpiry::NeverExpire,
-                    MaxTopicSize::Unlimited,
-                )
-                .await
+            match deadline(self.client.create_topic(
+                &stream_id,
+                topic,
+                PARTITION_COUNT,
+                CompressionAlgorithm::None,
+                None,
+                IggyExpiry::NeverExpire,
+                MaxTopicSize::Unlimited,
+            ))
+            .await
             {
                 Ok(_) | Err(IggyError::TopicNameAlreadyExists(_, _)) => {}
                 Err(e) => return Err(e).with_context(|| format!("create topic `{topic}`")),
@@ -315,7 +357,11 @@ impl Log {
         Ok(stream! {
             let mut next = start_offset(client.as_ref(), &consumer, &stream_id, &topic_id, from).await;
             loop {
-                match client
+                // The poll itself rides the transport's deadlines; the outer
+                // bound catches a wedged broker, and ends the tail rather
+                // than retrying it — a stream that ends is a follower's cue
+                // to tear its round down and dial afresh.
+                match tokio::time::timeout(EXCHANGE, client
                     .poll_messages(
                         &stream_id,
                         &topic_id,
@@ -324,19 +370,23 @@ impl Log {
                         &PollingStrategy::offset(next),
                         BATCH,
                         false,
-                    )
+                    ))
                     .await
                 {
-                    Ok(polled) if !polled.messages.is_empty() => {
+                    Ok(Ok(polled)) if !polled.messages.is_empty() => {
                         for m in polled.messages {
                             next = m.header.offset + 1;
                             yield event(&topic_name, m);
                         }
                     }
-                    Ok(_) => tokio::time::sleep(POLL_INTERVAL).await,
-                    Err(e) => {
+                    Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
+                    Ok(Err(e)) => {
                         tracing::debug!(topic = %topic_name, error = %e, "log not ready");
                         tokio::time::sleep(POLL_INTERVAL).await;
+                    }
+                    Err(_) => {
+                        tracing::warn!(topic = %topic_name, "the log stopped answering within {EXCHANGE:?} — ending the tail");
+                        return;
                     }
                 }
             }
@@ -358,18 +408,16 @@ impl Log {
         let mut next = 0;
         let mut head = None;
         loop {
-            let polled = match self
-                .client
-                .poll_messages(
-                    &stream_id,
-                    &topic_id,
-                    Some(PARTITION_ID),
-                    &consumer,
-                    &PollingStrategy::offset(next),
-                    BATCH,
-                    false,
-                )
-                .await
+            let polled = match deadline(self.client.poll_messages(
+                &stream_id,
+                &topic_id,
+                Some(PARTITION_ID),
+                &consumer,
+                &PollingStrategy::offset(next),
+                BATCH,
+                false,
+            ))
+            .await
             {
                 Ok(p) => p,
                 Err(e) => {
@@ -378,7 +426,7 @@ impl Log {
                     // topic did exist, so its absence now is a read that
                     // failed mid-flight. Anything else — broker down, stream
                     // gone mid-read — must surface too.
-                    match self.client.get_topic(&stream_id, &topic_id).await {
+                    match deadline(self.client.get_topic(&stream_id, &topic_id)).await {
                         Ok(None) if out.is_empty() => return Ok((out, 0)),
                         _ => return Err(e).with_context(|| format!("replaying `{topic}`")),
                     }
@@ -435,16 +483,15 @@ impl Log {
     /// the effect, and make the effect idempotent.
     pub async fn commit(&self, consumer: &str, topic: &str, offset: u64) -> Result<()> {
         let consumer = Consumer::new(Identifier::named(consumer)?);
-        self.client
-            .store_consumer_offset(
-                &consumer,
-                &Identifier::named(STREAM)?,
-                &Identifier::named(topic)?,
-                Some(PARTITION_ID),
-                offset,
-            )
-            .await
-            .context("commit consumer offset")?;
+        deadline(self.client.store_consumer_offset(
+            &consumer,
+            &Identifier::named(STREAM)?,
+            &Identifier::named(topic)?,
+            Some(PARTITION_ID),
+            offset,
+        ))
+        .await
+        .context("commit consumer offset")?;
         Ok(())
     }
 }
@@ -468,13 +515,14 @@ async fn start_offset(
     match from {
         Cursor::At(offset) => offset,
         // A consumer with no committed offset is fresh: start at 0.
-        Cursor::Resume => match client
-            .get_consumer_offset(consumer, stream, topic, Some(PARTITION_ID))
-            .await
-        {
-            Ok(Some(committed)) => committed.stored_offset + 1,
-            _ => 0,
-        },
+        Cursor::Resume => {
+            match deadline(client.get_consumer_offset(consumer, stream, topic, Some(PARTITION_ID)))
+                .await
+            {
+                Ok(Some(committed)) => committed.stored_offset + 1,
+                _ => 0,
+            }
+        }
     }
 }
 
