@@ -61,6 +61,11 @@ enum Cmd {
         /// The cluster directory (`<repo>/clusters/<name>`).
         #[arg(long)]
         cluster: PathBuf,
+        /// Where the images `palm build` wrote are (default: this
+        /// directory). A cloud host is stood up from `<host>.img` here;
+        /// apply never builds one.
+        #[arg(long, default_value = ".")]
+        images: PathBuf,
         /// Path to the seed — secrets validation derives recipients from it.
         #[arg(long)]
         seed: PathBuf,
@@ -297,9 +302,13 @@ fn main() -> Result<()> {
             let target: palm::build::Target = target.parse()?;
             palm::build::run(&seed, &target, with_closure, out.as_deref())
         }
-        Cmd::Apply { cluster, seed } => {
+        Cmd::Apply {
+            cluster,
+            images,
+            seed,
+        } => {
             let seed = Seed::load(&seed)?;
-            palm::apply::run(&seed, &cluster)
+            palm::apply::run(&seed, &cluster, &images)
         }
         Cmd::Release { cluster, seed } => {
             let seed = Seed::load(&seed)?;

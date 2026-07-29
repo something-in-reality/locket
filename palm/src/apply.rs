@@ -7,13 +7,12 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use protocol::lock::Placement;
 
 use crate::resolve::Resolved;
 use crate::seed::Seed;
-use crate::{nix, repo, resolve, secrets};
+use crate::{cloud, nix, repo, resolve, secrets};
 
-pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
+pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
     let (root, name) = resolve::locate(cluster)?;
 
     // A dirty tree would let this ceremony commit bytes nobody reviewed;
@@ -28,7 +27,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
 
     let resolved = author(cluster)?;
     secrets::validate(seed, &resolved)?;
-    converge_cloud(&resolved)?;
+    cloud::converge(&resolved, images)?;
 
     resolved.commit()?;
     resolved.report();
@@ -61,28 +60,6 @@ pub fn author(cluster: &Path) -> Result<Resolved> {
     )?;
     let tree_pin = nix::pin_tree(&root)?;
     resolve::resolve(cluster, nixpkgs, tree_pin)
-}
-
-/// The cloud arm: upload the images the lock references, reconcile
-/// instances against the label-filtered listing, delete orphans. The
-/// provider implementation arrives in its own wave; until it lands, a
-/// cluster declaring cloud hosts refuses here by naming them.
-fn converge_cloud(resolved: &Resolved) -> Result<()> {
-    let cloud: Vec<&str> = resolved
-        .lock
-        .hosts
-        .iter()
-        .filter(|(_, host)| matches!(host.placement, Placement::Cloud { .. }))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !cloud.is_empty() {
-        bail!(
-            "cloud converge: the provider arm arrives in its own wave — \
-             hosts {} declare cloud placement",
-            cloud.join(", ")
-        );
-    }
-    Ok(())
 }
 
 /// `palm update` — refresh the cluster's nixpkgs pin to its branch's newest
