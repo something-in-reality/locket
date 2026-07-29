@@ -1,0 +1,27 @@
+[package]
+name = "belmont-nixos"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+belmont-log = { path = "../services/log" }
+mesh = { path = "../mesh" }
+object = { path = "../services/object" }
+protocol.workspace = true
+serde.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# The proofs stand the daemon's pieces against a scratch broker and relayless
+# loopback endpoints.
+belmont-log = { path = "../services/log", features = ["fixture"] }
+iroh.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+name = "012-nixos"
+path = "src/main.rs"

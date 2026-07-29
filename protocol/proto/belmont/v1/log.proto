@@ -50,10 +50,26 @@ message Deploy {
 // The observed outcome of acting on a Deploy. Latest-per-host is the state;
 // everything older is history.
 message Status {
+  // What acting on the instruction came to. An enum where a bool sat: an
+  // outcome set grows — in-progress, rebooting, refused are all conceivable
+  // — and a bool cannot. Only states the daemon genuinely reaches are named;
+  // a value a reader predates decodes as the integer it is and reads as
+  // OUTCOME_UNSPECIFIED.
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // The closure was realised and the system switched to it.
+    OUTCOME_SWITCHED = 1;
+    // The realise or the switch failed; `detail` carries the error.
+    OUTCOME_FAILED = 2;
+  }
+
   string host = 1;
   string closure = 2;
-  bool ok = 3;
   string detail = 4;
+  Outcome outcome = 5;
+
+  // 3 carried `ok`, the bool that could not grow — retired for `outcome`.
+  reserved 3;
 }
 
 // One store path of a built closure: its narinfo fields plus the blob ref of

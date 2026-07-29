@@ -558,6 +558,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "belmont-nixos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "belmont-log",
+ "iroh",
+ "mesh",
+ "object 0.1.0",
+ "protocol",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "binary-merge"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

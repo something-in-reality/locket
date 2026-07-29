@@ -170,7 +170,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use prost::Message;
-    use protocol::{BUILD, Build, DEPLOY, Deploy, STATUS, Status, content_type};
+    use protocol::{BUILD, Build, DEPLOY, Deploy, Outcome, STATUS, Status, content_type};
 
     use super::*;
     use crate::{At, ROOT_USER, fixture};
@@ -314,12 +314,7 @@ mod tests {
         // A topic the fold does not read, so replaying it would be a bug.
         log.publish(
             STATUS,
-            &Status {
-                host: "a".into(),
-                closure: "/nix/store/rev-1-toplevel".into(),
-                ok: true,
-                detail: String::new(),
-            },
+            &Status::of("a", "/nix/store/rev-1-toplevel", Outcome::Switched, ""),
         )
         .await
         .unwrap();

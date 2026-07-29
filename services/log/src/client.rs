@@ -456,23 +456,18 @@ mod tests {
         IggyError, IggyMessage, IggyMessageHeader,
     };
     use prost::Message;
-    use protocol::{STATUS, Status};
+    use protocol::{Outcome, STATUS, Status};
 
     use super::*;
     use crate::fixture;
 
-    fn status(host: &str, ok: bool) -> Status {
-        Status {
-            host: host.into(),
-            closure: "/nix/store/0-toplevel".into(),
-            ok,
-            detail: String::new(),
-        }
+    fn status(host: &str) -> Status {
+        Status::of(host, "/nix/store/0-toplevel", Outcome::Switched, "")
     }
 
     #[test]
     fn typed_roundtrip_carries_the_type() {
-        let want = status("host-a", true);
+        let want = status("host-a");
         let event = Event {
             topic: STATUS.into(),
             offset: 3,
@@ -656,7 +651,7 @@ mod tests {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         for host in ["a", "b"] {
-            log.publish(topic, &status(host, true)).await.unwrap();
+            log.publish(topic, &status(host)).await.unwrap();
         }
 
         let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
@@ -675,7 +670,7 @@ mod tests {
         let topic = "drain-test";
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        let published = status("a", true);
+        let published = status("a");
         log.publish(topic, &published).await.unwrap();
 
         let (events, next) = log.drain(topic).await.unwrap();

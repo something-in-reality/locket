@@ -9,7 +9,7 @@ use belmont_log::fixture::Broker;
 use belmont_log::{ALPN, At, Cursor, Fold, Log, ROOT_USER};
 use futures_util::StreamExt;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
-use protocol::{STATUS, Status};
+use protocol::{Outcome, STATUS, Status};
 use tokio::net::TcpStream;
 
 /// The at-home adapter, hand-rolled: accept the log ALPN and pipe each bidi
@@ -35,12 +35,7 @@ async fn bridge(endpoint: Endpoint, broker: SocketAddr) {
 }
 
 fn status(host: &str) -> Status {
-    Status {
-        host: host.into(),
-        closure: "/nix/store/rev-1-toplevel".into(),
-        ok: true,
-        detail: String::new(),
-    }
+    Status::of(host, "/nix/store/rev-1-toplevel", Outcome::Switched, "")
 }
 
 async fn member() -> Endpoint {

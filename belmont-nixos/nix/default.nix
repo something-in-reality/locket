@@ -1,0 +1,93 @@
+# 012-nixos: the machine's membership of the cluster — one daemon owning the
+# mesh endpoint and every duty the facts hand this host: bridge the log at
+# its home, serve blobs everywhere, fold deploy facts and switch the system.
+#
+# The credential's whole path, verified against systemd v257:
+#   1. Image assembly writes ESP:/loader/credentials/belmont.cred — the
+#      belmont.v1.Credential bytes wrapped by
+#      `systemd-creds encrypt --with-key=null --name=belmont`. The null-key
+#      envelope is systemd's own TPM2-absent carrier: the payload is
+#      deliberately plaintext (claude/050 §2.1), the wrapping only what lets
+#      the chain below accept it.
+#   2. systemd-stub packs /loader/credentials/*.cred into a cpio placed at
+#      /.extra/global_credentials/ in the initrd, measured into TPM PCR 12.
+#   3. The initrd's PID 1 imports them — `.cred` stripped, so the name is
+#      protocol::CREDENTIAL — into /run/credentials/@encrypted. Always that
+#      bucket: the ESP is untrusted, so systemd refuses to treat its files as
+#      plain system credentials. Requires the systemd initrd
+#      (boot.initrd.systemd, the substrate's to set).
+#   4. LoadCredentialEncrypted= below opens the envelope from the manager's
+#      encrypted set and lays the plaintext at $CREDENTIALS_DIRECTORY/belmont,
+#      read-only, in non-swappable memory.
+# A present-but-mangled credential fails the unit right here, loudly. A
+# *missing* one is quiet by design in systemd — nothing built-in shouts for
+# us — so the loud, named failure on absence is the daemon's own first act
+# (src/boot.rs).
+{
+  lib,
+  pkgs,
+  config,
+  ...
+}:
+let
+  # The object service's one knob rides into the daemon's config exactly
+  # where the composer selected the object module (services/object/nix).
+  grace = config.belmont.object.grace-days or null;
+  settings = {
+    log = config.belmont.nixos.log;
+  }
+  // lib.optionalAttrs (grace != null) { object.grace-days = grace; };
+  configFile = (pkgs.formats.toml { }).generate "012-nixos.toml" settings;
+in
+{
+  options.belmont.nixos.log = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    example = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
+    description = ''
+      The log hosts' endpoint ids as the lock derives them, rendered into
+      every member's closure — what supersedes the credential's birth values,
+      so a relocated log propagates as an ordinary deploy. Empty, the daemon
+      falls back to the credential: the generic image's system, which has no
+      lock to read.
+    '';
+  };
+
+  config = {
+    # The mesh's two UDP ports: the daemon's fixed QUIC socket (PORT in
+    # src/main.rs, one directory away) and mDNS discovery. Every protocol
+    # rides these; everything else stays closed.
+    networking.firewall.allowedUDPPorts = [
+      5353
+      8012
+    ];
+
+    # Every member substitutes through its own daemon's loopback cache —
+    # closures cross the mesh as blobs, never HTTP. `object::cache::ADDR` in
+    # its other expression; the cache's own priority (30, under
+    # cache.nixos.org's 40) decides that public paths cost it a 404 and
+    # cluster closures never leave the mesh.
+    nix.settings.extra-substituters = [ "http://127.0.0.1:8090" ];
+
+    # Root, no sandbox: converging is switching the system. No ordering on
+    # the broker — the daemon waits out a log that is not up yet.
+    systemd.services."012-nixos" = {
+      description = "012 member daemon";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      path = [
+        pkgs.nix
+        config.nix.package
+      ];
+      serviceConfig = {
+        ExecStart = "${pkgs.belmont-nixos}/bin/012-nixos ${configFile}";
+        # protocol::CREDENTIAL, from the manager's encrypted credential set —
+        # where the initrd import leaves the ESP credential (step 4 above).
+        LoadCredentialEncrypted = "belmont";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+    };
+  };
+}
