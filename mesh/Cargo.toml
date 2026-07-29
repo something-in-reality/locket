@@ -1,0 +1,22 @@
+[package]
+name = "mesh"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bech32.workspace = true
+hkdf.workspace = true
+iroh.workspace = true
+iroh-base.workspace = true
+iroh-mdns-address-lookup.workspace = true
+protocol = { path = "../protocol" }
+sha2.workspace = true
+tracing.workspace = true
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+# Proves the hand-encoded recipient is the public half age itself computes.
+age.workspace = true
+tokio.workspace = true
