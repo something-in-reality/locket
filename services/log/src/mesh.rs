@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_broadcast::{Receiver, Sender, broadcast};
 use async_trait::async_trait;
@@ -20,6 +21,17 @@ use tracing::error;
 /// The request frame prefixes the command code; the length counts it.
 const CODE_LENGTH: usize = 4;
 const RESPONSE_HEADER_LENGTH: usize = 8;
+
+/// How long reaching the broker across the mesh may take — the connect and
+/// the stream open together. An unreachable log host costs this much per
+/// attempt, never a hang.
+const DIAL: Duration = Duration::from_secs(10);
+
+/// How long one whole exchange — the request written, the response read —
+/// may take. A broker that accepted the stream and then wedged costs this
+/// much: the connection is closed as failed, the caller sees a transport
+/// error, and the one-reconnect contract below takes over.
+const EXCHANGE: Duration = Duration::from_secs(30);
 
 /// One connection's exchange path. Requests and responses interleave
 /// strictly: the lock on the containing `Option` serializes whole exchanges.
@@ -40,6 +52,14 @@ pub(crate) struct MeshClient {
     stream: Arc<Mutex<Option<Stream>>>,
     state: Mutex<ClientState>,
     events: (Sender<DiagnosticEvent>, Receiver<DiagnosticEvent>),
+    /// The transport's two deadlines — [`DIAL`] and [`EXCHANGE`] in
+    /// production; a test wedging a broker shortens them.
+    dial: Duration,
+    exchange: Duration,
+    /// Held while the one reconnect runs. The reconnect's own login rides
+    /// `send_raw_with_response` too, so without this flag a broker that
+    /// dials but never answers would recurse reconnects without bound.
+    healing: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for MeshClient {
@@ -68,7 +88,19 @@ impl MeshClient {
             stream: Arc::new(Mutex::new(None)),
             state: Mutex::new(ClientState::Disconnected),
             events: (sender, receiver),
+            dial: DIAL,
+            exchange: EXCHANGE,
+            healing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Shorten the deadlines so a proof can wedge a broker without waiting
+    /// out the production values.
+    #[cfg(test)]
+    fn with_deadlines(mut self, dial: Duration, exchange: Duration) -> Self {
+        self.dial = dial;
+        self.exchange = exchange;
+        self
     }
 
     pub(crate) async fn connect(&self) -> Result<(), IggyError> {
@@ -104,23 +136,32 @@ impl MeshClient {
     }
 
     async fn open(&self) -> Result<Stream, IggyError> {
-        let connection = self
-            .endpoint
-            .connect(self.broker.clone(), crate::ALPN)
-            .await
-            .map_err(|e| {
-                error!("failed to reach the log across the mesh: {e}");
+        let opened = async {
+            let connection = self
+                .endpoint
+                .connect(self.broker.clone(), crate::ALPN)
+                .await
+                .map_err(|e| {
+                    error!("failed to reach the log across the mesh: {e}");
+                    IggyError::CannotEstablishConnection
+                })?;
+            let (send, recv) = connection.open_bi().await.map_err(|e| {
+                error!("failed to open the log stream: {e}");
                 IggyError::CannotEstablishConnection
             })?;
-        let (send, recv) = connection.open_bi().await.map_err(|e| {
-            error!("failed to open the log stream: {e}");
+            Ok(Stream {
+                connection,
+                send,
+                recv,
+            })
+        };
+        tokio::time::timeout(self.dial, opened).await.map_err(|_| {
+            error!(
+                "the log host {} did not answer the dial within {:?}",
+                self.broker.id, self.dial
+            );
             IggyError::CannotEstablishConnection
-        })?;
-        Ok(Stream {
-            connection,
-            send,
-            recv,
-        })
+        })?
     }
 
     async fn close(&self, state: ClientState, event: DiagnosticEvent) {
@@ -141,6 +182,7 @@ impl MeshClient {
         }
 
         let stream = self.stream.clone();
+        let deadline = self.exchange;
         // The exchange runs in its own task: a caller dropped mid-exchange
         // would otherwise abandon the stream half-written and desync every
         // request behind it.
@@ -149,44 +191,61 @@ impl MeshClient {
             let Some(stream) = guard.as_mut() else {
                 return Err(IggyError::NotConnected);
             };
-            stream
-                .send
-                .write_all(&request(code, &payload))
-                .await
-                .map_err(|_| IggyError::Disconnected)?;
-            let mut header = [0u8; RESPONSE_HEADER_LENGTH];
-            stream
-                .recv
-                .read_exact(&mut header)
-                .await
-                .map_err(|_| IggyError::Disconnected)?;
-            let (status, length) = response_header(&header);
-            if status != 0 {
-                // The server names benign conditions with these statuses;
-                // callers treat them as success (apache/iggy#604).
-                if already_exists(status) {
-                    tracing::debug!(
-                        "resource already exists: {status} ({})",
-                        IggyError::from_code_as_string(status)
-                    );
-                } else {
-                    error!(
-                        "the log answered with status {status} ({})",
-                        IggyError::from_code_as_string(status)
-                    );
+            let exchange = async {
+                stream
+                    .send
+                    .write_all(&request(code, &payload))
+                    .await
+                    .map_err(|_| IggyError::Disconnected)?;
+                let mut header = [0u8; RESPONSE_HEADER_LENGTH];
+                stream
+                    .recv
+                    .read_exact(&mut header)
+                    .await
+                    .map_err(|_| IggyError::Disconnected)?;
+                let (status, length) = response_header(&header);
+                if status != 0 {
+                    // The server names benign conditions with these statuses;
+                    // callers treat them as success (apache/iggy#604).
+                    if already_exists(status) {
+                        tracing::debug!(
+                            "resource already exists: {status} ({})",
+                            IggyError::from_code_as_string(status)
+                        );
+                    } else {
+                        error!(
+                            "the log answered with status {status} ({})",
+                            IggyError::from_code_as_string(status)
+                        );
+                    }
+                    return Err(IggyError::from_code(status));
                 }
-                return Err(IggyError::from_code(status));
+                if length <= 1 {
+                    return Ok(Bytes::new());
+                }
+                let mut payload = vec![0u8; length as usize];
+                stream
+                    .recv
+                    .read_exact(&mut payload)
+                    .await
+                    .map_err(|_| IggyError::Disconnected)?;
+                Ok(Bytes::from(payload))
+            };
+            match tokio::time::timeout(deadline, exchange).await {
+                Ok(answer) => answer,
+                // A broker that took the request and never answered has
+                // wedged this stream for every exchange behind it: the
+                // connection is failed here, under the same lock the
+                // exchange held, so the one-reconnect contract opens a
+                // fresh one.
+                Err(_) => {
+                    error!("the log did not answer within {deadline:?} — failing the connection");
+                    if let Some(stream) = guard.take() {
+                        stream.connection.close(0u32.into(), b"exchange deadline");
+                    }
+                    Err(IggyError::Disconnected)
+                }
             }
-            if length <= 1 {
-                return Ok(Bytes::new());
-            }
-            let mut payload = vec![0u8; length as usize];
-            stream
-                .recv
-                .read_exact(&mut payload)
-                .await
-                .map_err(|_| IggyError::Disconnected)?;
-            Ok(Bytes::from(payload))
         })
         .await
         .map_err(|_| IggyError::Disconnected)?
@@ -210,12 +269,21 @@ impl BinaryTransport for MeshClient {
     }
 
     async fn send_raw_with_response(&self, code: u32, payload: Bytes) -> Result<Bytes, IggyError> {
+        use std::sync::atomic::Ordering;
         match self.send_raw(code, payload.clone()).await {
-            Err(e) if recoverable(&e) => {
-                // One reconnect, one retry — the reference transport's contract.
-                self.disconnect().await?;
-                self.connect().await?;
-                self.send_raw(code, payload).await
+            // One reconnect, one retry — the reference transport's contract.
+            // The flag holds the "one": the reconnect's login lands back
+            // here, and a failure inside the healing pass surfaces instead
+            // of opening another.
+            Err(e) if recoverable(&e) && !self.healing.swap(true, Ordering::SeqCst) => {
+                let retried = async {
+                    self.disconnect().await?;
+                    self.connect().await?;
+                    self.send_raw(code, payload).await
+                }
+                .await;
+                self.healing.store(false, Ordering::SeqCst);
+                retried
             }
             result => result,
         }
@@ -298,7 +366,62 @@ fn response_header(header: &[u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use iroh::{RelayMode, endpoint::presets};
+
     use super::*;
+
+    /// The named defect this deadline dissolves: a broker that accepts the
+    /// stream and answers nothing. Every exchange — the login here — costs
+    /// [`EXCHANGE`] (shortened for the proof), the connection is failed, the
+    /// one reconnect is tried, and the caller gets an error rather than a
+    /// hang.
+    #[tokio::test]
+    async fn a_wedged_broker_costs_the_deadline_not_a_hang() {
+        let home = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .alpns(vec![crate::ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let addr = home.addr();
+        tokio::spawn(async move {
+            while let Some(incoming) = home.accept().await {
+                tokio::spawn(async move {
+                    let Ok(connection) = incoming.await else {
+                        return;
+                    };
+                    while let Ok((send, mut recv)) = connection.accept_bi().await {
+                        tokio::spawn(async move {
+                            // The send half is held open: dropping it would
+                            // finish the peer's read, and a wedge answers
+                            // with silence, not an end.
+                            let _held = send;
+                            let mut buf = [0u8; 1024];
+                            while recv.read(&mut buf).await.ok().flatten().is_some() {}
+                        });
+                    }
+                });
+            }
+        });
+
+        let member = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let deadline = Duration::from_millis(300);
+        let client =
+            MeshClient::new(member, addr, "user", "credential").with_deadlines(deadline, deadline);
+        let started = Instant::now();
+        MeshClient::connect(&client).await.unwrap_err();
+        let elapsed = started.elapsed();
+        // One exchange timed out, the reconnect's retry timed out again —
+        // and nothing waited past the two deadlines plus slack.
+        assert!(elapsed >= deadline, "returned before the deadline");
+        assert!(elapsed < Duration::from_secs(10), "hung for {elapsed:?}");
+    }
 
     #[test]
     fn request_frame_round_trips() {

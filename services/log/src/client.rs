@@ -39,7 +39,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
 
-/// A dead broker costs this much, not a hang: the connect is bounded.
+/// A dead broker costs this much at open, not a hang: the connect is
+/// bounded here for both transports. Past the open, boundedness lives where
+/// the wire crosses machines: the mesh transport (`crate::mesh`) deadlines
+/// its dial and every exchange. The loopback transport speaks to a broker
+/// unit beside it, whose failure mode is the unit's death — which ends the
+/// exchange — rather than distance.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An appended record. The broker assigns `offset` and `timestamp`; a
