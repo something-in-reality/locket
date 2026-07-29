@@ -1,0 +1,39 @@
+# 012-log: the cluster's log, bound to loopback on the host the cluster names.
+# 012-member fronts it on the log ALPN, so every other member reaches it over
+# the mesh. Palm selects this module for that host, so it carries no guard
+# asking whether it is one — and no options: placement is the composer's, and
+# the log has no knobs of its own.
+{ pkgs, ... }:
+{
+  # The log is durable truth, so its data directory is the one thing here that
+  # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
+  belmont.persist = [ "/var/lib/private/012-log" ];
+
+  systemd.services."012-log" = {
+    description = "012 log";
+    wantedBy = [ "multi-user.target" ];
+    environment = {
+      # belmont_log::LOCAL, in its other expression. The two live one
+      # directory apart so drift is a same-directory omission.
+      IGGY_TCP_ADDRESS = "127.0.0.1:8012";
+      IGGY_TCP_ENABLED = "true";
+      IGGY_HTTP_ENABLED = "false";
+      IGGY_QUIC_ENABLED = "false";
+      # The websocket listener binds a fixed port and its failure is a
+      # critical-task abort that takes metadata init down with it. Nothing
+      # speaks it here.
+      IGGY_WEBSOCKET_ENABLED = "false";
+      IGGY_SYSTEM_PATH = "/var/lib/012-log";
+      IGGY_ROOT_USERNAME = "iggy";
+    };
+    serviceConfig = {
+      ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
+      # The root credential: a seed-derived leaf, never declared, never stock.
+      EnvironmentFile = "/var/lib/secrets/log-env";
+      DynamicUser = true;
+      StateDirectory = "012-log";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+  };
+}

@@ -537,6 +537,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
+name = "belmont-log"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-broadcast",
+ "async-stream",
+ "async-trait",
+ "belmont-log",
+ "bytes",
+ "futures-util",
+ "iggy",
+ "iggy_common",
+ "iroh",
+ "prost",
+ "protocol",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "binary-merge"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
