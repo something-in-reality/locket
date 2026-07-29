@@ -569,6 +569,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "belmont-log",
+ "builder",
  "iroh",
  "mesh",
  "object 0.1.0",

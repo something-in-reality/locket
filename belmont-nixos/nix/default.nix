@@ -35,12 +35,16 @@
 }:
 let
   # The object service's one knob rides into the daemon's config exactly
-  # where the composer selected the object module (services/object/nix).
+  # where the composer selected the object module (services/object/nix),
+  # and the builder's declared remote exactly where the builder module
+  # (services/builder/nix) was — presence in the config is the duty's gate.
   grace = config.belmont.object.grace-days or null;
+  repo = config.belmont.builder.repo or null;
   settings = {
     log = config.belmont.nixos.log;
   }
-  // lib.optionalAttrs (grace != null) { object.grace-days = grace; };
+  // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
+  // lib.optionalAttrs (repo != null) { builder.repo = repo; };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {

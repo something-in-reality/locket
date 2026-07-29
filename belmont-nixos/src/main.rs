@@ -117,7 +117,7 @@ async fn main() -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = duties(&endpoint, &credential, at_log_home, &log_hosts, &store) => result?,
+        result = duties(&endpoint, &credential, &config, at_log_home, &log_hosts, &store) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
@@ -130,6 +130,7 @@ async fn main() -> Result<()> {
 async fn duties(
     endpoint: &mesh::Endpoint,
     credential: &Credential,
+    config: &Config,
     at_log_home: bool,
     log_hosts: &[EndpointId],
     store: &object::Store,
@@ -143,6 +144,46 @@ async fn duties(
             warn!(error = format!("{e:#}"), "the index fold died");
         }
     });
+
+    // The builder duty, gated by its config section — rendered exactly onto
+    // the lock's builder hosts. A failed pass (a broken build, a stalled
+    // durability wait) is re-derived from a fresh replay on a slow tick:
+    // everything already done is skipped by derivation, not memory.
+    if let Some(builder_config) = config.builder() {
+        info!(repo = %builder_config.repo, "holding the builder duty");
+        let repo = builder_config.repo.clone();
+        let endpoint = endpoint.clone();
+        let store = store.clone();
+        let log_hosts = log_hosts.to_vec();
+        let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
+        let root = *credential.host_root.as_bytes();
+        tokio::spawn(async move {
+            const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+            loop {
+                let deps = builder::Deps {
+                    endpoint: endpoint.clone(),
+                    store: store.clone(),
+                    publisher: log::open(&endpoint, at_log_home, &log_hosts).await,
+                    produce: builder::Machinery {
+                        cluster: cluster.clone(),
+                        host: host.clone(),
+                        host_root: protocol::HostRoot::new(root),
+                        repo: repo.clone(),
+                        store: store.clone(),
+                    },
+                    wait: builder::Wait::default(),
+                };
+                let duty_log = log::open(&endpoint, at_log_home, &log_hosts).await;
+                if let Err(e) = builder::follow(duty_log, deps).await {
+                    warn!(
+                        error = format!("{e:#}"),
+                        "the builder duty failed — re-deriving"
+                    );
+                }
+                tokio::time::sleep(RETRY).await;
+            }
+        });
+    }
 
     // The address book: the newest Deploy naming this host carries the
     // topology its closure was rendered with — read from the fact, held as a
