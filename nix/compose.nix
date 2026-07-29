@@ -86,18 +86,23 @@ let
                 target = lib.mkOption { type = str; };
                 owner = lib.mkOption { type = str; };
                 group = lib.mkOption { type = str; };
+                mode = lib.mkOption {
+                  type = str;
+                  default = "0400";
+                  description = "The opened file's mode, octal: its owner reads it and nobody else.";
+                };
               };
             });
           default = [ ];
-          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/belmont-secrets).";
+          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/belmont-secrets) — the declarations `belmont-secrets` acts on.";
         };
       };
     };
 
   # Symlink each placed file to its destination, creating the ancestor dirs
   # owned by the file's principal. A plain file links into the pinned tree;
-  # a secret's destination links into tmpfs, where activation opens the
-  # sealed bytes — consumers see one path either way.
+  # a secret's destination links into tmpfs, where `belmont-secrets` opens
+  # the sealed bytes — consumers see one path either way.
   placeModule =
     files:
     let
@@ -114,26 +119,16 @@ let
           }"
         ) files;
 
+      # What the opener acts on: the sealed bytes named by store path, so
+      # they ride the closure by this declaration and not by some other
+      # file's placement, and the destination the consumer's symlink points
+      # at. The mode is the option's own — owner-only — since the lock
+      # records placement and a secret's readership is a rule, not a knob.
       belmont.secrets = map (f: {
         source = "${tree}/${f.src}";
         target = "/run/belmont-secrets" + f.dst;
         inherit (f) owner group;
       }) secrets;
-
-      # The opener: derive the host's age identity from its credential and
-      # open each sealed source to its tmpfs target. That derivation is the
-      # daemon's (belmont-nixos) — until it lands, the unit fails by naming
-      # it rather than leaving dangling links unexplained.
-      systemd.services."belmont-secrets" = lib.mkIf (secrets != [ ]) {
-        description = "belmont secrets: open sealed files into tmpfs";
-        wantedBy = [ "multi-user.target" ];
-        serviceConfig.Type = "oneshot";
-        script = ''
-          echo "belmont-secrets: the opener arrives with the belmont-nixos daemon;" >&2
-          echo "sealed files are in the closure, unopened — their symlinks dangle." >&2
-          exit 1
-        '';
-      };
     };
 
   # The plane modules a host runs: palm selects per host from the lock's

@@ -307,8 +307,7 @@
               assert composed.metal.config.boot.binfmt.emulatedSystems == [ "x86_64-linux" ];
               assert composed.metal.config.nix.settings.max-jobs == 2;
               assert composed.metal.config.nix.settings.cores == 4;
-              assert
-                composed.metal.config.belmont.builder.repo == "https://github.com/012-dev/fixture.git";
+              assert composed.metal.config.belmont.builder.repo == "https://github.com/012-dev/fixture.git";
               assert composed.metal.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE;
               assert !(composed.worker.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE);
               true;
@@ -332,21 +331,23 @@
                 != composed.worker.config.system.build.toplevel.drvPath;
               true;
           in
-          builtins.addErrorContext (
-            "the lock palm writes is not a lock compose can read — "
-            + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
-            + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
-            + "discovered after `palm apply` has made a rev truth"
-          ) (
-            builtins.deepSeq [
-              drvPaths
-              (map memberRender (lib.attrNames composed))
-              logRender
-              objectRender
-              builderRender
-              logTransition
-            ] (pkgs.runCommand "lock-composes" { } "touch $out")
-          );
+          builtins.addErrorContext
+            (
+              "the lock palm writes is not a lock compose can read — "
+              + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
+              + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
+              + "discovered after `palm apply` has made a rev truth"
+            )
+            (
+              builtins.deepSeq [
+                drvPaths
+                (map memberRender (lib.attrNames composed))
+                logRender
+                objectRender
+                builderRender
+                logTransition
+              ] (pkgs.runCommand "lock-composes" { } "touch $out")
+            );
 
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.

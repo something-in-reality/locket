@@ -4,17 +4,21 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+age.workspace = true
 anyhow.workspace = true
 belmont-log = { path = "../services/log" }
 builder = { path = "../services/builder" }
+libc.workspace = true
 mesh = { path = "../mesh" }
 object = { path = "../services/object" }
 protocol.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 # The proofs stand the daemon's pieces against a scratch broker and relayless

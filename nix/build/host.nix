@@ -32,9 +32,11 @@
           # The fixture-replay harness (belmont-replay): the runtime host in its
           # tape seat, run by every app's replay check (nix/build/app.nix).
           replay = "-p runtime --bin belmont-replay";
-          # The member daemon, composed into every host (nix/compose.nix)
-          # under the name its own module launches it by.
-          belmont-nixos = "-p belmont-nixos --bin belmont-nixos";
+          # The member daemon and the secrets opener beside it, composed into
+          # every host (nix/compose.nix) under the names their own modules
+          # launch them by. Both bins of the crate: the two are one boot
+          # path — the same credential, the same derivation family.
+          belmont-nixos = "-p belmont-nixos";
         }
         // {
           # palm binary; the crate is palm-cli. The binary pins its own

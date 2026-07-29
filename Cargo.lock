@@ -567,19 +567,23 @@ dependencies = [
 name = "belmont-nixos"
 version = "0.1.0"
 dependencies = [
+ "age",
  "anyhow",
  "belmont-log",
  "builder",
  "iroh",
+ "libc",
  "mesh",
  "object 0.1.0",
  "protocol",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml 1.1.4+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

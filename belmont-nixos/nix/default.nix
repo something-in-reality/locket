@@ -55,6 +55,10 @@ let
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
+  # The opener rides beside the daemon: same crate, same credential, same
+  # derivation family.
+  imports = [ ./secrets.nix ];
+
   config = {
     # The mesh's two UDP ports: the daemon's fixed QUIC socket (PORT in
     # src/main.rs, one directory away) and mDNS discovery. Every protocol

@@ -4,7 +4,6 @@
 //! mesh, serve what this host serves, and converge on the deploy facts. The
 //! seed never comes here, and nothing derived is ever written to disk.
 
-mod boot;
 mod bridge;
 mod config;
 mod converge;
@@ -64,11 +63,11 @@ async fn main() -> Result<()> {
     };
 
     // Boot: the credential resolved once, the keys derived from its root —
-    // this startup and every other. The age pair's secret half is
-    // activation's (`mesh::secret_identity`) when secrets decrypt lands; the
-    // public half is safe to say out loud, and is what `.secret` files must
-    // be sealed to for this host to open them.
-    let credential = boot::credential()?;
+    // this startup and every other. The age pair's secret half belongs to
+    // the opener beside this daemon (`belmont-secrets`, src/bin/); the public
+    // half is safe to say out loud, and is what `.secret` files are sealed
+    // to for this host to open them.
+    let credential = Credential::from_boot()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
     // before anything asks for the log — on a log host the broker is inside

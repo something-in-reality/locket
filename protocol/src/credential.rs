@@ -2,6 +2,7 @@
 //! writes it; systemd hands it to the daemon every boot; nothing derived
 //! from it is ever written to disk.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
@@ -81,6 +82,24 @@ impl fmt::Debug for Credential {
 }
 
 impl Credential {
+    /// The boot read: `$CREDENTIALS_DIRECTORY/belmont`, where a unit's
+    /// `LoadCredentialEncrypted=` lays the plaintext. Every program that acts
+    /// as this host reads it here — the daemon, the secrets opener, the log
+    /// broker's credential renderer — so the agreement with systemd has one
+    /// expression. systemd is quiet about a credential that never arrived,
+    /// so the loud, named failure is this function's whole job.
+    pub fn from_boot() -> Result<Self> {
+        Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
+    }
+
+    fn at(dir: Option<OsString>) -> Result<Self> {
+        let dir = dir.context(
+            "$CREDENTIALS_DIRECTORY is unset — systemd handed this program no credentials; \
+             the unit imports the ESP credential via LoadCredentialEncrypted=",
+        )?;
+        Self::load(&Path::new(&dir).join(CREDENTIAL))
+    }
+
     /// Read the credential file at `path` — the boot read. A missing or
     /// mangled credential fails here, loudly: systemd treats plaintext ESP
     /// credentials as untrusted and will not shout on the daemon's behalf.
@@ -261,5 +280,41 @@ mod tests {
     fn a_missing_file_names_its_path() {
         let err = Credential::load(Path::new("/nowhere/belmont")).unwrap_err();
         assert!(format!("{err:#}").contains("/nowhere/belmont"), "{err:#}");
+    }
+
+    /// The boot read, from systemd's side: the credential reads under the
+    /// name the unit asked `LoadCredentialEncrypted=` for.
+    #[test]
+    fn the_credential_reads_under_systemds_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CREDENTIAL),
+            credential().encode().as_slice(),
+        )
+        .unwrap();
+        let read = Credential::at(Some(dir.path().into())).unwrap();
+        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.log, vec![endpoint(1)]);
+    }
+
+    /// Outside systemd there are no credentials at all, and the journal line
+    /// an operator debugs a dead boot from says which wiring is missing.
+    #[test]
+    fn a_program_outside_systemd_is_told_what_is_missing() {
+        let err = format!("{:#}", Credential::at(None).unwrap_err());
+        assert!(err.contains("CREDENTIALS_DIRECTORY"), "{err}");
+        assert!(err.contains("LoadCredentialEncrypted"), "{err}");
+    }
+
+    /// Absence and garbage both name the path they failed on.
+    #[test]
+    fn a_missing_or_mangled_boot_credential_names_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
+        assert!(err.contains(CREDENTIAL), "{err}");
+
+        std::fs::write(dir.path().join(CREDENTIAL), [0xff; 8]).unwrap();
+        let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
+        assert!(err.contains(CREDENTIAL), "{err}");
     }
 }
