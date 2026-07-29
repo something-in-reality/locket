@@ -183,17 +183,15 @@ pub struct ServiceDecl {
 }
 
 /// `object = { hosts, grace-days }` — the durable holders and the days a
-/// tombstoned object lingers before collection.
+/// tombstoned object lingers before collection. The window is a policy the
+/// cluster states: the nix module takes it as a required option, so the
+/// declaration is where it is written and the only place it lives.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectDecl {
     pub hosts: Vec<HostName>,
-    #[serde(default = "default_grace_days", rename = "grace-days")]
+    #[serde(rename = "grace-days")]
     pub grace_days: u32,
-}
-
-fn default_grace_days() -> u32 {
-    7
 }
 
 /// `builder = { hosts, jobs, cores }`.
@@ -645,7 +643,7 @@ mod tests {
             [cluster]
             nixpkgs = "nixos-unstable"
             [cluster.services]
-            object = { hosts = ["a", "b"] }
+            object = { hosts = ["a", "b"], grace-days = 30 }
             [nixos.hosts.a]
             placement = "metal"
             architecture = "aarch64"
@@ -657,7 +655,26 @@ mod tests {
         .unwrap();
         let object = m.cluster.services.object.unwrap();
         assert_eq!(object.hosts.len(), 2);
-        assert_eq!(object.grace_days, 7);
+        assert_eq!(object.grace_days, 30);
+    }
+
+    /// The retention window is the cluster's to state: an object service
+    /// without one is refused, naming the key it wants.
+    #[test]
+    fn the_object_store_states_its_retention() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [cluster.services]
+            object = { hosts = ["a"] }
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("grace-days"), "{err:#}");
     }
 
     // The double is derived; the manifest never writes one down.

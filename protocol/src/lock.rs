@@ -162,6 +162,9 @@ pub struct ServiceHosts {
 #[serde(deny_unknown_fields)]
 pub struct ObjectService {
     pub hosts: Vec<String>,
+    /// Kebab, as the declaration writes it and as the nix module reads it:
+    /// one spelling from `cluster.toml` through the lock to `nix/`.
+    #[serde(rename = "grace-days")]
     pub grace_days: u32,
 }
 
@@ -408,7 +411,7 @@ mod tests {
             json!(true),
             "a sealed file says so"
         );
-        assert_eq!(value["services"]["object"]["grace_days"], json!(30));
+        assert_eq!(value["services"]["object"]["grace-days"], json!(30));
         assert_eq!(value["app-services"]["database"]["hosts"], json!(["dev-3"]));
         // The layout rides as repart sections (layout.rs pins the spelling).
         assert_eq!(

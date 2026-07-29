@@ -147,7 +147,7 @@ let
     lib.optional (holds (services.log or null)) (import ../services/log/nix)
     ++ lib.optionals (holds (services.object or null)) [
       (import ../services/object/nix)
-      { belmont.object.grace-days = services.object.grace_days; }
+      { belmont.object.grace-days = services.object.grace-days; }
     ];
 
   # A host's machine story rides its placement. The cloud story arrives
