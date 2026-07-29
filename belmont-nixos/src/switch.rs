@@ -15,7 +15,9 @@
 //! is read from the disk (`current == deployed`), never from the unit; a
 //! loaded name refuses `systemd-run` reuse, so every start sweeps first;
 //! `RuntimeMaxSec` fails a wedged switch as `timeout` (and needs `Type=exec`
-//! — oneshot ignores it); switch-to-configuration only touches units whose
+//! — oneshot ignores it); a name's `LoadState` is the manager's own word on
+//! whether it holds a unit, so the refusal is read from the name rather than
+//! from `systemd-run`'s message; switch-to-configuration only touches units whose
 //! fragments live under /etc/systemd/system, so the transient unit rides
 //! through the activation it performs; and a lingering failed unit turns
 //! every later activation's exit code to 4, which is why the converged pass
@@ -42,6 +44,10 @@ const DETAIL_MAX: usize = 2000;
 
 /// Every transient switch unit matches this — the sweep's address.
 const UNIT_GLOB: &str = "belmont-switch-*.service";
+
+/// The `LoadState` of a name the manager holds no unit under. Every other
+/// answer is a unit in hand, whatever state it is in.
+const NOT_FOUND: &str = "not-found";
 
 /// The one switch: realise the closure, record the generation, activate —
 /// every deploy takes the same steps. This is the body of the
@@ -201,10 +207,11 @@ impl Machine for Systemd {
     /// success, since the pass and the enqueue can race by a moment.
     async fn start(&self, closure: &Path) -> Result<()> {
         self.sweep().await?;
+        let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
         let mut cmd = tokio::process::Command::new("systemd-run");
         cmd.args([
-            format!("--unit={}", unit_name(closure)),
+            format!("--unit={unit}"),
             format!("--description=belmont switch to {}", closure.display()),
             "--no-block".into(),
             "--quiet".into(),
@@ -230,9 +237,20 @@ impl Machine for Systemd {
             .output()
             .await
             .context("running systemd-run for the switch")?;
-        let refusal = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() && !refusal.contains("already loaded") {
-            bail!("systemd-run refused the switch unit: {}", refusal.trim());
+        if !output.status.success() {
+            // A name already loaded is an attempt already in hand — the
+            // pass and the enqueue race by a moment — and the manager's own
+            // word on the name settles which refusal this is, where
+            // systemd-run offers prose alone.
+            let shown = systemctl(&["show", &unit, "--property=LoadState"])
+                .await
+                .unwrap_or_default();
+            if !loaded(&shown) {
+                bail!(
+                    "systemd-run refused the switch unit: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
         }
         Ok(())
     }
@@ -288,6 +306,17 @@ async fn failure_detail(unit: &str) -> String {
     truncate_detail(&format!(
         "{unit}: result={result} status={status}; journal: {journal}"
     ))
+}
+
+/// Whether a `systemctl show --property=LoadState` reports a unit the
+/// manager holds. Asking is free of consequence: a name never loaded
+/// answers [`NOT_FOUND`], and the stub that answer leaves behind is pristine
+/// — `systemd-run` still takes the name afterwards. A systemctl that
+/// answered nothing at all claims nothing.
+fn loaded(shown: &str) -> bool {
+    parse_show(shown)
+        .get("LoadState")
+        .is_some_and(|state| state != NOT_FOUND)
 }
 
 /// The unit a closure's switch runs as — named by the store hash, so a
@@ -377,6 +406,18 @@ mod tests {
             ]
         );
         assert_eq!(parse_units(""), []);
+    }
+
+    /// The enqueue race, read from the manager rather than from prose: a
+    /// name it holds — in whatever state — is an attempt already in hand,
+    /// and a name it has never heard of is not. A systemctl that could not
+    /// answer claims nothing, so the refusal surfaces.
+    #[test]
+    fn an_attempt_in_hand_is_read_from_the_load_state() {
+        assert!(loaded("LoadState=loaded\n"));
+        assert!(loaded("LoadState=masked\n"));
+        assert!(!loaded(&format!("LoadState={NOT_FOUND}\n")));
+        assert!(!loaded(""));
     }
 
     #[test]
