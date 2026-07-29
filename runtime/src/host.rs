@@ -1,6 +1,6 @@
 //! The wasmtime host: one linker, one grant boundary, one WASI floor — trapping clocks,
 //! seeded random, nothing ambient — so an app's behavior is a function of its events.
-//! `012-replay` is its only caller; nothing places an app on a member yet.
+//! `belmont-replay` is its only caller; nothing places an app on a member yet.
 
 pub mod database;
 pub mod messaging;

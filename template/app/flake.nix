@@ -35,7 +35,7 @@
       });
 
       # `nix flake check`: fmt, clippy, the component build, `wasm-tools validate` of the world, and
-      # fixture-replay (belmont's 012-replay over tests/fixtures, ephemeral postgres included).
+      # fixture-replay (belmont's belmont-replay over tests/fixtures, ephemeral postgres included).
       checks = forAllSystems (system: (app system).checks);
     };
 }

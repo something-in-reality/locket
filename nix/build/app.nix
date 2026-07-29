@@ -1,7 +1,7 @@
 # buildApp: an app's Rust source -> a wasm32-wasip2 component at $out/lib/<name>.wasm, plus the
 # check set an app flake gates on. Built through the plane's crane toolchain (toolchain.nix) with
 # the wasip2 target, one deps-only artifact set feeding the build and the clippy check. The
-# replay check runs belmont's 012-replay (the production host in its harness seat) against the
+# replay check runs belmont's belmont-replay (the production host in its harness seat) against the
 # app's fixtures, with an ephemeral postgres in the sandbox. The outer function captures
 # belmont's flake context; the inner is the per-app call.
 { withSystem }:
@@ -57,7 +57,7 @@ withSystem system (
       }
     );
 
-    # What a host reads beside the component: the manifest, the annexes, both tapes. 012-replay
+    # What a host reads beside the component: the manifest, the annexes, both tapes. belmont-replay
     # takes it as its first argument; runtime's loop proof reads the same directory, so neither
     # depends on an unfiltered checkout being there.
     contract = lib.fileset.toSource {
@@ -97,7 +97,7 @@ withSystem system (
             ];
           }
           ''
-            012-replay ${contract} ${component}/lib/${name}.wasm
+            belmont-replay ${contract} ${component}/lib/${name}.wasm
             touch $out
           '';
     };

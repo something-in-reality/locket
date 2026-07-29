@@ -2,7 +2,7 @@
 
 The data-plane host: the loop that applies an app to the log (consume → handle →
 commit-on-Ok), and the linker, grants, retry/park policy and deterministic floor
-(deterministic-wasi-ctx + trap clocks) it runs under. `012-replay` is the only caller
+(deterministic-wasi-ctx + trap clocks) it runs under. `belmont-replay` is the only caller
 built — it applies that host to committed fixtures and writes the transcript the app commits
 as its contract. Nothing places an app on a member yet: `member` links this crate for
 `host::database::ALPN`, to serve the database bridge at its home, and nothing else.
@@ -17,5 +17,5 @@ the app's schema.
 Modules: `host` (wasmtime, one linker, the floor, the grant boundary),
 `host/messaging` + `host/database` (the capability implementations; the database
 connector speaks postgres over one iroh stream to the database member), `consume` (the loop:
-retry, park-on-poison), `manifest`, `replay` (the `012-replay` binary) + `harness/` (the
-what 012-replay runs: fixtures, transcript, ephemeral postgres).
+retry, park-on-poison), `manifest`, `replay` (the `belmont-replay` binary) + `harness/` (the
+what belmont-replay runs: fixtures, transcript, ephemeral postgres).

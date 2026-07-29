@@ -23,5 +23,5 @@
   # Closures by hash: bytes no member can fetch back once they are collected,
   # and an object host is where they last. `object::STATE` in its other
   # expression.
-  belmont.persist = [ "/var/lib/012-object" ];
+  belmont.persist = [ "/var/lib/belmont-object" ];
 }

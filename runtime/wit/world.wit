@@ -1,6 +1,6 @@
 package belmont:runtime@0.1.0;
 
-/// The superset world 012-runtime serves: every capability with a live host
+/// The superset world the runtime host serves: every capability with a live host
 /// implementation. An app's own world imports a subset, and the host links only
 /// what the app's manifest grants — topics for the producer, a role for the
 /// database — so an ungranted import resolves to nothing and the app is refused

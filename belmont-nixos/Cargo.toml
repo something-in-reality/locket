@@ -23,5 +23,5 @@ iroh.workspace = true
 tempfile.workspace = true
 
 [[bin]]
-name = "012-nixos"
+name = "belmont-nixos"
 path = "src/main.rs"

@@ -1,4 +1,4 @@
-//! 012-nixos's configuration: what the closure tells the daemon that the
+//! belmont-nixos's configuration: what the closure tells the daemon that the
 //! credential and the log do not. One interface, two expressions — this
 //! parser and the nix module one directory away that renders it. No file at
 //! all is a host running the generic image: birth values only.
@@ -98,7 +98,7 @@ mod tests {
 
     fn load(text: &str) -> Result<Config> {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("012-nixos.toml");
+        let path = dir.path().join("belmont-nixos.toml");
         std::fs::write(&path, text).unwrap();
         Config::load(&path)
     }

@@ -1,4 +1,4 @@
-//! `012-replay <app-dir> <component.wasm>`: replay the app's fixtures through the real host
+//! `belmont-replay <app-dir> <component.wasm>`: replay the app's fixtures through the real host
 //! and diff the transcripts. `UPDATE_TRANSCRIPT=1` rewrites them — a deliberate act, reviewed
 //! like a schema change.
 
@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
 
     let mut args = std::env::args_os().skip(1);
     let (Some(app), Some(component)) = (args.next(), args.next()) else {
-        anyhow::bail!("usage: 012-replay <app-dir> <component.wasm>");
+        anyhow::bail!("usage: belmont-replay <app-dir> <component.wasm>");
     };
     let update = std::env::var_os("UPDATE_TRANSCRIPT").is_some();
     runtime::harness::run(Path::new(&app), Path::new(&component), update)

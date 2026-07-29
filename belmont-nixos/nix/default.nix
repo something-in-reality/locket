@@ -1,4 +1,4 @@
-# 012-nixos: the machine's membership of the cluster — one daemon owning the
+# belmont-nixos: the machine's membership of the cluster — one daemon owning the
 # mesh endpoint and every duty the facts hand this host: bridge the log at
 # its home, serve blobs everywhere, fold deploy facts and switch the system.
 #
@@ -41,7 +41,7 @@ let
     log = config.belmont.nixos.log;
   }
   // lib.optionalAttrs (grace != null) { object.grace-days = grace; };
-  configFile = (pkgs.formats.toml { }).generate "012-nixos.toml" settings;
+  configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
   options.belmont.nixos.log = lib.mkOption {
@@ -75,8 +75,8 @@ in
 
     # Root, no sandbox: converging is switching the system. No ordering on
     # the broker — the daemon waits out a log that is not up yet.
-    systemd.services."012-nixos" = {
-      description = "012 member daemon";
+    systemd.services."belmont-nixos" = {
+      description = "belmont member daemon";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
@@ -85,7 +85,7 @@ in
         config.nix.package
       ];
       serviceConfig = {
-        ExecStart = "${pkgs.belmont-nixos}/bin/012-nixos ${configFile}";
+        ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
         # protocol::CREDENTIAL, from the manager's encrypted credential set —
         # where the initrd import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = "belmont";

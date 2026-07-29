@@ -1,6 +1,6 @@
 # The input tape, authored: prototext in, bytes derived from interface/messages. The
 # committed .transcript beside this file is the output tape — together they are the app's
-# contract, replayed by 012-replay on every check.
+# contract, replayed by belmont-replay on every check.
 
 [[event]]
 topic = "readings"

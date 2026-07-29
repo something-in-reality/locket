@@ -33,7 +33,7 @@ pub use peers::Peers;
 /// The blob store's home. Its other expression is the `belmont.persist` entry
 /// in `nix/`, one directory away — the whole of the mechanism that keeps the
 /// two from drifting.
-pub const STATE: &str = "/var/lib/012-object";
+pub const STATE: &str = "/var/lib/belmont-object";
 
 /// One member's holdings: the blobs it has and the index it folded them
 /// against. Cloning shares both.

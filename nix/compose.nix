@@ -86,7 +86,7 @@ let
               };
             });
           default = [ ];
-          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/012-secrets).";
+          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/belmont-secrets).";
         };
       };
     };
@@ -107,13 +107,13 @@ let
         ++ map (
           f:
           "L+ ${f.dst} - - - - ${
-            if f.secret or false then "/run/012-secrets" + f.dst else "${tree}/${f.src}"
+            if f.secret or false then "/run/belmont-secrets" + f.dst else "${tree}/${f.src}"
           }"
         ) files;
 
       belmont.secrets = map (f: {
         source = "${tree}/${f.src}";
-        target = "/run/012-secrets" + f.dst;
+        target = "/run/belmont-secrets" + f.dst;
         inherit (f) owner group;
       }) secrets;
 
@@ -121,12 +121,12 @@ let
       # open each sealed source to its tmpfs target. That derivation is the
       # daemon's (belmont-nixos) — until it lands, the unit fails by naming
       # it rather than leaving dangling links unexplained.
-      systemd.services."012-secrets" = lib.mkIf (secrets != [ ]) {
-        description = "012 secrets: open sealed files into tmpfs";
+      systemd.services."belmont-secrets" = lib.mkIf (secrets != [ ]) {
+        description = "belmont secrets: open sealed files into tmpfs";
         wantedBy = [ "multi-user.target" ];
         serviceConfig.Type = "oneshot";
         script = ''
-          echo "012-secrets: the opener arrives with the belmont-nixos daemon;" >&2
+          echo "belmont-secrets: the opener arrives with the belmont-nixos daemon;" >&2
           echo "sealed files are in the closure, unopened — their symlinks dangle." >&2
           exit 1
         '';

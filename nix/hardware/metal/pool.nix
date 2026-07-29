@@ -45,7 +45,7 @@ let
     udevadm settle
     var=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
     if [ ! -r "$var" ]; then
-      echo "012: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
+      echo "belmont: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
       exit 1
     fi
     # efivarfs prefixes four attribute bytes; the value is UTF-16LE, so
@@ -55,7 +55,7 @@ let
     part=$(readlink -f "/dev/disk/by-partuuid/$uuid")
     sys=$(readlink -f "/sys/class/block/''${part##*/}")
     if [ ! -e "$sys/partition" ]; then
-      echo "012: booted from $part, which is a whole disk" >&2
+      echo "belmont: booted from $part, which is a whole disk" >&2
       exit 1
     fi
     ${config.boot.initrd.systemd.package}/bin/systemd-repart \

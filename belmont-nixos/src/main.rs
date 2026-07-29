@@ -1,4 +1,4 @@
-//! 012-nixos — the NixOS member daemon: one process owning the mesh endpoint
+//! belmont-nixos — the NixOS member daemon: one process owning the mesh endpoint
 //! and every duty the cluster's facts hand this host. Every boot is the same
 //! boot: read the credential systemd hands over, derive the keys, bind the
 //! mesh, serve what this host serves, and converge on the deploy facts. The
@@ -22,7 +22,7 @@ use protocol::Credential;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: 012-nixos [config.toml]";
+const USAGE: &str = "usage: belmont-nixos [config.toml]";
 
 /// The daemon's QUIC socket — fixed so the firewall can name it; the module
 /// in `nix/`, one directory away, opens exactly this and mDNS. Daemon

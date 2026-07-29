@@ -1,5 +1,5 @@
 # The native host plane: the deploy tool (palm), the member daemon
-# (012-nixos), the replay harness, and the foreign binary a cluster's log
+# (belmont-nixos), the replay harness, and the foreign binary a cluster's log
 # service is. All build through palm's shared crane toolchain
 # (nix/build/toolchain.nix).
 { inputs, ... }:
@@ -29,12 +29,12 @@
     {
       packages =
         lib.mapAttrs workspaceBin {
-          # The fixture-replay harness (012-replay): the runtime host in its
+          # The fixture-replay harness (belmont-replay): the runtime host in its
           # tape seat, run by every app's replay check (nix/build/app.nix).
-          replay = "-p runtime --bin 012-replay";
+          replay = "-p runtime --bin belmont-replay";
           # The member daemon, composed into every host (nix/compose.nix)
           # under the name its own module launches it by.
-          belmont-nixos = "-p belmont-nixos --bin 012-nixos";
+          belmont-nixos = "-p belmont-nixos --bin belmont-nixos";
         }
         // {
           # palm binary; the crate is palm-cli. The binary pins its own

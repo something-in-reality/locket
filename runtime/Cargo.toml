@@ -3,10 +3,10 @@ name = "runtime"
 version.workspace = true
 edition.workspace = true
 
-# 012-prefixed binary name; the crate keeps its plain name. The log seat has
-# no binary — the member daemon consumes the library.
+# belmont-prefixed binary name; the crate keeps its plain name. The log seat
+# has no binary — the member daemon consumes the library.
 [[bin]]
-name = "012-replay"
+name = "belmont-replay"
 path = "src/replay.rs"
 
 [dependencies]

@@ -1,5 +1,5 @@
-# 012-log: the cluster's log, bound to loopback on the host the cluster names.
-# 012-member fronts it on the log ALPN, so every other member reaches it over
+# belmont-log: the cluster's log, bound to loopback on the host the cluster names.
+# belmont-nixos fronts it on the log ALPN, so every other member reaches it over
 # the mesh. Palm selects this module for that host, so it carries no guard
 # asking whether it is one — and no options: placement is the composer's, and
 # the log has no knobs of its own.
@@ -7,10 +7,10 @@
 {
   # The log is durable truth, so its data directory is the one thing here that
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
-  belmont.persist = [ "/var/lib/private/012-log" ];
+  belmont.persist = [ "/var/lib/private/belmont-log" ];
 
-  systemd.services."012-log" = {
-    description = "012 log";
+  systemd.services."belmont-log" = {
+    description = "belmont log";
     wantedBy = [ "multi-user.target" ];
     environment = {
       # belmont_log::LOCAL, in its other expression. The two live one
@@ -23,7 +23,7 @@
       # critical-task abort that takes metadata init down with it. Nothing
       # speaks it here.
       IGGY_WEBSOCKET_ENABLED = "false";
-      IGGY_SYSTEM_PATH = "/var/lib/012-log";
+      IGGY_SYSTEM_PATH = "/var/lib/belmont-log";
       # The root credential rides the env file below as a username+password
       # pair — iggy refuses one without the other, so the unit itself names
       # neither and a broker without the file runs on its stock root.
@@ -36,7 +36,7 @@
       # what a genesis host boots on before any secret can exist.
       EnvironmentFile = "-/var/lib/secrets/log-env";
       DynamicUser = true;
-      StateDirectory = "012-log";
+      StateDirectory = "belmont-log";
       Restart = "on-failure";
       RestartSec = 5;
     };
