@@ -14,7 +14,7 @@ let
     withSystem system (
       { config, ... }:
       {
-        inherit (config.packages) iggy-server;
+        inherit (config.packages) iggy-server belmont-nixos;
       }
     );
 in

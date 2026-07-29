@@ -24,12 +24,17 @@
       # speaks it here.
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/012-log";
-      IGGY_ROOT_USERNAME = "iggy";
+      # The root credential rides the env file below as a username+password
+      # pair — iggy refuses one without the other, so the unit itself names
+      # neither and a broker without the file runs on its stock root.
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
-      # The root credential: a seed-derived leaf, never declared, never stock.
-      EnvironmentFile = "/var/lib/secrets/log-env";
+      # The root credential: a seed-derived leaf. Optional (`-`) because a
+      # broker nobody has provisioned runs on its stock root — the same
+      # fallback the client keeps (services/log/src/client.rs) — which is
+      # what a genesis host boots on before any secret can exist.
+      EnvironmentFile = "-/var/lib/secrets/log-env";
       DynamicUser = true;
       StateDirectory = "012-log";
       Restart = "on-failure";

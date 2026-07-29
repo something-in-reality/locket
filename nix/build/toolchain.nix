@@ -53,15 +53,19 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time, image/tests holds the ESP credential
-          # `checks.credential-envelope` puts through systemd, and palm/tests
-          # holds the rendered documents its snapshots are — keep all three.
+          # filterCargoSources drops non-Rust files; five sets the build
+          # reads must survive it: the WIT bindgen compiles, the `.proto`
+          # schemas protocol's build script compiles, image/tests' ESP
+          # credential `checks.credential-envelope` puts through systemd,
+          # palm/tests' rendered documents its snapshots hold, and
+          # protocol/pool.json — the pool contract its pinning test reads.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
+            || (lib.hasSuffix ".proto" path)
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasInfix "/palm/tests/" path)
+            || (lib.hasSuffix "/protocol/pool.json" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
@@ -258,11 +262,21 @@
               log = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
               object = [ ];
             };
-            drvPaths = lib.mapAttrsToList (_: host: host.config.system.build.toplevel.drvPath) (
-              inputs.self.lib.composeLock {
-                lock = pinned;
-                inherit topology;
-              }
+            # The three attrs palm builds: the toplevel a deploy names, and
+            # the uki and pool `palm build` assembles a disk from.
+            drvPaths = lib.concatLists (
+              lib.mapAttrsToList
+                (_: host: [
+                  host.config.system.build.toplevel.drvPath
+                  host.config.system.build.uki.drvPath
+                  host.config.system.build.pool.drvPath
+                ])
+                (
+                  inputs.self.lib.composeLock {
+                    lock = pinned;
+                    inherit topology;
+                  }
+                )
             );
           in
           builtins.addErrorContext (

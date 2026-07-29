@@ -10,6 +10,7 @@ mod credential;
 mod layout;
 pub mod lock;
 mod message;
+pub mod pool;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
 mod wire {

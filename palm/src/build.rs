@@ -1,9 +1,8 @@
 //! `palm build <cluster>/<host>` — one host's stamped disk, locally: the
 //! UKI, the credential, the declared layout, and with `--with-closure` the
-//! host's toplevel in the pool. Always local, never dispatched — this verb
-//! exists to work when the cluster cannot. Assembly crosses the [`crate::image`]
-//! seam, which is checked first so an unwired seam refuses before any
-//! expensive build.
+//! host's pool — its closure as the filesystem a genesis machine converges
+//! from with no log to read. Always local, never dispatched — this verb
+//! exists to work when the cluster cannot.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use protocol::Credential;
 
 use crate::seed::{Seed, host_root, topology};
-use crate::{check, image, nix, resolve};
+use crate::{check, nix, resolve};
 
 /// `<cluster-dir>/<host>`: the path names the cluster and the last segment
 /// the host.
@@ -43,10 +42,6 @@ impl FromStr for Target {
 }
 
 pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>) -> Result<()> {
-    // The seam first: with the image crate unwired, refuse before anything
-    // expensive.
-    let assembler = image::assembler()?;
-
     let resolved = check::verify(&target.cluster)?;
     let (_, name) = resolve::locate(&target.cluster)?;
     let host = resolved
@@ -66,9 +61,10 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         cluster: cluster_name.clone(),
         host: target.host.clone(),
         log: topology.log_endpoints()?,
-    }
-    .encode();
+    };
 
+    // The pool: the host's closure realised into a finished filesystem by
+    // compose (system.build.pool), carrying everything protocol::pool names.
     let pool = with_closure
         .then(|| {
             let services = &resolved.lock.services;
@@ -81,13 +77,13 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
                 &resolved.rendered,
                 &target.host,
                 &topology_json(&topology)?,
-                "toplevel",
+                "pool",
                 jobs,
                 cores,
             )
         })
         .transpose()?;
-    let uki = nix::build_attr(
+    let uki = uki_file(&nix::build_attr(
         &resolved.root,
         &resolved.rendered,
         &target.host,
@@ -95,16 +91,23 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         "uki",
         2,
         0,
-    )?;
+    )?)?;
 
-    assembler.assemble(&image::DiskSpec {
-        uki: &uki,
-        credential: &credential,
-        layout: &resolved.lock.layout,
-        pool: pool.as_deref(),
-        out: &out,
-    })?;
-    println!("{}: {} → {}", target.host, host.system, out.display());
+    let image = image::assemble(
+        &resolved.lock.layout,
+        &image::Parts {
+            uki: &uki,
+            credential: &credential,
+            pool: pool.as_deref(),
+        },
+        &out,
+    )?;
+    println!(
+        "{}: {} → {}",
+        target.host,
+        host.system,
+        image.path.display()
+    );
     Ok(())
 }
 
@@ -116,6 +119,27 @@ fn topology_json(topology: &protocol::Topology) -> Result<String> {
         "object": hex(&topology.object),
     }))
     .context("rendering topology")
+}
+
+/// The UKI inside the built attr: `system.build.uki` is a directory holding
+/// exactly one `.efi`, named by nixpkgs.
+fn uki_file(dir: &Path) -> Result<PathBuf> {
+    let mut found = Vec::new();
+    for entry in
+        std::fs::read_dir(dir).with_context(|| format!("reading the uki {}", dir.display()))?
+    {
+        let path = entry?.path();
+        if path.extension().is_some_and(|x| x == "efi") {
+            found.push(path);
+        }
+    }
+    match (found.pop(), found.is_empty()) {
+        (Some(uki), true) => Ok(uki),
+        _ => bail!(
+            "{} does not hold exactly one .efi — system.build.uki changed shape",
+            dir.display()
+        ),
+    }
 }
 
 /// Where the image lands. The file carries `host_root`, so the default is
@@ -157,12 +181,18 @@ mod tests {
         }
     }
 
-    /// The seam refuses before anything is built or written — the image
-    /// crate joins here.
+    /// The UKI is found by what it is, so a nixpkgs rename of the file is a
+    /// named refusal here rather than a mangled ESP.
     #[test]
-    fn build_stops_at_the_assembly_seam() {
-        let target = "clusters/dev/dev-3".parse::<Target>().unwrap();
-        let err = run(&Seed::test_only([7u8; 32]), &target, false, None).unwrap_err();
-        assert!(format!("{err:#}").contains("image crate"), "{err:#}");
+    fn the_uki_is_the_one_efi_in_the_attr() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(uki_file(dir.path()).is_err());
+
+        std::fs::write(dir.path().join("nixos.efi"), b"pe").unwrap();
+        assert_eq!(uki_file(dir.path()).unwrap(), dir.path().join("nixos.efi"));
+
+        std::fs::write(dir.path().join("other.efi"), b"pe").unwrap();
+        let err = uki_file(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("exactly one"), "{err}");
     }
 }

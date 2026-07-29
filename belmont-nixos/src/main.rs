@@ -8,6 +8,7 @@ mod boot;
 mod bridge;
 mod config;
 mod converge;
+mod genesis;
 mod log;
 mod switch;
 
@@ -68,6 +69,17 @@ async fn main() -> Result<()> {
     // public half is safe to say out loud, and is what `.secret` files must
     // be sealed to for this host to open them.
     let credential = boot::credential()?;
+
+    // Genesis: a pool carrying this host's first closure is converged from
+    // before anything asks for the log — on a log host the broker is inside
+    // that closure, so the opens below find it. The same look happens on
+    // every boot; a machine that owns a generation finds nothing due.
+    if let Some(genesis) = genesis::due() {
+        info!(closure = %genesis.toplevel.display(), "genesis: converging from the pool");
+        genesis::converge(&genesis)?;
+        info!("genesis: the system owns its generation");
+    }
+
     let identity = mesh::endpoint_key(&credential.host_root);
     let recipient = mesh::secret_recipient(&credential.host_root);
 
