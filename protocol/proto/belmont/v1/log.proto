@@ -1,0 +1,75 @@
+// The four log messages — the deploy plane's facts. `palm release` publishes
+// Build; the builder folds it, publishes one PathInfo per store path it
+// ingests and one Deploy per host; every member publishes the Status of
+// acting on its Deploy. The log carries them; everything replays from
+// offset zero.
+//
+// Field-number discipline: a field number is never reused. A retired field
+// keeps its number as a `reserved` line and the next field takes the next
+// number, so any decoder can skip what it predates and no number ever means
+// two things. `belmont.v1` is a wire generation, not a release version: it
+// stays `v1` while the schema evolves compatibly.
+
+syntax = "proto3";
+
+package belmont.v1;
+
+// Build every host of the cluster at `revision` of the data repo, ingest the
+// closures into the object store, and publish a Deploy per host. Topology
+// rides the fact: the endpoints are derived from the seed at release time,
+// and the builder — which holds no seed — renders them into the member
+// configs it builds. The log is cluster-scoped, so the fact names no cluster.
+message Build {
+  string revision = 1;
+  Topology topology = 2;
+}
+
+// Where the cluster's services are: the values every member's config is
+// rendered with. Endpoints are 32-byte ed25519 endpoint ids; the relay is
+// `"default"` or an owned relay's url.
+message Topology {
+  repeated bytes log = 1;
+  repeated bytes object = 2;
+  string relay = 3;
+}
+
+// Converge `host` to `closure` — a /nix/store toplevel the host can realise.
+// `revision` records the data-repo revision the closure was built from;
+// `topology` is forwarded verbatim from the Build the closure was rendered
+// with, so an observer reads what a host was told without replaying BUILD.
+message Deploy {
+  string host = 1;
+  string closure = 2;
+  string revision = 3;
+  Topology topology = 4;
+}
+
+// The observed outcome of acting on a Deploy. Latest-per-host is the state;
+// everything older is history.
+message Status {
+  string host = 1;
+  string closure = 2;
+  bool ok = 3;
+  string detail = 4;
+}
+
+// One store path of a built closure: its narinfo fields plus the blob ref of
+// its NAR bytes in the blob store. Idempotent by `store_hash` — the hash
+// determines the path's content, so re-publication repeats the same fact.
+// The fact never names a location; holders come from topology.
+message PathInfo {
+  // The full `/nix/store/<hash>-<name>` path.
+  string store_path = 1;
+  // The path's 32-character store hash — the narinfo name and index key.
+  string store_hash = 2;
+  // SRI hash of the NAR (`sha256-…`).
+  string nar_hash = 3;
+  uint64 nar_size = 4;
+  // References as store-path base names.
+  repeated string references = 5;
+  repeated string signatures = 6;
+  // Content-address assertion, when the path is content-addressed.
+  optional string ca = 7;
+  // BLAKE3 hash (hex) of the NAR bytes in the blob store.
+  string blob_hash = 8;
+}

@@ -1,0 +1,230 @@
+//! The credential: what a host knows about itself at boot. Image assembly
+//! writes it; systemd hands it to the daemon every boot; nothing derived
+//! from it is ever written to disk.
+
+use std::fmt;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use iroh_base::EndpointId;
+use prost::Message;
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::message::endpoint_id;
+use crate::wire;
+
+/// The credential's name. Image assembly writes `belmont.cred` into the
+/// ESP's `/loader/credentials/`; the daemon reads it under this name from
+/// its credentials directory.
+pub const CREDENTIAL: &str = "belmont";
+
+/// The host's identity root: the single node all of its protocol keys derive
+/// from — `host_root(cluster, host)` under the seed. Zeroed on drop, and its
+/// `Debug` shows nothing: one leak compromises the host for good, since
+/// nothing here rotates without the seed.
+pub struct HostRoot(Zeroizing<[u8; 32]>);
+
+impl HostRoot {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        HostRoot(Zeroizing::new(bytes))
+    }
+
+    /// The raw root — the input to every key derivation the host performs.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for HostRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HostRoot(..)")
+    }
+}
+
+/// What a host knows about itself at boot, parsed: the root is 32 bytes, the
+/// names are non-empty, the endpoints are real endpoint ids. Everything but
+/// `host_root` is a birth value — enough to find the log the first time,
+/// superseded by whatever the latest closure says.
+///
+/// The wire shape is `belmont.v1.Credential` (`proto/`), protobuf like
+/// everything the crate owns: skippable tagged fields are what let the
+/// credential grow — a future capability layer is a new field an old reader
+/// skips, never a new format — and a boot artifact nobody hand-edits gains
+/// nothing from a text encoding.
+pub struct Credential {
+    pub host_root: HostRoot,
+    pub cluster: String,
+    pub host: String,
+    /// `"default"` or an owned relay's url.
+    pub relay: String,
+    /// The log hosts' endpoints at birth. A list from the start, so
+    /// multi-host log costs no format change.
+    pub log: Vec<EndpointId>,
+}
+
+/// Every field but the root: an `assert_eq!` or a log line must not be the
+/// way an identity escapes.
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Credential {
+            host_root,
+            cluster,
+            host,
+            relay,
+            log,
+        } = self;
+        f.debug_struct("Credential")
+            .field("host_root", host_root)
+            .field("cluster", cluster)
+            .field("host", host)
+            .field("relay", relay)
+            .field("log", log)
+            .finish()
+    }
+}
+
+impl Credential {
+    /// Read the credential file at `path` — the boot read. A missing or
+    /// mangled credential fails here, loudly: systemd treats plaintext ESP
+    /// credentials as untrusted and will not shout on the daemon's behalf.
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = Zeroizing::new(std::fs::read(path).with_context(|| {
+            format!(
+                "no credential at {} — the host cannot know itself; \
+                 was the image assembled without one?",
+                path.display()
+            )
+        })?);
+        Self::decode(&bytes).with_context(|| format!("the credential at {}", path.display()))
+    }
+
+    /// Parse the wire bytes image assembly wrote.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut wire = wire::Credential::decode(bytes).context("decoding the credential")?;
+        let root: [u8; 32] = wire.host_root.as_slice().try_into().map_err(|_| {
+            anyhow::anyhow!(
+                "the credential's host_root is {} bytes, not 32",
+                wire.host_root.len()
+            )
+        })?;
+        wire.host_root.zeroize();
+        for (field, value) in [
+            ("cluster", &wire.cluster),
+            ("host", &wire.host),
+            ("relay", &wire.relay),
+        ] {
+            if value.is_empty() {
+                bail!("the credential names no {field}");
+            }
+        }
+        let log = wire
+            .log
+            .iter()
+            .map(|bytes| endpoint_id(bytes).context("in the credential's log endpoints"))
+            .collect::<Result<_>>()?;
+        Ok(Credential {
+            host_root: HostRoot::new(root),
+            cluster: wire.cluster,
+            host: wire.host,
+            relay: wire.relay,
+            log,
+        })
+    }
+
+    /// The wire bytes — what image assembly writes into the ESP.
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut wire = wire::Credential {
+            host_root: self.host_root.as_bytes().to_vec(),
+            cluster: self.cluster.clone(),
+            host: self.host.clone(),
+            relay: self.relay.clone(),
+            log: self.log.iter().map(|id| id.as_bytes().to_vec()).collect(),
+        };
+        let bytes = Zeroizing::new(wire.encode_to_vec());
+        wire.host_root.zeroize();
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoint(n: u8) -> EndpointId {
+        iroh_base::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    fn credential() -> Credential {
+        Credential {
+            host_root: HostRoot::new([7; 32]),
+            cluster: "dev".into(),
+            host: "dev-3".into(),
+            relay: "default".into(),
+            log: vec![endpoint(1)],
+        }
+    }
+
+    #[test]
+    fn a_credential_survives_the_wire() {
+        let bytes = credential().encode();
+        let read = Credential::decode(&bytes).unwrap();
+        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
+        assert_eq!(read.cluster, "dev");
+        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.relay, "default");
+        assert_eq!(read.log, vec![endpoint(1)]);
+    }
+
+    /// The expansion the format promises: a reader skips fields it predates,
+    /// so a future capability layer extends the credential in place. The
+    /// foreign field here is tag 15, a length-delimited blob this version
+    /// has never heard of.
+    #[test]
+    fn a_credential_from_the_future_still_reads() {
+        let mut bytes = credential().encode().to_vec();
+        bytes.extend_from_slice(&[0x7a, 0x03, b'c', b'a', b'p']);
+        let read = Credential::decode(&bytes).unwrap();
+        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
+    }
+
+    #[test]
+    fn the_debug_of_a_credential_holds_no_root() {
+        let text = format!("{:?}", credential());
+        assert!(text.contains("HostRoot(..)"), "{text}");
+        assert!(!text.contains(&format!("{:?}", [7u8; 32])), "{text}");
+        assert!(text.contains("dev-3"), "{text}");
+    }
+
+    #[test]
+    fn a_truncated_root_is_refused() {
+        let wire = wire::Credential {
+            host_root: vec![7; 16],
+            cluster: "dev".into(),
+            host: "dev-3".into(),
+            relay: "default".into(),
+            log: vec![],
+        };
+        let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
+        assert!(err.to_string().contains("16 bytes, not 32"), "{err}");
+    }
+
+    #[test]
+    fn a_nameless_credential_is_refused() {
+        let wire = wire::Credential {
+            host_root: vec![7; 32],
+            cluster: "dev".into(),
+            host: String::new(),
+            relay: "default".into(),
+            log: vec![],
+        };
+        let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
+        assert!(err.to_string().contains("names no host"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_file_names_its_path() {
+        let err = Credential::load(Path::new("/nowhere/belmont")).unwrap_err();
+        assert!(format!("{err:#}").contains("/nowhere/belmont"), "{err:#}");
+    }
+}
