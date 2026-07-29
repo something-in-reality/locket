@@ -193,6 +193,11 @@ pub struct Host {
     /// one down.
     pub system: String,
     pub placement: Placement,
+    /// The cloud image this host is stood up from. A metal host never has
+    /// one — palm writes its disk directly — and a cloud host has one from
+    /// the first apply that found a built disk to resolve it from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
     /// Top-level names under `features/`; Nix resolves each — the module
     /// walk and the `pkgs.<name>` leaf convention are the composer's.
     pub features: Vec<String>,
@@ -224,6 +229,25 @@ pub struct File {
     pub dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+}
+
+/// The image a cloud host's instance is created from: a resolution `palm
+/// apply` records off the disk `palm build` wrote, exactly as it records the
+/// nixpkgs revision a branch name resolved to. The name is the disk's
+/// content, so holding it here is what makes the plan derive from the lock —
+/// an instance is replaced when this line changes, and never because a
+/// rebuild happened to leave different bytes on an operator's disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    /// `belmont-<cluster>-<host>-<hash>`: what the image is called wherever
+    /// it is stored.
+    pub name: String,
+    /// The whole gigabytes that disk declares. Recorded so the plan renders
+    /// from the lock alone — an apply whose image is already stored needs no
+    /// artifact on disk at all — and read as the floor under the boot disk.
+    #[serde(rename = "size-gb")]
+    pub size_gb: u64,
 }
 
 /// How a host comes into existence: a machine whose disk we write, or a
@@ -332,6 +356,16 @@ impl Lock {
     pub fn builder_hosts(&self) -> &[String] {
         self.services.builder.as_ref().map_or(&[], |s| &s.hosts)
     }
+
+    /// Each cloud host's recorded image, by host — the resolutions
+    /// re-authoring carries forward when there is no built disk to take a
+    /// fresh one from.
+    pub fn images(&self) -> BTreeMap<String, Image> {
+        self.hosts
+            .iter()
+            .filter_map(|(name, host)| host.image.clone().map(|image| (name.clone(), image)))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -375,6 +409,7 @@ mod tests {
                 Host {
                     system: "aarch64-linux".into(),
                     placement: Placement::Metal,
+                    image: None,
                     features: vec!["dev".into(), "shell".into()],
                     settings: vec!["base".into()],
                     users: vec!["dyl".into()],
@@ -422,6 +457,11 @@ mod tests {
         assert_eq!(value["hosts"]["dev-3"]["system"], json!("aarch64-linux"));
         assert_eq!(value["hosts"]["dev-3"]["users"], json!(["dyl"]));
         assert_eq!(
+            value["hosts"]["dev-3"].get("image"),
+            None,
+            "a metal host's disk is palm's to write, so it names no image"
+        );
+        assert_eq!(
             value["hosts"]["dev-3"]["files"][0]["secret"],
             json!(true),
             "a sealed file says so"
@@ -457,6 +497,42 @@ mod tests {
         );
         let read: Placement = serde_json::from_value(value).unwrap();
         assert_eq!(read, placement);
+    }
+
+    /// The image is a resolution, spelled as one: the name the bytes give it
+    /// and the size that names the boot disk's floor. It rides the host
+    /// entry, so what a plan is rendered from is what was committed.
+    #[test]
+    fn a_cloud_hosts_image_is_a_recorded_resolution() {
+        let mut lock = lock();
+        lock.hosts.insert(
+            "cloud-1".into(),
+            Host {
+                system: "x86_64-linux".into(),
+                placement: Placement::Cloud {
+                    provider: "gcp".into(),
+                    fields: BTreeMap::from([
+                        ("machine-type".into(), "e2-small".into()),
+                        ("zone".into(), "us-central1-a".into()),
+                    ]),
+                },
+                image: Some(Image {
+                    name: "belmont-dev-cloud-1-9f86d081884c7d65".into(),
+                    size_gb: 3,
+                }),
+                features: Vec::new(),
+                settings: Vec::new(),
+                users: Vec::new(),
+                files: Vec::new(),
+            },
+        );
+        let value = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            value["hosts"]["cloud-1"]["image"],
+            json!({ "name": "belmont-dev-cloud-1-9f86d081884c7d65", "size-gb": 3 })
+        );
+        let rendered = lock.to_json().unwrap();
+        assert_eq!(Lock::parse(&rendered).unwrap(), lock);
     }
 
     #[test]

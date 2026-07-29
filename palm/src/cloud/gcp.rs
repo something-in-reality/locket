@@ -8,9 +8,10 @@
 //! provider's `google_compute_image` cannot state an architecture — and an
 //! image that does not say what it runs on is one no instance will boot.
 
+pub mod policy;
 pub mod render;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
@@ -22,7 +23,8 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::cloud::{
-    self, Actual, BELMONT, CLUSTER, CloudHost, HOST, ImageSpec, Instance, MANAGED_BY, Provider,
+    self, Actual, BELMONT, CLUSTER, HOST, ImageSpec, ImageState, Instance, MANAGED_BY, Provider,
+    Subnetwork,
 };
 use crate::manifest::Architecture;
 use crate::resolve::Resolved;
@@ -37,15 +39,12 @@ const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1";
 const OBJECTS: &str = "https://storage.googleapis.com";
 const OAUTH: &str = "https://oauth2.googleapis.com/token";
 
-/// The placement fields a gcp host declares. Unknown keys are refused: a
-/// typo that renders silently is a machine of the wrong shape.
+/// The placement fields a gcp host declares — two required, one optional.
+/// Unknown keys are refused: a typo that renders silently is a machine of the
+/// wrong shape.
 const MACHINE_TYPE: &str = "machine-type";
 const ZONE: &str = "zone";
-
-/// The boot disk, in gigabytes. The pool is the last partition and grows into
-/// whatever disk the machine turns out to have, so this is the room the nix
-/// store gets.
-const DISK_GB: u64 = 20;
+const DISK_GB: &str = "disk-gb";
 
 /// The one per-scope warning that means a scope was read and holds nothing.
 /// Every other warning means the scope was not read.
@@ -58,11 +57,38 @@ const PAGES: usize = 1000;
 /// raw disk is minutes of work.
 const OPERATION: Duration = Duration::from_secs(30 * 60);
 
-/// Converge the cluster's gcp hosts: their images stored, their instances
-/// reconciled, and whatever the lock no longer names deleted.
+/// How often a resource with no operation to wait on is read back. The
+/// operation wait blocks server-side; this one is a poll, so it paces itself.
+const POLL: Duration = Duration::from_secs(5);
+
+/// Converge the cluster's gcp hosts: their images stored, their instances and
+/// network plane reconciled, and whatever the lock no longer names deleted.
+///
+/// The plan is the lock's: every rendered field — the image, the disk, the
+/// zone — is a committed resolution, so tofu plans a replacement exactly when
+/// the lock changed and never because a rebuild left different bytes on the
+/// operator's disk. Discovery supplies only what exists, which decides
+/// imports and deletions and nothing else.
 pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
     let cluster = &resolved.lock.cluster;
     let hosts = cloud::hosts(resolved, PROVIDER, images)?;
+
+    // The whole plan, from the lock alone and before the provider is opened:
+    // a declaration that cannot be planned is refused with nothing created.
+    let mut instances = Vec::new();
+    for host in &hosts {
+        let placed = placement(host.name, host.fields)?;
+        instances.push(render::Instance {
+            host: host.name.to_string(),
+            zone: placed.zone,
+            machine_type: placed.machine_type,
+            image: host.image.name.clone(),
+            // The disk cannot be smaller than what is written onto it.
+            disk_gb: placed.disk_gb.max(host.image.size_gb),
+        });
+    }
+    let region = region(&instances)?;
+
     let gcp = Gcp::open(cluster)?;
 
     // Actual, read whole and before anything is created. A listing taken
@@ -70,40 +96,27 @@ pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
     // deletion is computed from.
     let actual = gcp.discover()?;
 
-    let mut instances = Vec::new();
-    for host in &hosts {
-        let (zone, machine_type) = placement(host)?;
-        let size = cloud::store(&gcp, host, &actual)?;
-        instances.push(render::Instance {
-            host: host.name.to_string(),
-            zone,
-            machine_type,
-            image: host.image.clone(),
-            disk_gb: DISK_GB.max(size.div_ceil(1 << 30)),
-        });
-    }
-
-    if !instances.is_empty() {
-        let mut regions = BTreeSet::new();
-        for instance in &instances {
-            regions.insert(render::region(&instance.zone)?);
+    // The images first, then the plane and the instances together in one
+    // render and one apply. A cluster whose lock names no cloud host stores
+    // nothing and renders nothing; the collection below is what takes its
+    // plane away.
+    if let Some(region) = &region {
+        for host in &hosts {
+            cloud::store(&gcp, host, region, &actual)?;
         }
-        let [region] = regions.into_iter().collect::<Vec<_>>()[..] else {
-            bail!("cloud hosts across more than one region: not implemented");
-        };
-        let region = region.to_string();
         let document = render::document(&render::Plan {
             project: &gcp.project,
             cluster,
-            region: &region,
+            region,
             instances,
             actual: &actual,
         })?;
         cloud::tofu(&document)?;
     }
 
-    // The delta's other half. Both sets come from the one read above, so an
-    // incomplete answer defers a deletion rather than inventing one.
+    // The delta's other half, always. Both sides come from the one read
+    // above, so an incomplete answer defers a deletion rather than inventing
+    // one, and the desired sets are exact names rather than patterns.
     let desired: BTreeSet<String> = hosts
         .iter()
         .map(|host| render::instance(cluster, host.name))
@@ -112,9 +125,10 @@ pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
         println!("deleting instance {}", orphan.name);
         gcp.delete_instance(orphan)?;
     }
+    collect_plane(&gcp, cluster, region.as_deref(), &actual)?;
 
-    let referenced: BTreeSet<String> = hosts.iter().map(|host| host.image.clone()).collect();
-    let held: Vec<String> = actual.images.iter().cloned().collect();
+    let referenced: BTreeSet<String> = hosts.iter().map(|host| host.image.name.clone()).collect();
+    let held: Vec<String> = actual.images.keys().cloned().collect();
     for orphan in cloud::orphans(&held, &referenced, |name: &String| name.as_str()) {
         println!("deleting image {orphan}");
         gcp.delete_image(orphan)?;
@@ -122,27 +136,104 @@ pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A host's zone and machine type, as its placement declares them.
-fn placement(host: &CloudHost<'_>) -> Result<(String, String)> {
-    let mut fields = host.fields.clone();
+/// Take away every piece of the network plane the lock no longer names: all
+/// of it when the last cloud host is dropped, and the subnetwork of a region
+/// the cluster has moved out of. The order is the provider's dependency
+/// order — the firewall and the subnetwork hold the network, and the
+/// instances above hold the subnetwork.
+fn collect_plane(gcp: &Gcp, cluster: &str, region: Option<&str>, actual: &Actual) -> Result<()> {
+    // The plane is three names, so the delta over it is membership rather
+    // than a set difference: a name is wanted when the lock places a region
+    // and the name is the one this cluster's render gives that region.
+    let wanted = |name: &str| {
+        region.is_some_and(|region| {
+            [
+                render::network(cluster),
+                render::subnetwork(cluster, region),
+                render::firewall(cluster),
+            ]
+            .iter()
+            .any(|desired| desired == name)
+        })
+    };
+
+    let firewall = render::firewall(cluster);
+    if actual.network.contains(&firewall) && !wanted(&firewall) {
+        println!("deleting firewall {firewall}");
+        gcp.delete_firewall(&firewall)?;
+    }
+    for held in &actual.subnetworks {
+        if !wanted(&held.name) {
+            println!("deleting subnetwork {} in {}", held.name, held.region);
+            gcp.delete_subnetwork(held)?;
+        }
+    }
+    let network = render::network(cluster);
+    if actual.network.contains(&network) && !wanted(&network) {
+        println!("deleting network {network}");
+        gcp.delete_network(&network)?;
+    }
+    Ok(())
+}
+
+/// The one region the cluster's cloud hosts sit in — where the store, the
+/// images and the subnetwork all live. `None` when the lock names no cloud
+/// host, which is the cluster whose plane is being taken away.
+fn region(instances: &[render::Instance]) -> Result<Option<String>> {
+    let mut regions = BTreeSet::new();
+    for instance in instances {
+        regions.insert(render::region(&instance.zone)?);
+    }
+    match regions.into_iter().collect::<Vec<_>>()[..] {
+        [] => Ok(None),
+        [region] => Ok(Some(region.to_string())),
+        _ => bail!("cloud hosts across more than one region: not implemented"),
+    }
+}
+
+/// A host's placement, as its table declares it.
+#[derive(Debug)]
+struct Placed {
+    zone: String,
+    machine_type: String,
+    /// The boot disk's floor. Optional, because the floor already gives way
+    /// to the image's own size — so a required key here would ask every host
+    /// to restate a number that is never a claim about what it gets.
+    disk_gb: u64,
+}
+
+fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> {
+    let mut fields = declared.clone();
     let mut take = |key: &str| -> Result<String> {
         fields.remove(key).with_context(|| {
             format!(
-                "host `{}`: a gcp placement declares `{key}` — \
-                 {{ cloud = \"gcp\", machine-type = \"e2-small\", zone = \"us-central1-a\" }}",
-                host.name
+                "host `{host}`: a gcp placement declares `{key}` — \
+                 {{ cloud = \"gcp\", machine-type = \"e2-small\", zone = \"us-central1-a\" }}"
             )
         })
     };
     let zone = take(ZONE)?;
     let machine_type = take(MACHINE_TYPE)?;
+    let disk_gb = match fields.remove(DISK_GB) {
+        Some(declared) => declared.parse().with_context(|| {
+            format!(
+                "host `{host}`: `{DISK_GB} = \"{declared}\"` — the boot disk's floor is a whole \
+                 number of gigabytes"
+            )
+        })?,
+        None => policy::DISK_GB,
+    };
     if let Some(unknown) = fields.keys().next() {
         bail!(
-            "host `{}`: a gcp placement declares `{MACHINE_TYPE}` and `{ZONE}`, not `{unknown}`",
-            host.name
+            "host `{host}`: a gcp placement declares `{MACHINE_TYPE}`, `{ZONE}` and optionally \
+             `{DISK_GB}`, not `{unknown}`"
         );
     }
-    Ok((zone, machine_type))
+    Ok(Placed {
+        zone,
+        machine_type,
+        disk_gb,
+    })
 }
 
 /// The project's hold on the provider: one token for the ceremony, and the
@@ -170,7 +261,7 @@ impl Gcp {
         Ok(Gcp {
             http,
             token,
-            bucket: bucket(cluster, &project)?,
+            bucket: policy::bucket(render::PREFIX, cluster, &project)?,
             project,
             cluster: cluster.to_string(),
         })
@@ -233,14 +324,17 @@ impl Gcp {
         bail!("{url} did not terminate in {PAGES} pages")
     }
 
-    /// Every name in a flat listing that palm could have created.
-    fn named(&self, url: &str, into: &mut BTreeSet<String>) -> Result<()> {
+    /// The one name in a flat listing that is exactly `wanted`, if it is
+    /// there. The network plane carries no labels, so a name is all there is
+    /// to go on — and it has to be the whole name: cluster names nest, so
+    /// cluster `dev`'s prefix also reads cluster `dev-2`'s resources, and a
+    /// prefix that licenses a delete is a cross-cluster delete waiting for a
+    /// second cluster.
+    fn exact(&self, url: &str, wanted: &str, into: &mut BTreeSet<String>) -> Result<()> {
         self.walk(url, |page| {
             for row in rows(page) {
-                if let Some(name) = row.get("name").and_then(Value::as_str)
-                    && name.starts_with(render::PREFIX)
-                {
-                    into.insert(name.to_string());
+                if row.get("name").and_then(Value::as_str) == Some(wanted) {
+                    into.insert(wanted.to_string());
                 }
             }
             Ok(())
@@ -277,10 +371,58 @@ impl Gcp {
     fn object_url(&self, artifact: &str) -> String {
         format!("{STORAGE}/b/{}/o/{artifact}", self.bucket)
     }
+
+    fn image_url(&self, name: &str) -> String {
+        format!("{COMPUTE}/projects/{}/global/images/{name}", self.project)
+    }
+
+    /// Post the image, and say whether the name was already taken.
+    fn insert_image(&self, spec: &ImageSpec<'_>) -> Result<Insert> {
+        let url = format!("{COMPUTE}/projects/{}/global/images", self.project);
+        let sent = self
+            .http
+            .post(&url)
+            .bearer_auth(&*self.token)
+            .json(&image_body(spec, &self.bucket, &self.cluster))
+            .send()
+            .with_context(|| format!("POST {url}"))?;
+        if sent.status() == StatusCode::CONFLICT {
+            return Ok(Insert::Taken);
+        }
+        let operation = read(sent, &url)?;
+        self.wait("global", &operation, &format!("image {}", spec.name))?;
+        Ok(Insert::Made)
+    }
+
+    /// Wait for the image `name` to reach a state that is an answer: `Ready`
+    /// is an image an instance can be created from, `Failed` is a name
+    /// occupied by nothing. An import runs for minutes, so a name that exists
+    /// says nothing until this returns.
+    fn settle(&self, name: &str) -> Result<ImageState> {
+        let url = self.image_url(name);
+        let deadline = std::time::Instant::now() + OPERATION;
+        loop {
+            match image_state(&self.get(&url)?) {
+                ImageState::Pending => {}
+                terminal => return Ok(terminal),
+            }
+            if std::time::Instant::now() > deadline {
+                bail!("image {name} is still importing after {OPERATION:?}");
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// What posting an image found: a name free to take, or one already held.
+#[derive(PartialEq, Eq)]
+enum Insert {
+    Made,
+    Taken,
 }
 
 impl Provider for Gcp {
-    fn ensure_store(&self) -> Result<()> {
+    fn ensure_store(&self, region: &str) -> Result<()> {
         let url = format!("{STORAGE}/b/{}", self.bucket);
         let found = self
             .http
@@ -293,20 +435,11 @@ impl Provider for Gcp {
             return Ok(());
         }
         let create = format!("{STORAGE}/b?project={}", self.project);
-        let body = json!({
-            "name": self.bucket,
-            "location": "US",
-            "storageClass": "STANDARD",
-            "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
-            // An artifact outlives the image it becomes only when a ceremony
-            // dies between the two; the store empties itself either way.
-            "lifecycle": { "rule": [{ "action": { "type": "Delete" }, "condition": { "age": 1 } }] },
-        });
         let sent = self
             .http
             .post(&create)
             .bearer_auth(&*self.token)
-            .json(&body)
+            .json(&store_body(&self.bucket, region))
             .send()
             .with_context(|| format!("POST {create}"))?;
         if sent.status() == StatusCode::CONFLICT {
@@ -333,55 +466,63 @@ impl Provider for Gcp {
     }
 
     fn ensure_image(&self, spec: &ImageSpec<'_>) -> Result<()> {
-        let url = format!("{COMPUTE}/projects/{}/global/images", self.project);
-        let body = json!({
-            "name": spec.name,
-            "rawDisk": { "source": format!("{OBJECTS}/{}/{}", self.bucket, spec.artifact) },
-            // The disk boots through systemd-stub, which is UEFI and nothing
-            // else. SECURE_BOOT is never claimed: the UKI is unsigned.
-            "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }],
-            "architecture": architecture(spec.architecture),
-            "labels": {
-                MANAGED_BY: BELMONT,
-                CLUSTER: self.cluster.as_str(),
-                HOST: spec.host,
-            },
-        });
-        let sent = self
-            .http
-            .post(&url)
-            .bearer_auth(&*self.token)
-            .json(&body)
-            .send()
-            .with_context(|| format!("POST {url}"))?;
-        // The name is the content: an image already under it is the image
-        // this call would have made.
-        if sent.status() != StatusCode::CONFLICT {
-            let operation = read(sent, &url)?;
-            self.wait("global", &operation, &format!("image {}", spec.name))?;
+        // The name is the content, so a name already taken is either the
+        // image this call would have made or the wreck of an import that
+        // failed. Which one it is has to be waited for: the object below is
+        // that import's only source, and dropping it out from under a
+        // concurrent import would leave a name that can never become ready.
+        if self.insert_image(spec)? == Insert::Taken
+            && self.settle(spec.name)? == ImageState::Failed
+        {
+            println!("image {} failed to import — re-importing", spec.name);
+            self.delete_image(spec.name)?;
+            if self.insert_image(spec)? == Insert::Taken {
+                bail!(
+                    "image {} was taken again while it was being re-imported — \
+                     another apply holds this name",
+                    spec.name
+                );
+            }
         }
-        // The object's whole life is this call.
+        // The object's whole life is this call, and the image is ready to be
+        // the source of nothing further.
         self.delete(&self.object_url(spec.artifact)).map(drop)
     }
 
     fn discover(&self) -> Result<Actual> {
         let mut network = BTreeSet::new();
-        self.named(
+        self.exact(
             &format!("{COMPUTE}/projects/{}/global/networks", self.project),
+            &render::network(&self.cluster),
             &mut network,
         )?;
-        self.named(
+        self.exact(
             &format!("{COMPUTE}/projects/{}/global/firewalls", self.project),
+            &render::firewall(&self.cluster),
             &mut network,
         )?;
+
+        // A subnetwork's name carries the region it sits in, and the region
+        // comes back on the row — so the name this cluster would have given
+        // a subnetwork *there* is computable, and the match stays exact even
+        // for a region the lock has moved out of.
+        let mut subnetworks = BTreeSet::new();
         self.walk(
             &format!("{COMPUTE}/projects/{}/aggregated/subnetworks", self.project),
             |page| {
                 for row in scoped(page, "subnetworks")? {
-                    if let Some(name) = row.get("name").and_then(Value::as_str)
-                        && name.starts_with(render::PREFIX)
-                    {
-                        network.insert(name.to_string());
+                    let (Some(name), Some(region)) = (
+                        row.get("name").and_then(Value::as_str),
+                        row.get("region").and_then(Value::as_str),
+                    ) else {
+                        continue;
+                    };
+                    let region = last(region);
+                    if name == render::subnetwork(&self.cluster, region) {
+                        subnetworks.insert(Subnetwork {
+                            name: name.to_string(),
+                            region: region.to_string(),
+                        });
                     }
                 }
                 Ok(())
@@ -411,7 +552,10 @@ impl Provider for Gcp {
             },
         )?;
 
-        let mut images = BTreeSet::new();
+        // Every image the labels say is this cluster's, in whatever state it
+        // is: the state decides what may boot from it, the label decides what
+        // palm may delete, and a failed import is palm's to collect too.
+        let mut images = BTreeMap::new();
         self.walk(
             &format!("{COMPUTE}/projects/{}/global/images", self.project),
             |page| {
@@ -419,7 +563,7 @@ impl Provider for Gcp {
                     if let Some(name) = row.get("name").and_then(Value::as_str)
                         && ours(row, &self.cluster)
                     {
-                        images.insert(name.to_string());
+                        images.insert(name.to_string(), image_state(row));
                     }
                 }
                 Ok(())
@@ -428,42 +572,121 @@ impl Provider for Gcp {
 
         Ok(Actual {
             network,
+            subnetworks,
             instances,
             images,
         })
     }
 
     fn delete_image(&self, name: &str) -> Result<()> {
-        let url = format!("{COMPUTE}/projects/{}/global/images/{name}", self.project);
-        match self.delete(&url)? {
-            Some(operation) => self.wait("global", &operation, &format!("deleting image {name}")),
-            None => Ok(()),
-        }
+        self.collect(
+            &self.image_url(name),
+            "global",
+            &format!("deleting image {name}"),
+        )
     }
 
     fn delete_instance(&self, instance: &Instance) -> Result<()> {
-        let url = format!(
-            "{COMPUTE}/projects/{}/zones/{}/instances/{}",
-            self.project, instance.zone, instance.name
-        );
-        match self.delete(&url)? {
-            Some(operation) => self.wait(
-                &format!("zones/{}", instance.zone),
-                &operation,
-                &format!("deleting instance {}", instance.name),
+        self.collect(
+            &format!(
+                "{COMPUTE}/projects/{}/zones/{}/instances/{}",
+                self.project, instance.zone, instance.name
             ),
+            &format!("zones/{}", instance.zone),
+            &format!("deleting instance {}", instance.name),
+        )
+    }
+
+    fn delete_firewall(&self, name: &str) -> Result<()> {
+        self.collect(
+            &format!(
+                "{COMPUTE}/projects/{}/global/firewalls/{name}",
+                self.project
+            ),
+            "global",
+            &format!("deleting firewall {name}"),
+        )
+    }
+
+    fn delete_subnetwork(&self, subnetwork: &Subnetwork) -> Result<()> {
+        self.collect(
+            &format!(
+                "{COMPUTE}/projects/{}/regions/{}/subnetworks/{}",
+                self.project, subnetwork.region, subnetwork.name
+            ),
+            &format!("regions/{}", subnetwork.region),
+            &format!("deleting subnetwork {}", subnetwork.name),
+        )
+    }
+
+    fn delete_network(&self, name: &str) -> Result<()> {
+        self.collect(
+            &format!("{COMPUTE}/projects/{}/global/networks/{name}", self.project),
+            "global",
+            &format!("deleting network {name}"),
+        )
+    }
+}
+
+impl Gcp {
+    /// Delete one resource and wait for it to be gone. Every collection has
+    /// this shape — the delete may have already happened, and the operation
+    /// it returns has to finish before whatever the resource was holding can
+    /// be deleted in turn.
+    fn collect(&self, url: &str, scope: &str, what: &str) -> Result<()> {
+        match self.delete(url)? {
+            Some(operation) => self.wait(scope, &operation, what),
             None => Ok(()),
         }
     }
 }
 
-/// The store's name. Buckets are global, so the project is part of it.
-fn bucket(cluster: &str, project: &str) -> Result<String> {
-    let name = format!("{}-{cluster}-{project}", render::PREFIX);
-    if name.len() > 63 {
-        bail!("the artifact store would be named `{name}`, past the 63 characters a bucket has");
+/// The bucket the artifact store is created as: regional, in the cluster's
+/// own region, so the operator's upload and the import's read never cross an
+/// ocean. Every value in it is [`policy`]'s, with its reason.
+fn store_body(bucket: &str, region: &str) -> Value {
+    json!({
+        "name": bucket,
+        // A bucket's location is upper-case by convention and accepted either
+        // way; the region is what palm already derived from the hosts' zones.
+        "location": region.to_uppercase(),
+        "storageClass": policy::STORAGE_CLASS,
+        "iamConfiguration": { "uniformBucketLevelAccess": { "enabled": true } },
+        "lifecycle": { "rule": [{
+            "action": { "type": "Delete" },
+            "condition": { "age": policy::LIFECYCLE_AGE_DAYS },
+        }] },
+        "softDeletePolicy": { "retentionDurationSeconds": policy::SOFT_DELETE_SECONDS },
+    })
+}
+
+/// The image resource inserted from an uploaded artifact. Stored in the
+/// cluster's own region, so an instance pulls its boot disk from where it
+/// sits rather than from whichever multi-region the source happened to be in.
+fn image_body(spec: &ImageSpec<'_>, bucket: &str, cluster: &str) -> Value {
+    json!({
+        "name": spec.name,
+        "rawDisk": { "source": format!("{OBJECTS}/{bucket}/{}", spec.artifact) },
+        "storageLocations": [spec.region],
+        "guestOsFeatures": [{ "type": policy::UEFI_COMPATIBLE }],
+        "architecture": architecture(spec.architecture),
+        "labels": {
+            MANAGED_BY: BELMONT,
+            CLUSTER: cluster,
+            HOST: spec.host,
+        },
+    })
+}
+
+/// What an image row says the image is. An unknown or absent status is
+/// `Pending`: something is happening to this name, and the only safe reading
+/// of a state palm does not know is that it is not one to boot from yet.
+fn image_state(row: &Value) -> ImageState {
+    match row.get("status").and_then(Value::as_str) {
+        Some("READY") => ImageState::Ready,
+        Some("FAILED") => ImageState::Failed,
+        _ => ImageState::Pending,
     }
-    Ok(name)
 }
 
 /// The word the image resource takes for an architecture.
@@ -747,12 +970,121 @@ mod tests {
         );
     }
 
+    /// The name existing says nothing: only READY is an image an instance can
+    /// be created from, FAILED is a name occupied by nothing, and anything
+    /// else — PENDING, DELETING, a status this code has never seen — is
+    /// something still happening.
     #[test]
-    fn the_store_is_named_for_its_cluster_and_project() {
+    fn only_a_ready_image_is_one_to_boot_from() {
+        let status = |s: &str| image_state(&json!({ "name": "i", "status": s }));
+        assert_eq!(status("READY"), ImageState::Ready);
+        assert_eq!(status("FAILED"), ImageState::Failed);
+        assert_eq!(status("PENDING"), ImageState::Pending);
+        assert_eq!(status("DELETING"), ImageState::Pending);
+        assert_eq!(image_state(&json!({ "name": "i" })), ImageState::Pending);
+    }
+
+    /// The store's whole posture, held against the fields it is made of. Soft
+    /// delete is the one that costs money when it is missing: a bucket
+    /// inherits seven days of it, and soft-deleted bytes are billed for the
+    /// whole window.
+    #[test]
+    fn the_store_is_regional_and_keeps_nothing_it_deletes() {
+        let body = store_body("belmont-dev-p", "australia-southeast1");
+        assert_eq!(body["name"], "belmont-dev-p");
+        assert_eq!(body["location"], "AUSTRALIA-SOUTHEAST1");
+        assert_eq!(body["storageClass"], policy::STORAGE_CLASS);
+        assert_eq!(body["softDeletePolicy"]["retentionDurationSeconds"], "0");
+        assert_eq!(body["lifecycle"]["rule"][0]["condition"]["age"], 1);
         assert_eq!(
-            bucket("dev", "nodal-cogency-503823-d1").unwrap(),
-            "belmont-dev-nodal-cogency-503823-d1"
+            body["iamConfiguration"]["uniformBucketLevelAccess"]["enabled"],
+            true
         );
-        assert!(bucket("dev", &"p".repeat(60)).is_err());
+    }
+
+    /// The image lands in the cluster's own region, so the bytes an operator
+    /// uploaded near their hosts are read back near them too.
+    #[test]
+    fn the_image_is_stored_in_the_clusters_region() {
+        let body = image_body(
+            &ImageSpec {
+                name: "belmont-dev-cloud-1-9f86d081884c7d65",
+                artifact: "belmont-dev-cloud-1-9f86d081884c7d65.tar.gz",
+                architecture: Architecture::X86_64,
+                host: "cloud-1",
+                region: "australia-southeast1",
+            },
+            "belmont-dev-p",
+            "dev",
+        );
+        assert_eq!(body["storageLocations"], json!(["australia-southeast1"]));
+        assert_eq!(body["architecture"], "X86_64");
+        assert_eq!(body["guestOsFeatures"][0]["type"], "UEFI_COMPATIBLE");
+        assert_eq!(
+            body["rawDisk"]["source"],
+            "https://storage.googleapis.com/belmont-dev-p/\
+             belmont-dev-cloud-1-9f86d081884c7d65.tar.gz"
+        );
+        assert_eq!(
+            body["labels"],
+            json!({ "managed-by": "belmont", "cluster": "dev", "host": "cloud-1" })
+        );
+    }
+
+    /// The plan's disk: the placement's floor, raised to the image when the
+    /// image is bigger, and an unknown key refused by name.
+    #[test]
+    fn the_boot_disk_floor_is_declared_and_optional() {
+        let placed = |fields: &[(&str, &str)]| {
+            let fields: BTreeMap<String, String> = fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            placement("cloud-1", &fields)
+        };
+        let base = [("machine-type", "e2-small"), ("zone", "us-central1-a")];
+
+        assert_eq!(placed(&base).unwrap().disk_gb, policy::DISK_GB);
+        assert_eq!(
+            placed(&[base[0], base[1], ("disk-gb", "100")])
+                .unwrap()
+                .disk_gb,
+            100
+        );
+
+        let err = placed(&[base[0], base[1], ("disk-gb", "big")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("whole number of gigabytes"), "{err}");
+
+        let err = placed(&[base[0], base[1], ("disk-type", "pd-ssd")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("disk-type"), "{err}");
+    }
+
+    /// One region, derived from the hosts' zones — and a cluster with no
+    /// cloud host has none, which is the render that collects the plane.
+    #[test]
+    fn the_region_is_the_one_the_hosts_place() {
+        let instance = |zone: &str| render::Instance {
+            host: "cloud-1".into(),
+            zone: zone.into(),
+            machine_type: "e2-small".into(),
+            image: "belmont-dev-cloud-1-abc".into(),
+            disk_gb: 20,
+        };
+        assert_eq!(region(&[]).unwrap(), None);
+        assert_eq!(
+            region(&[instance("us-central1-a"), instance("us-central1-c")]).unwrap(),
+            Some("us-central1".to_string())
+        );
+        assert!(
+            region(&[
+                instance("us-central1-a"),
+                instance("australia-southeast1-b")
+            ])
+            .is_err()
+        );
     }
 }

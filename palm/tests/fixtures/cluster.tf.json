@@ -27,7 +27,7 @@
           {
             "initialize_params": [
               {
-                "image": "belmont-9f86d081884c7d659a2feaa0c55ad015",
+                "image": "belmont-dev-cloud-1-9f86d081884c7d65",
                 "size": 20,
                 "type": "pd-balanced"
               }

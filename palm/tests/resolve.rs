@@ -3,21 +3,28 @@
 //! fixture to be exactly the lock resolve authors, so the Rust that writes
 //! the interface and the Nix that reads it are tested against one artifact.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use palm::resolve::Pins;
 use protocol::Lock;
 use protocol::lock::{NixpkgsPin, Placement, TreePin};
 
-fn pins() -> (NixpkgsPin, TreePin) {
-    (
-        NixpkgsPin::github(
-            "nixos-unstable".into(),
-            "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
-            "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
-        ),
-        TreePin::of("sha256-0000000000000000000000000000000000000000000=".into()),
+fn nixpkgs() -> NixpkgsPin {
+    NixpkgsPin::github(
+        "nixos-unstable".into(),
+        "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+        "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
     )
+}
+
+fn pins() -> Pins {
+    Pins {
+        nixpkgs: nixpkgs(),
+        tree: TreePin::of("sha256-0000000000000000000000000000000000000000000=".into()),
+        images: BTreeMap::new(),
+    }
 }
 
 fn write(root: &Path, rel: &str, body: &str) {
@@ -64,8 +71,7 @@ fn fixture(root: &Path) {
 }
 
 fn resolve(root: &Path) -> palm::resolve::Resolved {
-    let (nixpkgs, tree) = pins();
-    palm::resolve::resolve(&root.join("clusters/dev"), nixpkgs, tree).expect("resolve")
+    palm::resolve::resolve(&root.join("clusters/dev"), pins()).expect("resolve")
 }
 
 #[test]
@@ -113,8 +119,7 @@ fn a_double_placement_is_refused_by_name() {
     // A second selection landing the same destination.
     write(repo.path(), "features/shell/git/home/.gitconfig", "[]\n");
 
-    let (nixpkgs, tree) = pins();
-    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), nixpkgs, tree)
+    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), pins())
         .expect_err("resolve should refuse");
     let err = format!("{err:#}");
     assert!(err.contains("/home/dyl/.gitconfig"), "{err}");
@@ -139,8 +144,7 @@ fn a_selection_outside_the_vocabulary_is_refused() {
         "#,
     );
 
-    let (nixpkgs, tree) = pins();
-    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), nixpkgs, tree)
+    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), pins())
         .expect_err("resolve should refuse");
     assert!(format!("{err:#}").contains("ghost"), "{err:#}");
 }
@@ -185,10 +189,15 @@ fn the_compose_fixture_is_the_lock_resolve_authors() {
     let fixture: PathBuf = [env!("CARGO_MANIFEST_DIR"), "..", "nix", "tests", "compose"]
         .iter()
         .collect();
-    let (nixpkgs, _) = pins();
-    let tree = builder::store::pin_tree(&fixture).expect("pin the fixture tree");
-    let resolved = palm::resolve::resolve(&fixture.join("clusters/fixture"), nixpkgs, tree)
-        .expect("resolve the fixture");
+    let resolved = palm::resolve::resolve(
+        &fixture.join("clusters/fixture"),
+        Pins {
+            nixpkgs: nixpkgs(),
+            tree: builder::store::pin_tree(&fixture).expect("pin the fixture tree"),
+            images: BTreeMap::new(),
+        },
+    )
+    .expect("resolve the fixture");
 
     if std::env::var_os("BLESS").is_some() {
         resolved.commit().expect("bless the fixture lock");

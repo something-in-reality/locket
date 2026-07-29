@@ -18,29 +18,27 @@ const RAW: &str = "disk.raw";
 
 /// The unit a raw disk's size must be a whole number of. Assembly rounds to a
 /// megabyte, so the last stretch is always padding.
-const GIGABYTE: u64 = 1 << 30;
+pub const GIGABYTE: u64 = 1 << 30;
 
 /// The largest image the import accepts.
-const LIMIT: u64 = 2048 * GIGABYTE;
+const LIMIT_GB: u64 = 2048;
 
-/// The size the image will declare for `len` bytes of disk: the next whole
-/// gigabyte, which is what the padding fills.
-pub fn image_size(len: u64) -> Result<u64> {
+/// The whole gigabytes an image of `len` bytes of disk declares: the next one
+/// up, which is what the padding fills. This is the number the lock records,
+/// so the size travels as a resolution rather than as a file's length.
+pub fn gigabytes(len: u64) -> Result<u64> {
     if len == 0 {
         bail!("an empty disk has nothing to make an image of");
     }
-    let size = len.div_ceil(GIGABYTE) * GIGABYTE;
-    if size > LIMIT {
-        bail!(
-            "a {} GB disk is over the {} GB an image may be",
-            size / GIGABYTE,
-            LIMIT / GIGABYTE
-        );
+    let size_gb = len.div_ceil(GIGABYTE);
+    if size_gb > LIMIT_GB {
+        bail!("a {size_gb} GB disk is over the {LIMIT_GB} GB an image may be");
     }
-    Ok(size)
+    Ok(size_gb)
 }
 
-/// Write `raw` to `out` as the import's tarball, padded out to `size`.
+/// Write `raw` to `out` as the import's tarball, padded out to `size` — the
+/// whole gigabytes the lock records, in bytes.
 ///
 /// The padding is zeros past the end of the assembled disk, which leaves the
 /// GPT's backup header short of the disk's end. That is the state every
@@ -54,7 +52,7 @@ pub fn write(raw: &Path, size: u64, out: &Path) -> Result<()> {
         .len();
     if len > size {
         bail!(
-            "{} is {len} bytes and the image would declare {size}",
+            "{} is {len} bytes and the image the lock names declares {size}",
             raw.display()
         );
     }
@@ -96,12 +94,12 @@ mod tests {
     /// The one arithmetic the import cares about, against the real unit.
     #[test]
     fn a_disk_declares_the_next_whole_gigabyte() {
-        assert_eq!(image_size(1).unwrap(), GIGABYTE);
-        assert_eq!(image_size(GIGABYTE).unwrap(), GIGABYTE);
-        assert_eq!(image_size(GIGABYTE + 1).unwrap(), 2 * GIGABYTE);
-        assert_eq!(image_size(3 * GIGABYTE - 1).unwrap(), 3 * GIGABYTE);
-        assert!(image_size(0).is_err());
-        assert!(image_size(LIMIT + 1).is_err());
+        assert_eq!(gigabytes(1).unwrap(), 1);
+        assert_eq!(gigabytes(GIGABYTE).unwrap(), 1);
+        assert_eq!(gigabytes(GIGABYTE + 1).unwrap(), 2);
+        assert_eq!(gigabytes(3 * GIGABYTE - 1).unwrap(), 3);
+        assert!(gigabytes(0).is_err());
+        assert!(gigabytes(LIMIT_GB * GIGABYTE + 1).is_err());
     }
 
     fn tarball(disk: &[u8], size: u64) -> tempfile::NamedTempFile {

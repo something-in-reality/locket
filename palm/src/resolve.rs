@@ -10,12 +10,27 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use protocol::Layout;
 use protocol::lock::{
-    AppServices, BuilderService, Host, Lock, NixpkgsPin, ObjectService, ServiceHosts, Services,
-    TreePin,
+    AppServices, BuilderService, Host, Image, Lock, NixpkgsPin, ObjectService, ServiceHosts,
+    Services, TreePin,
 };
 
 use crate::manifest::{Manifest, NixosHost, RootName};
 use crate::tree;
+
+/// The resolutions resolution itself cannot perform, supplied by the caller.
+/// Each is a fact about something outside the working tree — a branch's
+/// current revision, an image's bytes — so keeping them here is what leaves
+/// `resolve` seedless, networkless and diskless. `apply` resolves them
+/// afresh; `check` and `update` carry the committed lock's forward, which is
+/// what makes re-authoring byte-exact.
+#[derive(Debug, Clone)]
+pub struct Pins {
+    pub nixpkgs: NixpkgsPin,
+    pub tree: TreePin,
+    /// Each cloud host's image, by host name. A host with no entry has never
+    /// had a disk built for it.
+    pub images: BTreeMap<String, Image>,
+}
 
 #[derive(Debug)]
 pub struct Resolved {
@@ -57,18 +72,23 @@ impl Resolved {
 }
 
 /// Project the cluster at `cluster` into its lock, under the given pins.
-pub fn resolve(cluster: &Path, nixpkgs: NixpkgsPin, tree_pin: TreePin) -> Result<Resolved> {
+pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
     let (root, name) = locate(cluster)?;
     let manifest_path = root.join("clusters").join(&name).join("cluster.toml");
     let text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let manifest = Manifest::parse(&text)?;
 
+    let Pins {
+        nixpkgs,
+        tree: tree_pin,
+        mut images,
+    } = pins;
     let mut hosts = BTreeMap::new();
     for (host, decl) in &manifest.nixos.hosts {
         hosts.insert(
             host.as_str().to_string(),
-            resolve_host(&root, host.as_str(), decl)?,
+            resolve_host(&root, host.as_str(), decl, images.remove(host.as_str()))?,
         );
     }
     // [embedded.hosts] is reserved: validated by the parse, acted on by
@@ -126,7 +146,7 @@ pub fn resolve(cluster: &Path, nixpkgs: NixpkgsPin, tree_pin: TreePin) -> Result
     })
 }
 
-fn resolve_host(root: &Path, host: &str, decl: &NixosHost) -> Result<Host> {
+fn resolve_host(root: &Path, host: &str, decl: &NixosHost, image: Option<Image>) -> Result<Host> {
     let list = |names: &[RootName]| -> Vec<String> {
         names.iter().map(|n| n.as_str().to_string()).collect()
     };
@@ -161,6 +181,7 @@ fn resolve_host(root: &Path, host: &str, decl: &NixosHost) -> Result<Host> {
     Ok(Host {
         system: decl.architecture.linux_double().to_string(),
         placement: decl.placement.clone(),
+        image,
         features: list(&decl.features),
         settings: list(&decl.settings),
         users,

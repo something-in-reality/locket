@@ -15,7 +15,8 @@
 //! declared branch. `check` and `apply` run the same validation — two entry
 //! points to one implementation is not drift.
 //!
-//! **`build <cluster>/<host> [--with-closure]`** — a local stamped image:
+//! **`build <cluster>/<host> [--with-closure]`** — a local stamped image,
+//! against the committed lock (it runs `check`'s validation first):
 //! assemble the host's disk from the UKI, its credential, and the declared
 //! layout; `--with-closure` additionally builds the host's closure into the
 //! pool, so a genesis machine converges with no log to read from. Topology
@@ -25,12 +26,29 @@
 //! lands, and palm refuses to write one into a git worktree unless `--out`
 //! names the destination explicitly.
 //!
-//! **`apply`** — author the lock (resolutions only), validate that every
-//! secret's recipients match its placement — refusing the lock and naming
-//! the `palm secret` to run — converge the cloud (upload the images it
-//! references, reconcile instances, delete orphans), commit exactly what it
-//! authored, and push: remote main is truth. `apply` never builds; an image
-//! it needs and cannot find is refused by naming the `palm build` to run.
+//! **`apply`** — the cluster's one ceremony, in this order:
+//!
+//! 1. refuse off main, and refuse a dirty tree — an apply that cannot push
+//!    is one that must not converge;
+//! 2. author the lock (resolutions only: the nixpkgs pin, the tree pin, and
+//!    each cloud host's image, resolved off the disk `palm build` wrote and
+//!    otherwise carried forward from what was committed);
+//! 3. validate that every secret's recipients match its placement, refusing
+//!    the lock and naming the `palm secret` to run;
+//! 4. commit exactly what was authored;
+//! 5. converge the cloud — store the images the lock names, render the plane
+//!    and the instances from the lock, and collect what the lock stopped
+//!    naming;
+//! 6. push: remote main is truth.
+//!
+//! The commit precedes the cloud leg deliberately, and that is what breaks
+//! the first-apply circle for a cloud host: `apply` never builds, `build`
+//! validates against the committed lock, so the lock must be truth on disk
+//! before any image can exist. The first apply of a new cloud host therefore
+//! commits its lock and then refuses the cloud leg, naming the `palm build`
+//! to run; the apply after it converges. The lock is what the plan is
+//! rendered from, so a machine is replaced when the lock changed and at no
+//! other moment.
 //!
 //! **`release`** — publish `Build { revision, topology }` to the log, over
 //! the mesh: an ephemeral seed-derived endpoint dials the log host's derived

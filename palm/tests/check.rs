@@ -40,9 +40,15 @@ fn author(root: &Path) {
         "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
         "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
     );
-    let tree = builder::store::pin_tree(root).expect("pin");
-    let resolved =
-        palm::resolve::resolve(&root.join("clusters/dev"), nixpkgs, tree).expect("resolve");
+    let resolved = palm::resolve::resolve(
+        &root.join("clusters/dev"),
+        palm::resolve::Pins {
+            nixpkgs,
+            tree: builder::store::pin_tree(root).expect("pin"),
+            images: Default::default(),
+        },
+    )
+    .expect("resolve");
     resolved.commit().expect("write the lock");
 }
 

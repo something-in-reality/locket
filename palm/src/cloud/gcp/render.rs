@@ -11,20 +11,14 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
+use crate::cloud::gcp::policy;
 use crate::cloud::{Actual, BELMONT, CLUSTER, HOST, MANAGED_BY};
 
-/// The provider this render is written against. Pinned: the ceremony throws
-/// its state away every run, so the render and the provider reading it are
-/// the whole of what makes an apply reproducible.
-const PROVIDER_VERSION: &str = "7.41.0";
-
-/// The prefix every name palm gives a resource carries. The network plane
-/// carries no labels, so this prefix is the only thing that distinguishes
-/// palm's resources from a project's others.
+/// The prefix every name palm gives a resource carries, so a listing reads at
+/// a glance and a name says whose it is. Discovery matches the whole name
+/// this module composes rather than the prefix: cluster names nest, so a
+/// prefix is a narrowing and never a scoping.
 pub const PREFIX: &str = "belmont";
-
-/// The subnet the cluster's instances sit in. One region, so one range.
-const CIDR: &str = "10.0.0.0/20";
 
 /// What the lock asks the provider for.
 pub struct Plan<'a> {
@@ -40,13 +34,18 @@ pub struct Plan<'a> {
     pub actual: &'a Actual,
 }
 
-/// One instance, as the lock and its image decide it.
+/// One instance, entirely as the lock decides it. Both the image and the
+/// disk size are ForceNew fields, so every value here is a committed one:
+/// a machine is replaced when the lock changes, and at no other moment.
 pub struct Instance {
     pub host: String,
     pub zone: String,
     pub machine_type: String,
-    /// The image's content-addressed name.
+    /// The image's content-addressed name, as the lock records it.
     pub image: String,
+    /// The boot disk: the placement's declared floor, raised to the image's
+    /// own size when that is larger, since a disk cannot be smaller than
+    /// what is written onto it.
     pub disk_gb: u64,
 }
 
@@ -94,8 +93,12 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
 
     let mut instances = Map::new();
     let mut imports = Vec::new();
+    let held_names = |name: &String| {
+        plan.actual.network.contains(name)
+            || plan.actual.subnetworks.iter().any(|s| &s.name == name)
+    };
     for held in [&network, &subnetwork, &firewall] {
-        if !plan.actual.network.contains(held) {
+        if !held_names(held) {
             continue;
         }
         let (address, id) = if held == &network {
@@ -151,25 +154,27 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
                     "initialize_params": [{
                         "image": host.image,
                         "size": host.disk_gb,
-                        "type": "pd-balanced",
+                        "type": policy::DISK_TYPE,
                     }],
                 }],
                 "network_interface": [{
                     "subnetwork": "${google_compute_subnetwork.belmont.id}",
+                    // policy::EXTERNAL_IP: the empty block is the ephemeral
+                    // address, and it is what gives the mesh a route out.
                     "access_config": [{}],
                 }],
                 // Nothing here says who this machine is — the credential is
                 // sealed inside the image. The serial console is what an
                 // operator has when the mesh is what is broken.
                 "metadata": {
-                    "serial-port-enable": "true",
-                    "serial-port-logging-enable": "true",
+                    policy::SERIAL_ENABLE: "true",
+                    policy::SERIAL_LOGGING: "true",
                 },
                 // The UKI is unsigned, so secure boot is declared off rather
                 // than left to a default that may change; the image never
                 // claims SECURE_BOOT for the same reason.
                 "shielded_instance_config": [{
-                    "enable_secure_boot": false,
+                    "enable_secure_boot": policy::SECURE_BOOT,
                     "enable_vtpm": true,
                     "enable_integrity_monitoring": true,
                 }],
@@ -185,7 +190,7 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
         "terraform".into(),
         json!({
             "required_providers": {
-                "google": { "source": "hashicorp/google", "version": PROVIDER_VERSION },
+                "google": { "source": policy::PROVIDER_SOURCE, "version": policy::PROVIDER_VERSION },
             },
         }),
     );
@@ -196,7 +201,7 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
                 "project": plan.project,
                 // Left on, the provider writes a label of its own into every
                 // resource — and then the import round trip is never clean.
-                "add_terraform_attribution_label": false,
+                "add_terraform_attribution_label": policy::ATTRIBUTION_LABEL,
             },
         }),
     );
@@ -211,19 +216,20 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
                     "name": subnetwork,
                     "region": plan.region,
                     "network": "${google_compute_network.belmont.id}",
-                    "ip_cidr_range": CIDR,
+                    "ip_cidr_range": policy::CIDR,
                 },
             },
-            // The mesh is QUIC and a member's port is ephemeral, so the rule
-            // is the protocol rather than a port. Nothing else is reachable:
-            // no ssh, no inbound TCP at all.
+            // policy::MESH_PROTOCOL and the shape around it: the mesh is QUIC
+            // and a member's port is ephemeral, so the rule is the protocol
+            // rather than a port. Nothing else is reachable: no ssh, no
+            // inbound TCP at all.
             "google_compute_firewall": {
                 "mesh": {
                     "name": firewall,
                     "network": "${google_compute_network.belmont.id}",
-                    "direction": "INGRESS",
-                    "source_ranges": ["0.0.0.0/0"],
-                    "allow": [{ "protocol": "udp" }],
+                    "direction": policy::MESH_DIRECTION,
+                    "source_ranges": [policy::MESH_SOURCE],
+                    "allow": [{ "protocol": policy::MESH_PROTOCOL }],
                 },
             },
             "google_compute_instance": instances,

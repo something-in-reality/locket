@@ -283,8 +283,15 @@ mod tests {
     fn resolved(repo: &Path) -> resolve::Resolved {
         resolve::resolve(
             &repo.join("clusters/dev"),
-            NixpkgsPin::github("nixos-unstable".into(), "rev".into(), "sha256-0".into()),
-            TreePin::of("sha256-0".into()),
+            resolve::Pins {
+                nixpkgs: NixpkgsPin::github(
+                    "nixos-unstable".into(),
+                    "rev".into(),
+                    "sha256-0".into(),
+                ),
+                tree: TreePin::of("sha256-0".into()),
+                images: Default::default(),
+            },
         )
         .unwrap()
     }

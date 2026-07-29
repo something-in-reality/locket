@@ -16,9 +16,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use protocol::Lock;
-use protocol::lock::{Host, Placement};
+use protocol::lock::{Host, Image, Placement};
 
-use crate::manifest::Architecture;
+use crate::manifest::{Architecture, Manifest};
 use crate::resolve::Resolved;
 use builder::proc;
 
@@ -37,17 +37,21 @@ pub const HOST: &str = "host";
 /// upload an artifact, ensure an image from it, and read what exists. Reading
 /// is one call and all-or-nothing on purpose: the delta drives deletion as
 /// well as creation, so a partial read that looked like emptiness would
-/// delete a live cluster. The two deletions are here because deletion goes
-/// through the API rather than tofu, which never holds state to destroy from.
+/// delete a live cluster. The deletions are here because deletion goes
+/// through the API rather than tofu: tofu creates and updates what the lock
+/// names, and it never holds state to destroy what the lock stopped naming.
 pub trait Provider {
-    /// The store an artifact is uploaded through. Idempotent by name.
-    fn ensure_store(&self) -> Result<()>;
+    /// The store an artifact is uploaded through, in `region` — the one the
+    /// cluster's hosts sit in, so the bytes never leave it. Idempotent by
+    /// name.
+    fn ensure_store(&self, region: &str) -> Result<()>;
 
     /// Upload `path` into the store as `artifact`.
     fn upload(&self, artifact: &str, path: &Path) -> Result<()>;
 
-    /// Ensure the image `spec` names exists, built from the artifact it
-    /// names, and drop that artifact: the object's whole life is this call.
+    /// Ensure the image `spec` names exists and is ready, built from the
+    /// artifact it names, and drop that artifact: the object's whole life is
+    /// this call.
     fn ensure_image(&self, spec: &ImageSpec<'_>) -> Result<()>;
 
     /// Everything this cluster has in the provider, read whole. Fails
@@ -58,25 +62,43 @@ pub trait Provider {
     fn delete_image(&self, name: &str) -> Result<()>;
 
     fn delete_instance(&self, instance: &Instance) -> Result<()>;
+
+    fn delete_firewall(&self, name: &str) -> Result<()>;
+
+    fn delete_subnetwork(&self, subnetwork: &Subnetwork) -> Result<()>;
+
+    fn delete_network(&self, name: &str) -> Result<()>;
 }
 
 /// The image to ensure: its content-addressed name, the artifact it is built
-/// from, and the facts a machine created from it needs.
+/// from, where it is stored, and the facts a machine created from it needs.
 pub struct ImageSpec<'a> {
     pub name: &'a str,
     pub artifact: &'a str,
     pub architecture: Architecture,
     pub host: &'a str,
+    /// The cluster's region — where the image's bytes live, so an instance
+    /// created from it pulls its boot disk from the region it sits in.
+    pub region: &'a str,
 }
 
-/// Actual, as one read. `network` is every name palm could have created in
-/// the network plane — those resources carry no labels, so they are found by
-/// name; instances and images are found by label.
+/// Actual, as one read. The network plane carries no labels, so it is found
+/// by exact name — every name here is one this cluster's render would have
+/// given, never one that merely starts like it. Instances and images carry
+/// labels and are found by those.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Actual {
+    /// The global plane: this cluster's network and firewall, by name.
     pub network: BTreeSet<String>,
+    /// The regional plane: this cluster's subnetworks and the regions
+    /// holding them. A region the lock no longer names leaves one here, and
+    /// the region is how it is deleted.
+    pub subnetworks: BTreeSet<Subnetwork>,
     pub instances: Vec<Instance>,
-    pub images: BTreeSet<String>,
+    /// Every image this cluster holds and what state it is in — only a
+    /// `Ready` one can boot a machine, and every one of them is palm's to
+    /// collect.
+    pub images: BTreeMap<String, ImageState>,
 }
 
 /// One instance the provider holds, named and placed.
@@ -86,31 +108,47 @@ pub struct Instance {
     pub zone: String,
 }
 
-/// A cloud host as the arm needs it: what the lock declares, and the image
-/// the assembled disk's bytes name.
+/// One subnetwork the provider holds, named and placed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Subnetwork {
+    pub name: String,
+    pub region: String,
+}
+
+/// What an image the provider holds is. The import is a long operation with
+/// an outcome, so the name existing says nothing on its own: `Ready` is the
+/// only state an instance can be created from, `Pending` is an import still
+/// running, and `Failed` is a name occupied by nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageState {
+    Pending,
+    Ready,
+    Failed,
+}
+
+/// A cloud host as the arm needs it: what the lock declares for it, and the
+/// image the lock records it is stood up from.
 pub struct CloudHost<'a> {
     pub name: &'a str,
     pub fields: &'a BTreeMap<String, String>,
     pub architecture: Architecture,
-    /// The disk `palm build` wrote — apply never builds one.
+    /// The image resolution the lock holds — the plan's whole source for
+    /// this host, so a rebuild on an operator's disk moves nothing until an
+    /// apply records it.
+    pub image: &'a Image,
+    /// Where `palm build` writes this host's disk. Read only when the image
+    /// has to be uploaded: apply never builds one, and an image already
+    /// stored needs no artifact at all.
     pub disk: PathBuf,
-    /// `belmont-<cluster>-<host>-<hash>`: the name this host and those bytes
-    /// give the image everywhere.
-    pub image: String,
 }
 
 /// Converge every cloud host the lock declares. The provider set is the union
-/// of what the lock now declares and what the committed lock declared, so
-/// dropping the last cloud host still collects what it left behind.
-pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
+/// of what the lock now declares and what `prior` — the lock this apply
+/// authored over — declared, so dropping the last cloud host still collects
+/// what it left behind.
+pub fn converge(resolved: &Resolved, prior: Option<&Lock>, images: &Path) -> Result<()> {
     let mut providers = declared(&resolved.lock);
-    // Read before `Resolved::commit` overwrites it; apply refuses a dirty
-    // tree, so what is on disk is what was committed.
-    if let Ok(text) = fs::read_to_string(&resolved.path)
-        && let Ok(committed) = Lock::parse(&text)
-    {
-        providers.extend(declared(&committed));
-    }
+    providers.extend(prior.into_iter().flat_map(declared));
 
     for provider in providers {
         match provider.as_str() {
@@ -124,6 +162,46 @@ pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Each cloud host's image, as an apply resolves it: the disk `palm build`
+/// wrote when that disk is here, and the committed resolution otherwise — so
+/// an apply run where no image was ever built leaves the plan exactly where
+/// the lock left it, and a freshly built disk is the one thing that moves it.
+pub fn resolutions(
+    cluster: &str,
+    manifest: &Manifest,
+    committed: &BTreeMap<String, Image>,
+    images: &Path,
+) -> Result<BTreeMap<String, Image>> {
+    let mut resolved = BTreeMap::new();
+    for (host, decl) in &manifest.nixos.hosts {
+        if matches!(decl.placement, Placement::Metal) {
+            continue;
+        }
+        let host = host.as_str();
+        let disk = images.join(format!("{host}.img"));
+        let image = match disk.is_file() {
+            true => Some(resolution(&disk, cluster, host)?),
+            false => committed.get(host).cloned(),
+        };
+        if let Some(image) = image {
+            resolved.insert(host.to_string(), image);
+        }
+    }
+    Ok(resolved)
+}
+
+/// What `disk`'s bytes resolve to: the name they give an image of themselves,
+/// and the whole gigabytes that image declares.
+fn resolution(disk: &Path, cluster: &str, host: &str) -> Result<Image> {
+    let len = fs::metadata(disk)
+        .with_context(|| format!("sizing {}", disk.display()))?
+        .len();
+    Ok(Image {
+        name: ::image::Digest::of(disk)?.name(cluster, host)?,
+        size_gb: tarball::gigabytes(len)?,
+    })
+}
+
 /// The providers a lock's hosts name.
 fn declared(lock: &Lock) -> BTreeSet<String> {
     lock.hosts
@@ -135,10 +213,11 @@ fn declared(lock: &Lock) -> BTreeSet<String> {
         .collect()
 }
 
-/// The cluster's hosts placed on `provider`, each paired with the disk image
-/// it is stood up from. The host and the disk's hash together name the image,
-/// so the file has to be here: apply never builds, and says which
-/// `palm build` to run.
+/// The cluster's hosts placed on `provider`, each paired with the image the
+/// lock records it is stood up from. A cloud host the lock names no image for
+/// is refused here, before anything is opened or created: the lock records
+/// one from the first apply that finds a built disk, so the refusal names the
+/// `palm build` that makes the next apply whole.
 pub fn hosts<'a>(
     resolved: &'a Resolved,
     provider: &str,
@@ -156,34 +235,27 @@ pub fn hosts<'a>(
         if declared != provider {
             continue;
         }
-        let disk = disk(resolved, name, images)?;
-        let image = ::image::Digest::of(&disk)?.name(&resolved.lock.cluster, name)?;
+        let image = host.image.as_ref().with_context(|| {
+            format!(
+                "host `{name}` is placed in the cloud and the lock records no image for it — \
+                 apply never builds; run `palm build {}/{name} --out {}`, then apply again",
+                resolved
+                    .root
+                    .join("clusters")
+                    .join(&resolved.lock.cluster)
+                    .display(),
+                images.join(format!("{name}.img")).display()
+            )
+        })?;
         cloud.push(CloudHost {
             name,
             fields,
             architecture: architecture(host)?,
-            disk,
             image,
+            disk: images.join(format!("{name}.img")),
         });
     }
     Ok(cloud)
-}
-
-/// The disk `palm build` wrote for `host`, under the images directory and by
-/// the name that verb gives it.
-fn disk(resolved: &Resolved, host: &str, images: &Path) -> Result<PathBuf> {
-    let path = images.join(format!("{host}.img"));
-    if path.is_file() {
-        return Ok(path);
-    }
-    let cluster = resolved.root.join("clusters").join(&resolved.lock.cluster);
-    bail!(
-        "host `{host}` is placed in the cloud and {} does not exist — apply never builds; run \
-         `palm build {}/{host} --out {}`",
-        path.display(),
-        cluster.display(),
-        path.display()
-    )
 }
 
 /// The architecture a host's nix double states.
@@ -195,40 +267,58 @@ fn architecture(host: &Host) -> Result<Architecture> {
 }
 
 /// Put `host`'s image in the provider's hands: tarball, upload, image, and
-/// the object dropped on the way out. Content-addressed, so an image already
-/// there is the image we would have uploaded and the whole chain is skipped.
-pub fn store(provider: &dyn Provider, host: &CloudHost<'_>, actual: &Actual) -> Result<u64> {
-    let raw = fs::metadata(&host.disk)
-        .with_context(|| format!("sizing {}", host.disk.display()))?
-        .len();
-    let size = tarball::image_size(raw)?;
-    if actual.images.contains(&host.image) {
-        println!("{}: image {} is already stored", host.name, host.image);
-        return Ok(size);
+/// the object dropped on the way out. The name is the content, so an image
+/// already stored and ready is the image this would have uploaded and the
+/// whole chain — the artifact on disk included — is skipped.
+pub fn store(
+    provider: &dyn Provider,
+    host: &CloudHost<'_>,
+    region: &str,
+    actual: &Actual,
+) -> Result<()> {
+    let name = host.image.name.as_str();
+    if actual.images.get(name) == Some(&ImageState::Ready) {
+        println!("{}: image {name} is already stored", host.name);
+        return Ok(());
+    }
+    // The disk is needed only from here: the lock carries the image's name
+    // and size, so an apply whose image is already stored never looks for one.
+    if !host.disk.is_file() {
+        bail!(
+            "host `{}` needs image {name} stored and {} does not exist — apply never builds; \
+             run the `palm build` that wrote the disk the lock records",
+            host.name,
+            host.disk.display()
+        );
     }
 
     // Before the tarball: writing gigabytes and then finding out the store
     // cannot be had is the one ordering with nothing to recommend it.
-    provider.ensure_store()?;
+    provider.ensure_store(region)?;
 
-    let artifact = format!("{}.tar.gz", host.image);
+    let artifact = format!("{name}.tar.gz");
     let tar = tempfile::Builder::new()
         .prefix("belmont-")
         .suffix(".tar.gz")
         .tempfile()
         .context("a scratch file for the image tarball")?;
-    tarball::write(&host.disk, size, tar.path())?;
+    tarball::write(
+        &host.disk,
+        host.image.size_gb * tarball::GIGABYTE,
+        tar.path(),
+    )?;
 
     println!("{}: uploading {artifact}", host.name);
     provider.upload(&artifact, tar.path())?;
     provider.ensure_image(&ImageSpec {
-        name: &host.image,
+        name,
         artifact: &artifact,
         architecture: host.architecture,
         host: host.name,
+        region,
     })?;
-    println!("{}: image {}", host.name, host.image);
-    Ok(size)
+    println!("{}: image {name}", host.name);
+    Ok(())
 }
 
 /// What actual holds that desired does not name. Deletion is driven from
@@ -334,6 +424,7 @@ mod tests {
         let host = |system: &str| Host {
             system: system.into(),
             placement: Placement::Metal,
+            image: None,
             features: Vec::new(),
             settings: Vec::new(),
             users: Vec::new(),

@@ -30,11 +30,18 @@ pub fn verify(cluster: &Path) -> Result<Resolved> {
     })?;
     let lock = Lock::parse(&committed).with_context(|| lock_path.display().to_string())?;
 
-    // The tree pin re-derives from the working tree; the nixpkgs pin cannot
-    // (a branch resolves over the network), so the committed resolution is
-    // taken as-is and held to the declared branch below.
-    let tree_pin = builder::store::pin_tree(&root)?;
-    let resolved = resolve::resolve(cluster, lock.nixpkgs.clone(), tree_pin)?;
+    // The tree pin re-derives from the working tree; the other two cannot —
+    // a branch resolves over the network, an image over an artifact `apply`
+    // holds and `check` does not — so both committed resolutions are taken
+    // as-is, and the nixpkgs one is held to the declared branch below.
+    let resolved = resolve::resolve(
+        cluster,
+        resolve::Pins {
+            nixpkgs: lock.nixpkgs.clone(),
+            tree: builder::store::pin_tree(&root)?,
+            images: lock.images(),
+        },
+    )?;
 
     if lock.nixpkgs.branch != resolved.manifest.cluster.nixpkgs {
         bail!(
