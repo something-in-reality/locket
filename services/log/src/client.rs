@@ -23,7 +23,7 @@ pub const LOCAL: &str = "127.0.0.1:8012";
 
 /// The log's mesh protocol: the broker's wire, one bidi stream per client
 /// connection.
-pub const ALPN: &[u8] = b"012/log/0";
+pub const ALPN: &[u8] = b"belmont/log/0";
 
 /// One stream namespaces the cluster; a topic is one ordered sequence on a
 /// single partition.

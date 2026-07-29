@@ -22,7 +22,7 @@ use crate::manifest::Role;
 
 /// The mesh's database wire: the postgres protocol on one iroh bidi stream, bridged to the
 /// server's loopback only at its home.
-pub const ALPN: &[u8] = b"012/database/0";
+pub const ALPN: &[u8] = b"belmont/database/0";
 
 /// An open, authenticated connection. Dropping the client closes the connection and ends its
 /// spawned driver. Shared (`Arc`) so the async funcs can clone it out of the resource table
