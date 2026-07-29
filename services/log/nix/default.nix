@@ -4,14 +4,41 @@
 # asking whether it is one — and no options: placement is the composer's, and
 # the log has no knobs of its own.
 { pkgs, ... }:
+let
+  # Where the broker's root account is rendered: tmpfs, root-only, rewritten
+  # at every boot from this host's credential. The manager reads it — never
+  # the broker's dynamic user — so 0400 root is what it needs to be.
+  env = "/run/belmont-log/env";
+in
 {
   # The log is durable truth, so its data directory is the one thing here that
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
+  # The broker's root credential, derived from this host's own root: the log
+  # host is the one machine that can compute it, and the seed-holder is the
+  # one operator. Its own unit, because systemd reads EnvironmentFile= before
+  # a unit's first Exec — a file the broker rendered could never be a file
+  # the broker reads.
+  systemd.services."belmont-log-credential" = {
+    description = "belmont log: render the broker's root credential";
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.belmont-log-credential}/bin/belmont-log-credential ${env}";
+      # protocol::CREDENTIAL, from the manager's encrypted credential set —
+      # the same read the daemon and the secrets opener make.
+      LoadCredentialEncrypted = "belmont";
+    };
+  };
+
   systemd.services."belmont-log" = {
     description = "belmont log";
     wantedBy = [ "multi-user.target" ];
+    # The broker starts under its rendered account or not at all.
+    requires = [ "belmont-log-credential.service" ];
+    after = [ "belmont-log-credential.service" ];
     environment = {
       # belmont_log::LOCAL, in its other expression. The two live one
       # directory apart so drift is a same-directory omission.
@@ -24,17 +51,16 @@
       # speaks it here.
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/belmont-log";
-      # The root credential rides the env file below as a username+password
+      # The root account rides the env file below as a username+password
       # pair — iggy refuses one without the other, so the unit itself names
-      # neither and a broker without the file runs on its stock root.
+      # neither.
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
-      # The root credential: a seed-derived leaf. Optional (`-`) because a
-      # broker nobody has provisioned runs on its stock root — the same
-      # fallback the client keeps (services/log/src/client.rs) — which is
-      # what a genesis host boots on before any secret can exist.
-      EnvironmentFile = "-/var/lib/secrets/log-env";
+      # The root account, derived: required, because the file is one the
+      # unit above always writes and a broker on its stock credential is one
+      # no member could reach.
+      EnvironmentFile = env;
       DynamicUser = true;
       StateDirectory = "belmont-log";
       Restart = "on-failure";

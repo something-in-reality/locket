@@ -37,6 +37,10 @@
           # launch them by. Both bins of the crate: the two are one boot
           # path — the same credential, the same derivation family.
           belmont-nixos = "-p belmont-nixos";
+          # The broker's root credential, rendered on the log host from its
+          # own credential — the unit that runs before the broker
+          # (services/log/nix).
+          belmont-log-credential = "-p belmont-log --bin belmont-log-credential";
         }
         // {
           # palm binary; the crate is palm-cli. The binary pins its own

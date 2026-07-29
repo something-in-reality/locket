@@ -87,24 +87,6 @@ pub struct Log {
     topics: Arc<Mutex<HashSet<String>>>,
 }
 
-/// The broker's root principal: every host, and palm's seed-holding
-/// ceremonies, authenticate as it. The operator's seedless legs open as a
-/// lesser reader.
-pub const ROOT_USER: &str = "iggy";
-
-/// The log credential every cluster host carries; [`Log::open`] reads it.
-/// Absent (tests, a box outside any cluster), the broker's stock credential
-/// applies — matching a broker nobody provisioned. The operator never rides
-/// this path: palm opens the log with a seed-derived credential via
-/// [`Log::open_as`].
-const TOKEN_PATH: &str = "/var/lib/secrets/log.token";
-
-fn credential() -> String {
-    std::fs::read_to_string(TOKEN_PATH)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| ROOT_USER.to_string())
-}
-
 /// Which transport reaches the broker. At the log's home that is the socket
 /// it binds ([`LOCAL`]); anywhere else it is the same wire on [`ALPN`], one
 /// bidi stream from this member's endpoint to the log host's address.
@@ -114,16 +96,12 @@ pub enum At {
 }
 
 impl Log {
-    /// Connect as the broker root with the host's delivered credential — the
-    /// member's path.
-    pub async fn open(at: At) -> Result<Self> {
-        Self::open_as(at, ROOT_USER, &credential()).await
-    }
-
-    /// Connect as `user` with an explicit `credential` — the seed-holder's
-    /// path: palm derives the credential at ceremony time and never touches
-    /// the host's file or the stock fallback.
-    pub async fn open_as(at: At, user: &str, credential: &str) -> Result<Self> {
+    /// Connect as `user` with `credential` — the one way in. Every caller
+    /// derives what it presents at the moment it dials
+    /// ([`crate::credential`]): the log host as the broker's root, a member
+    /// as itself, the seed-holder as either. No credential is ever read from
+    /// a file, so none has to be delivered to one.
+    pub async fn open(at: At, user: &str, credential: &str) -> Result<Self> {
         let (client, broker): (Arc<dyn Client>, String) = match at {
             At::Local(addr) => {
                 let client = IggyClient::from_connection_string(&format!(
@@ -152,16 +130,24 @@ impl Log {
         }
     }
 
-    /// Provision `username` as a read-only reader (poll + read, no send, no
-    /// manage) with `password`, replacing any prior so the credential always
-    /// tracks the current derivation. The connection must hold the root's
-    /// manage-users right. Idempotent across a seed rotation.
-    pub async fn ensure_reader(&self, username: &str, password: &str) -> Result<()> {
+    /// Provision `username` as a member: it reads and appends, and creates
+    /// the stream and topic it first publishes to, but manages no users —
+    /// so no member can mint another principal. `password` replaces any
+    /// prior, which keeps the account tracking the current derivation and
+    /// makes the call idempotent across a seed rotation.
+    ///
+    /// Only the seed-holder can make it: the broker and a member share no
+    /// root, so nothing on the cluster can derive what a member presents.
+    /// `palm release` is where it runs.
+    pub async fn ensure_member(&self, username: &str, password: &str) -> Result<()> {
         let permissions = Permissions {
             global: GlobalPermissions {
                 read_streams: true,
+                manage_streams: true,
                 read_topics: true,
+                manage_topics: true,
                 poll_messages: true,
+                send_messages: true,
                 ..Default::default()
             },
             streams: None,
@@ -171,12 +157,12 @@ impl Log {
             self.client
                 .delete_user(&id)
                 .await
-                .context("replacing the log reader")?;
+                .context("replacing the log member")?;
         }
         self.client
             .create_user(username, password, UserStatus::Active, Some(permissions))
             .await
-            .context("creating the log reader")?;
+            .context("creating the log member")?;
         Ok(())
     }
 
@@ -467,7 +453,7 @@ mod tests {
     use protocol::{Outcome, STATUS, Status};
 
     use super::*;
-    use crate::fixture;
+    use crate::{ROOT_USER, fixture};
 
     fn status(host: &str) -> Status {
         Status::of(host, "/nix/store/0-toplevel", Outcome::Switched, "")
@@ -644,7 +630,7 @@ mod tests {
     }
 
     async fn scratch(broker: &fixture::Broker) -> Log {
-        Log::open_as(
+        Log::open(
             At::Local(broker.addr.to_string()),
             ROOT_USER,
             fixture::Broker::CREDENTIAL,

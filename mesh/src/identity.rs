@@ -51,6 +51,22 @@ pub fn secret_identity(root: &HostRoot) -> Zeroizing<String> {
     Zeroizing::new(encoded)
 }
 
+/// The broker's root credential material, at `key/log-root` under the log
+/// host's root — what the host running the broker provisions it with, and
+/// what the seed-holder re-derives to dial as root. `belmont_log::credential`
+/// renders it; this is the derivation alone.
+pub fn log_root_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
+    derive(root.as_bytes(), "key/log-root")
+}
+
+/// A member's own broker credential material, at `key/log-member` under its
+/// own root — what the member authenticates to the log with. The seed-holder
+/// derives the identical value for every host, which is what lets it
+/// provision members that never share a root with the broker.
+pub fn log_member_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
+    derive(root.as_bytes(), "key/log-member")
+}
+
 /// The host's nix signing key, at `key/nix-signing` under its root — the
 /// ed25519 pair a builder signs the store paths it builds with. The daemon
 /// derives it from its credential; palm derives the identical key from the
@@ -125,6 +141,31 @@ mod tests {
         // One leaked key must not be the other: the wire identity and the
         // secret opener share a root, never bytes.
         assert_ne!(endpoint_key(&root()).to_bytes(), *secret_scalar(&root()));
+    }
+
+    /// The log's two leaves join the pinned family: the broker's root
+    /// credential under the log host's root, a member's own under its own,
+    /// and neither is any sibling's bytes. Moving these locks every member
+    /// out of the log until the broker is re-provisioned.
+    #[test]
+    fn the_log_leaves_are_pinned_and_their_own() {
+        assert_eq!(
+            hex::encode(log_root_key(&root()).as_slice()),
+            "e22ca190a7d034d45ec6fe7365dc5d617a603ce5516e9d55a35fc08b7f02a5af"
+        );
+        assert_eq!(
+            hex::encode(log_member_key(&root()).as_slice()),
+            "aec537250e6203f53c3c4023d5fead43b155d29d1d4aa37f62c9974f71a79605"
+        );
+        for leaf in [log_root_key(&root()), log_member_key(&root())] {
+            assert_ne!(*leaf, endpoint_key(&root()).to_bytes());
+            assert_ne!(*leaf, *secret_scalar(&root()));
+        }
+        assert_ne!(*log_root_key(&root()), *log_member_key(&root()));
+        assert_ne!(
+            *log_member_key(&root()),
+            *log_member_key(&HostRoot::new([8u8; 32]))
+        );
     }
 
     /// The signing leaf joins the pinned family: deterministic, distinct

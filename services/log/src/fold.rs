@@ -284,7 +284,7 @@ mod tests {
     }
 
     async fn scratch(broker: &fixture::Broker) -> Log {
-        Log::open_as(
+        Log::open(
             At::Local(broker.addr.to_string()),
             ROOT_USER,
             fixture::Broker::CREDENTIAL,

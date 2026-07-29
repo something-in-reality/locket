@@ -553,14 +553,17 @@ dependencies = [
  "belmont-log",
  "bytes",
  "futures-util",
+ "hex",
  "iggy",
  "iggy_common",
  "iroh",
+ "mesh",
  "prost",
  "protocol",
  "tempfile",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

@@ -82,13 +82,6 @@ fn role_key(seed: &Seed, cluster: &str, role: &str) -> Zeroizing<[u8; 32]> {
     derive(seed.0.as_slice(), &format!("cluster/{cluster}/role/{role}"))
 }
 
-/// The log credential: the broker's root password as a derived leaf, hex so
-/// it survives any transport. The broker reads it from its env file; palm
-/// re-derives it at each dial.
-pub fn log_token(seed: &Seed, cluster: &str) -> Zeroizing<String> {
-    Zeroizing::new(hex::encode(role_key(seed, cluster, "log/root").as_slice()))
-}
-
 /// The operator's per-invocation endpoint identity: palm is not a member —
 /// it has no closure and publishes no facts about itself — but its dial
 /// still authenticates as a derived leaf rather than an anonymous socket.
@@ -183,8 +176,6 @@ mod tests {
 
     #[test]
     fn cluster_roles_are_leaves_of_their_cluster() {
-        assert_ne!(*log_token(&seed(), "dev"), *log_token(&seed(), "prod"));
-        assert_eq!(*log_token(&seed(), "dev"), *log_token(&seed(), "dev"));
         assert_ne!(
             operator_endpoint_key(&seed(), "dev").public(),
             operator_endpoint_key(&seed(), "prod").public()

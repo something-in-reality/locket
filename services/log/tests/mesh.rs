@@ -1,5 +1,5 @@
 //! The mesh proof: the broker's wire over an iroh stream end to end — a
-//! scratch broker, a hand-rolled at-home bridge, and `Log::open_as` at
+//! scratch broker, a hand-rolled at-home bridge, and `Log::open` at
 //! `At::Mesh` publishing, folding and committing between two in-process
 //! endpoints.
 
@@ -58,7 +58,7 @@ async fn publish_fold_and_commit_across_the_mesh() {
     let to = home.addr();
     tokio::spawn(bridge(home, broker.addr));
 
-    let log = Log::open_as(
+    let log = Log::open(
         At::Mesh(member().await, to.clone()),
         ROOT_USER,
         Broker::CREDENTIAL,
@@ -87,7 +87,7 @@ async fn publish_fold_and_commit_across_the_mesh() {
     log.commit(consumer, STATUS, first.offset).await.unwrap();
 
     // A fresh mesh connection resumes past the committed offset.
-    let log = Log::open_as(At::Mesh(member().await, to), ROOT_USER, Broker::CREDENTIAL)
+    let log = Log::open(At::Mesh(member().await, to), ROOT_USER, Broker::CREDENTIAL)
         .await
         .unwrap();
     let stream = log.consume(consumer, STATUS, Cursor::Resume).unwrap();

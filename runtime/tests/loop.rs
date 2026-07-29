@@ -32,7 +32,7 @@ async fn loop_proof() {
     let schema = std::fs::read_to_string(template.join("interface/schema/schema.sql")).unwrap();
 
     let broker = Broker::start();
-    let log = Log::open_as(
+    let log = Log::open(
         At::Local(broker.addr.to_string()),
         ROOT_USER,
         Broker::CREDENTIAL,

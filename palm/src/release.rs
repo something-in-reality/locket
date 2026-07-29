@@ -46,6 +46,11 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let log = dial::log(seed, &resolved.lock).await?;
+        // Members authenticate as themselves and the broker cannot derive
+        // what they present, so the seed-holder gives each its account here
+        // — before the fact that sets them converging, so a host added to
+        // the declaration can read the build that names it.
+        dial::provision(seed, &resolved.lock, &log).await?;
         log.publish(BUILD, &build).await.with_context(|| {
             format!(
                 "build {} not published — no host converges; re-run release",

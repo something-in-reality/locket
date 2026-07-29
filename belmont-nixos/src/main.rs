@@ -92,7 +92,11 @@ async fn main() -> Result<()> {
 
     // Every member holds a blob store and serves it; GC marks against its own
     // log connection, and a fold that cannot complete aborts the sweep.
-    let gc_log = log::open(&endpoint, at_log_home, &log_hosts).await;
+    let member = log::Member {
+        host: &credential.host,
+        root: &credential.host_root,
+    };
+    let gc_log = log::open(&endpoint, at_log_home, &log_hosts, member).await;
     let store = object::Store::open(
         Path::new(object::STATE),
         object::Policy::new(gc_log, config.retention()),
@@ -136,7 +140,11 @@ async fn duties(
 ) -> Result<()> {
     // The index fold: closure and deploy facts behind the binary cache,
     // forever.
-    let index_log = log::open(endpoint, at_log_home, log_hosts).await;
+    let member = log::Member {
+        host: &credential.host,
+        root: &credential.host_root,
+    };
+    let index_log = log::open(endpoint, at_log_home, log_hosts, member).await;
     let index_store = store.clone();
     tokio::spawn(async move {
         if let Err(e) = index_store.follow(&index_log).await {
@@ -164,7 +172,16 @@ async fn duties(
                 let deps = builder::Deps {
                     endpoint: endpoint.clone(),
                     store: store.clone(),
-                    publisher: log::open(&endpoint, at_log_home, &log_hosts).await,
+                    publisher: log::open(
+                        &endpoint,
+                        at_log_home,
+                        &log_hosts,
+                        log::Member {
+                            host: &host,
+                            root: &root,
+                        },
+                    )
+                    .await,
                     produce: builder::Machinery::new(
                         cluster.clone(),
                         host.clone(),
@@ -174,7 +191,16 @@ async fn duties(
                     ),
                     wait: builder::Wait::default(),
                 };
-                let duty_log = log::open(&endpoint, at_log_home, &log_hosts).await;
+                let duty_log = log::open(
+                    &endpoint,
+                    at_log_home,
+                    &log_hosts,
+                    log::Member {
+                        host: &host,
+                        root: &root,
+                    },
+                )
+                .await;
                 if let Err(e) = builder::follow(duty_log, deps).await {
                     warn!(
                         error = format!("{e:#}"),
@@ -190,7 +216,7 @@ async fn duties(
     // topology its closure was rendered with — read from the fact, held as a
     // value. A topology change arrives as a new closure whose switch restarts
     // this daemon, so the fact is re-read exactly when it can have changed.
-    let publisher = log::open(endpoint, at_log_home, log_hosts).await;
+    let publisher = log::open(endpoint, at_log_home, log_hosts, member).await;
     let topology = converge::topology(&publisher, &credential.host).await?;
     let peers = match &topology {
         Some(topology) => object::Peers::of(topology, endpoint.id())?,
@@ -221,6 +247,6 @@ async fn duties(
     });
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
-    let deploys = log::open(endpoint, at_log_home, log_hosts).await;
+    let deploys = log::open(endpoint, at_log_home, log_hosts, member).await;
     converge::run(&deploys, &publisher, &credential.host).await
 }

@@ -27,7 +27,7 @@ async fn endpoint() -> Endpoint {
 }
 
 async fn open(broker: &Broker) -> Log {
-    Log::open_as(
+    Log::open(
         At::Local(broker.addr.to_string()),
         ROOT_USER,
         Broker::CREDENTIAL,

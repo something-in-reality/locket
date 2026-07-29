@@ -186,7 +186,7 @@ mod tests {
     #[tokio::test]
     async fn the_topology_is_the_newest_own_deploys() {
         let broker = fixture::Broker::start();
-        let log = Log::open_as(
+        let log = Log::open(
             At::Local(broker.addr.to_string()),
             ROOT_USER,
             fixture::Broker::CREDENTIAL,

@@ -22,10 +22,18 @@ impl Drop for Broker {
 }
 
 impl Broker {
-    /// Spawn a broker and block until it answers. `IGGY_SERVER` names the
+    /// Spawn a broker on its stock root credential and block until it
+    /// answers.
+    pub fn start() -> Self {
+        Self::start_as(Self::CREDENTIAL)
+    }
+
+    /// Spawn a broker whose root account carries `credential` — a cluster's
+    /// broker as `belmont-log-credential` provisions it, so a proof can
+    /// stand the derived family against a real one. `IGGY_SERVER` names the
     /// binary — the broker's own name, since the environment is the vendor's;
     /// the gate and the dev shell both put it there.
-    pub fn start() -> Self {
+    pub fn start_as(credential: &str) -> Self {
         let server =
             std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");
         let data = tempfile::tempdir().unwrap();
@@ -40,7 +48,7 @@ impl Broker {
             .env("IGGY_QUIC_ENABLED", "false")
             .env("IGGY_WEBSOCKET_ENABLED", "false")
             .env("IGGY_ROOT_USERNAME", crate::ROOT_USER)
-            .env("IGGY_ROOT_PASSWORD", Self::CREDENTIAL)
+            .env("IGGY_ROOT_PASSWORD", credential)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

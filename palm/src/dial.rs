@@ -4,24 +4,46 @@
 //! dial target is derived live from the seed, never recorded.
 
 use anyhow::{Context, Result};
-use belmont_log::{At, Log, ROOT_USER};
+use belmont_log::{At, Log, ROOT_USER, credential};
 use protocol::Lock;
 
-use crate::seed::{Seed, host_root, log_token, operator_endpoint_key};
+use crate::seed::{Seed, host_root, operator_endpoint_key};
 
-/// Open the cluster's log: dial the log host's derived endpoint id and
-/// authenticate with the seed-derived broker credential.
+/// Open the cluster's log as the broker's root. The credential is a leaf of
+/// the *log host's* root — which the seed reaches and the log host derives
+/// for itself — so the operator and the broker agree without either holding
+/// a copy of the other's.
 pub async fn log(seed: &Seed, lock: &Lock) -> Result<Log> {
     let log_host = lock
         .log_hosts()
         .first()
         .context("the cluster names no log host — nothing to dial")?;
-    let target = mesh::identity::endpoint_id(&host_root(seed, &lock.cluster, log_host));
+    let root = host_root(seed, &lock.cluster, log_host);
+    let target = mesh::identity::endpoint_id(&root);
     let endpoint = mesh::endpoint::bind(operator_endpoint_key(seed, &lock.cluster), 0)
         .await
         .context("binding the operator's ephemeral endpoint")?;
-    let token = log_token(seed, &lock.cluster);
-    Log::open_as(At::Mesh(endpoint, target.into()), ROOT_USER, token.trim())
-        .await
-        .with_context(|| format!("reaching the log on `{log_host}` over the mesh"))
+    Log::open(
+        At::Mesh(endpoint, target.into()),
+        ROOT_USER,
+        &credential::root(&root),
+    )
+    .await
+    .with_context(|| format!("reaching the log on `{log_host}` over the mesh"))
+}
+
+/// Give every host the lock names an account on the broker, under a
+/// credential derived from its own root. The broker and a member share no
+/// root, so nothing on the cluster can derive what a member presents — the
+/// seed-holder, who derives both sides, is what makes them agree. Idempotent:
+/// an existing account is replaced by the current derivation, so a member
+/// added to the declaration joins the log at the next release.
+pub async fn provision(seed: &Seed, lock: &Lock, log: &Log) -> Result<()> {
+    for host in lock.hosts.keys() {
+        let root = host_root(seed, &lock.cluster, host);
+        log.ensure_member(&credential::user(host), &credential::member(&root))
+            .await
+            .with_context(|| format!("provisioning `{host}` on the log"))?;
+    }
+    Ok(())
 }
