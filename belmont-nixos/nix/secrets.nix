@@ -40,6 +40,10 @@ in
         "sshd.service"
         "belmont-log.service"
         "belmont-nixos.service"
+        # nix.conf may include an opened path — the access-tokens a private
+        # data repo's fetch rides — and an include nix cannot read is an
+        # error on every invocation, the daemon's first build among them.
+        "nix-daemon.service"
         "multi-user.target"
       ];
       serviceConfig = {
