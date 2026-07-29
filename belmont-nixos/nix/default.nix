@@ -26,7 +26,8 @@
 # A present-but-mangled credential fails the unit right here, loudly. A
 # *missing* one is quiet by design in systemd — nothing built-in shouts for
 # us — so the loud, named failure on absence is the daemon's own first act
-# (src/boot.rs).
+# (`protocol::Credential::from_boot`, which every unit reading this
+# credential begins with).
 {
   lib,
   pkgs,
