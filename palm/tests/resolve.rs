@@ -1,15 +1,23 @@
-//! The one reader against a real tree: arrange a minimal data repo on
-//! disk, resolve it, assert the lock that comes out.
+//! The one reader against a real tree: arrange a data repo on disk, resolve
+//! it, assert the lock that comes out — and hold the committed compose
+//! fixture to be exactly the lock resolve authors, so the Rust that writes
+//! the interface and the Nix that reads it are tested against one artifact.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use palm::Seed;
-use palm::{FeaturePath, lock::resolve};
+use protocol::Lock;
+use protocol::lock::{NixpkgsPin, Placement, TreePin};
 
-/// A fixture seed; resolve derives the cluster's signing key from it.
-fn seed() -> Seed {
-    Seed::test_only([3u8; 32])
+fn pins() -> (NixpkgsPin, TreePin) {
+    (
+        NixpkgsPin::github(
+            "nixos-unstable".into(),
+            "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+            "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
+        ),
+        TreePin::of("sha256-0000000000000000000000000000000000000000000=".into()),
+    )
 }
 
 fn write(root: &Path, rel: &str, body: &str) {
@@ -25,8 +33,8 @@ fn fixture(root: &Path) {
         root,
         "clusters/dev/cluster.toml",
         r#"
-        [nixos]
-        features = ["nix", "nixos", "network"]
+        [cluster]
+        nixpkgs = "nixos-unstable"
 
         [cluster.services]
         log = { hosts = ["a"] }
@@ -34,400 +42,160 @@ fn fixture(root: &Path) {
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
-        features = ["dev", "users/dyl"]
+        features = ["dev", "shell"]
+        settings = ["base"]
+        users = ["dyl"]
         "#,
     );
-    // Cluster features — each becomes a module subpath in the lock.
-    for implied in ["nix", "nixos", "network"] {
-        write(
-            root,
-            &format!("features/{implied}/default.nix"),
-            "{ nixos = { }; }\n",
-        );
-    }
-    write(root, "features/dev/helix.nix", "");
-    // Grouped feature: home tree sits below a feature subdir (features/dev/git/home/…).
+    write(root, "features/dev/default.nix", "{ }\n");
+    // Grouped feature: a home tree below a feature subdir fans to humans.
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
-    // A .secret on a cluster feature: skipped at resolve.
-    write(root, "features/nix/root/run/secrets/token.secret", "tok\n");
-    write(root, "features/nix/root/etc/foo.conf", "x\n");
-    write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
-    write(root, "features/users/dyl/home/.config/git/identity", "[]\n");
+    write(root, "features/shell/zsh/home/.zshrc", "z\n");
+    write(root, "settings/base/default.nix", "{ }\n");
+    write(root, "settings/base/root/etc/issue", "012\n");
     write(
         root,
-        "features/users/dyl/home/.config/git/token.secret",
-        "t\n",
+        "settings/base/root/var/lib/secrets/token.secret",
+        "sealed\n",
     );
+    write(root, "users/dyl/default.nix", "{ }\n");
+    write(root, "users/dyl/home/.config/git/identity", "[]\n");
+}
+
+fn resolve(root: &Path) -> palm::resolve::Resolved {
+    let (nixpkgs, tree) = pins();
+    palm::resolve::resolve(&root.join("clusters/dev"), nixpkgs, tree).expect("resolve")
 }
 
 #[test]
-fn resolve_projects_a_minimal_cluster() {
+fn resolve_projects_a_cluster() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
 
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
+    let resolved = resolve(repo.path());
+    let lock = &resolved.lock;
+    assert_eq!(lock.cluster, "dev");
+    assert_eq!(lock.log_hosts(), ["a"]);
 
-    // The cluster-total marker rides the lock; compose reads it there.
-    assert_eq!(resolved.lock.log_host().map(|h| h.as_str()), Some("a"));
-    // No database named — the lock carries none.
-    assert!(resolved.lock.database.is_none());
-
-    let host = &resolved.lock.hosts["a"];
-    // arch is declared, not read.
-    assert_eq!(host.system.as_str(), "aarch64-linux");
-    assert_eq!(
-        host.features
-            .iter()
-            .map(FeaturePath::as_str)
-            .collect::<Vec<_>>(),
-        ["nix", "nixos", "network", "dev", "users/dyl"]
-    );
-
-    // 4 modules: three cluster default.nix plus dev/helix.nix.
-    assert_eq!(host.modules.len(), 4);
-
-    // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
-    // .secret files excluded — sealed at rest, not lock entries.
-    assert_eq!(host.files.len(), 3);
-    let identity = host
-        .files
-        .iter()
-        .find(|p| p.dst == "/home/dyl/.config/git/identity")
-        .expect("identity home file");
-    assert_eq!(identity.owner, "dyl");
-    assert_eq!(identity.group, "users");
-    assert_eq!(
-        identity.dirs,
-        ["/home/dyl/.config", "/home/dyl/.config/git"]
-    );
-    let gitconfig = host
-        .files
-        .iter()
-        .find(|p| p.dst == "/home/dyl/.gitconfig")
-        .expect("grouped dev home file");
-    assert_eq!(gitconfig.owner, "dyl");
-
-    // /etc pre-exists — dirs is empty.
-    let foo = host
-        .files
-        .iter()
-        .find(|p| p.dst == "/etc/foo.conf")
-        .expect("root file");
-    assert_eq!(foo.owner, "root");
-    assert_eq!(foo.group, "root");
-    assert!(foo.dirs.is_empty());
-}
-
-#[test]
-fn a_host_locks_the_machine_it_is_made_from() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [nixos]
-        features = ["nix"]
-
-        [cluster.services]
-        log = { hosts = ["worker"] }
-
-        [nixos.hosts.worker]
-        placement = "metal"
-        architecture = "x86_64"
-        features = ["users/dyl"]
-        persist = ["/home/dyl"]
-        "#,
-    );
-
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    let host = &resolved.lock.hosts["worker"];
+    let host = &lock.hosts["a"];
     // The double is derived; the manifest declared the architecture alone.
-    assert_eq!(host.system.as_str(), "x86_64-linux");
-    assert!(host.persist.iter().any(|p| p.path == "/home/dyl"));
-    // compose reads the machine story off the placement.
-    let json = resolved.lock.to_json().unwrap();
-    assert!(json.contains("\"placement\": \"metal\""), "{json}");
+    assert_eq!(host.system, "aarch64-linux");
+    assert_eq!(host.placement, Placement::Metal);
+    assert_eq!(host.features, ["dev", "shell"]);
+    assert_eq!(host.settings, ["base"]);
+    assert_eq!(host.users, ["dyl"]);
+
+    let dsts: Vec<&str> = host.files.iter().map(|f| f.dst.as_str()).collect();
+    assert_eq!(
+        dsts,
+        [
+            "/home/dyl/.gitconfig",           // features/dev, fanned to the human
+            "/home/dyl/.zshrc",               // features/shell
+            "/etc/issue",                     // settings/base root tree
+            "/var/lib/secrets/token",         // the secret, suffix off
+            "/home/dyl/.config/git/identity", // users/dyl home tree
+        ]
+    );
+    let token = host
+        .files
+        .iter()
+        .find(|f| f.dst.ends_with("token"))
+        .unwrap();
+    assert!(token.secret);
+    assert_eq!(token.src, "settings/base/root/var/lib/secrets/token.secret");
 }
 
 #[test]
-fn builder_table_threads_jobs_and_cores_into_the_lock() {
+fn a_double_placement_is_refused_by_name() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    // A second selection landing the same destination.
+    write(repo.path(), "features/shell/git/home/.gitconfig", "[]\n");
+
+    let (nixpkgs, tree) = pins();
+    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), nixpkgs, tree)
+        .expect_err("resolve should refuse");
+    let err = format!("{err:#}");
+    assert!(err.contains("/home/dyl/.gitconfig"), "{err}");
+    assert!(err.contains("placed twice"), "{err}");
+}
+
+#[test]
+fn a_selection_outside_the_vocabulary_is_refused() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [nixos]
-        features = ["nix"]
-
-        [cluster.services]
-        builder = { hosts = ["a"], jobs = 8, cores = 4 }
-
+        [cluster]
+        nixpkgs = "nixos-unstable"
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
-        features = ["users/dyl"]
+        features = ["ghost"]
         "#,
     );
 
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    let builder = resolved.lock.builder.as_ref().expect("builder");
-    assert_eq!(builder.hosts[0].as_str(), "a");
-    assert_eq!(resolved.lock.jobs(), 8);
-    assert_eq!(resolved.lock.cores(), 4);
+    let (nixpkgs, tree) = pins();
+    let err = palm::resolve::resolve(&repo.path().join("clusters/dev"), nixpkgs, tree)
+        .expect_err("resolve should refuse");
+    assert!(format!("{err:#}").contains("ghost"), "{err:#}");
 }
 
 #[test]
-fn database_lands_the_host_and_its_persist() {
+fn an_embedded_host_composes_nothing() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
         repo.path(),
         "clusters/dev/cluster.toml",
         r#"
-        [nixos]
-        features = ["nix"]
-
-        [cluster.app-services]
-        database = { hosts = ["a"] }
-
+        [cluster]
+        nixpkgs = "nixos-unstable"
+        [embedded.hosts]
+        esp32-1 = { placement = "metal", architecture = "xtensa" }
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
-        features = ["users/dyl"]
+        users = ["dyl"]
         "#,
     );
 
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert_eq!(resolved.lock.database_host().map(|h| h.as_str()), Some("a"));
-    // postgres state persists, derived from the fact — not under
-    // /var/lib/private, since postgres is not DynamicUser.
-    let host = &resolved.lock.hosts["a"];
-    assert!(
-        host.persist.iter().any(|p| p.path == "/var/lib/postgresql"),
-        "{:?}",
-        host.persist
+    let resolved = resolve(repo.path());
+    assert_eq!(
+        resolved.lock.hosts.len(),
+        1,
+        "the reserved slot stays inert"
     );
+    assert!(resolved.lock.hosts.contains_key("a"));
 }
 
+/// The committed compose fixture is the lock resolve authors from the
+/// committed fixture tree — the same artifact the `lock-composes` gate
+/// interprets, so the two expressions of the interface meet in one file.
+/// The tree pin is re-derived here, which also holds the committed hash to
+/// the committed tree. `BLESS=1` re-authors the fixture after an
+/// intentional change to either side.
 #[test]
-fn object_defaults_grace() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [nixos]
-        features = ["nix"]
+fn the_compose_fixture_is_the_lock_resolve_authors() {
+    let fixture: PathBuf = [env!("CARGO_MANIFEST_DIR"), "..", "nix", "tests", "compose"]
+        .iter()
+        .collect();
+    let (nixpkgs, _) = pins();
+    let tree = palm::nix::pin_tree(&fixture).expect("pin the fixture tree");
+    let resolved = palm::resolve::resolve(&fixture.join("clusters/fixture"), nixpkgs, tree)
+        .expect("resolve the fixture");
 
-        [cluster.services]
-        object = { hosts = ["a"] }
-
-        [nixos.hosts.a]
-        placement = "metal"
-        architecture = "aarch64"
-        features = ["users/dyl"]
-        "#,
+    if std::env::var_os("BLESS").is_some() {
+        resolved.commit().expect("bless the fixture lock");
+    }
+    let committed = fs::read_to_string(fixture.join("clusters/fixture/cluster.lock"))
+        .expect("the committed fixture lock");
+    Lock::parse(&committed).expect("fixture lock parses");
+    assert_eq!(
+        resolved.rendered, committed,
+        "nix/tests/compose/clusters/fixture/cluster.lock is not the lock resolve \
+         authors — BLESS=1 re-authors it after an intentional change"
     );
-
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    let object = resolved.lock.object.as_ref().expect("object");
-    assert_eq!(object.hosts[0].as_str(), "a");
-    assert_eq!(object.grace_days, 7);
-}
-
-#[test]
-fn object_carries_grace() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [nixos]
-        features = ["nix"]
-
-        [cluster.services]
-        object = { hosts = ["a"], grace-days = 30 }
-
-        [nixos.hosts.a]
-        placement = "metal"
-        architecture = "aarch64"
-        features = ["users/dyl"]
-        "#,
-    );
-
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    let object = resolved.lock.object.as_ref().expect("object");
-    assert_eq!(object.hosts[0].as_str(), "a");
-    assert_eq!(object.grace_days, 30);
-}
-
-#[test]
-fn data_absent_carries_neither_database_nor_object() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert!(resolved.lock.database.is_none());
-    assert!(resolved.lock.object.is_none());
-}
-
-#[test]
-fn apps_refuse_at_resolve() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [nixos]
-        features = ["nix"]
-
-        [nixos.hosts.a]
-        placement = "metal"
-        architecture = "aarch64"
-        features = ["users/dyl"]
-
-        [apps.collector]
-        source = "github:012-dev/collector"
-        hosts = ["a"]
-        "#,
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("apps: not implemented"), "{err:#}");
-}
-
-#[test]
-fn runtime_hosts_refuse_at_resolve() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        r#"
-        [nixos]
-        features = ["nix"]
-
-        [nixos.hosts.a]
-        placement = "metal"
-        architecture = "aarch64"
-        features = ["users/dyl"]
-
-        [runtime.hosts.sensor]
-        architecture = "aarch64"
-        "#,
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(
-        err.to_string().contains("runtime hosts: not implemented"),
-        "{err:#}"
-    );
-}
-
-#[test]
-fn no_apps_is_absent_from_the_lock() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-
-    let resolved = resolve::resolve(&seed(), &repo.path().join("clusters/dev")).expect("resolve");
-    assert!(resolved.lock.apps.is_empty());
-    // skip_serializing_if empty: no `apps` key in the rendered lock.
-    let rendered = resolved.lock.to_json().unwrap();
-    assert!(!rendered.contains("\"apps\""), "{rendered}");
-}
-
-#[test]
-fn resolve_refuses_a_feature_that_does_not_exist() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        "[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"ghost\"]\n",
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("ghost"), "{err:#}");
-}
-
-#[test]
-fn resolve_refuses_a_duplicate_feature() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        "[nixos]\nfeatures = []\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"dev\", \"dev\"]\n",
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("twice"), "{err:#}");
-}
-
-#[test]
-fn resolve_refuses_a_host_redeclaring_a_nixos_feature() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        "[nixos]\nfeatures = [\"nix\"]\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"nix\"]\n",
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("nixos features"), "{err:#}");
-}
-
-#[test]
-fn resolve_refuses_a_nixos_feature_that_does_not_exist() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        "[nixos]\nfeatures = [\"ghost\"]\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"users/dyl\"]\n",
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("ghost"), "{err:#}");
-}
-
-#[test]
-fn resolve_refuses_a_log_host_the_cluster_does_not_declare() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    fixture(repo.path());
-    write(
-        repo.path(),
-        "clusters/dev/cluster.toml",
-        "[cluster.services]\nlog = { hosts = [\"ghost\"] }\n[nixos.hosts.a]\nplacement = \"metal\"\narchitecture = \"x86_64\"\nfeatures = [\"users/dyl\"]\n",
-    );
-
-    let err = resolve::resolve(&seed(), &repo.path().join("clusters/dev"))
-        .err()
-        .expect("resolve should refuse");
-
-    assert!(err.to_string().contains("ghost"), "{err:#}");
 }

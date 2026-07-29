@@ -184,7 +184,7 @@
           }
         );
 
-        # A feature defining one option in both classes must yield both
+        # A fragment defining one option in both classes must yield both
         # definitions: the halves are merged by the module system, not by an
         # attrset update that would keep the last one alone.
         route-merge =
@@ -200,7 +200,7 @@
                     default = [ ];
                   };
                 }
-                (route {
+                (route.classed {
                   system.environment.systemPackages = [ "from-system" ];
                   nixos =
                     { pkgs, ... }:
@@ -218,33 +218,54 @@
           pkgs.runCommand "route-merge" { } "touch $out";
 
         # The lock palm writes is a lock compose can read: the committed
-        # fixture is the lock `palm/tests/resolve.rs` asserts resolve emits,
-        # carried through the one interpreter to every host's toplevel. Both
-        # architectures, so both cross-compiled plane binaries are reached.
-        # Evaluation only — forcing `drvPath` instantiates, never builds. It is
-        # the one gate whose absence is discovered after `palm push` has made a
-        # rev truth.
+        # fixture is the lock `palm/tests/resolve.rs` asserts resolve
+        # authors, carried through the one interpreter to every host's
+        # toplevel. Both architectures, so both are reached. Evaluation only
+        # — forcing `drvPath` instantiates, never builds. It is the one gate
+        # whose absence is discovered after `palm apply` has made a rev
+        # truth.
         lock-composes =
           let
-            lock = builtins.fromJSON (builtins.readFile ../tests/compose/cluster.lock);
-            # What palm injects at build time (converge/nix.rs): the committed
-            # lock carries the hash alone, the build supplies the tree it
-            # re-materialised, and fetchTree verifies one against the other.
-            # `nix hash path nix/tests/compose/tree` re-pins an edited fixture.
+            lock = builtins.fromJSON (builtins.readFile ../tests/compose/clusters/fixture/cluster.lock);
+            # What palm injects at build time: the committed lock carries
+            # hashes alone, the build supplies the paths it re-materialised,
+            # and fetchTree verifies one against the other. The nixpkgs node
+            # is overridden the same way, so the gate evaluates against the
+            # flake's own nixpkgs instead of the network. BLESS=1 through
+            # palm/tests/resolve.rs re-authors an edited fixture.
+            roots = builtins.path {
+              name = "source";
+              path = ../tests/compose;
+              filter = path: _: baseNameOf path != "clusters";
+            };
             pinned = lock // {
-              pin = lock.pin // {
-                path = "${../tests/compose/tree}";
+              tree = lock.tree // {
+                path = "${roots}";
+              };
+              nixpkgs = {
+                type = "path";
+                path = "${inputs.nixpkgs.outPath}";
+                inherit (inputs.nixpkgs) narHash;
               };
             };
+            # Fixture endpoint ids: shaped like the real thing, derived from
+            # nothing — the option is typed, the daemon is not here to dial.
+            topology = {
+              log = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
+              object = [ ];
+            };
             drvPaths = lib.mapAttrsToList (_: host: host.config.system.build.toplevel.drvPath) (
-              inputs.self.lib.composeLock pinned
+              inputs.self.lib.composeLock {
+                lock = pinned;
+                inherit topology;
+              }
             );
           in
           builtins.addErrorContext (
             "the lock palm writes is not a lock compose can read — "
-            + "nix/tests/compose/cluster.lock is the lock palm/tests/resolve.rs asserts resolve "
-            + "emits, and lib.composeLock must interpret it; a break here is discovered after "
-            + "`palm push` has made a rev truth"
+            + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
+            + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
+            + "discovered after `palm apply` has made a rev truth"
           ) (builtins.deepSeq drvPaths (pkgs.runCommand "lock-composes" { } "touch $out"));
 
         # The template's WIT deps are a copy of the vendored source; this diff

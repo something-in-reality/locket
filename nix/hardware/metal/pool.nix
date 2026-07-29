@@ -1,31 +1,33 @@
-# The pool: the layout's two partitions mounted, a tmpfs root so a reboot is a
-# reinstall, /nix and /persist bound out of the pool, and the persist set — the
-# readable list of what survives that reboot. Everything else starts empty.
-{ impermanence }:
+# The pool: the lock's layout mounted, a tmpfs root so a reboot is a
+# reinstall, /nix and /persist bound out of the pool, and the derived
+# persist set — belmont.persist, contributed by the module that owns each
+# path, never declared by a host. Everything else starts empty.
+{ impermanence, layout }:
 { config, lib, ... }:
 let
-  layout = import ./layout.nix;
-  by = part: "/dev/disk/by-partlabel/${part.Label}";
+  # The layout comes from the lock — the one copy image assembly also reads,
+  # so the disk that was written and the disk being mounted cannot drift.
+  byLabel =
+    label:
+    lib.findFirst (p: p.Label == label) (throw "the lock's layout carries no `${label}` partition") (
+      lib.attrValues layout.partitions
+    );
+  device = label: "/dev/disk/by-partlabel/${(byLabel label).Label}";
 
-  # The host's persist facts from the lock: the declared directories, with
-  # ownership derived by palm.
-  facts = config.cluster.hosts.${config.networking.hostName}.persist or [ ];
-  of = kind: lib.filter (p: p.kind == kind) facts;
-
-  # What survives on any member, then what this host's lock adds.
+  # What survives on any member, then what this system's modules declare.
   directories = [
     { directory = "/var/lib/nixos"; }
     { directory = "/var/lib/systemd"; }
     { directory = "/var/log"; }
   ]
   ++ map (p: {
-    directory = p.path;
-    inherit (p) user group mode;
-  }) (of "dir");
-
-  # A file inside a persisted directory rides that mount; a second mount over
-  # the same path would race the first.
-  covered = p: lib.any (d: lib.hasPrefix "${d.directory}/" p.path) directories;
+    inherit (p)
+      directory
+      user
+      group
+      mode
+      ;
+  }) config.belmont.persist;
 in
 {
   imports = [ impermanence.nixosModules.impermanence ];
@@ -41,17 +43,17 @@ in
   };
 
   fileSystems."/boot" = {
-    device = by layout.esp;
-    fsType = layout.esp.Format;
+    device = device "esp";
+    fsType = (byLabel "esp").Format;
     options = [ "umask=0077" ];
   };
 
-  # The binds' source: stage 1 must mount the pool before anything bound from
-  # it. autoResize because repart grows the partition and not the filesystem
-  # in it.
+  # The binds' source: stage 1 must mount the pool before anything bound
+  # from it. autoResize because repart grows the partition and not the
+  # filesystem in it.
   fileSystems."/pool" = {
-    device = by layout.pool;
-    fsType = layout.pool.Format;
+    device = device "pool";
+    fsType = (byLabel "pool").Format;
     neededForBoot = true;
     autoResize = true;
   };
@@ -78,10 +80,6 @@ in
       "/etc/ssh/ssh_host_ed25519_key.pub"
       "/etc/ssh/ssh_host_rsa_key"
       "/etc/ssh/ssh_host_rsa_key.pub"
-    ]
-    ++ map (p: {
-      file = p.path;
-      parentDirectory = { inherit (p) user group; };
-    }) (lib.filter (p: !covered p) (of "file"));
+    ];
   };
 }

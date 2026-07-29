@@ -1,0 +1,195 @@
+//! The one reader: walk the repo, validate the declaration, project it into
+//! the lock. Pure but for `Resolved::commit`, the one write it owns. The
+//! pins are the caller's — `apply` resolves them, `check` re-derives what it
+//! can — so resolution itself is seedless and networkless.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use protocol::Layout;
+use protocol::lock::{
+    AppServices, BuilderService, Host, Lock, NixpkgsPin, ObjectService, ServiceHosts, Services,
+    TreePin,
+};
+
+use crate::manifest::{Manifest, NixosHost, RootName};
+use crate::tree;
+
+#[derive(Debug)]
+pub struct Resolved {
+    pub lock: Lock,
+    /// The manifest the lock was read from, retained for renders that act on
+    /// declarations directly (cloud placement).
+    pub manifest: Manifest,
+    /// The lock's committed text and whether it differs on disk.
+    pub rendered: String,
+    pub path: PathBuf,
+    pub changed: bool,
+    pub root: PathBuf,
+}
+
+impl Resolved {
+    /// The product line: what the cluster resolved to.
+    pub fn report(&self) {
+        println!(
+            "cluster `{}`: {} hosts{} → {}",
+            self.lock.cluster,
+            self.lock.hosts.len(),
+            if self.changed {
+                ", regenerated"
+            } else {
+                ", unchanged"
+            },
+            self.path.display()
+        );
+    }
+
+    /// Persist the lock: write `clusters/<c>/cluster.lock`.
+    pub fn commit(&self) -> Result<()> {
+        if !self.changed {
+            return Ok(());
+        }
+        fs::write(&self.path, &self.rendered)
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+}
+
+/// Project the cluster at `cluster` into its lock, under the given pins.
+pub fn resolve(cluster: &Path, nixpkgs: NixpkgsPin, tree_pin: TreePin) -> Result<Resolved> {
+    let (root, name) = locate(cluster)?;
+    let manifest_path = root.join("clusters").join(&name).join("cluster.toml");
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let manifest = Manifest::parse(&text)?;
+
+    let mut hosts = BTreeMap::new();
+    for (host, decl) in &manifest.nixos.hosts {
+        hosts.insert(
+            host.as_str().to_string(),
+            resolve_host(&root, host.as_str(), decl)?,
+        );
+    }
+    // [embedded.hosts] is reserved: validated by the parse, acted on by
+    // nothing — an embedded host composes no closure.
+
+    let names = |hosts: &[crate::manifest::HostName]| -> Vec<String> {
+        hosts.iter().map(|h| h.as_str().to_string()).collect()
+    };
+    let services = &manifest.cluster.services;
+    let lock = Lock {
+        cluster: name.clone(),
+        nixpkgs,
+        tree: tree_pin,
+        layout: Layout::declared(),
+        services: Services {
+            log: services.log.as_ref().map(|s| ServiceHosts {
+                hosts: names(&s.hosts),
+            }),
+            object: services.object.as_ref().map(|s| ObjectService {
+                hosts: names(&s.hosts),
+                grace_days: s.grace_days,
+            }),
+            builder: services.builder.as_ref().map(|s| BuilderService {
+                hosts: names(&s.hosts),
+                jobs: s.jobs,
+                cores: s.cores,
+            }),
+        },
+        app_services: AppServices {
+            database: manifest
+                .cluster
+                .app_services
+                .database
+                .as_ref()
+                .map(|s| ServiceHosts {
+                    hosts: names(&s.hosts),
+                }),
+        },
+        hosts,
+    };
+
+    let rendered = lock.to_json()?;
+    let path = root.join("clusters").join(&name).join("cluster.lock");
+    let changed = fs::read_to_string(&path)
+        .map(|old| old != rendered)
+        .unwrap_or(true);
+    Ok(Resolved {
+        lock,
+        manifest,
+        rendered,
+        path,
+        changed,
+        root,
+    })
+}
+
+fn resolve_host(root: &Path, host: &str, decl: &NixosHost) -> Result<Host> {
+    let list = |names: &[RootName]| -> Vec<String> {
+        names.iter().map(|n| n.as_str().to_string()).collect()
+    };
+    let users = list(&decl.users);
+    // A `home/` tree outside `users/` fans to each human on the host.
+    let humans: Vec<String> = users.iter().filter(|u| *u != "root").cloned().collect();
+
+    let mut files = Vec::new();
+    for (kind, selections) in [
+        ("features", &decl.features),
+        ("settings", &decl.settings),
+        ("users", &decl.users),
+    ] {
+        for name in selections {
+            files.extend(
+                tree::placed_files(root, kind, name.as_str(), &humans)
+                    .with_context(|| format!("host `{host}`"))?,
+            );
+        }
+    }
+    let mut seen = std::collections::BTreeMap::new();
+    for file in &files {
+        if let Some(other) = seen.insert(file.dst.as_str(), file.src.as_str()) {
+            bail!(
+                "host `{host}`: `{}` is placed twice — by {other} and {}",
+                file.dst,
+                file.src
+            );
+        }
+    }
+
+    Ok(Host {
+        system: decl.architecture.linux_double().to_string(),
+        placement: decl.placement.clone(),
+        features: list(&decl.features),
+        settings: list(&decl.settings),
+        users,
+        files,
+    })
+}
+
+/// A cluster is `clusters/<name>/` inside its data repo — one path names the
+/// cluster and locates the repo root.
+pub fn locate(cluster: &Path) -> Result<(PathBuf, String)> {
+    let dir = cluster
+        .canonicalize()
+        .with_context(|| format!("resolving {}", cluster.display()))?;
+    if !dir.join("cluster.toml").is_file() {
+        bail!("{} holds no cluster.toml", dir.display());
+    }
+    let name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("{} has no name", dir.display()))?;
+    let root = match (
+        dir.parent().and_then(Path::file_name),
+        dir.parent().and_then(Path::parent),
+    ) {
+        (Some(c), Some(root)) if c == "clusters" => root.to_path_buf(),
+        _ => bail!(
+            "{} is not clusters/<name> inside a data repo",
+            dir.display()
+        ),
+    };
+    Ok((root, name))
+}

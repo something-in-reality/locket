@@ -1,8 +1,8 @@
-# belmont's lib: the contracts a data repo re-exports. `composeLock`: lock →
-# nixosConfigurations (compose.nix), with packagesFor supplying palm's native
-# binaries at each host's architecture. Beside it, `image`
-# (substrate/image.nix), the disk a machine boots. This module only wires them;
-# the artifacts live in substrate/.
+# belmont's lib: the contracts the outside consumes. `composeLock` is the
+# one interpreter — { lock, topology } → nixosConfigurations (compose.nix),
+# with packagesFor supplying the plane's binaries at each host's
+# architecture. `buildApp` compiles an app repo's component. This module
+# only wires them.
 {
   inputs,
   withSystem,
@@ -14,11 +14,7 @@ let
     withSystem system (
       { config, ... }:
       {
-        inherit (config.packages)
-          palm
-          member
-          iggy-server
-          ;
+        inherit (config.packages) iggy-server;
       }
     );
 in
@@ -28,14 +24,14 @@ in
     buildApp = import ./build/app.nix { inherit withSystem; };
 
     composeLock =
-      lock:
+      {
+        lock,
+        topology ? null,
+      }:
       (import ./compose.nix {
         lib = inputs.nixpkgs.lib;
-        nixpkgs = inputs.nixpkgs;
         inherit (inputs) impermanence;
-        inherit lock packagesFor;
+        inherit lock topology packagesFor;
       }).nixosConfigurations;
-
-    image = import ./substrate/image.nix { inherit inputs withSystem; };
   };
 }

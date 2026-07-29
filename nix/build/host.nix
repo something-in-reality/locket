@@ -1,10 +1,9 @@
-# The native host plane: the daemon every buildable host runs (member), the
-# deploy tool (palm), the replay harness, and the foreign binary a cluster's
-# log service is. All build through palm's shared crane toolchain
-# (nix/build/toolchain.nix).
-# The plane's own binaries are Linux; darwin is an operator seat, and carries
-# palm and the replay harness alone.
-{ ... }:
+# The native host plane: the deploy tool (palm), the replay harness, and the
+# foreign binary a cluster's log service is. All build through palm's shared
+# crane toolchain (nix/build/toolchain.nix). The member daemon retired with
+# the old core; belmont-nixos arrives with the daemon wave and takes its
+# slot here.
+{ inputs, ... }:
 {
   perSystem =
     {
@@ -31,11 +30,24 @@
     {
       packages =
         lib.mapAttrs workspaceBin {
-          # palm binary; the crate is palm-cli.
-          palm = "-p palm-cli";
           # The fixture-replay harness (012-replay): the runtime host in its
           # tape seat, run by every app's replay check (nix/build/app.nix).
           replay = "-p runtime --bin 012-replay";
+        }
+        // {
+          # palm binary; the crate is palm-cli. The binary pins its own
+          # belmont source, so the Rust that authors a lock and the Nix that
+          # composes it are the same revision — `palm build` evaluates
+          # composeLock from exactly this tree.
+          palm = craneLib.buildPackage (
+            args
+            // {
+              pname = "palm";
+              cargoExtraArgs = "-p palm-cli";
+              doCheck = false;
+              BELMONT_FLAKE = "${inputs.self}";
+            }
+          );
         }
         // {
           # The log node, from the Apache Iggy monorepo at the server tag that
@@ -58,27 +70,6 @@
             doCheck = false;
             strictDeps = true;
           };
-        }
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          {
-            member = workspaceBin "member" "-p member";
-          }
-          # Foreign member daemon for the disk image: rustc dies under qemu
-          # emulation, so a host builds the image's daemon by cross-compiling
-          # natively.
-          // lib.mapAttrs' (
-            target: cross:
-            lib.nameValuePair "member-cross-${target}" (
-              cross.craneLib.buildPackage (
-                cross.args
-                // {
-                  pname = "member";
-                  cargoExtraArgs = "-p member";
-                  doCheck = false;
-                }
-              )
-            )
-          ) config.palmBuild.cross
-        );
+        };
     };
 }

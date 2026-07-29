@@ -1,10 +1,483 @@
-//! The lock — the seam, named and empty. The lock is protocol-owned: it is
-//! written by `palm apply` and read by the composer and `palm check`, an
-//! agreement between the Rust that authors it and the Nix that reads it.
-//! Its schema is settled by the composer rebuild; types land here when that
-//! design closes, and nowhere else.
+//! The lock: `clusters/<c>/cluster.lock`, the agreement between the Rust
+//! that authors it (`palm apply`) and the Nix that reads it (compose). JSON,
+//! not protobuf — one side of the agreement is Nix.
 //!
-//! Two rulings already bind whatever lands: the lock stores resolutions,
-//! never derivations — nothing in it may be computable from the seed or the
-//! declaration — and it carries the disk [`Layout`](crate::Layout) for the
-//! module that mounts and grows the pool.
+//! The lock stores resolutions, never derivations: the nixpkgs revision, the
+//! tree's content hash, and the declaration's projection. Nothing in it is
+//! computable from the seed — no endpoint ids, no key material — and nothing
+//! in it restates what a module already declares — no expanded persist sets.
+//! Topology is not here: `release` derives it from the seed and publishes it
+//! in `Build`; compose takes it as an injected argument beside the lock.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::Layout;
+
+/// The whole lock. Unknown keys refuse: a key this schema does not name is
+/// either drift or a hand edit, and both are errors.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lock {
+    pub cluster: String,
+    /// The nixpkgs pin — the resolution of the manifest's branch name, moved
+    /// here from the data repo's deleted flake. The cluster's hosts build
+    /// from this pin; palm's own binaries build from belmont's.
+    pub nixpkgs: NixpkgsPin,
+    /// The tree pin: the recursive NAR hash of the three roots (`features/`,
+    /// `settings/`, `users/`), `.secret` files included — sealed bytes ride
+    /// the closure like any other file.
+    pub tree: TreePin,
+    /// The disk layout, for the module that mounts the pool and grows it on
+    /// first boot. Declared once in this crate; rendered here so image
+    /// assembly and the mounting module read one copy.
+    pub layout: Layout,
+    /// `[cluster.services]`, projected: what the cluster is, and where.
+    #[serde(default, skip_serializing_if = "Services::is_empty")]
+    pub services: Services,
+    /// `[cluster.app-services]`, projected: what apps consume.
+    #[serde(
+        default,
+        rename = "app-services",
+        skip_serializing_if = "AppServices::is_empty"
+    )]
+    pub app_services: AppServices,
+    pub hosts: BTreeMap<String, Host>,
+}
+
+/// The locked nixpkgs: a complete `fetchTree` node plus the branch it
+/// resolved from. `check` holds `branch` to the manifest; compose strips it
+/// and feeds the node to `fetchTree`, which verifies the hash — the same
+/// injection seam the tree pin uses, so a test can substitute a path node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NixpkgsPin {
+    #[serde(rename = "type")]
+    pub kind: NixpkgsKind,
+    pub owner: String,
+    pub repo: String,
+    /// The declared branch (`nixos-25.11`) — recorded so a branch change in
+    /// the manifest is visible against the lock without network.
+    pub branch: String,
+    pub rev: String,
+    #[serde(rename = "narHash")]
+    pub nar_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NixpkgsKind {
+    Github,
+}
+
+impl NixpkgsPin {
+    /// The one nixpkgs there is: a branch of `nixos/nixpkgs` on github,
+    /// resolved to `rev` with `nar_hash`.
+    pub fn github(branch: String, rev: String, nar_hash: String) -> Self {
+        NixpkgsPin {
+            kind: NixpkgsKind::Github,
+            owner: "nixos".into(),
+            repo: "nixpkgs".into(),
+            branch,
+            rev,
+            nar_hash,
+        }
+    }
+}
+
+/// The tree pin, shaped as the integrity half of a `fetchTree` path node.
+/// The committed lock holds only the hash — a store path is machine-local
+/// and collectable. At build time palm re-materialises the roots and injects
+/// the store path; `fetchTree` verifies it against this hash.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreePin {
+    /// Always `"path"` — the `fetchTree` node type the injected path completes.
+    #[serde(rename = "type")]
+    pub kind: TreeKind,
+    #[serde(rename = "narHash")]
+    pub nar_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TreeKind {
+    Path,
+}
+
+impl TreePin {
+    pub fn of(nar_hash: String) -> Self {
+        TreePin {
+            kind: TreeKind::Path,
+            nar_hash,
+        }
+    }
+}
+
+/// The mandatory services — a cluster without these is not one, though a
+/// lock may momentarily hold fewer while a cluster is being stood up.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Services {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<ServiceHosts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<ObjectService>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<BuilderService>,
+}
+
+impl Services {
+    fn is_empty(&self) -> bool {
+        self.log.is_none() && self.object.is_none() && self.builder.is_none()
+    }
+}
+
+/// The optional services — required only by what an app consumes.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppServices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<ServiceHosts>,
+}
+
+impl AppServices {
+    fn is_empty(&self) -> bool {
+        self.database.is_none()
+    }
+}
+
+/// The one service shape: the hosts that hold it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceHosts {
+    pub hosts: Vec<String>,
+}
+
+/// The object store: its holders and the days a tombstoned object lingers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectService {
+    pub hosts: Vec<String>,
+    pub grace_days: u32,
+}
+
+/// The builder: its hosts and the knobs its builds run under.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuilderService {
+    pub hosts: Vec<String>,
+    /// nix `--max-jobs`: concurrent derivations.
+    pub jobs: u32,
+    /// nix `--cores`: cores per derivation; 0 gives each job the machine.
+    pub cores: u32,
+}
+
+/// A host as the lock states it: the three roots' selections by top-level
+/// name, the placed files, and nothing a module could declare itself.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Host {
+    /// The nix double (`aarch64-linux`), derived from the declared
+    /// architecture — Nix consumes the double and the manifest never writes
+    /// one down.
+    pub system: String,
+    pub placement: Placement,
+    /// Top-level names under `features/`; Nix resolves each — the module
+    /// walk and the `pkgs.<name>` leaf convention are the composer's.
+    pub features: Vec<String>,
+    /// Top-level names under `settings/`.
+    pub settings: Vec<String>,
+    /// Top-level names under `users/` — people. A user here implies no
+    /// persisted home; `users/<name>` declares what survives.
+    pub users: Vec<String>,
+    /// Files placed from the tree: a feature's `home/` fanned to each human,
+    /// a `users/<name>/home/` landed on that person, a `root/` tree at the
+    /// absolute path. Owner comes from the tree, never a declaration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
+}
+
+/// One placed file. `src` is tree-relative (into the pinned roots), `dst`
+/// absolute, `dirs` the ancestors created and owned like the file. A
+/// `secret` file's `src` bytes are age-sealed in the closure: activation
+/// opens it into tmpfs and `dst` links there, so consumers see the same
+/// path either way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub src: String,
+    pub dst: String,
+    pub owner: String,
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// How a host comes into existence: a machine whose disk we write, or a
+/// cloud instance under a named provider. Provider fields are the
+/// provider's own — a shared vocabulary over one provider would be a
+/// mapping designed against a single case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    Metal,
+    Cloud {
+        provider: String,
+        fields: BTreeMap<String, String>,
+    },
+}
+
+const METAL: &str = "metal";
+/// The key that tags a cloud table, and names the provider.
+const CLOUD: &str = "cloud";
+
+impl Serialize for Placement {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Placement::Metal => s.serialize_str(METAL),
+            Placement::Cloud { provider, fields } => {
+                use serde::ser::SerializeMap;
+                let mut map = s.serialize_map(Some(fields.len() + 1))?;
+                map.serialize_entry(CLOUD, provider)?;
+                for (k, v) in fields {
+                    map.serialize_entry(k, v)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Placement {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Shape;
+
+        impl<'de> serde::de::Visitor<'de> for Shape {
+            type Value = Placement;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "\"{METAL}\" or a table tagged `{CLOUD}`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Placement, E> {
+                if word == METAL {
+                    return Ok(Placement::Metal);
+                }
+                Err(E::custom(format!(
+                    "placement = \"{word}\" — the one bare placement is \"{METAL}\"; \
+                     a cloud host is a table tagged `{CLOUD}`"
+                )))
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Placement, M::Error> {
+                let mut provider = None;
+                let mut fields = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, String>()? {
+                    if key == CLOUD {
+                        provider = Some(value);
+                    } else {
+                        fields.insert(key, value);
+                    }
+                }
+                let provider = provider.ok_or_else(|| {
+                    serde::de::Error::custom(format!("a placement table names no `{CLOUD}`"))
+                })?;
+                Ok(Placement::Cloud { provider, fields })
+            }
+        }
+
+        d.deserialize_any(Shape)
+    }
+}
+
+impl Lock {
+    /// Parse a committed lock.
+    pub fn parse(text: &str) -> Result<Self> {
+        serde_json::from_str(text).context("parsing the lock")
+    }
+
+    /// Stable, diff-friendly rendering; the lock is committed, never hand
+    /// edited.
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self).context("rendering the lock")? + "\n")
+    }
+
+    /// The log hosts — empty when the cluster names none yet.
+    pub fn log_hosts(&self) -> &[String] {
+        self.services.log.as_ref().map_or(&[], |s| &s.hosts)
+    }
+
+    /// The object holders — empty when the cluster names none yet.
+    pub fn object_hosts(&self) -> &[String] {
+        self.services.object.as_ref().map_or(&[], |s| &s.hosts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn lock() -> Lock {
+        Lock {
+            cluster: "dev".into(),
+            nixpkgs: NixpkgsPin::github(
+                "nixos-unstable".into(),
+                "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+                "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
+            ),
+            tree: TreePin::of("sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk=".into()),
+            layout: Layout::declared(),
+            services: Services {
+                log: Some(ServiceHosts {
+                    hosts: vec!["dev-3".into()],
+                }),
+                object: Some(ObjectService {
+                    hosts: vec!["local-server".into()],
+                    grace_days: 30,
+                }),
+                builder: Some(BuilderService {
+                    hosts: vec!["local-server".into()],
+                    jobs: 2,
+                    cores: 4,
+                }),
+            },
+            app_services: AppServices {
+                database: Some(ServiceHosts {
+                    hosts: vec!["dev-3".into()],
+                }),
+            },
+            hosts: BTreeMap::from([(
+                "dev-3".into(),
+                Host {
+                    system: "aarch64-linux".into(),
+                    placement: Placement::Metal,
+                    features: vec!["dev".into(), "shell".into()],
+                    settings: vec!["base".into()],
+                    users: vec!["dyl".into()],
+                    files: vec![File {
+                        src: "users/dyl/home/.config/git/credentials".into(),
+                        dst: "/home/dyl/.config/git/credentials".into(),
+                        owner: "dyl".into(),
+                        group: "users".into(),
+                        dirs: vec!["/home/dyl/.config".into(), "/home/dyl/.config/git".into()],
+                        secret: true,
+                    }],
+                },
+            )]),
+        }
+    }
+
+    /// The rendered shape is the agreement — these key spellings are what
+    /// compose reads, so a change here is a change to the interface.
+    #[test]
+    fn the_lock_renders_the_shape_compose_reads() {
+        let value = serde_json::to_value(lock()).unwrap();
+        assert_eq!(
+            value["nixpkgs"],
+            json!({
+                "type": "github",
+                "owner": "nixos",
+                "repo": "nixpkgs",
+                "branch": "nixos-unstable",
+                "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+                "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
+            })
+        );
+        assert_eq!(
+            value["tree"],
+            json!({
+                "type": "path",
+                "narHash": "sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk=",
+            })
+        );
+        assert_eq!(value["hosts"]["dev-3"]["placement"], json!("metal"));
+        assert_eq!(value["hosts"]["dev-3"]["system"], json!("aarch64-linux"));
+        assert_eq!(value["hosts"]["dev-3"]["users"], json!(["dyl"]));
+        assert_eq!(
+            value["hosts"]["dev-3"]["files"][0]["secret"],
+            json!(true),
+            "a sealed file says so"
+        );
+        assert_eq!(value["services"]["object"]["grace_days"], json!(30));
+        assert_eq!(value["app-services"]["database"]["hosts"], json!(["dev-3"]));
+        // The layout rides as repart sections (layout.rs pins the spelling).
+        assert_eq!(
+            value["layout"]["partitions"]["20-pool"]["Label"],
+            json!("pool")
+        );
+    }
+
+    #[test]
+    fn the_lock_survives_its_own_rendering() {
+        let rendered = lock().to_json().unwrap();
+        assert_eq!(Lock::parse(&rendered).unwrap(), lock());
+    }
+
+    #[test]
+    fn a_cloud_placement_is_a_tagged_table() {
+        let placement = Placement::Cloud {
+            provider: "gcp".into(),
+            fields: BTreeMap::from([
+                ("machine-type".into(), "e2-small".into()),
+                ("zone".into(), "us-central1-a".into()),
+            ]),
+        };
+        let value = serde_json::to_value(&placement).unwrap();
+        assert_eq!(
+            value,
+            json!({ "cloud": "gcp", "machine-type": "e2-small", "zone": "us-central1-a" })
+        );
+        let read: Placement = serde_json::from_value(value).unwrap();
+        assert_eq!(read, placement);
+    }
+
+    #[test]
+    fn a_placement_word_that_is_not_metal_is_refused() {
+        let err = serde_json::from_value::<Placement>(json!("embedded")).unwrap_err();
+        assert!(err.to_string().contains("metal"), "{err}");
+    }
+
+    #[test]
+    fn a_cloudless_placement_table_is_refused() {
+        let err =
+            serde_json::from_value::<Placement>(json!({ "zone": "us-central1-a" })).unwrap_err();
+        assert!(err.to_string().contains("names no `cloud`"), "{err}");
+    }
+
+    /// The spine, checkable: the rendered lock names no endpoint, no key, no
+    /// persist entry — those are derivations, and the lock refuses them by
+    /// not having a key to put them under.
+    #[test]
+    fn an_unknown_key_is_refused() {
+        for (context, patched) in [
+            ("lock", r#"{"cluster":"dev","signing_key":"x"}"#.to_string()),
+            ("host", {
+                let mut v = serde_json::to_value(lock()).unwrap();
+                v["hosts"]["dev-3"]["persist"] = json!(["/home/dyl"]);
+                v.to_string()
+            }),
+        ] {
+            assert!(
+                Lock::parse(&patched).is_err(),
+                "{context} accepted an unknown key"
+            );
+        }
+    }
+
+    #[test]
+    fn service_hosts_answer_for_release() {
+        let lock = lock();
+        assert_eq!(lock.log_hosts(), ["dev-3"]);
+        assert_eq!(lock.object_hosts(), ["local-server"]);
+    }
+}

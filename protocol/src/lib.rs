@@ -18,6 +18,7 @@ mod wire {
 
 pub use credential::{CREDENTIAL, Credential, HostRoot};
 pub use layout::{ESP, Layout, POOL, Partition};
+pub use lock::Lock;
 pub use message::{
     BUILD, Build, CLOSURE, DEPLOY, Deploy, Outcome, PathInfo, Payload, STATUS, Status, Topology,
     content_type, content_type_for, message_name,
