@@ -111,7 +111,8 @@ fn placed(root: &Path, features: &[FeaturePath], humans: &[String]) -> Result<Ve
     Ok(out)
 }
 
-/// The files composed into the closure — everything a push does not deliver.
+/// The files composed into the closure. A `.secret` stays out: it is sealed
+/// at rest and travels by no path the lock knows.
 pub(super) fn place_files(
     root: &Path,
     features: &[FeaturePath],
@@ -120,19 +121,6 @@ pub(super) fn place_files(
     Ok(placed(root, features, humans)?
         .into_iter()
         .filter(|p| !p.secret)
-        .map(|p| p.file)
-        .collect())
-}
-
-/// The files a push delivers, at the destinations the tree gives them.
-pub(crate) fn secrets(
-    root: &Path,
-    features: &[FeaturePath],
-    humans: &[String],
-) -> Result<Vec<File>> {
-    Ok(placed(root, features, humans)?
-        .into_iter()
-        .filter(|p| p.secret)
         .map(|p| p.file)
         .collect())
 }

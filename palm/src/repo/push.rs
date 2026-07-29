@@ -1,8 +1,8 @@
 //! `palm push`: the release ceremony, the plane's one trigger. Refuse a dirty
 //! tree, re-author every cluster, commit what changed, push — then the log
 //! legs: publish the Build fact the builder consumes, provision the operator,
-//! push secrets to every enrolled host, converge cloud resources. Members
-//! converge themselves from the Deploy facts the builder publishes.
+//! converge cloud resources. Members converge themselves from the Deploy facts
+//! the builder publishes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use event_log::Log;
 use zeroize::Zeroizing;
 
 use crate::Seed;
-use crate::converge::{build, cloud, converged, deliver, leg, nix, operator, protocol};
+use crate::converge::{build, cloud, converged, leg, nix, operator, protocol};
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
 use crate::seed::{identity, secret};
@@ -71,7 +71,6 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
             publish_build(&runtime, &log, &src, &resolved)
         });
         ensure_operator_reader(seed, &resolved, &runtime, &log);
-        push_secrets(&mut failed, seed, &resolved, &runtime, &log);
     }
     // Resources are declarations of the same rev; a member droplet the render
     // adds exists before that host enrols.
@@ -201,53 +200,6 @@ fn ensure_operator_reader(
     });
     if let Err(e) = provisioned {
         println!("operator: log reader not provisioned — {e:#}");
-    }
-}
-
-/// Push resealed secrets to every enrolled host — a host is enrolled once it
-/// has ever spoken on the status topic; one that never has is skipped, and its
-/// secrets arrive on the first push after it speaks. The host palm stands on is
-/// enrolled like any other: its member's deliver handler answers on the mesh.
-/// Failures join the honest exit — a converged closure over stale secrets is
-/// not a finished release, and an unreadable set fails as its own `secrets` leg.
-fn push_secrets(
-    failed: &mut Vec<String>,
-    seed: &Seed,
-    resolved: &Resolved,
-    runtime: &tokio::runtime::Runtime,
-    log: &Result<Log>,
-) {
-    let born = live(log).and_then(|log| {
-        runtime.block_on(async {
-            let events = log.replay(protocol::STATUS).await?;
-            Ok(events
-                .iter()
-                .filter_map(|e| e.decode::<protocol::Status>().ok())
-                .map(|s| s.host)
-                .collect::<BTreeSet<String>>())
-        })
-    });
-    let born = match born {
-        Ok(born) => born,
-        Err(e) => {
-            println!("secrets: enrolled hosts unknown — {e:#}");
-            failed.push("secrets".to_string());
-            return;
-        }
-    };
-    for host in resolved.lock.hosts.keys() {
-        if !born.contains(host.as_str()) {
-            continue;
-        }
-        leg(failed, host.as_str(), || {
-            match deliver::push_secrets(seed, resolved, host.as_str(), runtime)
-                .context("secrets not pushed")?
-            {
-                0 => {}
-                n => println!("{host}: secrets pushed → {n}"),
-            }
-            Ok(())
-        });
     }
 }
 

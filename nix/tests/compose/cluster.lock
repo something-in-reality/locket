@@ -25,7 +25,6 @@
     "grace_days": 30
   },
   "signing_key": "fixture:WztfuPbdnsfmD/gsYbfIJupFsdcKyP+W8vQX6XdPrZ0=",
-  "deliver_key": "e4bbfa094160e02bb23e1835ab18b46f031506f25ffcdfa9c728710bcf5e94e1",
   "relay": "default",
   "pin": {
     "type": "path",
@@ -39,15 +38,6 @@
         "size": "s-1vcpu-2gb",
         "region": "syd1"
       },
-      "persist": [
-        {
-          "path": "/run/secrets/token",
-          "kind": "file",
-          "user": "root",
-          "group": "root",
-          "mode": "0600"
-        }
-      ],
       "features": [
         "base",
         "users/dyl"
@@ -108,13 +98,6 @@
           "user": "root",
           "group": "root",
           "mode": "0755"
-        },
-        {
-          "path": "/run/secrets/token",
-          "kind": "file",
-          "user": "root",
-          "group": "root",
-          "mode": "0600"
         }
       ],
       "features": [

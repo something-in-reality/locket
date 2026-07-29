@@ -40,7 +40,7 @@ pub(super) fn resolve_host(
     };
 
     let declared: Vec<String> = decl.persist.iter().chain(service_state).cloned().collect();
-    let persist = persist_set(host, &declared, &users, &humans, root, &features)?;
+    let persist = persist_set(host, &declared, &users)?;
 
     Ok(Host {
         system,
@@ -55,18 +55,10 @@ pub(super) fn resolve_host(
     })
 }
 
-/// What survives a reboot: the declared directories, then every delivered
-/// secret's destination — derived, never declared, because a host that
-/// forgets its secrets on reboot is broken by construction. Ownership is
-/// derived too: a path under a declared user's home belongs to that user.
-fn persist_set(
-    host: &str,
-    declared: &[String],
-    users: &[User],
-    humans: &[String],
-    root: &Path,
-    features: &[FeaturePath],
-) -> Result<Vec<Persist>> {
+/// What survives a reboot: the declared directories, with ownership derived
+/// rather than declared — a path under a declared user's home belongs to that
+/// user.
+fn persist_set(host: &str, declared: &[String], users: &[User]) -> Result<Vec<Persist>> {
     let mut set = Vec::new();
     for path in declared {
         let (user, group, mode) = match path.strip_prefix("/home/") {
@@ -88,15 +80,6 @@ fn persist_set(
             user,
             group,
             mode,
-        });
-    }
-    for f in super::features::secrets(root, features, humans)? {
-        set.push(Persist {
-            path: f.dst,
-            kind: PersistKind::File,
-            user: f.owner,
-            group: f.group,
-            mode: "0600".to_string(),
         });
     }
     Ok(set)

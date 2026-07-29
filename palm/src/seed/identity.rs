@@ -170,32 +170,6 @@ pub fn secret_recipient(seed: &Seed) -> Result<String> {
     age_recipient(&scalar)
 }
 
-/// A host's own secret recipient: palm reseals changed secrets to it, so
-/// ciphertext bound for one host opens on exactly that host.
-pub fn host_secret_recipient(seed: &Seed, cluster: &str, host: &str) -> Result<String> {
-    let root = host_root(seed, cluster, host)?;
-    let scalar = secrets_scalar(&root)?;
-    age_recipient(&scalar)
-}
-
-/// The delivered opener (`/var/lib/secrets/identity.age`): the host's age
-/// identity, derived like every key it holds — rotation re-derives, delivery
-/// replaces, nothing is generated on the host.
-pub fn host_secret_identity(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<String>> {
-    let root = host_root(seed, cluster, host)?;
-    let scalar = secrets_scalar(&root)?;
-    let id = age_identity(&scalar)?;
-    Ok(Zeroizing::new(format!("{}\n", id.as_str())))
-}
-
-/// The delivery signing key: palm signs every pushed secret bundle with it,
-/// and hosts verify against [`deliver_key`] from their rendered config — the
-/// lock distributes the trust, the seed holds the pen.
-pub fn deliver_signing(seed: &Seed, cluster: &str) -> Result<ed25519_dalek::SigningKey> {
-    let scalar = role_key(seed, cluster, "deliver")?;
-    Ok(ed25519_dalek::SigningKey::from_bytes(&scalar))
-}
-
 /// The closure signing secret (`/var/lib/secrets/nix-signing.key`), in nix's
 /// secret-key-file format — the builder signs every store path it builds;
 /// the signature travels with the artifact.
@@ -223,14 +197,6 @@ pub fn nix_signing_key(seed: &Seed, cluster: &str) -> Result<String> {
 fn nix_signing(seed: &Seed, cluster: &str) -> Result<ed25519_dalek::SigningKey> {
     let scalar = role_key(seed, cluster, "nix-signing")?;
     Ok(ed25519_dalek::SigningKey::from_bytes(&scalar))
-}
-
-/// The delivery verifying key, hex — a derived lock fact every host renders
-/// into its daemon's config.
-pub fn deliver_key(seed: &Seed, cluster: &str) -> Result<String> {
-    Ok(hex::encode(
-        deliver_signing(seed, cluster)?.verifying_key().to_bytes(),
-    ))
 }
 
 /// The cluster secret identity — the seed-holder opens `.secret` files with it

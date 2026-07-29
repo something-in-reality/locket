@@ -1,11 +1,10 @@
-//! converge: build, deliver, switch.
+//! converge: build, switch.
 
 use anyhow::{Result, bail};
 
 pub mod activate;
 pub mod build;
 pub mod cloud;
-pub mod deliver;
 pub mod image;
 pub mod nix;
 pub mod operator;
@@ -25,7 +24,7 @@ pub(crate) fn leg(failed: &mut Vec<String>, name: &str, run: impl FnOnce() -> Re
 }
 
 /// The plane's one failure policy: per-leg isolation with an honest exit.
-/// Every leg — a push ceremony's publish and delivery legs, each of the
+/// Every leg — a push ceremony's publish leg, each of the
 /// builder's hosts — is caught and reported by name (`leg`), so one broken
 /// leg never strands the rest; the pass then ends here, nonzero and naming
 /// them.

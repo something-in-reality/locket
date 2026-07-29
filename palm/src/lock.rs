@@ -95,10 +95,6 @@ pub struct Lock {
     /// pen, the lock distributes the trust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key: Option<String>,
-    /// The delivery verifying key, hex — hosts check pushed secret bundles
-    /// against it. A derived fact, like the signing key: the lock distributes
-    /// the trust, the seed holds the pen.
-    pub deliver_key: String,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. None: direct paths and mDNS only.
     pub relay: Option<String>,
@@ -152,8 +148,8 @@ pub struct User {
     pub uid: u32,
 }
 
-/// One thing that survives a reboot on a pool host. Declared directories and
-/// every delivered secret's destination — delivered state must outlive tmpfs.
+/// One thing that survives a reboot on a pool host: a declared directory, or
+/// the state a cluster role keeps there.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Persist {
     pub path: String,
@@ -201,8 +197,7 @@ pub struct Host {
     /// Files placed onto the host from the store: a feature's `home/` tree for
     /// each human user (owned by that user), and its `root/` tree at the
     /// absolute path from `/` (owned by root). Owner is the tree, never
-    /// declared. Secrets are not here — a `.secret` is delivered at push,
-    /// never a committed artifact nor part of the lock.
+    /// declared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
 }

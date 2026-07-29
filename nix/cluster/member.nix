@@ -1,7 +1,7 @@
 # 012-member: the machine's membership of the cluster — one daemon owning
 # the iroh endpoint and the roles the lock names: serve the log and database
 # ALPNs at their homes, host the placed apps, consume deploy instructions
-# and switch the system, build on the builder host, accept pushed secrets.
+# and switch the system, build on the builder host.
 # No loopback carry anywhere — services are dialed over the mesh by name.
 # The config carries no name of this host: the daemon identifies itself in
 # the roster by endpoint id.
@@ -75,11 +75,6 @@ let
       inherit name;
       inherit (app) hosts;
     }) config.cluster.apps;
-  }
-  # The lock-distributed trust for pushed secrets: bundles that don't
-  # verify against it are refused before a byte is parsed.
-  // lib.optionalAttrs (config.cluster.deliver_key or null != null) {
-    deliver_key = config.cluster.deliver_key;
   };
   configFile = (pkgs.formats.toml { }).generate "012-member.toml" member;
 in

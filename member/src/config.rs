@@ -29,9 +29,6 @@ pub struct Config {
     /// member replicates eagerly when its roster name appears in `hosts`.
     /// Absent: no declared holders, and the manifest's default grace.
     pub object: Option<Object>,
-    /// The lock-distributed trust for pushed secrets, hex ed25519. Absent,
-    /// pushes are refused rather than accepted unverified.
-    pub deliver_key: Option<String>,
     /// Apps the lock places, each with its hosts; this member runs those
     /// whose list names its roster name.
     #[serde(default)]

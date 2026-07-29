@@ -17,7 +17,6 @@ mod host;
 mod tree;
 
 pub use check::check;
-pub(crate) use features::secrets;
 
 use check::check_feature_dirs;
 use host::resolve_host;
@@ -130,7 +129,6 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
             .as_ref()
             .map(|_| crate::seed::identity::nix_signing_key(seed, &name))
             .transpose()?,
-        deliver_key: crate::seed::identity::deliver_key(seed, &name)?,
         relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.

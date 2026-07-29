@@ -1,6 +1,6 @@
 //! 012-member — the member daemon: one endpoint owning the mesh and every
-//! role the cluster's facts hand this host — converge, build, deliver, the
-//! at-home service bridges. `--enroll` is its first-boot mode, alive only in a
+//! role the cluster's facts hand this host — converge, build, the at-home
+//! service bridges. `--enroll` is its first-boot mode, alive only in a
 //! stamped image. The seed never comes here.
 
 mod app;
@@ -8,7 +8,6 @@ mod bridge;
 mod build;
 mod config;
 mod converge;
-mod deliver;
 mod enroll;
 mod log;
 mod mesh;
@@ -72,20 +71,11 @@ async fn main() -> Result<()> {
     let endpoint = mesh::endpoint(secret, roster.relay.as_ref(), mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");
 
-    // One router — an endpoint accepts a single ALPN set: deliver wherever the
-    // key is known, and each cluster service only at its home, the foreign
-    // protocol adapted at its host. Everyone else speaks the service's wire
-    // across the mesh; no loopback carry remains anywhere.
+    // One router — an endpoint accepts a single ALPN set: each cluster service
+    // only at its home, the foreign protocol adapted at its host. Everyone
+    // else speaks the service's wire across the mesh; no loopback carry
+    // remains anywhere.
     let mut router = Router::builder(endpoint.clone());
-    match &config.deliver_key {
-        Some(key) => {
-            let handler = deliver::Handler::new(deliver::verifying_key(key)?);
-            router = router.accept(deliver::ALPN, handler);
-        }
-        // A closure predating the deliver fact: refuse pushes rather than
-        // accept them unverified.
-        None => warn!("no deliver key in the config — pushed secrets refused"),
-    }
     if let Some(log) = &config.log
         && log.host == name
     {
