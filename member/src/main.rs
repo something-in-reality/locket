@@ -1,14 +1,12 @@
 //! 012-member — the member daemon: one endpoint owning the mesh and every
 //! role the cluster's facts hand this host — converge, build, the at-home
-//! service bridges. `--enroll` is its first-boot mode, alive only in a
-//! stamped image. The seed never comes here.
+//! service bridges. The seed never comes here.
 
 mod app;
 mod bridge;
 mod build;
 mod config;
 mod converge;
-mod enroll;
 mod log;
 mod mesh;
 mod store;
@@ -22,7 +20,19 @@ use iroh::protocol::Router;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: 012-member <config.toml> | 012-member --enroll <cmdline|metadata>";
+const USAGE: &str = "usage: 012-member <config.toml>";
+
+/// This host's mesh identity and the name the cluster knows it by. Both
+/// arrived by enrolment, which wrote a key file and named the host from the
+/// lock's roster. The credential that replaces them — `host_root` handed to
+/// the unit every boot — is what this reads once it exists.
+fn identity() -> Result<(mesh::SecretKey, String)> {
+    bail!(
+        "012-member: this host has no identity — it arrived by enrolment, \
+         which is retired, and the systemd credential carrying host_root is \
+         not implemented"
+    )
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -46,27 +56,13 @@ async fn main() -> Result<()> {
 
     let mut args = std::env::args_os().skip(1);
     let first = args.next().context(USAGE)?;
-    if first == "--enroll" {
-        let carrier = args.next().and_then(|s| s.into_string().ok());
-        if args.next().is_some() {
-            bail!("{USAGE}");
-        }
-        // The carrier is the image's word, never probed: a stamped image says
-        // cmdline, a cloud member image says metadata.
-        let carrier: enroll::Carrier = carrier
-            .context("--enroll names the image's carrier: cmdline or metadata")?
-            .parse()?;
-        return enroll::run(carrier).await;
-    }
     if args.next().is_some() {
         bail!("{USAGE}");
     }
 
     let config = Config::load(Path::new(&first))?;
-    let secret = mesh::load_secret_key(&config.key)?;
+    let (secret, name) = identity()?;
     let roster = config.roster()?;
-    // The key is the identity; the name is the roster's word for it.
-    let name = roster.identify(secret.public())?.name.clone();
 
     let endpoint = mesh::endpoint(secret, roster.relay.as_ref(), mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");

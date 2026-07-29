@@ -3,7 +3,7 @@
 //! live in palm. No name of our own appears here — the daemon knows itself
 //! by its endpoint id and finds its name in the roster.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -13,8 +13,6 @@ use crate::mesh;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Path of this member's iroh key file.
-    pub key: PathBuf,
     /// Where the mesh homes: `"default"` (n0's public relays) or the owned
     /// relay's url. Absent until the cluster declares one.
     pub relay: Option<String>,

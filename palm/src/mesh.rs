@@ -1,9 +1,5 @@
 //! mesh: the 012 iroh mesh, from both edges — palm binds a throwaway endpoint
 //! to dial a peer, the member daemon binds its own from the key it keeps.
-//! Beside it, the medium's wire format (`enroll`), which palm writes and the
-//! daemon reads.
-
-pub mod enroll;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;

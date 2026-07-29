@@ -1,38 +1,21 @@
 # The disk a machine boots: one NixOS system delivered as a UKI inside a GPT
 # disk image. The image is the machine — the same ESP, the same pool, the same
 # tmpfs root and persist set that the closure it converges into believes in
-# (hardware/metal), so an identity written at enrolment is still there after
-# the first reboot. The image ships no root filesystem: the UKI carries the
-# enroll system's whole store, and systemd-repart in the initrd writes the
-# partitions onto whatever disk the machine turns out to have. The bytes
-# say where the cmdline is: `init=<toplevel>/init` occurs exactly once in the
-# image, so palm finds the region by the words the image itself booted with.
+# (hardware/metal). The image ships no root filesystem: the UKI carries this
+# system's whole store, and systemd-repart in the initrd writes the partitions
+# onto whatever disk the machine turns out to have.
 { inputs, withSystem }:
 let
-  # The cmdline region is a fixed width, so a rewrite moves no byte of the
-  # image. The kernel's COMMAND_LINE_SIZE is 2048 on both architectures; the
-  # rest of the distance is headroom.
-  region = 1792;
   layout = import ../hardware/metal/layout.nix;
-  addrs = import ../cluster/addrs.nix;
 in
-# `for` is the system the image boots on, `on` the system building it. When
-# they differ the member daemon is cross-compiled; everything else builds for
-# `for`, because the kernel, the initrd and the closure are all its bytes.
-# `closure` is one host's toplevel, shipped in the pool so a genesis machine
-# converges with no log to read it from.
+# `for` is the system the image boots on: the kernel, the initrd and the
+# closure are all its bytes. `closure` is one host's toplevel, shipped in the
+# pool so a genesis machine converges with no log to read it from.
 {
   for,
-  on ? for,
   closure ? null,
 }:
 let
-  member =
-    if on == for then
-      withSystem for ({ config, ... }: config.packages.member)
-    else
-      withSystem on ({ config, ... }: config.packages."member-cross-${for}");
-
   nixos = inputs.nixpkgs.lib.nixosSystem {
     system = for;
     modules = [
@@ -46,15 +29,7 @@ let
           ...
         }:
         let
-          head = "init=${config.system.build.toplevel}/init ${toString config.boot.kernelParams}";
-          # ukify collapses a cmdline given as a string and would eat the
-          # padding; the @path form is copied verbatim.
-          cmdline =
-            assert lib.assertMsg (lib.stringLength head <= region)
-              "the cmdline is ${toString (lib.stringLength head)} bytes and the region palm rewrites is ${toString region}";
-            pkgs.writeText "012-cmdline" (head + lib.strings.replicate (region - lib.stringLength head) " ");
-
-          # The enroll system's own store, carried by the thing that boots it:
+          # This system's own store, carried by the thing that boots it:
           # a squashfs file in the initramfs, mounted and overlaid at /nix.
           store = pkgs.callPackage "${modulesPath}/../lib/make-squashfs.nix" {
             fileName = "012-store";
@@ -164,43 +139,17 @@ let
             (import ../hardware/metal/pool.nix { inherit (inputs) impermanence; })
           ];
 
-          # Derived, alone in this tree: the enroll system converges into
-          # another system before it has a second boot to be compatible with.
+          # Derived, alone in this tree: this system converges into another
+          # before it has a second boot to be compatible with.
           system.stateVersion = lib.trivial.release;
-          # Until the first convergence, the machine has no name of its own —
-          # its name is what the medium says it is.
-          networking.hostName = "enroll";
-
-          # Reads the medium stamped into the cmdline this booted with,
-          # writes the identity it names, and converges.
-          systemd.services."012-enroll" = {
-            description = "012 enrolment";
-            wantedBy = [ "multi-user.target" ];
-            wants = [ "network-online.target" ];
-            after = [ "network-online.target" ];
-            path = [
-              pkgs.nix
-              pkgs.systemd
-            ];
-            serviceConfig = {
-              ExecStart = "${member}/bin/012-member --enroll cmdline";
-              StandardOutput = "journal+console";
-              StandardError = "journal+console";
-              Restart = "on-failure";
-              RestartSec = 5;
-            };
-          };
-
-          # Closure #1 is realised from the pool when it rode the image, and
-          # through this machine's own binary cache when it did not.
-          nix.settings.extra-substituters = [ "http://${addrs.substituter}" ];
+          # Until the first convergence, the machine has no name of its own.
+          networking.hostName = "image";
 
           # Nothing installs a boot loader: the UKI at the removable-media
           # path is what the firmware runs, and the first converge installs
           # the machine's own from there.
           boot.loader.grub.enable = false;
           boot.loader.systemd-boot.enable = lib.mkForce false;
-          boot.uki.settings.UKI.Cmdline = "@${cmdline}";
           boot.uki.settings.UKI.Initrd = "${ramdisk}/${config.system.boot.loader.initrdFile}";
 
           # Beyond the boot contract's set: the loop device and squashfs the
@@ -299,11 +248,4 @@ let
 
   inherit (nixos) config;
 in
-# The toplevel rides along because it is the needle: palm searches the
-# finished bytes for `init=<toplevel>/init`, which lies in the cmdline region
-# and nowhere else.
-config.system.build.image.overrideAttrs (prev: {
-  passthru = prev.passthru // {
-    inherit (config.system.build) toplevel;
-  };
-})
+config.system.build.image

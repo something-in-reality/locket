@@ -1,6 +1,5 @@
 //! `palm image`: the disk a machine boots. One generic image per architecture
-//! — what a provider uploads — and one host's, which is that same image with
-//! the host's medium stamped into its kernel cmdline.
+//! — what a provider uploads.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -8,9 +7,8 @@ use std::str::FromStr;
 use anyhow::{Context, Result, bail};
 
 use crate::Seed;
-use crate::converge::{build, nix, stamp};
+use crate::converge::nix;
 use crate::lock::manifest::{Architecture, System};
-use crate::mesh::enroll::Medium;
 use crate::repo::remote;
 
 /// What an image was asked for. A bare architecture is the generic artifact;
@@ -46,11 +44,10 @@ impl FromStr for Target {
     }
 }
 
-/// Build the image `target` names and write it to `out`. The generic
-/// form holds no identity; the host form is stamped, and `closure` ships that
-/// host's toplevel in the image's pool so its first convergence reads no
-/// bytes off the mesh.
-pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> Result<()> {
+/// Build the image `target` names and write it to `out`. The generic form
+/// holds no identity, so it needs no seed; `seed` is the host form's, and the
+/// host form waits on a carrier for the identity it would hold.
+pub fn run(_seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> Result<()> {
     match target {
         Target::Arch(arch) => {
             if closure {
@@ -69,52 +66,16 @@ pub fn run(seed: &Seed, target: &Target, closure: bool, out: Option<&Path>) -> R
                 || PathBuf::from(format!("{}.img", arch.as_str())),
                 Path::to_path_buf,
             );
-            copy(&image.raw, &out)?;
+            copy(&image, &out)?;
             println!("{}: {}", system.as_str(), out.display());
             Ok(())
         }
-        Target::Host { cluster, host } => {
-            let (src, resolved) = build::source(seed, cluster)?;
-            let decl = resolved.lock.hosts.get(host.as_str()).with_context(|| {
-                format!(
-                    "cluster `{}` declares no host `{host}`",
-                    resolved.lock.cluster
-                )
-            })?;
-            // The medium names the closure whether or not it rides along:
-            // enrolment realises it from the host's own pool or through its
-            // own binary cache, and that is the same call.
-            let toplevel = nix::build(
-                &src.root,
-                &resolved.path,
-                host,
-                "toplevel",
-                resolved.lock.jobs(),
-                resolved.lock.cores(),
-            )?;
-            let image = nix::build_image(
-                &src.root,
-                decl.system.as_str(),
-                closure.then_some(toplevel.as_path()),
-                resolved.lock.jobs(),
-                resolved.lock.cores(),
-            )?;
-            let out = out.map_or_else(
-                || PathBuf::from(default_name(&resolved.lock.cluster, host, closure)),
-                Path::to_path_buf,
-            );
-            let medium = Medium::of(seed, &resolved.lock, host, &toplevel)?;
-            let spent = stamp::write(&image.raw, &image.toplevel, &medium, &out)?;
-            println!("{host}: {} — {spent}", out.display());
-            Ok(())
-        }
+        Target::Host { host, .. } => bail!(
+            "image for host `{host}`: not implemented — a host's identity was \
+             stamped into its image's kernel cmdline, and the carrier that \
+             replaces it does not exist yet"
+        ),
     }
-}
-
-/// `<cluster>-<host>.img`, and `-bootstrap` when the closure rides along.
-fn default_name(cluster: &str, host: &str, closure: bool) -> String {
-    let suffix = if closure { "-bootstrap" } else { "" };
-    format!("{cluster}-{host}{suffix}.img")
 }
 
 /// Lift the raw image out of the store, writable — the store's copy is
@@ -154,12 +115,17 @@ mod tests {
         }
     }
 
+    /// A host's image carried its identity in the bytes; naming a host says so
+    /// rather than writing a disk that boots into nobody.
     #[test]
-    fn the_default_name_derives_from_the_argument() {
-        assert_eq!(default_name("dev", "dev-3", false), "dev-dev-3.img");
-        assert_eq!(
-            default_name("dev", "local-server", true),
-            "dev-local-server-bootstrap.img"
+    fn a_host_image_is_refused_by_name() {
+        let target = "clusters/dev/dev-3".parse::<Target>().unwrap();
+        let err = run(&Seed::test_only([7u8; 32]), &target, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("dev-3") && err.contains("not implemented"),
+            "{err}"
         );
     }
 }

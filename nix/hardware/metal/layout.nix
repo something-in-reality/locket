@@ -18,7 +18,7 @@ rec {
     Label = "pool";
     # The bind sources: stage 1 mounts over these before anything could create
     # them, and a pool repart has just formatted holds nothing at all. The
-    # enroll system's store overlay needs two more — nixpkgs' overlayfs module
+    # image's store overlay needs two more — nixpkgs' overlayfs module
     # creates its own upperdir and workdir, ordered before the mount.
     MakeDirectories = "/nix/var /persist";
   };

@@ -59,11 +59,20 @@ pub fn build(
     Ok(PathBuf::from(out.trim()))
 }
 
-/// A built image: the raw disk, and the toplevel its cmdline names —
-/// the string palm finds the cmdline region by (`stamp`).
-pub struct Image {
-    pub raw: PathBuf,
-    pub toplevel: PathBuf,
+/// The raw image inside a build's output — repart writes exactly one, beside
+/// its own report.
+fn raw(artifact: &Path) -> Result<PathBuf> {
+    let mut found = std::fs::read_dir(artifact)
+        .with_context(|| format!("reading {}", artifact.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|x| x == "raw"));
+    let image = found
+        .next()
+        .with_context(|| format!("{} holds no raw image", artifact.display()))?;
+    if found.next().is_some() {
+        anyhow::bail!("{} holds more than one raw image", artifact.display());
+    }
+    Ok(image)
 }
 
 /// Build the disk image for `system` — generic per system: only the flake pair
@@ -76,7 +85,7 @@ pub fn build_image(
     closure: Option<&Path>,
     jobs: u32,
     cores: u32,
-) -> Result<Image> {
+) -> Result<PathBuf> {
     println!("building the image for {system}");
     let flake = store_add_flake(root)?;
     let jobs = jobs.to_string();
@@ -85,11 +94,9 @@ pub fn build_image(
         || "null".to_string(),
         |path| format!("\"{}\"", path.display()),
     );
-    // Parenthesised: selection binds tighter than application, so the
-    // toplevel's expression is this one with `.toplevel` on the outside.
     let image = format!(
         "let p = builtins.getFlake \"path:{flake}\"; \
-         in (p.lib.image {{ for = \"{system}\"; closure = {closure}; }})",
+         in p.lib.image {{ for = \"{system}\"; closure = {closure}; }}",
     );
     let out = proc::output(
         Command::new("nix").args([
@@ -106,20 +113,7 @@ pub fn build_image(
         ]),
         "nix build",
     )?;
-    let toplevel = proc::output(
-        Command::new("nix").args([
-            "eval",
-            "--raw",
-            "--impure",
-            "--expr",
-            &(image + ".toplevel"),
-        ]),
-        "nix eval",
-    )?;
-    Ok(Image {
-        raw: crate::converge::stamp::raw(Path::new(out.trim()))?,
-        toplevel: PathBuf::from(toplevel.trim()),
-    })
+    raw(Path::new(out.trim()))
 }
 
 /// Hash the feature tree into a lock pin — no store path recorded, only the

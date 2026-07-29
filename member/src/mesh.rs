@@ -2,8 +2,6 @@
 //! host binds with, over palm's endpoint. Wide-area addressing comes from the
 //! roster only — no lookup service.
 
-use std::path::Path;
-
 use anyhow::{Context, Result};
 
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
@@ -79,11 +77,6 @@ impl Roster {
 /// The member's QUIC socket — fixed so the firewall can name it; the cluster
 /// module opens exactly this and mDNS.
 pub const PORT: u16 = 8012;
-
-/// This host's mesh identity, from the key file palm delivers at deploy.
-pub fn load_secret_key(path: &Path) -> Result<SecretKey> {
-    Ok(SecretKey::from_bytes(&*palm::seed::read_key(path)?))
-}
 
 #[cfg(test)]
 mod tests {

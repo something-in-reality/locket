@@ -10,7 +10,6 @@ pub mod nix;
 pub mod operator;
 pub mod protocol;
 pub(crate) mod roles;
-pub mod stamp;
 pub mod status;
 
 /// Run one leg of a pass — a target that converges (and fails) on its own.

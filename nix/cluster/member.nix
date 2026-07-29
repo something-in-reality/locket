@@ -33,7 +33,6 @@ let
     else
       null;
   member = {
-    key = "/run/credentials/012-member.service/iroh.key";
     # The full roster, this host included — the daemon finds itself by key.
     members = lib.mapAttrsToList (name: host: {
       inherit name;
@@ -113,9 +112,6 @@ in
     ];
     serviceConfig = {
       ExecStart = "${pkgs.member}/bin/012-member ${configFile}";
-      # The key is delivered root-owned outside the store; systemd
-      # hands it to the service read-only.
-      LoadCredential = "iroh.key:/var/lib/012-member/iroh.key";
       Restart = "on-failure";
       RestartSec = 5;
     }

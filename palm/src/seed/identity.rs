@@ -83,8 +83,8 @@ pub fn node_id(seed: &Seed, cluster: &str, host: &str) -> Result<EndpointId> {
     Ok(iroh_key(&root)?.public())
 }
 
-/// The host's iroh secret in the raw — what the medium carries and the
-/// member writes to `/var/lib/012-member/iroh.key`.
+/// The host's iroh secret in the raw — the private half of [`node_id`], which
+/// a host holds and nobody else does.
 pub fn iroh_secret(seed: &Seed, cluster: &str, host: &str) -> Result<Zeroizing<[u8; 32]>> {
     let root = host_root(seed, cluster, host)?;
     Ok(Zeroizing::new(iroh_key(&root)?.to_bytes()))
@@ -283,10 +283,10 @@ mod tests {
         assert_eq!(*operator, *operator_log_token(&seed(), "dev").unwrap());
     }
 
-    /// The medium carries the secret half of exactly the identity the lock
-    /// publishes — a host enrolled from it answers to its own endpoint id.
+    /// The two halves are one key: a host holding the secret answers to the
+    /// endpoint id derived beside it.
     #[test]
-    fn the_born_secret_is_the_published_identity() {
+    fn the_host_secret_is_the_published_identity() {
         let secret = iroh_secret(&seed(), "dev", "host-a").unwrap();
         assert_eq!(
             iroh_base::SecretKey::from_bytes(&secret).public(),

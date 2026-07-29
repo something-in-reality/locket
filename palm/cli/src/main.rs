@@ -81,8 +81,8 @@ enum Cmd {
     /// Release remote main — the plane's one trigger.
     ///
     /// Re-authors every cluster, commits, pushes with the sealed credential,
-    /// publishes the Build fact, delivers secrets to enrolled hosts, and
-    /// converges cloud resources; members converge themselves from the log.
+    /// publishes the Build fact and converges cloud resources; members
+    /// converge themselves from the log.
     Push {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -95,33 +95,30 @@ enum Cmd {
     /// Take the disk a machine boots, off remote main.
     ///
     /// `palm image <arch>` is the generic artifact — one per architecture, no
-    /// identity, what a provider uploads. `palm image <cluster-dir>/<host>` is
-    /// that same image with the host's medium stamped into its kernel
-    /// cmdline; booting it enrols that host.
+    /// identity, what a provider uploads. `palm image <cluster-dir>/<host>`
+    /// names one host's disk and is refused: a host's identity has no carrier.
     Image {
         /// `x86_64` | `aarch64`, or `<cluster-dir>/<host>` — a named host
         /// carries its architecture in the manifest.
         #[arg(value_name = "ARCH|CLUSTER/HOST")]
         target: image::Target,
-        /// Path to the seed — the medium's identity key derives from it.
+        /// Path to the seed — the host form's identity derives from it.
         #[arg(long)]
         seed: PathBuf,
         /// Ship the host's closure in the image's pool, so its first
         /// convergence reads no bytes off the mesh.
         #[arg(long, conflicts_with = "http_boot")]
         with_closure: bool,
-        /// Serve the image for an enrolment window rather than writing a disk.
+        /// Serve the image over HTTP rather than writing a disk.
         #[arg(long)]
         http_boot: bool,
-        /// Where to write it (default: `<arch>.img`, or
-        /// `<cluster>-<host>[-bootstrap].img`).
+        /// Where to write it (default: `<arch>.img`).
         #[arg(long)]
         out: Option<PathBuf>,
     },
     /// Reseal every secret and re-lock every cluster under a new seed.
     ///
-    /// Commit and push afterward — the ceremony delivers the new values;
-    /// a host whose identity must change re-enrols from a freshly stamped
+    /// Commit and push afterward. A host whose identity changes takes a fresh
     /// image — identity keys never ride the log.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
