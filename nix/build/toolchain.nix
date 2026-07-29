@@ -238,10 +238,14 @@
               log = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
               object = [ "9630db08090ddada401d782ccb4c6d219f4dd97d57c79a5a4b2d24658efe6ac5" ];
             };
-            # The builder's public signing half in trusted-public-keys form,
-            # shaped as `builder::sign::public_key` renders it. Injected
-            # beside the topology and derived by the same rule: palm from the
-            # seed, the builder from its own credential.
+            # A builder's public signing half in trusted-public-keys form,
+            # shaped as `builder::sign::public_key` renders it. A constant,
+            # like the endpoint ids above: what this gate proves is
+            # pass-through — the value handed to composeLock reaches every
+            # member's trusted keys and the builder duty's own config
+            # whole. That the value palm derives from the seed is the one a
+            # builder derives from its credential is proved in Rust, by
+            # palm/src/seed.rs's `the_trusted_key_is_the_builders_own`.
             trusted = [
               "belmont-fixture-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU="
             ];
