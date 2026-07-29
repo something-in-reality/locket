@@ -94,7 +94,7 @@ let
                 mode = lib.mkOption {
                   type = str;
                   default = "0400";
-                  description = "The opened file's mode, octal: its owner reads it and nobody else.";
+                  description = "The opened file's mode, octal — the owner's read by default. A mode granting the group a read opens the directories leading to the file to that group too, so the grant reaches it (belmont-nixos/src/bin/belmont-secrets.rs).";
                 };
               };
             });
