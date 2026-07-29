@@ -57,30 +57,27 @@ pub struct Book {
 }
 
 impl Book {
-    /// The newest word on the topology, written through. A topology that
-    /// does not parse is warned and skipped — the closure it rendered is
-    /// equally broken, and the pass's other work is not hostage to it.
+    /// The newest word on the topology, written through. The two lists are
+    /// independent facts, so each is read on its own: one that does not
+    /// parse is warned and skipped, the other is written anyway, and the
+    /// pass's remaining work is hostage to neither.
     fn note(&self, state: &State) {
         let topology = state.topology.as_ref().map(|(_, topology)| topology);
-        let peers = match topology.map(|t| Peers::of(t, self.us)).transpose() {
-            Ok(peers) => peers.unwrap_or_default(),
-            Err(e) => {
-                warn!(
-                    error = format!("{e:#}"),
-                    "the fact's object list is mangled"
-                );
-                return;
+        match topology.map(|t| Peers::of(t, self.us)).transpose() {
+            Ok(peers) => {
+                self.peers.send(peers.unwrap_or_default()).ok();
             }
-        };
-        let log = match topology.map(|t| t.log_endpoints()).transpose() {
-            Ok(log) => log.unwrap_or_default(),
-            Err(e) => {
-                warn!(error = format!("{e:#}"), "the fact's log list is mangled");
-                return;
+            Err(e) => warn!(
+                error = format!("{e:#}"),
+                "the fact's object list is mangled"
+            ),
+        }
+        match topology.map(|t| t.log_endpoints()).transpose() {
+            Ok(log) => {
+                self.log.send(log.unwrap_or_default()).ok();
             }
-        };
-        self.peers.send(peers).ok();
-        self.log.send(log).ok();
+            Err(e) => warn!(error = format!("{e:#}"), "the fact's log list is mangled"),
+        }
     }
 }
 
@@ -715,6 +712,35 @@ mod tests {
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*machine.swept.lock().unwrap(), 1);
+    }
+
+    /// One mangled list costs the book only that list: the log endpoints —
+    /// what every dial reads — are written through beside an object list
+    /// that does not parse.
+    #[tokio::test]
+    async fn a_mangled_object_list_leaves_the_log_book_written() {
+        let broker = fixture::Broker::start();
+        let publisher = scratch(&broker).await;
+        let (book, peers_rx, log_rx) = book();
+        let machine = Fake::default();
+        let mut state = State::new("a");
+        state.deploy(
+            Deploy {
+                topology: Some(Topology {
+                    log: vec![endpoint(1).as_bytes().to_vec()],
+                    object: vec![vec![7; 31]],
+                }),
+                ..deploy("a", 1)
+            },
+            0,
+        );
+
+        pass(&mut state, Wake::Batch, &machine, &publisher, &book)
+            .await
+            .unwrap();
+        assert_eq!(*log_rx.borrow(), [endpoint(1)]);
+        assert!(!peers_rx.borrow().hosting());
+        assert!(peers_rx.borrow().others().is_empty());
     }
 
     /// The address book heals from factless to the fact's word: a member
