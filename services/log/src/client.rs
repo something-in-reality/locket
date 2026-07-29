@@ -43,13 +43,19 @@ const CONTENT_TYPE: &str = "content-type";
 /// bounded here for both transports.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Every exchange past the open is bounded end to end. The value sits above
-/// the mesh transport's whole heal budget — its own exchange deadline, a
-/// re-dial, and the one retry — so on the mesh the inner deadline fires and
-/// heals first, and this one catches the transport with no deadline of its
-/// own: the loopback broker, whose wedge would otherwise hold a duty's
-/// publish or replay forever.
-const EXCHANGE: Duration = Duration::from_secs(90);
+/// What the outer bound leaves above the mesh transport's whole heal — room
+/// for a heal that runs to its own last deadline to answer here, rather than
+/// be cut into a timeout of this bound's.
+const HEAL_MARGIN: Duration = Duration::from_secs(30);
+
+/// Every exchange past the open is bounded end to end. The value is the mesh
+/// transport's whole heal budget ([`mesh::HEAL`] — the failed exchange at
+/// 30s, the re-dial at 10s, and the reconnect's login and retry at 30s each,
+/// 100s in all) plus [`HEAL_MARGIN`], so on the mesh the inner deadlines
+/// fire and heal first and this one catches the transport with no deadline
+/// of its own: the loopback broker, whose wedge would otherwise hold a
+/// duty's publish or replay forever.
+const EXCHANGE: Duration = Duration::from_secs(mesh::HEAL.as_secs() + HEAL_MARGIN.as_secs());
 
 /// Bound one exchange by [`EXCHANGE`], keeping the broker's error type so a
 /// caller can still read the benign statuses. A deadline reads as the
@@ -589,6 +595,13 @@ mod tests {
             content_type: Some("application/json".into()),
         };
         assert!(event.decode::<Status>().is_err());
+    }
+
+    /// The bound above the transport clears the transport's own, so no
+    /// exchange deadline here can cut a heal running below it.
+    #[test]
+    fn the_outer_bound_clears_the_transports_heal_budget() {
+        assert!(EXCHANGE > mesh::HEAL);
     }
 
     #[test]

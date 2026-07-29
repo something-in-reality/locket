@@ -4,6 +4,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_broadcast::{Receiver, Sender, broadcast};
@@ -33,6 +34,14 @@ const DIAL: Duration = Duration::from_secs(10);
 /// error, and the one-reconnect contract below takes over.
 const EXCHANGE: Duration = Duration::from_secs(30);
 
+/// The whole of one heal, worst case — every deadline
+/// [`send_raw_with_response`](BinaryTransport::send_raw_with_response) can
+/// spend before it answers: the exchange that failed, the re-dial, the login
+/// the reconnect rides, and the one retry. The client's own bound clears
+/// this ([`crate::client`]), so nothing layered above the transport can cut
+/// a heal into a timeout of its own.
+pub(crate) const HEAL: Duration = Duration::from_secs(EXCHANGE.as_secs() * 3 + DIAL.as_secs());
+
 /// One connection's exchange path. Requests and responses interleave
 /// strictly: the lock on the containing `Option` serializes whole exchanges.
 struct Stream {
@@ -59,7 +68,20 @@ pub(crate) struct MeshClient {
     /// Held while the one reconnect runs. The reconnect's own login rides
     /// `send_raw_with_response` too, so without this flag a broker that
     /// dials but never answers would recurse reconnects without bound.
-    healing: std::sync::atomic::AtomicBool,
+    /// [`Healing`] owns its lifetime.
+    healing: AtomicBool,
+}
+
+/// The healing flag raised, and lowered however the reconnect ends — the
+/// retry's answer, an error on the way out, or the drop a cancelled caller
+/// leaves behind. A flag left raised is a client that can never reconnect
+/// again, so the lowering belongs to a drop rather than to a path.
+struct Healing<'a>(&'a AtomicBool);
+
+impl Drop for Healing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl fmt::Debug for MeshClient {
@@ -90,7 +112,7 @@ impl MeshClient {
             events: (sender, receiver),
             dial: DIAL,
             exchange: EXCHANGE,
-            healing: std::sync::atomic::AtomicBool::new(false),
+            healing: AtomicBool::new(false),
         }
     }
 
@@ -269,21 +291,16 @@ impl BinaryTransport for MeshClient {
     }
 
     async fn send_raw_with_response(&self, code: u32, payload: Bytes) -> Result<Bytes, IggyError> {
-        use std::sync::atomic::Ordering;
         match self.send_raw(code, payload.clone()).await {
             // One reconnect, one retry — the reference transport's contract.
             // The flag holds the "one": the reconnect's login lands back
             // here, and a failure inside the healing pass surfaces instead
             // of opening another.
             Err(e) if recoverable(&e) && !self.healing.swap(true, Ordering::SeqCst) => {
-                let retried = async {
-                    self.disconnect().await?;
-                    self.connect().await?;
-                    self.send_raw(code, payload).await
-                }
-                .await;
-                self.healing.store(false, Ordering::SeqCst);
-                retried
+                let _healing = Healing(&self.healing);
+                self.disconnect().await?;
+                self.connect().await?;
+                self.send_raw(code, payload).await
             }
             result => result,
         }
@@ -372,13 +389,13 @@ mod tests {
 
     use super::*;
 
-    /// The named defect this deadline dissolves: a broker that accepts the
-    /// stream and answers nothing. Every exchange — the login here — costs
-    /// [`EXCHANGE`] (shortened for the proof), the connection is failed, the
-    /// one reconnect is tried, and the caller gets an error rather than a
-    /// hang.
-    #[tokio::test]
-    async fn a_wedged_broker_costs_the_deadline_not_a_hang() {
+    /// The deadlines both proofs run at — long enough to tell one leg of a
+    /// heal from the next, short enough to wait out.
+    const PROOF: Duration = Duration::from_millis(300);
+
+    /// A broker that accepts the stream and answers nothing — the wedge both
+    /// proofs stand a client against.
+    async fn wedged_broker() -> EndpointAddr {
         let home = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .alpns(vec![crate::ALPN.to_vec()])
@@ -405,22 +422,46 @@ mod tests {
                 });
             }
         });
+        addr
+    }
 
+    async fn client_to(broker: EndpointAddr) -> MeshClient {
         let member = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .bind()
             .await
             .unwrap();
-        let deadline = Duration::from_millis(300);
-        let client =
-            MeshClient::new(member, addr, "user", "credential").with_deadlines(deadline, deadline);
+        MeshClient::new(member, broker, "user", "credential").with_deadlines(PROOF, PROOF)
+    }
+
+    /// The named defect this deadline dissolves: a broker that accepts the
+    /// stream and answers nothing. Every exchange — the login here — costs
+    /// [`EXCHANGE`] (shortened for the proof), the connection is failed, the
+    /// one reconnect is tried, and the caller gets an error rather than a
+    /// hang.
+    #[tokio::test]
+    async fn a_wedged_broker_costs_the_deadline_not_a_hang() {
+        let client = client_to(wedged_broker().await).await;
         let started = Instant::now();
         MeshClient::connect(&client).await.unwrap_err();
         let elapsed = started.elapsed();
         // One exchange timed out, the reconnect's retry timed out again —
         // and nothing waited past the two deadlines plus slack.
-        assert!(elapsed >= deadline, "returned before the deadline");
+        assert!(elapsed >= PROOF, "returned before the deadline");
         assert!(elapsed < Duration::from_secs(10), "hung for {elapsed:?}");
+    }
+
+    /// A caller cut mid-heal leaves the client healable. The cut lands after
+    /// the login's exchange has failed and the reconnect has raised the
+    /// flag; the drop lowers it, so a later exchange still gets its one
+    /// reconnect instead of meeting a client latched against dialing again.
+    #[tokio::test]
+    async fn a_cancelled_heal_lowers_the_flag() {
+        let client = client_to(wedged_broker().await).await;
+        tokio::time::timeout(PROOF + PROOF / 2, MeshClient::connect(&client))
+            .await
+            .unwrap_err();
+        assert!(!client.healing.load(Ordering::SeqCst));
     }
 
     #[test]
