@@ -55,10 +55,9 @@ pub struct Credential {
     pub host_root: HostRoot,
     pub cluster: String,
     pub host: String,
-    /// `"default"` or an owned relay's url.
-    pub relay: String,
-    /// The log hosts' endpoints at birth. A list from the start, so
-    /// multi-host log costs no format change.
+    /// The log hosts' endpoints at birth — at least one, or the host could
+    /// never converge. A list from the start, so multi-host log costs no
+    /// format change.
     pub log: Vec<EndpointId>,
 }
 
@@ -70,14 +69,12 @@ impl fmt::Debug for Credential {
             host_root,
             cluster,
             host,
-            relay,
             log,
         } = self;
         f.debug_struct("Credential")
             .field("host_root", host_root)
             .field("cluster", cluster)
             .field("host", host)
-            .field("relay", relay)
             .field("log", log)
             .finish()
     }
@@ -108,14 +105,13 @@ impl Credential {
             )
         })?;
         wire.host_root.zeroize();
-        for (field, value) in [
-            ("cluster", &wire.cluster),
-            ("host", &wire.host),
-            ("relay", &wire.relay),
-        ] {
+        for (field, value) in [("cluster", &wire.cluster), ("host", &wire.host)] {
             if value.is_empty() {
                 bail!("the credential names no {field}");
             }
+        }
+        if wire.log.is_empty() {
+            bail!("the credential names no log hosts — the host could never converge");
         }
         let log = wire
             .log
@@ -126,7 +122,6 @@ impl Credential {
             host_root: HostRoot::new(root),
             cluster: wire.cluster,
             host: wire.host,
-            relay: wire.relay,
             log,
         })
     }
@@ -137,7 +132,6 @@ impl Credential {
             host_root: self.host_root.as_bytes().to_vec(),
             cluster: self.cluster.clone(),
             host: self.host.clone(),
-            relay: self.relay.clone(),
             log: self.log.iter().map(|id| id.as_bytes().to_vec()).collect(),
         };
         let bytes = Zeroizing::new(wire.encode_to_vec());
@@ -159,7 +153,6 @@ mod tests {
             host_root: HostRoot::new([7; 32]),
             cluster: "dev".into(),
             host: "dev-3".into(),
-            relay: "default".into(),
             log: vec![endpoint(1)],
         }
     }
@@ -171,7 +164,6 @@ mod tests {
         assert_eq!(read.host_root.as_bytes(), &[7; 32]);
         assert_eq!(read.cluster, "dev");
         assert_eq!(read.host, "dev-3");
-        assert_eq!(read.relay, "default");
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
@@ -200,9 +192,7 @@ mod tests {
         expected.extend_from_slice(&[0x12, 3]); // 2: cluster
         expected.extend_from_slice(b"dev");
         expected.extend_from_slice(&[0x1a, 5]); // 3: host
-        expected.extend_from_slice(b"dev-3");
-        expected.extend_from_slice(&[0x22, 7]); // 4: relay
-        expected.extend_from_slice(b"default");
+        expected.extend_from_slice(b"dev-3"); // 4 is retired with the relay
         expected.extend_from_slice(&[0x2a, 32]); // 5: log
         expected.extend_from_slice(endpoint(1).as_bytes());
         assert_eq!(credential().encode().as_slice(), expected);
@@ -235,7 +225,6 @@ mod tests {
             host_root: vec![7; 16],
             cluster: "dev".into(),
             host: "dev-3".into(),
-            relay: "default".into(),
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
@@ -248,11 +237,24 @@ mod tests {
             host_root: vec![7; 32],
             cluster: "dev".into(),
             host: String::new(),
-            relay: "default".into(),
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
         assert!(err.to_string().contains("names no host"), "{err}");
+    }
+
+    /// Birth values exist to find the log; a credential without one is a host
+    /// that parses cleanly and can never converge, refused at the parse.
+    #[test]
+    fn a_logless_credential_is_refused() {
+        let wire = wire::Credential {
+            host_root: vec![7; 32],
+            cluster: "dev".into(),
+            host: "dev-3".into(),
+            log: vec![],
+        };
+        let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
+        assert!(err.to_string().contains("names no log hosts"), "{err}");
     }
 
     #[test]

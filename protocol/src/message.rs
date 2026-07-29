@@ -45,12 +45,11 @@ pub fn message_name(content_type: &str) -> Option<&str> {
 impl Topology {
     /// The topology `palm release` derives: where the services are, as the
     /// values every member's config is rendered with.
-    pub fn of(log: &[EndpointId], object: &[EndpointId], relay: impl Into<String>) -> Self {
+    pub fn of(log: &[EndpointId], object: &[EndpointId]) -> Self {
         let bytes = |ids: &[EndpointId]| ids.iter().map(|id| id.as_bytes().to_vec()).collect();
         Topology {
             log: bytes(log),
             object: bytes(object),
-            relay: relay.into(),
         }
     }
 
@@ -93,11 +92,7 @@ mod tests {
     fn a_build_survives_the_wire() {
         let build = Build {
             revision: "abc123".into(),
-            topology: Some(Topology::of(
-                &[endpoint(1)],
-                &[endpoint(2), endpoint(3)],
-                "default",
-            )),
+            topology: Some(Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)])),
         };
         let decoded = Build::decode(build.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded, build);
@@ -107,7 +102,6 @@ mod tests {
             topology.object_endpoints().unwrap(),
             vec![endpoint(2), endpoint(3)]
         );
-        assert_eq!(topology.relay, "default");
     }
 
     #[test]
@@ -115,7 +109,6 @@ mod tests {
         let topology = Topology {
             log: vec![vec![7; 31]],
             object: vec![],
-            relay: "default".into(),
         };
         let err = format!("{:#}", topology.log_endpoints().unwrap_err());
         assert!(err.contains("`log`"), "{err}");

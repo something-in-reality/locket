@@ -25,12 +25,15 @@ message Build {
 }
 
 // Where the cluster's services are: the values every member's config is
-// rendered with. Endpoints are 32-byte ed25519 endpoint ids; the relay is
-// `"default"` or an owned relay's url.
+// rendered with. Endpoints are 32-byte ed25519 endpoint ids.
 message Topology {
   repeated bytes log = 1;
   repeated bytes object = 2;
-  string relay = 3;
+
+  // 3 carried the relay and is retired with it: the mesh rides the n0
+  // default, and the owned-relay design returns as a new field when it is
+  // designed (dyl/026 §5.3).
+  reserved 3;
 }
 
 // Converge `host` to `closure` — a /nix/store toplevel the host can realise.
