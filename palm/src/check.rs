@@ -12,8 +12,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use protocol::Lock;
 
+use crate::resolve;
 use crate::resolve::Resolved;
-use crate::{nix, resolve};
 
 /// The lock-clean invariant, verified: the committed lock parses, and it is
 /// byte-for-byte the lock the working declaration re-authors under a
@@ -33,7 +33,7 @@ pub fn verify(cluster: &Path) -> Result<Resolved> {
     // The tree pin re-derives from the working tree; the nixpkgs pin cannot
     // (a branch resolves over the network), so the committed resolution is
     // taken as-is and held to the declared branch below.
-    let tree_pin = nix::pin_tree(&root)?;
+    let tree_pin = builder::store::pin_tree(&root)?;
     let resolved = resolve::resolve(cluster, lock.nixpkgs.clone(), tree_pin)?;
 
     if lock.nixpkgs.branch != resolved.manifest.cluster.nixpkgs {

@@ -7,10 +7,10 @@ use std::process::Command;
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail};
+use builder::proc::run;
 use clap::{Parser, Subcommand};
 use palm::Seed;
 use palm::manifest::AppName;
-use palm::proc::run;
 
 #[derive(Parser)]
 #[command(

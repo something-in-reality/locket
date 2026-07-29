@@ -19,8 +19,8 @@ use protocol::Lock;
 use protocol::lock::{Host, Placement};
 
 use crate::manifest::Architecture;
-use crate::proc;
 use crate::resolve::Resolved;
+use builder::proc;
 
 /// The label that says a resource is palm's to reconcile, and its value.
 /// Everything palm creates carries it; nothing without it is ever deleted.

@@ -4,9 +4,10 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use builder::repo::github_slug;
 use zeroize::Zeroizing;
 
 use crate::secrets;
@@ -122,26 +123,12 @@ pub fn short(rev: &str) -> &str {
 
 /// Fetch `rev` of the repo's remote to the store — the tree `release` acts
 /// on, so every published fact corresponds to a pushed rev and the working
-/// tree is never a source.
+/// tree is never a source. The fetch itself is the builder's: the daemon
+/// duty performs the same one from the declared remote.
 pub fn fetch_rev(root: &Path, rev: &str) -> Result<PathBuf> {
     let remote = remote(root)?;
     let url = git(root, &["remote", "get-url", &remote])?;
-    let flake = format!("github:{}", github_slug(url.trim())?);
-    let out = Command::new("nix")
-        .args(["flake", "prefetch", "--json"])
-        .arg(format!("{flake}?rev={rev}"))
-        .stderr(Stdio::inherit())
-        .output()
-        .context("running nix flake prefetch")?;
-    if !out.status.success() {
-        bail!("nix flake prefetch exited with {}", out.status);
-    }
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).context("parsing nix flake prefetch output")?;
-    let path = json["storePath"]
-        .as_str()
-        .context("nix flake prefetch reported no storePath")?;
-    Ok(PathBuf::from(path))
+    builder::repo::fetch(url.trim(), rev)
 }
 
 /// Remote is truth, so a data repo has exactly one — no choice of truths.
@@ -164,15 +151,6 @@ fn push_url(root: &Path) -> Result<String> {
         "https://github.com/{}.git",
         github_slug(url.trim())?
     ))
-}
-
-/// The `OWNER/REPO` slug of a github remote url, either transport.
-fn github_slug(url: &str) -> Result<&str> {
-    let slug = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("git@github.com:"))
-        .with_context(|| format!("{url} is not a github remote"))?;
-    Ok(slug.strip_suffix(".git").unwrap_or(slug))
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -199,21 +177,4 @@ fn run(root: &Path, args: &[&str], what: &str) -> Result<()> {
         bail!("{what} exited with {status}");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::github_slug;
-
-    #[test]
-    fn the_slug_drops_transport_and_suffix() {
-        for url in [
-            "git@github.com:012-dev/infra.git",
-            "https://github.com/012-dev/infra",
-            "https://github.com/012-dev/infra.git",
-        ] {
-            assert_eq!(github_slug(url).unwrap(), "012-dev/infra");
-        }
-        assert!(github_slug("https://gitlab.com/012-dev/infra.git").is_err());
-    }
 }

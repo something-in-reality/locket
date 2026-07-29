@@ -13,6 +13,7 @@ mesh/           identity, endpoint, dispatch — portable; keys derive from host
 image/          operator-side disk assembly: GPT, ESP (UKI + credential), optional closure pool
 services/log/   the log service (belmont-log): iggy client, the Fold primitive, broker module
 services/object/ the object service: blob store, nar cache, GC, replication
+services/builder/ the builder service: the store edge (stage, pin, fetch, build) both invocations share
 belmont-nixos/  the NixOS daemon: credential boot, mesh floor, converge, its unit module
 palm/           parser, composer, driver + palm/cli (the palm binary)
 runtime/        the data-plane host library + belmont-replay (apps from fixture tapes)

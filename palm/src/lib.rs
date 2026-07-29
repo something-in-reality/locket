@@ -58,15 +58,15 @@
 //!
 //! The pure core is `manifest` (what a human writes) → `resolve` (the one
 //! reader that walks the three roots) → [`protocol::lock`] (what Nix reads).
-//! Everything else is the impure edge: the store, the seal, git, the mesh.
-//! Modules are declared in dependency order: each uses only those above it.
+//! Everything else is the impure edge: the seal, git, the cloud, the mesh —
+//! and the store edge, which is the `builder` crate's: one implementation
+//! of tree staging, fetching and building, invoked here locally and by the
+//! daemon as a duty. Modules are declared in dependency order: each uses
+//! only those above it.
 
 pub mod manifest;
-pub mod proc;
 pub mod seed;
 pub mod tree;
-
-pub mod nix;
 
 pub mod check;
 pub mod resolve;

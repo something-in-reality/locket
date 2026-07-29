@@ -5,12 +5,15 @@
 //! a deliberately moved pin.
 
 use std::path::Path;
+use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use builder::proc;
+use protocol::lock::NixpkgsPin;
 
 use crate::resolve::Resolved;
 use crate::seed::Seed;
-use crate::{cloud, nix, repo, resolve, secrets};
+use crate::{cloud, repo, resolve, secrets};
 
 pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
     let (root, name) = resolve::locate(cluster)?;
@@ -54,12 +57,51 @@ pub fn author(cluster: &Path) -> Result<Resolved> {
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let manifest = crate::manifest::Manifest::parse(&text)?;
 
-    let nixpkgs = nix::nixpkgs_pin(
+    let nixpkgs = nixpkgs_pin(
         &root.join("clusters").join(&name),
         &manifest.cluster.nixpkgs,
     )?;
-    let tree_pin = nix::pin_tree(&root)?;
+    let tree_pin = builder::store::pin_tree(&root)?;
     resolve::resolve(cluster, nixpkgs, tree_pin)
+}
+
+/// The nixpkgs pin `apply` authors under: the committed resolution while the
+/// declared branch stands, a fresh one when it moves — so an apply never
+/// silently advances the pin, and `palm update` is the verb that does.
+fn nixpkgs_pin(cluster: &Path, branch: &str) -> Result<NixpkgsPin> {
+    if let Ok(text) = std::fs::read_to_string(cluster.join("cluster.lock"))
+        && let Ok(lock) = protocol::Lock::parse(&text)
+        && lock.nixpkgs.branch == branch
+    {
+        return Ok(lock.nixpkgs);
+    }
+    resolve_nixpkgs(branch)
+}
+
+/// Resolve a nixpkgs branch to its pin — the one resolution that needs the
+/// network, performed by `apply` when the branch moves and by `update` on
+/// demand.
+fn resolve_nixpkgs(branch: &str) -> Result<NixpkgsPin> {
+    let out = proc::output(
+        Command::new("nix")
+            .args(["flake", "metadata", "--json"])
+            .arg(format!("github:nixos/nixpkgs/{branch}")),
+        "nix flake metadata",
+    )?;
+    let json: serde_json::Value =
+        serde_json::from_slice(out.as_bytes()).context("parsing nix flake metadata output")?;
+    let locked = &json["locked"];
+    let field = |name: &str| {
+        locked[name]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("nix flake metadata reported no locked {name}"))
+    };
+    Ok(NixpkgsPin::github(
+        branch.to_string(),
+        field("rev")?,
+        field("narHash")?,
+    ))
 }
 
 /// `palm update` — refresh the cluster's nixpkgs pin to its branch's newest
@@ -71,13 +113,13 @@ pub fn update(cluster: &Path) -> Result<()> {
         .with_context(|| format!("reading {}", manifest_path.display()))?;
     let manifest = crate::manifest::Manifest::parse(&text)?;
 
-    let nixpkgs = nix::resolve_nixpkgs(&manifest.cluster.nixpkgs)?;
+    let nixpkgs = resolve_nixpkgs(&manifest.cluster.nixpkgs)?;
     println!(
         "nixpkgs `{}` → {}",
         manifest.cluster.nixpkgs,
         repo::short(&nixpkgs.rev)
     );
-    let tree_pin = nix::pin_tree(&root)?;
+    let tree_pin = builder::store::pin_tree(&root)?;
     let resolved = resolve::resolve(cluster, nixpkgs, tree_pin)?;
     resolved.commit()?;
     resolved.report();

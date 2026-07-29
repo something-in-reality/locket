@@ -5,12 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use protocol::lock::File;
 use walkdir::WalkDir;
-
-/// The three root directories, in the order files are placed.
-pub const ROOTS: [&str; 3] = ["features", "settings", "users"];
 
 /// The placement trees a selection may carry at any depth.
 const TREES: [&str; 2] = ["home", "root"];
@@ -143,37 +140,6 @@ fn ancestors(rel: &str) -> Vec<String> {
         .collect()
 }
 
-/// Copy every file under `src` to `dst`, symlinks kept as symlinks — a NAR
-/// distinguishes a link from its target, so a link copied as a file would
-/// hash the staged tree away from every tree derived from a rev. `.secret`
-/// files travel too: sealed bytes ride the closure like any other file.
-pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
-    if !src.exists() {
-        return Ok(());
-    }
-    for entry in WalkDir::new(src).sort_by_file_name() {
-        let entry = entry.with_context(|| format!("walking {}", src.display()))?;
-        if entry.file_type().is_dir() {
-            continue;
-        }
-        let to = dst.join(entry.path().strip_prefix(src).expect("walked under src"));
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        if entry.file_type().is_symlink() {
-            let target = std::fs::read_link(entry.path())
-                .with_context(|| format!("reading the link {}", entry.path().display()))?;
-            std::os::unix::fs::symlink(&target, &to)
-                .with_context(|| format!("linking {}", to.display()))?;
-        } else {
-            std::fs::copy(entry.path(), &to)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,20 +223,5 @@ mod tests {
         std::fs::create_dir_all(repo.path().join("features")).unwrap();
         let err = placed_files(repo.path(), "features", "ghost", &[]).unwrap_err();
         assert!(err.to_string().contains("vocabulary"), "{err}");
-    }
-
-    #[test]
-    fn copy_tree_keeps_links_and_secrets() {
-        let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
-        write(src.path(), "features/a/default.nix", "{ }");
-        write(src.path(), "features/a/root/etc/k.secret", "sealed");
-        std::os::unix::fs::symlink("default.nix", src.path().join("features/a/link.nix")).unwrap();
-
-        copy_tree(src.path(), dst.path()).unwrap();
-
-        assert!(dst.path().join("features/a/root/etc/k.secret").exists());
-        let link = dst.path().join("features/a/link.nix");
-        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
     }
 }

@@ -720,6 +720,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "builder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "protocol",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4737,6 +4749,7 @@ dependencies = [
  "age",
  "anyhow",
  "belmont-log",
+ "builder",
  "flate2",
  "hex",
  "hkdf",
@@ -4761,6 +4774,7 @@ name = "palm-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "builder",
  "clap",
  "palm",
  "tracing",

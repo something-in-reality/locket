@@ -186,7 +186,7 @@ fn the_compose_fixture_is_the_lock_resolve_authors() {
         .iter()
         .collect();
     let (nixpkgs, _) = pins();
-    let tree = palm::nix::pin_tree(&fixture).expect("pin the fixture tree");
+    let tree = builder::store::pin_tree(&fixture).expect("pin the fixture tree");
     let resolved = palm::resolve::resolve(&fixture.join("clusters/fixture"), nixpkgs, tree)
         .expect("resolve the fixture");
 

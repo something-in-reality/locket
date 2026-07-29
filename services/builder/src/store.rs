@@ -1,16 +1,21 @@
-//! The store edge: the tree pin, and the staging that computes it. The
-//! staged tree is the three roots exactly as a rev would hold them —
-//! `.secret` files included, symlinks kept — so the pin agrees with any
-//! tree `fetchTree` derives from a commit.
+//! The store edge: the tree pin, the staging that computes it, and the one
+//! build entry. The staged tree is the three roots exactly as a rev would
+//! hold them — `.secret` files included, symlinks kept — so the pin agrees
+//! with any tree `fetchTree` derives from a commit. Both invocations meet
+//! here: `palm build` against the operator's working tree, the daemon duty
+//! against a fetched rev.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use protocol::lock::{NixpkgsPin, TreePin};
+use protocol::lock::TreePin;
+use walkdir::WalkDir;
 
 use crate::proc;
-use crate::tree;
+
+/// The three root directories a tree pin covers, in placement order.
+pub const ROOTS: [&str; 3] = ["features", "settings", "users"];
 
 /// Hash the three roots into the lock's tree pin — the hash alone, never a
 /// store path: a store path is machine-local and collectable, and the build
@@ -30,49 +35,41 @@ pub fn pin_tree(repo: &Path) -> Result<TreePin> {
 /// the store — never the clusters, never the repo's own git state.
 pub fn stage_roots(repo: &Path) -> Result<tempfile::TempDir> {
     let tmp = tempfile::tempdir().context("tempdir for the tree")?;
-    for root in tree::ROOTS {
-        tree::copy_tree(&repo.join(root), &tmp.path().join(root))?;
+    for root in ROOTS {
+        copy_tree(&repo.join(root), &tmp.path().join(root))?;
     }
     Ok(tmp)
 }
 
-/// Resolve a nixpkgs branch to its pin — the one resolution that needs the
-/// network, performed by `apply` when the branch moves and by `update` on
-/// demand.
-pub fn resolve_nixpkgs(branch: &str) -> Result<NixpkgsPin> {
-    let out = proc::output(
-        Command::new("nix")
-            .args(["flake", "metadata", "--json"])
-            .arg(format!("github:nixos/nixpkgs/{branch}")),
-        "nix flake metadata",
-    )?;
-    let json: serde_json::Value =
-        serde_json::from_slice(out.as_bytes()).context("parsing nix flake metadata output")?;
-    let locked = &json["locked"];
-    let field = |name: &str| {
-        locked[name]
-            .as_str()
-            .map(str::to_owned)
-            .with_context(|| format!("nix flake metadata reported no locked {name}"))
-    };
-    Ok(NixpkgsPin::github(
-        branch.to_string(),
-        field("rev")?,
-        field("narHash")?,
-    ))
-}
-
-/// The nixpkgs pin `apply` authors under: the committed resolution while the
-/// declared branch stands, a fresh one when it moves — so an apply never
-/// silently advances the pin, and `palm update` is the verb that does.
-pub fn nixpkgs_pin(cluster: &Path, branch: &str) -> Result<NixpkgsPin> {
-    if let Ok(text) = std::fs::read_to_string(cluster.join("cluster.lock"))
-        && let Ok(lock) = protocol::Lock::parse(&text)
-        && lock.nixpkgs.branch == branch
-    {
-        return Ok(lock.nixpkgs);
+/// Copy every file under `src` to `dst`, symlinks kept as symlinks — a NAR
+/// distinguishes a link from its target, so a link copied as a file would
+/// hash the staged tree away from every tree derived from a rev. `.secret`
+/// files travel too: sealed bytes ride the closure like any other file.
+pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    if !src.exists() {
+        return Ok(());
     }
-    resolve_nixpkgs(branch)
+    for entry in WalkDir::new(src).sort_by_file_name() {
+        let entry = entry.with_context(|| format!("walking {}", src.display()))?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let to = dst.join(entry.path().strip_prefix(src).expect("walked under src"));
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        if entry.file_type().is_symlink() {
+            let target = std::fs::read_link(entry.path())
+                .with_context(|| format!("reading the link {}", entry.path().display()))?;
+            std::os::unix::fs::symlink(&target, &to)
+                .with_context(|| format!("linking {}", to.display()))?;
+        } else {
+            std::fs::copy(entry.path(), &to)
+                .with_context(|| format!("copying {}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Re-materialise the roots into the store for a build, verifying the store
@@ -102,10 +99,11 @@ pub fn add_roots(repo: &Path, pin: &TreePin) -> Result<PathBuf> {
     Ok(PathBuf::from(out.trim()))
 }
 
-/// The belmont flake palm evaluates compose from: pinned into the binary at
-/// its own build, so the Rust that authored the lock and the Nix that reads
-/// it are the same revision. The value is a flake URL; a bare path — the
-/// store path a release build carries — gets the `path:` scheme it means.
+/// The belmont flake compose is evaluated from: pinned into palm at its own
+/// build and rendered into a builder host's duty environment, so the Rust
+/// that authored the lock and the Nix that reads it are the same revision.
+/// The value is a flake URL; a bare path — the store path a release build
+/// carries — gets the `path:` scheme it means.
 ///
 /// A dev build falls back to the workspace as `git+file:`, so the source
 /// filter is git's and the tree that reaches the store is the tree that is
@@ -116,8 +114,9 @@ fn belmont_flake() -> String {
         .or_else(|| std::env::var("BELMONT_FLAKE").ok())
     else {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the palm crate sits inside the workspace");
+            .ancestors()
+            .nth(2)
+            .expect("the builder crate sits at services/builder");
         return format!("git+file://{}", workspace.display());
     };
     if flake.starts_with('/') {
@@ -127,9 +126,19 @@ fn belmont_flake() -> String {
     }
 }
 
+/// The topology as compose's injected argument: endpoint ids as hex.
+pub fn topology_json(topology: &protocol::Topology) -> Result<String> {
+    let hex = |ids: &[Vec<u8>]| -> Vec<String> { ids.iter().map(hex::encode).collect() };
+    serde_json::to_string(&serde_json::json!({
+        "log": hex(&topology.log),
+        "object": hex(&topology.object),
+    }))
+    .context("rendering topology")
+}
+
 /// Build one attribute of a host's system through `composeLock`, with the
-/// two store paths and the topology injected — `palm build`'s closure half.
-/// Always local; the builder service is the same evaluation as a daemon.
+/// two store paths and the topology injected — the one entry a closure is
+/// built through, whichever invocation drives it.
 pub fn build_attr(
     repo: &Path,
     lock_rendered: &str,
@@ -175,4 +184,30 @@ pub fn build_attr(
         "nix build",
     )?;
     Ok(PathBuf::from(out.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn copy_tree_keeps_links_and_secrets() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        write(src.path(), "features/a/default.nix", "{ }");
+        write(src.path(), "features/a/root/etc/k.secret", "sealed");
+        std::os::unix::fs::symlink("default.nix", src.path().join("features/a/link.nix")).unwrap();
+
+        copy_tree(src.path(), dst.path()).unwrap();
+
+        assert!(dst.path().join("features/a/root/etc/k.secret").exists());
+        let link = dst.path().join("features/a/link.nix");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
 }

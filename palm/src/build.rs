@@ -9,10 +9,11 @@ use std::process::Command;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+use builder::store::{build_attr, topology_json};
 use protocol::Credential;
 
 use crate::seed::{Seed, host_root, topology};
-use crate::{check, nix, resolve};
+use crate::{check, resolve};
 
 /// `<cluster-dir>/<host>`: the path names the cluster and the last segment
 /// the host.
@@ -72,7 +73,7 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
                 .builder
                 .as_ref()
                 .map_or((2, 0), |b| (b.jobs, b.cores));
-            nix::build_attr(
+            build_attr(
                 &resolved.root,
                 &resolved.rendered,
                 &target.host,
@@ -83,7 +84,7 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
             )
         })
         .transpose()?;
-    let uki = uki_file(&nix::build_attr(
+    let uki = uki_file(&build_attr(
         &resolved.root,
         &resolved.rendered,
         &target.host,
@@ -110,16 +111,6 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         image.name
     );
     Ok(())
-}
-
-/// The topology as compose's injected argument: endpoint ids as hex.
-fn topology_json(topology: &protocol::Topology) -> Result<String> {
-    let hex = |ids: &[Vec<u8>]| -> Vec<String> { ids.iter().map(hex::encode).collect() };
-    serde_json::to_string(&serde_json::json!({
-        "log": hex(&topology.log),
-        "object": hex(&topology.object),
-    }))
-    .context("rendering topology")
 }
 
 /// The UKI inside the built attr: `system.build.uki` is a directory holding
