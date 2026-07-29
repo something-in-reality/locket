@@ -1,49 +1,68 @@
 # belmont
 
-The 012 platform: `palm` (author & release — manifest → resolve → lock → push, the one trigger;
-each member pulls Deploy facts off the log and converges its host), `member` (the member daemon:
-the iroh mesh),
-`event-log` (the iggy log client), `runtime` (the wasmtime app host), `wit/` (vendored interfaces),
-`template/` (the app scaffold `palm new` stamps). `~/infra` is the data repo palm reads; member links
-palm for the lock, the medium, the deploy-plane wire and the converge steps.
+belmont is the 012 platform: declared clusters of NixOS hosts, joined by a mesh, running application
+code as WebAssembly components. The platform owns deployment, transport and state, so apps stay
+functional transforms.
 
-Design authority lives in `~/docs/transcripts/` and its rulings, not in this file's history.
-Invariants and the app grammar are under active design (transcripts/001): treat prior claims of
-"invariant" or "standing rule" as unratified until the definition document exists. Standard
-terminology always (Unix, Nix, Rust, event sourcing); coin nothing new. Every new concept —
-interface, grammar word, provider resource, credential, policy — needs dyl's sign-off before it
-lands; implementation behind ratified interfaces is Claude's, freely. No temporary solutions:
-design the long-term thing, then build it once.
+## Components
 
-## Comments
+`palm` is the operator tool. It reads `~/infra` — the cluster-data repo of cluster declarations,
+features and sealed secrets — authors the lock, and converges cloud resources. Every host runs a
+daemon that converges from the log. The log client fronts iggy, the runtime hosts wasmtime
+components, and the nix tree turns a lock into a machine.
 
-A comment earns its place only by saying what the code cannot:
+## Working towards
 
-- Module docs (`//!`): 1–3 lines — the module's one job and its place in the pipeline.
-- Item docs: only for exported items whose contract isn't evident from name + signature.
-- Inline: only a non-obvious why — an invariant, a constraint from outside the code.
+The restructure settled in `~/docs/transcripts/001/claude/049.md`:
 
-Never: restating the type, implementation details on definitions, decision history, negated
-alternatives, hedging, narration. Delete stale comments on sight.
+```
+protocol/          the wire
+palm/              parser, composer, driver
+image/             disk assembly
+nix/               store, build, activation
+mesh/              identity, endpoint, dispatch
+runtime/           wasmtime
+belmont-nixos/     the NixOS daemon
+belmont-embedded/  the embedded daemon
+services/          log, object, builder
+app-services/      database, sandbox
+template/          app template
+```
 
-## Names
+```
+palm check      validate a declaration
+palm build      a stamped image for one host
+palm apply      author the lock, converge the cloud
+palm release    publish a build
+palm status     cluster readiness
+```
 
-Role over implementation: `log`, `cache`, `database`, `builder`, `network` — never iggy, attic,
-postgres, iroh. Units and binaries carry the `012-` prefix; crates and WIT packages keep plain
-names. State facts mathematically ("apps are functions"), not as metaphor.
+## Conventions
 
-## Gates
+Design authority is `~/docs/transcripts/`; the newest numbered document holds. New concepts and
+interfaces are designed and reviewed deliberately; once a framework is agreed, implementation
+details are Claude's.
 
-Two tiers. The inner loop is cargo, incremental and warm: `cargo clippy --workspace -- -D warnings`
-+ `cargo nextest run` + `nix fmt` before each commit. The landing gate is `nix flake check`
-(hermetic) — once per landing, before any push; never per-commit.
+Follow Ousterhout's principles when writing code. A comment states affirmatively what the code
+beside it is for and how it is used, NEVER use negation; decisions, history and alternatives
+live in the transcripts. Treat a stale comment as stale rather than as a constraint — a comment
+describing a constraint tends to produce a workaround, when stepping back and redesigning would
+dissolves the problem.
 
-Always build through `nix develop` (sccache). One build process at a time on dev (5 cores):
-cap cargo with `-j 3` and nix with `--max-jobs 2 --cores 2` — concurrent builds have crashed
-the box. Heavy or foreign-arch builds go to a remote builder (`nix build --store ssh-ng://…
---eval-store auto`), never emulated locally.
+Names are roles — log, object, builder, database. Units, binaries and paths carry the `belmont-`
+prefix; crates and WIT packages keep plain names. `012` is the company, not the system.
 
-## Deploys
+- Complexity is the cost that matters.
+- State is minimised and derived.
+- One way of doing a thing.
+- Standard mechanisms over invented ones.
+- Special-case handling signals a missing abstraction, usually an upstream one; delete rather than
+  work around.
+- The interface is the design: the CLI and the config grammar settle first.
+- Parse rather than validate. Types carry the guarantee and invalid states stay unrepresentable.
+- Design the long-term shape and build it once.
+- Deep modules, narrow interfaces.
+- Naming is design review.
+- Pre-production — refresh the system in place of writing a migration.
 
-Deploys are routine — run them as needed, repos pushed first. The operator holds native SSH to
-dev independent of the mesh; the `ssh` feature in infra carries it and must not be removed.
+Targeted `cargo nextest` while developing; `nix flake check` for the full suite.
