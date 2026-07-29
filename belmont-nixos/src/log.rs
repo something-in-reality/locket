@@ -55,9 +55,9 @@ impl Reach {
     /// The fallback stays in the round because a log transition's fact
     /// names the new home before the new home answers — the outgoing log
     /// keeps this member reachable until the incoming one is. Every leg is
-    /// deadlined below this call (the connect in the client, the dial and
-    /// every exchange in the mesh transport), so the round costs attempts,
-    /// never a hang.
+    /// deadlined below this call (the loopback connect in the client, the
+    /// dial and every exchange in the mesh transport), so the round costs
+    /// attempts, never a hang.
     ///
     /// A genesis log host reaches here with its broker already beside it:
     /// the machine boots into the pool's closure and `crate::genesis` has

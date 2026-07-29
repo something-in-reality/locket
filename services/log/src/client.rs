@@ -39,8 +39,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
 
-/// A dead broker costs this much at open, not a hang: the connect is
-/// bounded here for both transports.
+/// A dead loopback broker costs this much at open, not a hang: the socket
+/// beside this process carries no deadline of its own, so the open is
+/// bounded here. The mesh open carries the transport's own deadlines — the
+/// dial, and the login's exchange with the heal behind it — and composes
+/// those instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the outer bound leaves above the mesh transport's whole heal — room
@@ -156,24 +159,35 @@ impl Log {
     /// as itself, the seed-holder as either. No credential is ever read from
     /// a file, so none has to be delivered to one.
     pub async fn open(at: At, user: &str, credential: &str) -> Result<Self> {
-        let (client, broker): (Arc<dyn Client>, String) = match at {
+        let client: Arc<dyn Client> = match at {
             At::Local(addr) => {
-                let client = IggyClient::from_connection_string(&format!(
-                    "iggy://{user}:{credential}@{addr}"
-                ))
-                .context("broker connection string")?;
-                (Arc::new(client), addr)
+                let client: Arc<dyn Client> = Arc::new(
+                    IggyClient::from_connection_string(&format!(
+                        "iggy://{user}:{credential}@{addr}"
+                    ))
+                    .context("broker connection string")?,
+                );
+                tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
+                    .await
+                    .with_context(|| format!("the log at {addr} did not answer"))?
+                    .with_context(|| format!("connect to the log at {addr}"))?;
+                client
             }
             At::Mesh(endpoint, addr) => {
                 let id = addr.id.to_string();
-                let client = mesh::MeshClient::new(endpoint, addr, user, credential);
-                (Arc::new(client), id)
+                let client: Arc<dyn Client> =
+                    Arc::new(mesh::MeshClient::new(endpoint, addr, user, credential));
+                // The dial and the login behind it are deadlined inside the
+                // transport, and a first-contact relay dial spends the whole
+                // of them; a bound here would only collapse the two to its
+                // own and cut a dial that was still going to arrive.
+                client
+                    .connect()
+                    .await
+                    .with_context(|| format!("connect to the log on {id}"))?;
+                client
             }
         };
-        tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
-            .await
-            .with_context(|| format!("the log at {broker} did not answer"))?
-            .context("connect to the log")?;
         Ok(Self::with(client))
     }
 
