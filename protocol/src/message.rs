@@ -34,9 +34,12 @@ pub fn content_type_for(full_name: &str) -> String {
 }
 
 /// [`content_type_for`] read backwards: the message a content type names, or
-/// `None` when it names none.
+/// `None` when it names none. The name ends where the media type's next
+/// parameter begins, so a payload that arrives carrying more of them — the
+/// floor relays foreign content types verbatim — still names its message.
 pub fn message_name(content_type: &str) -> Option<&str> {
-    content_type.split("type=").nth(1)
+    let name = content_type.split_once("type=")?.1;
+    Some(name.split(';').next().unwrap_or(name).trim())
 }
 
 impl Topology {
@@ -126,6 +129,10 @@ mod tests {
         let ct = content_type::<Build>();
         assert_eq!(ct, "application/x-protobuf; type=belmont.v1.Build");
         assert_eq!(message_name(&ct), Some("belmont.v1.Build"));
+        assert_eq!(
+            message_name("application/x-protobuf; type=belmont.v1.Build; charset=utf-8"),
+            Some("belmont.v1.Build")
+        );
         assert_eq!(message_name("application/json"), None);
     }
 }
