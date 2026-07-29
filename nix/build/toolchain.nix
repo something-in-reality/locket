@@ -53,14 +53,15 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time, image/tests holds the ESP credential
-          # `checks.credential-envelope` puts through systemd, and
-          # protocol/pool.json is the pool contract its pinning test reads —
-          # keep all three.
+          # filterCargoSources drops non-Rust files; four sets the build
+          # reads must survive it: the WIT bindgen compiles, the `.proto`
+          # schemas protocol's build script compiles, image/tests' ESP
+          # credential `checks.credential-envelope` puts through systemd, and
+          # protocol/pool.json — the pool contract its pinning test reads.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
+            || (lib.hasSuffix ".proto" path)
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
             || craneLib.filterCargoSources path type;
