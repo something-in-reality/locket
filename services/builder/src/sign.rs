@@ -34,11 +34,11 @@ pub fn secret_key(root: &HostRoot, cluster: &str, host: &str) -> Zeroizing<Strin
     let mut bytes = Zeroizing::new([0u8; 64]);
     bytes[..32].copy_from_slice(key.as_bytes());
     bytes[32..].copy_from_slice(key.verifying_key().as_bytes());
-    Zeroizing::new(format!(
-        "{}:{}",
-        key_name(cluster, host),
-        BASE64.encode(*bytes)
-    ))
+    // Encoded in place into the zeroizing string: no plain intermediate
+    // copy of the secret survives on the heap.
+    let mut rendered = Zeroizing::new(format!("{}:", key_name(cluster, host)));
+    BASE64.encode_string(bytes.as_slice(), &mut rendered);
+    rendered
 }
 
 /// The public half in trusted-public-keys form — `<name>:base64(public)`.

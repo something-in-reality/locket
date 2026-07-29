@@ -89,7 +89,7 @@ mod tests {
         let lock = verify(repo.path(), "dev").unwrap();
         assert_eq!(lock.cluster, "dev");
 
-        // The wrong cluster name is refused before any hashing.
+        // A cluster the rev never declared has no lock to read.
         let err = format!("{:#}", verify(repo.path(), "prod").unwrap_err());
         assert!(err.contains("reading"), "{err}");
 

@@ -121,19 +121,6 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     let folding = store_b.clone();
     let follow_log = open(&broker).await;
     tokio::spawn(async move { folding.follow(&follow_log).await });
-    // The holder's pull, on a fast tick: replicate's loop with the sleep
-    // turned down, since the proof should converge in seconds.
-    {
-        let (store, ep) = (store_b.clone(), ep_b.clone());
-        let peers = Peers::among([ep_a.addr(), ep_b.addr()], ep.id());
-        assert!(peers.hosting());
-        tokio::spawn(async move {
-            loop {
-                object::replicate::sync(&store, &ep, &peers).await.ok();
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        });
-    }
 
     // The topology BUILD carries: both holders, some log host.
     let topology = Topology::of(&[ep_a.id()], &[ep_a.id(), ep_b.id()]);
@@ -169,8 +156,32 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         }
     });
 
-    // Both hosts deploy, and only after the other holder has the closure.
+    // The wait is real: the other holder is not pulling yet, so the duty
+    // publishes the first closure's facts and then withholds every Deploy.
     let reader = open(&broker).await;
+    until("the closure facts never published", async || {
+        !reader.replay(protocol::CLOSURE).await.unwrap().is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        reader.replay(DEPLOY).await.unwrap().is_empty(),
+        "a deploy landed while an object host lacked the closure"
+    );
+
+    // The holder starts pulling — replicate's loop on a fast tick — and the
+    // deploys follow.
+    {
+        let (store, ep) = (store_b.clone(), ep_b.clone());
+        let peers = Peers::among([ep_a.addr(), ep_b.addr()], ep.id());
+        assert!(peers.hosting());
+        tokio::spawn(async move {
+            loop {
+                object::replicate::sync(&store, &ep, &peers).await.ok();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
     until("the deploys never landed", async || {
         reader.replay(DEPLOY).await.unwrap().len() >= 2
     })
@@ -209,7 +220,8 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     }
 
     // A re-published BUILD of the same revision is already done: the
-    // derivation skips it. A new revision builds and deploys again.
+    // derivation skips it — settled before rev-2 enters, so the skip is
+    // what this proves rather than newest-wins batch collapse.
     log.publish(
         BUILD,
         &Build {
@@ -219,6 +231,14 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     )
     .await
     .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        reader.replay(DEPLOY).await.unwrap().len(),
+        2,
+        "rev-1's re-publication redeployed something"
+    );
+
+    // A new revision builds and deploys again.
     log.publish(
         BUILD,
         &Build {
@@ -229,11 +249,9 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     .await
     .unwrap();
     until("rev-2 never deployed", async || {
-        let deploys = reader.replay(DEPLOY).await.unwrap();
-        deploys.len() >= 4
+        reader.replay(DEPLOY).await.unwrap().len() >= 4
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let deploys: Vec<Deploy> = reader
         .replay(DEPLOY)
         .await
@@ -241,10 +259,6 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         .iter()
         .map(|event| event.decode().unwrap())
         .collect();
-    assert_eq!(
-        deploys.len(),
-        4,
-        "rev-1's re-publication redeployed nothing: {deploys:?}"
-    );
+    assert_eq!(deploys.len(), 4);
     assert!(deploys[2..].iter().all(|d| d.revision == "rev-2"));
 }

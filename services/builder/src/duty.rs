@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use belmont_log::{Fact, Fold, Log};
 use iroh_blobs::Hash;
 use mesh::endpoint::EndpointAddr;
@@ -139,16 +139,27 @@ pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()>
 /// One pass: every host the newest BUILD's lock declares whose latest
 /// Deploy does not carry that revision gets built, published, made durable,
 /// and deployed — in declaration order, one at a time; dispatch policy is
-/// parked with the builder redesign.
+/// parked with the builder redesign. The pass reads a snapshot: a BUILD
+/// arriving mid-pass supersedes on the next derive, and the pass in flight
+/// finishes its host list at the revision it started — convergence comes
+/// from the following pass, never from interrupting this one. One host's
+/// failure is reported and the rest still deploy; the pass fails at the
+/// end, naming every host that did not.
 async fn pass<P: Produce>(state: &State, deps: &Deps<P>) -> Result<()> {
     let Some((_, build)) = &state.build else {
         return Ok(());
     };
-    let topology = build
-        .topology
-        .as_ref()
-        .context("the BUILD fact carries no topology — nothing to render members from")?;
+    let Some(topology) = build.topology.as_ref() else {
+        // Malformed intent, not work: nothing renders members without a
+        // topology, and erroring would hot-loop the retry on the same fact.
+        warn!(
+            revision = %repo::short(&build.revision),
+            "the newest BUILD carries no topology — nothing derives from it"
+        );
+        return Ok(());
+    };
     let hosts = deps.produce.hosts(&build.revision).await?;
+    let mut failed = Vec::new();
     for host in hosts {
         if state
             .deployed
@@ -157,30 +168,53 @@ async fn pass<P: Produce>(state: &State, deps: &Deps<P>) -> Result<()> {
         {
             continue;
         }
-        info!(host = %host, revision = %repo::short(&build.revision), "building");
-        let built = deps
-            .produce
-            .produce(&build.revision, topology, &host)
-            .await?;
-        for fact in &built.facts {
-            deps.publisher.publish(CLOSURE, fact).await?;
+        if let Err(e) = deploy(deps, build, topology, &host).await {
+            warn!(host = %host, error = format!("{e:#}"), "the host did not deploy");
+            failed.push(host);
         }
-        durable(deps, topology, &built).await?;
-        deps.publisher
-            .publish(
-                DEPLOY,
-                &Deploy {
-                    host: host.clone(),
-                    closure: built.toplevel.clone(),
-                    revision: build.revision.clone(),
-                    // Verbatim from the BUILD: an observer reads what the
-                    // host was told without replaying BUILD.
-                    topology: Some(topology.clone()),
-                },
-            )
-            .await?;
-        info!(host = %host, closure = %built.toplevel, "deployed");
     }
+    if !failed.is_empty() {
+        bail!(
+            "{} of the lock's hosts did not deploy at {} ({}) — the retry re-derives",
+            failed.len(),
+            repo::short(&build.revision),
+            failed.join(", ")
+        );
+    }
+    Ok(())
+}
+
+/// One host's leg of the pass: build, publish the facts, hold the deploy
+/// until the closure is durable, publish it.
+async fn deploy<P: Produce>(
+    deps: &Deps<P>,
+    build: &Build,
+    topology: &Topology,
+    host: &str,
+) -> Result<()> {
+    info!(host = %host, revision = %repo::short(&build.revision), "building");
+    let built = deps
+        .produce
+        .produce(&build.revision, topology, host)
+        .await?;
+    for fact in &built.facts {
+        deps.publisher.publish(CLOSURE, fact).await?;
+    }
+    durable(deps, topology, &built).await?;
+    deps.publisher
+        .publish(
+            DEPLOY,
+            &Deploy {
+                host: host.to_string(),
+                closure: built.toplevel.clone(),
+                revision: build.revision.clone(),
+                // Verbatim from the BUILD: an observer reads what the
+                // host was told without replaying BUILD.
+                topology: Some(topology.clone()),
+            },
+        )
+        .await?;
+    info!(host = %host, closure = %built.toplevel, "deployed");
     Ok(())
 }
 
@@ -247,46 +281,78 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, built: &Built) -> Resul
 /// The real chain: fetch the declared remote at the revision, verify the
 /// fetched lock, build the host's toplevel through the one entry, sign it
 /// as this host's derived key, ingest it into the local store. The nix
-/// invocations block, so they run on the blocking pool — the runtime never
-/// hosts a build.
+/// invocations block, so they run under `block_in_place` — the object
+/// crate's own pattern; the runtime never hosts a build.
 pub struct Machinery {
     /// Who this builder is — the credential's word.
-    pub cluster: String,
-    pub host: String,
-    pub host_root: protocol::HostRoot,
+    cluster: String,
+    host: String,
+    host_root: protocol::HostRoot,
     /// The declared remote, rendered from the lock into the duty's config.
-    pub repo: String,
-    pub store: object::Store,
+    repo: String,
+    store: object::Store,
+    /// The pass asks for one revision several times — the host list, then
+    /// each host's build; fetch and verify (a staging and a hash) run once
+    /// per revision, and the parse is what repeats.
+    checkout: std::sync::Mutex<Option<Checkout>>,
+}
+
+struct Checkout {
+    revision: String,
+    fetched: std::path::PathBuf,
+    rendered: String,
+}
+
+impl Machinery {
+    pub fn new(
+        cluster: String,
+        host: String,
+        host_root: protocol::HostRoot,
+        repo: String,
+        store: object::Store,
+    ) -> Self {
+        Machinery {
+            cluster,
+            host,
+            host_root,
+            repo,
+            store,
+            checkout: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The revision's tree and verified lock, fetched once.
+    fn checkout(&self, revision: &str) -> Result<(std::path::PathBuf, protocol::Lock)> {
+        let mut held = self.checkout.lock().expect("checkout cache");
+        if let Some(checkout) = held.as_ref()
+            && checkout.revision == revision
+        {
+            return Ok((
+                checkout.fetched.clone(),
+                protocol::Lock::parse(&checkout.rendered)?,
+            ));
+        }
+        let fetched = repo::fetch(&self.repo, revision)?;
+        let lock = verify::verify(&fetched, &self.cluster)?;
+        *held = Some(Checkout {
+            revision: revision.to_string(),
+            fetched: fetched.clone(),
+            rendered: lock.to_json()?,
+        });
+        Ok((fetched, lock))
+    }
 }
 
 impl Produce for Machinery {
     async fn hosts(&self, revision: &str) -> Result<Vec<String>> {
-        let cluster = self.cluster.clone();
-        let url = self.repo.clone();
-        let revision = revision.to_string();
-        let lock = tokio::task::spawn_blocking(move || {
-            verify::verify(&repo::fetch(&url, &revision)?, &cluster)
-        })
-        .await
-        .context("the fetch task died")??;
+        let (_, lock) = tokio::task::block_in_place(|| self.checkout(revision))?;
         Ok(lock.hosts.keys().cloned().collect())
     }
 
     async fn produce(&self, revision: &str, topology: &Topology, host: &str) -> Result<Built> {
-        let cluster = self.cluster.clone();
-        // HostRoot carries no Clone — one copy per boot is the discipline —
-        // so the blocking task gets its own reconstruction.
-        let signer = (
-            self.host.clone(),
-            protocol::HostRoot::new(*self.host_root.as_bytes()),
-        );
-        let url = self.repo.clone();
-        let revision = revision.to_string();
-        let host = host.to_string();
         let topology = store::topology_json(topology)?;
-        let toplevel = tokio::task::spawn_blocking(move || -> Result<_> {
-            let fetched = repo::fetch(&url, &revision)?;
-            let lock = verify::verify(&fetched, &cluster)?;
+        let toplevel = tokio::task::block_in_place(|| -> Result<_> {
+            let (fetched, lock) = self.checkout(revision)?;
             let (jobs, cores) = lock
                 .services
                 .builder
@@ -295,17 +361,15 @@ impl Produce for Machinery {
             let toplevel = store::build_attr(
                 &fetched,
                 &lock.to_json()?,
-                &host,
+                host,
                 &topology,
                 "toplevel",
                 jobs,
                 cores,
             )?;
-            sign::closure(&signer.1, &cluster, &signer.0, &toplevel)?;
+            sign::closure(&self.host_root, &self.cluster, &self.host, &toplevel)?;
             Ok(toplevel)
-        })
-        .await
-        .context("the build task died")??;
+        })?;
         let facts = object::ingest::closure(&self.store, &toplevel).await?;
         Ok(Built {
             toplevel: toplevel.display().to_string(),

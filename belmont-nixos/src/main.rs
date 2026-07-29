@@ -156,7 +156,9 @@ async fn duties(
         let store = store.clone();
         let log_hosts = log_hosts.to_vec();
         let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
-        let root = *credential.host_root.as_bytes();
+        // The task's own copy of the root stays in a zeroizing carrier; the
+        // per-retry reconstruction below is transient by construction.
+        let root = protocol::HostRoot::new(*credential.host_root.as_bytes());
         tokio::spawn(async move {
             const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
             loop {
@@ -164,13 +166,13 @@ async fn duties(
                     endpoint: endpoint.clone(),
                     store: store.clone(),
                     publisher: log::open(&endpoint, at_log_home, &log_hosts).await,
-                    produce: builder::Machinery {
-                        cluster: cluster.clone(),
-                        host: host.clone(),
-                        host_root: protocol::HostRoot::new(root),
-                        repo: repo.clone(),
-                        store: store.clone(),
-                    },
+                    produce: builder::Machinery::new(
+                        cluster.clone(),
+                        host.clone(),
+                        protocol::HostRoot::new(*root.as_bytes()),
+                        repo.clone(),
+                        store.clone(),
+                    ),
                     wait: builder::Wait::default(),
                 };
                 let duty_log = log::open(&endpoint, at_log_home, &log_hosts).await;
