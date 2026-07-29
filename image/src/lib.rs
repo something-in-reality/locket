@@ -8,6 +8,7 @@
 //! and by the module that mounts the pool and grows it on first boot.
 
 mod disk;
+mod envelope;
 mod esp;
 mod name;
 mod pool;
@@ -255,7 +256,10 @@ mod tests {
 
     /// The two files a machine is: a UKI that is every host's, and a
     /// credential that is one host's, at the path systemd-stub reads on every
-    /// boot.
+    /// boot. `tests/belmont.cred` is that second file for this host and
+    /// `tests/belmont` what a boot lays under it, held here byte for byte
+    /// because they are the pair `checks.credential-envelope` puts through
+    /// systemd's own reader.
     #[test]
     fn the_esp_carries_the_uki_and_the_credential() {
         let dir = tempfile::tempdir().unwrap();
@@ -277,7 +281,14 @@ mod tests {
             fs::read(&uki).unwrap()
         );
 
-        let read = Credential::decode(&in_esp(&out, "loader/credentials/belmont.cred")).unwrap();
+        let cred = String::from_utf8(in_esp(&out, "loader/credentials/belmont.cred")).unwrap();
+        assert_eq!(cred, include_str!("../tests/belmont.cred"));
+
+        let (name, payload) = envelope::open(&cred);
+        assert_eq!(name, protocol::CREDENTIAL);
+        assert_eq!(payload, include_bytes!("../tests/belmont"));
+
+        let read = Credential::decode(&payload).unwrap();
         assert_eq!(read.cluster, "dev");
         assert_eq!(read.host, "dev-3");
         assert_eq!(read.host_root.as_bytes(), &[7; 32]);

@@ -4,11 +4,13 @@
 #
 # The credential's whole path, verified against systemd v257:
 #   1. Image assembly writes ESP:/loader/credentials/belmont.cred — the
-#      belmont.v1.Credential bytes wrapped by
-#      `systemd-creds encrypt --with-key=null --name=belmont`. The null-key
-#      envelope is systemd's own TPM2-absent carrier: the payload is
-#      deliberately plaintext (claude/050 §2.1), the wrapping only what lets
-#      the chain below accept it.
+#      belmont.v1.Credential bytes in the envelope
+#      `systemd-creds encrypt --with-key=null --name=belmont` produces,
+#      written in-tree by image/src/envelope.rs. The null-key envelope is
+#      systemd's own TPM2-absent carrier: the payload is deliberately
+#      plaintext (claude/050 §2.1), the wrapping only what lets the chain
+#      below accept it. The file is base64, as every encrypted credential
+#      systemd reads is.
 #   2. systemd-stub packs /loader/credentials/*.cred into a cpio placed at
 #      /.extra/global_credentials/ in the initrd, measured into TPM PCR 12.
 #   3. The initrd's PID 1 imports them — `.cred` stripped, so the name is
@@ -17,8 +19,10 @@
 #      plain system credentials. Requires the systemd initrd
 #      (boot.initrd.systemd, the substrate's to set).
 #   4. LoadCredentialEncrypted= below opens the envelope from the manager's
-#      encrypted set and lays the plaintext at $CREDENTIALS_DIRECTORY/belmont,
-#      read-only, in non-swappable memory.
+#      encrypted set — un-base64ing it, verifying the AES-256-GCM tag, and
+#      checking the name the envelope embeds against the one asked for — and
+#      lays the plaintext at $CREDENTIALS_DIRECTORY/belmont, read-only, in
+#      non-swappable memory.
 # A present-but-mangled credential fails the unit right here, loudly. A
 # *missing* one is quiet by design in systemd — nothing built-in shouts for
 # us — so the loud, named failure on absence is the daemon's own first act

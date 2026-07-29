@@ -13,13 +13,16 @@ use fatfs::{FatType, FileSystem, FormatVolumeOptions, FsOptions, ReadWriteSeek};
 use protocol::{CREDENTIAL, Credential, Partition};
 
 use crate::disk::{self, Region};
+use crate::envelope;
 
 /// What the firmware runs when nothing tells it otherwise — and what the
 /// first converge installs the host's own loader from.
 const BOOT: &str = "EFI/BOOT";
 
-/// Where systemd-stub reads credentials. It strips the `.cred` suffix, so the
-/// daemon asks for the credential under the name protocol declares.
+/// Where systemd-stub reads credentials. The import into the initrd strips
+/// the `.cred` suffix, so the daemon asks for the credential under the name
+/// protocol declares — the same name the envelope embeds and systemd checks
+/// the two against.
 const CREDENTIALS: &str = "loader/credentials";
 
 /// The ESP's size: the floor the layout puts under it, which is what first
@@ -76,7 +79,7 @@ pub fn write(
             .create_file(&name)
             .with_context(|| format!("creating {CREDENTIALS}/{name}"))?;
         credential_file
-            .write_all(credential.encode().as_slice())
+            .write_all(envelope::wrap(CREDENTIAL, credential.encode().as_slice()).as_bytes())
             .and_then(|()| credential_file.flush())
             .with_context(|| format!("writing {CREDENTIALS}/{name}"))?;
     }

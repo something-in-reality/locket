@@ -54,8 +54,13 @@
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time — keep the texts.
-          filter = path: type: (lib.hasSuffix ".wit" path) || craneLib.filterCargoSources path type;
+          # build time and image/tests holds the ESP credential
+          # `checks.credential-envelope` puts through systemd — keep both.
+          filter =
+            path: type:
+            (lib.hasSuffix ".wit" path)
+            || (lib.hasInfix "/image/tests/" path)
+            || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
       };
@@ -261,6 +266,33 @@
         # The template is the contract's proof: replay its committed tapes through the real
         # host on every landing.
         template-replay = templateApp.checks.replay;
+      }
+      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+        # The credential a machine is born knowing itself by, read by the
+        # implementation that reads it at boot. `image/tests/belmont.cred` is
+        # what assembly writes into ESP:/loader/credentials/ — the image
+        # crate's own test holds it equal to that, byte for byte — and
+        # `image/tests/belmont` is the payload systemd must lay under
+        # `belmont` for the daemon. `--name=` is the check that matters
+        # alongside the tag: the name the envelope embeds is validated against
+        # the file's stem, so it must be the name the unit's
+        # LoadCredentialEncrypted= asks for. Under `fakeroot` because
+        # systemd-creds routes a non-root caller through
+        # io.systemd.Credentials, and a build has no broker to reach.
+        credential-envelope =
+          pkgs.runCommand "credential-envelope"
+            {
+              nativeBuildInputs = [
+                pkgs.systemd
+                pkgs.fakeroot
+              ];
+            }
+            ''
+              fakeroot systemd-creds decrypt --name=belmont \
+                ${inputs.self}/image/tests/belmont.cred payload
+              cmp ${inputs.self}/image/tests/belmont payload
+              touch $out
+            '';
       };
 
       treefmt = {

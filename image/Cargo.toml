@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The one cipher systemd's credential envelope is defined in. `getrandom` is
+# off with the rest of the defaults: the envelope's IV is derived from what it
+# covers, so that one host assembles to one image.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 anyhow.workspace = true
+base64.workspace = true
 # The ESP is a FAT volume written into a region of a file: no loop device, no
 # mount, and nothing the operator's machine has to be Linux to do. `alloc`
 # carries long file names, which `belmont.cred` needs and 8.3 has no room for;
