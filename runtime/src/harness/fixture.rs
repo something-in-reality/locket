@@ -38,7 +38,7 @@ pub fn load(
     path: &Path,
     pool: Option<&DescriptorPool>,
     manifest: &Manifest,
-) -> Result<Vec<event_log::Event>> {
+) -> Result<Vec<belmont_log::Event>> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading fixture {}", path.display()))?;
     let scenario: Scenario =
@@ -94,7 +94,7 @@ pub fn load(
                 derived
             }
         };
-        events.push(event_log::Event {
+        events.push(belmont_log::Event {
             topic: authored.topic.clone(),
             offset,
             timestamp: authored.timestamp.unwrap_or(0),

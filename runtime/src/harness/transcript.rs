@@ -17,7 +17,7 @@ use crate::host::{AppHost, Effect, SqlEffect, Tape};
 /// table (`super::run`).
 pub async fn replay(
     host: &AppHost,
-    events: &[event_log::Event],
+    events: &[belmont_log::Event],
     tape: &Tape,
     stdout: &MemoryOutputPipe,
     pool: Option<&DescriptorPool>,
@@ -80,7 +80,7 @@ pub async fn replay(
     Ok(out)
 }
 
-fn header(event: &event_log::Event) -> String {
+fn header(event: &belmont_log::Event) -> String {
     let what = match &event.content_type {
         Some(ct) => messages::message_name(ct).unwrap_or(ct).to_owned(),
         None => format!("raw {} bytes", event.payload.len()),

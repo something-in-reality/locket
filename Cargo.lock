@@ -2097,26 +2097,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "event-log"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-broadcast",
- "async-stream",
- "async-trait",
- "bytes",
- "event-log",
- "futures-util",
- "iggy",
- "iggy_common",
- "iroh",
- "prost",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "ext-trait"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5868,14 +5848,15 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "belmont-log",
  "bytes",
  "deterministic-wasi-ctx",
- "event-log",
  "futures-util",
  "hex",
  "iroh",
  "libc",
  "prost-reflect",
+ "protocol",
  "protox",
  "serde",
  "tempfile",

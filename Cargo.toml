@@ -9,7 +9,6 @@ members = [
   "belmont-nixos",
   "palm",
   "palm/cli",
-  "event-log",
   "runtime",
 ]
 

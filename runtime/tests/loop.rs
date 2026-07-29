@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use event_log::fixture::Broker;
-use event_log::{At, Cursor, Log, ROOT_USER};
+use belmont_log::fixture::Broker;
+use belmont_log::{At, Cursor, Log, ROOT_USER};
 use futures_util::StreamExt;
 use runtime::consume::{self, Outcome};
 use runtime::harness::{database::Ephemeral, messages};

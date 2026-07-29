@@ -15,12 +15,13 @@ bytes.workspace = true
 # The WASI floor's determinism, delegated: seeded Pcg64Mcg random (stable
 # across rand releases, unlike StdRng's stream) and constant scheduling.
 deterministic-wasi-ctx = "4.0"
-event-log = { path = "../event-log" }
+belmont-log = { path = "../services/log" }
 futures-util.workspace = true
 hex.workspace = true
 iroh.workspace = true
 libc.workspace = true
 prost-reflect.workspace = true
+protocol.workspace = true
 protox.workspace = true
 serde.workspace = true
 tempfile.workspace = true
@@ -34,6 +35,6 @@ wasmtime-wasi.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-event-log = { path = "../event-log", features = ["fixture"] }
+belmont-log = { path = "../services/log", features = ["fixture"] }
 # `wat` only for tests: the clock-trap proof hand-writes its component.
 wasmtime = { workspace = true, features = ["wat"] }

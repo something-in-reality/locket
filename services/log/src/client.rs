@@ -377,6 +377,14 @@ impl Log {
         }
     }
 
+    /// Every event `topic` holds right now, oldest first — the bounded read a
+    /// test asserts a producer's output with. Production readers are folds;
+    /// [`Fold`](crate::Fold) is the read they use.
+    #[cfg(feature = "fixture")]
+    pub async fn replay(&self, topic: &str) -> Result<Vec<Event>> {
+        Ok(self.drain(topic).await?.0)
+    }
+
     /// Record a consumer's progress: a later [`Cursor::Resume`] continues
     /// past `offset`. At-least-once delivery is the contract — commit after
     /// the effect, and make the effect idempotent.

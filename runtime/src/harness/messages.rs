@@ -30,7 +30,7 @@ pub fn compile(dir: &Path) -> Result<Option<DescriptorPool>> {
     Ok(Some(pool))
 }
 
-pub use event_log::{content_type_for as content_type, message_name};
+pub use protocol::{content_type_for as content_type, message_name};
 
 pub fn descriptor(pool: &DescriptorPool, full_name: &str) -> Result<MessageDescriptor> {
     pool.get_message_by_name(full_name)

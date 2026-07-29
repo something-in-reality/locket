@@ -5,7 +5,7 @@
 use std::num::NonZeroU64;
 
 use anyhow::{Context, Result};
-use event_log::{Cursor, Log};
+use belmont_log::{Cursor, Log};
 use futures_util::StreamExt;
 use futures_util::stream::select_all;
 

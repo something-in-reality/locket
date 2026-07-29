@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use event_log::Event;
+use belmont_log::Event;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
@@ -75,7 +75,7 @@ pub type Tape = Arc<Mutex<Vec<Effect>>>;
 /// SQL executes for real either way; the tape additionally records it.
 #[derive(Clone)]
 pub enum Sink {
-    Log(event_log::Log),
+    Log(belmont_log::Log),
     Tape(Tape),
 }
 
