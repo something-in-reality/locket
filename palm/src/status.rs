@@ -15,6 +15,21 @@ use crate::seed::Seed;
 /// The newest fact per host, by log order.
 type Latest = BTreeMap<String, (u64, Status)>;
 
+/// How much of a store path's hash a status line carries: enough to tell two
+/// closures apart at a glance.
+const SHORT: usize = 12;
+
+/// A closure path as the report names it — its store name, cut to [`SHORT`]
+/// characters. The string arrives off the wire, so the cut lands on a
+/// character boundary whatever a peer published.
+fn short(closure: &str) -> &str {
+    let name = closure.rsplit('/').next().unwrap_or(closure);
+    match name.char_indices().nth(SHORT) {
+        Some((end, _)) => &name[..end],
+        None => name,
+    }
+}
+
 pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let lock_path = cluster.join("cluster.lock");
     let text = std::fs::read_to_string(&lock_path)
@@ -43,8 +58,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
                     Outcome::Failed => "FAILED",
                     Outcome::Unspecified => "unknown — a future outcome this palm predates",
                 };
-                let closure = s.closure.rsplit('/').next().unwrap_or(&s.closure);
-                let closure = &closure[..closure.len().min(12)];
+                let closure = short(&s.closure);
                 match s.detail.is_empty() {
                     true => println!("{host}: {verdict} → {closure}"),
                     false => println!("{host}: {verdict} → {closure} ({})", s.detail),
@@ -54,4 +68,26 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closure_reads_as_the_head_of_its_store_name() {
+        assert_eq!(
+            short("/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-palm-0.1.0"),
+            "pp8rjcdv7d9m"
+        );
+        assert_eq!(short("short"), "short");
+    }
+
+    /// The closure comes off the wire, so any bytes a peer published have to
+    /// report rather than panic.
+    #[test]
+    fn a_closure_no_peer_should_have_sent_still_reports() {
+        assert_eq!(short("ααααααααααααα"), "αααααααααααα");
+        assert_eq!(short(""), "");
+    }
 }
