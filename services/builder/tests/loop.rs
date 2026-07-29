@@ -1,0 +1,250 @@
+//! The loop's proof: BUILD in, CLOSURE and DEPLOY out, with the durability
+//! wait exercised against a second holder over a real wire. The chain is a
+//! fake — the sandbox holds no nix — so what runs here is exactly the
+//! duty's own machinery: the fold, the dueness derivation, the publishes,
+//! and the wait watching the other object host pull the closure it was
+//! just told about.
+
+use std::str::FromStr;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use belmont_log::fixture::Broker;
+use belmont_log::{At, Log, ROOT_USER};
+use builder::{Built, Deps, Produce, Wait};
+use iroh::{Endpoint, RelayMode, endpoint::presets};
+use iroh_blobs::Hash;
+use mesh::Handlers;
+use object::{Peers, Policy, Retention, Store};
+use protocol::{BUILD, Build, DEPLOY, Deploy, PathInfo, Topology};
+
+async fn endpoint() -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap()
+}
+
+async fn open(broker: &Broker) -> Log {
+    Log::open_as(
+        At::Local(broker.addr.to_string()),
+        ROOT_USER,
+        Broker::CREDENTIAL,
+    )
+    .await
+    .unwrap()
+}
+
+async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready().await {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The chain, faked at its boundary: one path per (host, revision), its NAR
+/// entering the builder's store and its fact handcrafted — what the real
+/// chain's build+sign+ingest yields, without nix.
+struct Fake {
+    store: Store,
+    hosts: Vec<String>,
+}
+
+fn store_hash(host: &str, revision: &str) -> String {
+    hex::encode(Hash::new(format!("{host}-{revision}")).as_bytes())[..32].to_string()
+}
+
+impl Produce for Fake {
+    async fn hosts(&self, _revision: &str) -> Result<Vec<String>> {
+        Ok(self.hosts.clone())
+    }
+
+    async fn produce(&self, revision: &str, _topology: &Topology, host: &str) -> Result<Built> {
+        let nar = format!("{host} at {revision} ").into_bytes().repeat(500);
+        let held = self.store.blobs.add_bytes(nar.clone()).temp_tag().await?;
+        let blob = held.hash();
+        self.store
+            .blobs
+            .tags()
+            .set(object::root_tag(&blob), blob)
+            .await?;
+        let store_hash = store_hash(host, revision);
+        Ok(Built {
+            toplevel: format!("/nix/store/{store_hash}-toplevel"),
+            facts: vec![PathInfo {
+                store_path: format!("/nix/store/{store_hash}-toplevel"),
+                store_hash,
+                nar_hash: "sha256-3HqjksZRNn6+KfY+8BAZXu3AmdR3Ndy+vlpYzw7wQi8=".into(),
+                nar_size: nar.len() as u64,
+                references: vec![],
+                signatures: vec![format!("belmont-dev-builder:{host}")],
+                ca: None,
+                blob_hash: blob.to_string(),
+            }],
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_loop_folds_a_build_into_closures_and_deploys() {
+    let broker = Broker::start();
+
+    // The builder is one of two object hosts — its store receives what it
+    // builds; the other holder pulls over the wire before any Deploy exists.
+    let dir_a = tempfile::tempdir().unwrap();
+    let store_a = Store::open(
+        dir_a.path(),
+        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+    )
+    .await
+    .unwrap();
+    let ep_a = endpoint().await;
+    let _router_a = Handlers::new()
+        .route(object::ALPN, store_a.protocol())
+        .serve(ep_a.clone())
+        .unwrap();
+
+    let dir_b = tempfile::tempdir().unwrap();
+    let store_b = Store::open(
+        dir_b.path(),
+        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+    )
+    .await
+    .unwrap();
+    let ep_b = endpoint().await;
+    let _router_b = Handlers::new()
+        .route(object::ALPN, store_b.protocol())
+        .serve(ep_b.clone())
+        .unwrap();
+    let folding = store_b.clone();
+    let follow_log = open(&broker).await;
+    tokio::spawn(async move { folding.follow(&follow_log).await });
+    // The holder's pull, on a fast tick: replicate's loop with the sleep
+    // turned down, since the proof should converge in seconds.
+    {
+        let (store, ep) = (store_b.clone(), ep_b.clone());
+        let peers = Peers::among([ep_a.addr(), ep_b.addr()], ep.id());
+        assert!(peers.hosting());
+        tokio::spawn(async move {
+            loop {
+                object::replicate::sync(&store, &ep, &peers).await.ok();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+    }
+
+    // The topology BUILD carries: both holders, some log host.
+    let topology = Topology::of(&[ep_a.id()], &[ep_a.id(), ep_b.id()]);
+    let log = open(&broker).await;
+    log.publish(
+        BUILD,
+        &Build {
+            revision: "rev-1".into(),
+            topology: Some(topology.clone()),
+        },
+    )
+    .await
+    .unwrap();
+
+    // The duty, on connections of its own.
+    let deps = Deps {
+        endpoint: ep_a.clone(),
+        store: store_a.clone(),
+        publisher: open(&broker).await,
+        produce: Fake {
+            store: store_a.clone(),
+            hosts: vec!["h1".into(), "h2".into()],
+        },
+        wait: Wait {
+            poll: Duration::from_millis(100),
+            stall: Duration::from_secs(20),
+        },
+    };
+    let duty_log = open(&broker).await;
+    tokio::spawn(async move {
+        if let Err(e) = builder::follow(duty_log, deps).await {
+            eprintln!("the duty died: {e:#}");
+        }
+    });
+
+    // Both hosts deploy, and only after the other holder has the closure.
+    let reader = open(&broker).await;
+    until("the deploys never landed", async || {
+        reader.replay(DEPLOY).await.unwrap().len() >= 2
+    })
+    .await;
+    let deploys: Vec<Deploy> = reader
+        .replay(DEPLOY)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.decode().unwrap())
+        .collect();
+    assert_eq!(deploys.len(), 2);
+    let mut hosts: Vec<&str> = deploys.iter().map(|d| d.host.as_str()).collect();
+    hosts.sort_unstable();
+    assert_eq!(hosts, ["h1", "h2"]);
+    for deploy in &deploys {
+        assert_eq!(deploy.revision, "rev-1");
+        assert_eq!(
+            deploy.closure,
+            format!("/nix/store/{}-toplevel", store_hash(&deploy.host, "rev-1"))
+        );
+        // Topology rides the fact verbatim from the BUILD that carried it.
+        assert_eq!(deploy.topology.as_ref(), Some(&topology));
+    }
+    // The wait held: by each Deploy's publication the other holder held the
+    // closure — the assertion is retrospective but the ordering is the
+    // duty's, and a violated wait would have deployed before the pull loop
+    // could fetch.
+    for deploy in &deploys {
+        let hash = store_hash(&deploy.host, "rev-1");
+        let blob = {
+            let state = store_b.index.read().unwrap();
+            Hash::from_str(&state.info(&hash).unwrap().blob_hash).unwrap()
+        };
+        assert!(store_b.blobs.blobs().has(blob).await.unwrap());
+    }
+
+    // A re-published BUILD of the same revision is already done: the
+    // derivation skips it. A new revision builds and deploys again.
+    log.publish(
+        BUILD,
+        &Build {
+            revision: "rev-1".into(),
+            topology: Some(topology.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    log.publish(
+        BUILD,
+        &Build {
+            revision: "rev-2".into(),
+            topology: Some(topology.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    until("rev-2 never deployed", async || {
+        let deploys = reader.replay(DEPLOY).await.unwrap();
+        deploys.len() >= 4
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let deploys: Vec<Deploy> = reader
+        .replay(DEPLOY)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.decode().unwrap())
+        .collect();
+    assert_eq!(
+        deploys.len(),
+        4,
+        "rev-1's re-publication redeployed nothing: {deploys:?}"
+    );
+    assert!(deploys[2..].iter().all(|d| d.revision == "rev-2"));
+}

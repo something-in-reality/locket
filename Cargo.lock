@@ -725,12 +725,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "belmont-log",
  "ed25519-dalek 2.2.0",
  "hex",
+ "iroh",
+ "iroh-blobs",
  "mesh",
+ "object 0.1.0",
  "protocol",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tracing",
  "walkdir",
  "zeroize",
 ]

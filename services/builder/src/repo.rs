@@ -30,6 +30,11 @@ pub fn fetch(url: &str, rev: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
+/// The rev's short form for the product line.
+pub fn short(rev: &str) -> &str {
+    rev.get(..7).unwrap_or(rev)
+}
+
 /// The `OWNER/REPO` slug of a github remote url, either transport.
 pub fn github_slug(url: &str) -> Result<&str> {
     let slug = url

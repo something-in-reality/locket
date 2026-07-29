@@ -116,10 +116,7 @@ pub fn remote_main_rev(root: &Path) -> Result<String> {
         .to_string())
 }
 
-/// The rev's short form for the product line.
-pub fn short(rev: &str) -> &str {
-    rev.get(..7).unwrap_or(rev)
-}
+pub use builder::repo::short;
 
 /// Fetch `rev` of the repo's remote to the store — the tree `release` acts
 /// on, so every published fact corresponds to a pushed rev and the working

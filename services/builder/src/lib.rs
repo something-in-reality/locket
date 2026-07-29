@@ -5,7 +5,11 @@
 //! other: this crate is the one way a closure gets built, and palm depends
 //! on it.
 
+pub mod duty;
 pub mod proc;
 pub mod repo;
 pub mod sign;
 pub mod store;
+pub mod verify;
+
+pub use duty::{Built, Deps, Machinery, Produce, Wait, follow};
