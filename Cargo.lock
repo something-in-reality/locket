@@ -4715,6 +4715,7 @@ dependencies = [
  "belmont-log",
  "hex",
  "hkdf",
+ "image",
  "iroh-base",
  "mesh",
  "protocol",

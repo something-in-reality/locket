@@ -74,7 +74,6 @@ pub mod resolve;
 pub mod secrets;
 
 pub mod dial;
-pub mod image;
 pub mod repo;
 
 pub mod apply;
