@@ -67,16 +67,28 @@ rec {
     }:
     let
       entries = builtins.readDir dir;
-      nixFiles = lib.filter (n: lib.hasSuffix ".nix" n) (
-        lib.attrNames (lib.filterAttrs (_: kind: kind == "regular") entries)
-      );
-      subdirs = lib.filter (
-        d:
-        !(lib.elem d [
-          "home"
-          "root"
-        ])
-      ) (lib.attrNames (lib.filterAttrs (_: kind: kind == "directory") entries));
+      # `readDir` reports a symlink as its own kind, and palm's tree copy
+      # preserves links, so a linked entry reads as the thing it points at.
+      # The `.nix` suffix is what separates a fragment from a subtree.
+      named = kinds: lib.attrNames (lib.filterAttrs (_: kind: lib.elem kind kinds) entries);
+      nixFiles = lib.filter (lib.hasSuffix ".nix") (named [
+        "regular"
+        "symlink"
+      ]);
+      subdirs =
+        lib.filter
+          (
+            d:
+            !(lib.hasSuffix ".nix" d)
+            && !(lib.elem d [
+              "home"
+              "root"
+            ])
+          )
+          (named [
+            "directory"
+            "symlink"
+          ]);
       isLeaf = nixFiles == [ ] || nixFiles == [ "default.nix" ];
       packageModule =
         { pkgs, ... }:
