@@ -58,9 +58,13 @@ let
       echo "012: booted from $part, which is a whole disk" >&2
       exit 1
     fi
-    exec ${config.boot.initrd.systemd.package}/bin/systemd-repart \
+    ${config.boot.initrd.systemd.package}/bin/systemd-repart \
       --definitions=/etc/repart.d --dry-run=no --empty=refuse --discard=yes \
       "/dev/$(basename "''${sys%/*}")"
+    # repart's resize makes the kernel re-read the partition table, and a
+    # mount racing that re-read is killed under it. This unit is done only
+    # when udev has re-settled the disk, so Before= the pool mount holds.
+    exec udevadm settle
   '';
 
   # What survives on any member, then what this system's modules declare.
