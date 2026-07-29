@@ -1,7 +1,7 @@
 # 012-log: the cluster's event log, an Iggy broker on the host the cluster
 # names, bound to loopback. 012-member fronts it on the log ALPN, so peers
 # reach it over the encrypted mesh; the root password is a seed-derived
-# leaf delivered as /var/lib/secrets/log-env — never declared, never stock.
+# leaf read from /var/lib/secrets/log-env — never declared, never stock.
 {
   lib,
   pkgs,

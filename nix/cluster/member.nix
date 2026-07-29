@@ -90,9 +90,8 @@ in
     8012
   ];
 
-  # Root, no sandbox: converging is switching the system, delivering is
-  # writing at real paths. The log connection is resilient, so no ordering
-  # on the broker.
+  # Root, no sandbox: converging is switching the system. The log connection
+  # is resilient, so no ordering on the broker.
   systemd.services."012-member" = {
     description = "012 member";
     wantedBy = [ "multi-user.target" ];

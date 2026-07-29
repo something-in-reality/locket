@@ -4071,11 +4071,8 @@ name = "member"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
  "event-log",
  "futures-util",
- "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -4092,7 +4089,6 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
- "zeroize",
 ]
 
 [[package]]
@@ -4706,7 +4702,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bech32 0.11.1",
- "blake3",
  "ed25519-dalek 2.2.0",
  "event-log",
  "getrandom 0.3.4",
@@ -4716,8 +4711,6 @@ dependencies = [
  "iroh-base",
  "iroh-mdns-address-lookup",
  "libc",
- "memchr",
- "postcard",
  "prost",
  "serde",
  "serde_json",

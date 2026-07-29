@@ -7,7 +7,7 @@ use std::path::Path;
 use palm::Seed;
 use palm::{FeaturePath, lock::resolve};
 
-/// A fixture seed; resolve derives each host's endpoint id from it.
+/// A fixture seed; resolve derives the cluster's signing key from it.
 fn seed() -> Seed {
     Seed::test_only([3u8; 32])
 }
@@ -48,7 +48,7 @@ fn fixture(root: &Path) {
     write(root, "features/dev/helix.nix", "");
     // Grouped feature: home tree sits below a feature subdir (features/dev/git/home/…).
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
-    // A .secret on a cluster feature: skipped at resolve, delivered at push.
+    // A .secret on a cluster feature: skipped at resolve.
     write(root, "features/nix/root/run/secrets/token.secret", "tok\n");
     write(root, "features/nix/root/etc/foo.conf", "x\n");
     write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
@@ -87,7 +87,7 @@ fn resolve_projects_a_minimal_cluster() {
     assert_eq!(host.modules.len(), 4);
 
     // 3 files: 2 home (user .config + grouped dev .gitconfig), 1 root;
-    // .secret files excluded — delivered at push, not lock entries.
+    // .secret files excluded — sealed at rest, not lock entries.
     assert_eq!(host.files.len(), 3);
     let identity = host
         .files

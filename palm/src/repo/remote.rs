@@ -1,7 +1,6 @@
 //! The remote main: the plane builds what is pushed, by construction. The
-//! local clone is a pointer — remote url, cluster name, tofu state — never a
-//! source of bytes; `fetch` brings the pushed rev to the store as the build
-//! root.
+//! local clone is a pointer — remote url, cluster name — never a source of
+//! bytes; `fetch` brings the pushed rev to the store as the build root.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,7 +14,7 @@ pub struct Source {
     pub root: PathBuf,
     /// `clusters/<name>` inside it — what resolve reads.
     pub cluster: PathBuf,
-    /// The local repo root: tofu state and rendered cloud config live here.
+    /// The local repo root — where the working tree lives.
     pub local: PathBuf,
     /// The remote url — rides a Build so the builder fetches the same truth.
     pub url: String,

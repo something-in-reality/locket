@@ -15,8 +15,7 @@ use crate::proc;
 /// Build one attribute of a host's configuration via the data repo's flake.
 /// Three content-addressed inputs reach Nix: the flake pair (staged alone, so
 /// inputs resolve from flake.lock), the lock, and the re-materialised feature
-/// tree — never the cluster dir, which carries tofu state, and never a
-/// `.secret`.
+/// tree — never the cluster dir, and never a `.secret`.
 pub fn build(
     root: &Path,
     lock: &Path,
@@ -130,7 +129,7 @@ pub fn pin_tree(root: &Path) -> Result<Pin> {
     Ok(Pin::of(NarHash::try_from(out.trim().to_string())?))
 }
 
-/// Sign a closure with the delivered signing key: provenance minted where
+/// Sign a closure with the builder's signing key: provenance minted where
 /// the bytes are made, riding the narinfo from here on.
 pub fn sign(toplevel: &Path, key_file: &Path) -> Result<()> {
     proc::run(
@@ -168,7 +167,7 @@ fn store_add_flake(root: &Path) -> Result<String> {
     store_add(tmp.path(), "flake")
 }
 
-// Only the lock enters the store, never the cluster dir's tofu state.
+// Only the lock enters the store, never the rest of the cluster dir.
 fn store_add_lock(lock: &Path) -> Result<String> {
     let tmp = tempfile::tempdir().context("tempdir for the lock input")?;
     fs::copy(lock, tmp.path().join("cluster.lock"))

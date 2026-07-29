@@ -139,7 +139,7 @@ pub async fn run(log: Log, host: String, store: Store) -> Result<()> {
     }
 }
 
-/// The builder's signing credential, delivered by palm every push.
+/// The builder's signing credential, at the path its closure places it.
 const SIGNING_KEY: &str = "/var/lib/secrets/nix-signing.key";
 
 /// Derive the work set from the fold and enact it: fetch the target's rev,

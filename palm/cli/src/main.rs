@@ -80,9 +80,8 @@ enum Cmd {
     },
     /// Release remote main — the plane's one trigger.
     ///
-    /// Re-authors every cluster, commits, pushes with the sealed credential,
-    /// publishes the Build fact and converges cloud resources; members
-    /// converge themselves from the log.
+    /// Re-authors every cluster, commits, pushes with the sealed credential
+    /// and publishes the Build fact; members converge themselves from the log.
     Push {
         /// The cluster directory (`<repo>/clusters/<name>`); the data repo
         /// derives from it.
@@ -258,7 +257,7 @@ fn main() -> Result<()> {
             let seed = Seed::load(&seed)?;
             if path.extension().is_none_or(|x| x != "secret") {
                 bail!(
-                    "{} does not end in .secret — only .secret is sealed and delivered",
+                    "{} does not end in .secret — only .secret is sealed",
                     path.display()
                 );
             }

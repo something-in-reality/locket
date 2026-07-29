@@ -22,14 +22,8 @@ sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
 walkdir = "2"
-# The cmdline region is found by searching gigabytes for one string.
-memchr = "2"
 ed25519-dalek = "2"
 base64 = "0.22"
-# The medium's frame: postcard is the compact encoding a kernel cmdline can
-# afford, blake3 the hash that proves the bytes arrived whole.
-postcard = { version = "1", default-features = false, features = ["use-std"] }
-blake3 = "1"
 bech32 = "0.11"
 age = "0.11"
 tempfile = "3"
