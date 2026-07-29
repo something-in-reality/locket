@@ -94,10 +94,14 @@ enum Cmd {
         /// of its clusters.
         #[arg(long)]
         cluster: PathBuf,
-        /// The plaintext; read from stdin when omitted. With neither, an
-        /// existing sealed file is resealed to the current recipient set.
-        #[arg(long)]
+        /// The plaintext; read from stdin when omitted — that keeps it out
+        /// of shell history and process listings.
+        #[arg(long, conflicts_with = "reseal")]
         secret: Option<String>,
+        /// Reseal the existing sealed file in place to its current
+        /// recipient set — what a placement change asks for.
+        #[arg(long)]
+        reseal: bool,
         /// Path to the seed — recipients derive from it.
         #[arg(long)]
         seed: PathBuf,
@@ -218,6 +222,7 @@ fn main() -> Result<()> {
             path,
             cluster,
             secret,
+            reseal,
             seed,
         } => {
             let seed = Seed::load(&seed)?;
@@ -228,34 +233,34 @@ fn main() -> Result<()> {
                     path.display()
                 );
             }
-            let plain: Option<zeroize::Zeroizing<Vec<u8>>> = match secret {
-                Some(s) => Some(zeroize::Zeroizing::new(s.into_bytes())),
-                // Piped plaintext stays out of history and process listings;
-                // on a terminal, no input means reseal-in-place.
-                None if !std::io::stdin().is_terminal() => {
+            if reseal {
+                palm::secrets::reseal(&seed, &repo, &path)?;
+                println!("resealed in place → {}", path.display());
+                return Ok(());
+            }
+            let plain: zeroize::Zeroizing<Vec<u8>> = match secret {
+                Some(s) => zeroize::Zeroizing::new(s.into_bytes()),
+                // Piped plaintext stays out of history and process listings.
+                None => {
+                    if std::io::stdin().is_terminal() {
+                        bail!(
+                            "no plaintext — pipe it on stdin, pass --secret, \
+                             or --reseal the existing file"
+                        );
+                    }
                     let mut buf = zeroize::Zeroizing::new(Vec::new());
                     std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)
                         .context("reading plaintext from stdin")?;
-                    Some(buf)
+                    buf
                 }
-                None => None,
             };
-            match plain {
-                Some(plain) => {
-                    let sealed = palm::secrets::seal(&seed, &repo, &path, &plain)?;
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)
-                            .with_context(|| format!("creating {}", parent.display()))?;
-                    }
-                    std::fs::write(&path, sealed)
-                        .with_context(|| format!("writing {}", path.display()))?;
-                    println!("sealed → {}", path.display());
-                }
-                None => {
-                    palm::secrets::reseal(&seed, &repo, &path)?;
-                    println!("resealed in place → {}", path.display());
-                }
+            let sealed = palm::secrets::seal(&seed, &repo, &path, &plain)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
             }
+            std::fs::write(&path, sealed).with_context(|| format!("writing {}", path.display()))?;
+            println!("sealed → {}", path.display());
             Ok(())
         }
         Cmd::Rotate {
