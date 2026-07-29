@@ -118,6 +118,64 @@
         }
       ]
     },
+    "tenant": {
+      "system": "x86_64-linux",
+      "placement": {
+        "cloud": "gcp",
+        "disk-gb": "40",
+        "machine-type": "e2-small",
+        "zone": "us-central1-a"
+      },
+      "features": [
+        "base"
+      ],
+      "settings": [
+        "tuning"
+      ],
+      "users": [
+        "dyl"
+      ],
+      "files": [
+        {
+          "src": "features/base/root/etc/issue",
+          "dst": "/etc/issue",
+          "owner": "root",
+          "group": "root"
+        },
+        {
+          "src": "settings/tuning/root/var/lib/secrets/nix-access-tokens.secret",
+          "dst": "/var/lib/secrets/nix-access-tokens",
+          "owner": "root",
+          "group": "root",
+          "dirs": [
+            "/var/lib",
+            "/var/lib/secrets"
+          ],
+          "secret": true
+        },
+        {
+          "src": "users/dyl/home/.config/git/config",
+          "dst": "/home/dyl/.config/git/config",
+          "owner": "dyl",
+          "group": "users",
+          "dirs": [
+            "/home/dyl/.config",
+            "/home/dyl/.config/git"
+          ]
+        },
+        {
+          "src": "users/dyl/home/.config/git/token.secret",
+          "dst": "/home/dyl/.config/git/token",
+          "owner": "dyl",
+          "group": "users",
+          "dirs": [
+            "/home/dyl/.config",
+            "/home/dyl/.config/git"
+          ],
+          "secret": true
+        }
+      ]
+    },
     "worker": {
       "system": "x86_64-linux",
       "placement": "metal",

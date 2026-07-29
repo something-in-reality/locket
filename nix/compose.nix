@@ -176,20 +176,27 @@ let
       }
     ];
 
-  # A host's machine story rides its placement. The cloud story arrives
-  # with the provider wave.
-  hardware =
+  # A host's machine story rides its placement, and one carrier means almost
+  # all of it is shared: every host mounts the same layout from the lock, and
+  # the boot module is the whole of what a placement decides.
+  boot =
     host:
     if host.placement == "metal" then
-      [
-        ./hardware/metal/boot.nix
-        (import ./hardware/metal/pool.nix {
-          inherit impermanence contract;
-          inherit (lock) layout;
-        })
-      ]
+      ./hardware/metal.nix
+    else if host.placement.cloud == "gcp" then
+      ./hardware/gcp.nix
     else
-      throw "cloud hardware: the `${host.placement.cloud}` machine story arrives with the provider wave";
+      throw "cloud hardware: `${host.placement.cloud}` is not a provider belmont composes for";
+
+  hardware =
+    host:
+    [
+      (boot host)
+      (import ./hardware/pool.nix {
+        inherit impermanence contract;
+        inherit (lock) layout;
+      })
+    ];
 
   mkHost =
     name: host:

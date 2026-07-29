@@ -428,6 +428,9 @@ mod tests {
         assert_eq!(names, ["log", "object", "builder", "database"]);
     }
 
+    /// The cloud placement is the provider's own vocabulary, tagged by
+    /// `cloud`, and a size is written as a size: the grammar is the
+    /// provider's, so `disk-gb` is a number where `zone` is a word.
     #[test]
     fn a_cloud_host_is_a_tagged_table() {
         let m = Manifest::parse(
@@ -444,6 +447,11 @@ mod tests {
               settings     = ["base"],
               users        = ["dyl"],
             }
+            builder-1 = {
+              placement    = { cloud = "gcp", machine-type = "e2-standard-2",
+                               zone = "australia-southeast1-b", disk-gb = 100 },
+              architecture = "x86_64",
+            }
             "#,
         )
         .unwrap();
@@ -452,7 +460,12 @@ mod tests {
                 assert_eq!(provider, "gcp");
                 assert_eq!(fields["machine-type"], "e2-small");
                 assert_eq!(fields["zone"], "us-central1-a");
+                assert!(!fields.contains_key("disk-gb"), "the floor is optional");
             }
+            other => panic!("parsed {other:?}"),
+        }
+        match &m.nixos.hosts["builder-1"].placement {
+            Placement::Cloud { fields, .. } => assert_eq!(fields["disk-gb"], "100"),
             other => panic!("parsed {other:?}"),
         }
     }

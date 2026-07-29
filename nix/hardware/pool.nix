@@ -3,6 +3,10 @@
 # persist set — belmont.persist, contributed by the module that owns each
 # path, never declared by a host. Everything else starts empty.
 #
+# One carrier, so one pool: a machine whose disk palm writes and a machine
+# stood up from an image palm uploaded mount the same layout the same way,
+# and the boot module beside this one carries the whole of what differs.
+#
 # repart runs in the initrd on every boot with the same layout: it grows the
 # pool into whatever disk the machine turns out to have, and on a disk whose
 # image carried no pool at all — a host that converges from the log — it

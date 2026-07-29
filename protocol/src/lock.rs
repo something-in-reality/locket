@@ -253,7 +253,10 @@ pub struct Image {
 /// How a host comes into existence: a machine whose disk we write, or a
 /// cloud instance under a named provider. Provider fields are the
 /// provider's own — a shared vocabulary over one provider would be a
-/// mapping designed against a single case.
+/// mapping designed against a single case — so palm makes no claim about
+/// what a key means, and every value is carried as the word it renders to.
+/// A declaration may write a number as a number; the provider's own reader
+/// is where it becomes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
     Metal,
@@ -284,6 +287,41 @@ impl Serialize for Placement {
     }
 }
 
+/// One placement field's value, as the declaration writes it and the lock
+/// carries it. A size is written as a number and a flag as a flag — the
+/// grammar is the provider's, not TOML's — and each becomes the word the
+/// provider's reader parses. A structure is refused: a placement is flat.
+struct Word(String);
+
+impl<'de> Deserialize<'de> for Word {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Scalar;
+
+        impl serde::de::Visitor<'_> for Scalar {
+            type Value = Word;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a word, a number or a flag")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Word, E> {
+                Ok(Word(v.to_string()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Word, E> {
+                Ok(Word(v.to_string()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Word, E> {
+                Ok(Word(v.to_string()))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Word, E> {
+                Ok(Word(v.to_string()))
+            }
+        }
+
+        d.deserialize_any(Scalar)
+    }
+}
+
 impl<'de> Deserialize<'de> for Placement {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Shape;
@@ -311,7 +349,7 @@ impl<'de> Deserialize<'de> for Placement {
             ) -> Result<Placement, M::Error> {
                 let mut provider = None;
                 let mut fields = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, String>()? {
+                while let Some((key, Word(value))) = map.next_entry::<String, Word>()? {
                     if key == CLOUD {
                         provider = Some(value);
                     } else {
@@ -539,6 +577,33 @@ mod tests {
     fn a_placement_word_that_is_not_metal_is_refused() {
         let err = serde_json::from_value::<Placement>(json!("embedded")).unwrap_err();
         assert!(err.to_string().contains("metal"), "{err}");
+    }
+
+    /// A placement field is the provider's own word, and a declaration may
+    /// write a number as one — every value is carried as the word the
+    /// provider's reader parses, so the round trip is stable whichever
+    /// grammar wrote it. A structure is refused: a placement is flat.
+    #[test]
+    fn a_placement_field_is_a_scalar_carried_as_a_word() {
+        let placement: Placement = serde_json::from_value(
+            json!({ "cloud": "gcp", "zone": "us-central1-a", "disk-gb": 40 }),
+        )
+        .unwrap();
+        let Placement::Cloud { fields, .. } = &placement else {
+            panic!("parsed {placement:?}")
+        };
+        assert_eq!(fields["disk-gb"], "40");
+
+        let value = serde_json::to_value(&placement).unwrap();
+        assert_eq!(value["disk-gb"], json!("40"));
+        assert_eq!(
+            serde_json::from_value::<Placement>(value).unwrap(),
+            placement
+        );
+
+        assert!(
+            serde_json::from_value::<Placement>(json!({ "cloud": "gcp", "zone": ["a"] })).is_err()
+        );
     }
 
     #[test]

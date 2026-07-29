@@ -289,6 +289,15 @@
               assert lib.all (
                 s: s.mode != "" && lib.hasPrefix "/run/belmont-secrets/" s.target
               ) host.belmont.secrets;
+              # One carrier: every host, wherever it is placed, boots the
+              # same way off the same layout — UEFI through systemd-stub, the
+              # ESP and the pool the lock declares, and a kernel that speaks
+              # on a serial port from its first line.
+              assert host.boot.loader.systemd-boot.enable;
+              assert host.boot.initrd.systemd.enable;
+              assert host.fileSystems."/boot".device == "/dev/disk/by-partlabel/esp";
+              assert lib.elem "bind" host.fileSystems."/nix".options;
+              assert lib.any (lib.hasPrefix "console=tty") host.boot.kernelParams;
               true;
 
             # The log host: the broker, and the root credential it reads from
@@ -332,6 +341,60 @@
               assert !(composed.worker.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE);
               true;
 
+            # The cloud guest, asserted where it matters: a headless machine
+            # whose only out-of-band door is the serial console has to reach
+            # it from the kernel's first line, and the cmdline that carries
+            # that rides *inside the UKI* — so the assertion is on the line
+            # systemd-stub embeds, not on the option that feeds it. The
+            # platform's virtio disk is the other half; nothing else about
+            # this host differs from metal, and nothing reads the provider's
+            # metadata, because the credential is inside the image.
+            cloudRender =
+              let
+                host = composed.tenant.config;
+              in
+              assert lib.elem "console=ttyS0,115200" host.boot.kernelParams;
+              assert lib.hasInfix "console=ttyS0,115200" host.boot.uki.settings.UKI.Cmdline;
+              assert lib.all (m: lib.elem m host.boot.initrd.availableKernelModules) [
+                "virtio_blk"
+                "virtio_scsi"
+              ];
+              assert !(host.systemd.services ? "google-guest-agent");
+              # Placement selects the plane's modules too, and this host holds
+              # none of them: no log broker, no object store, no builder duty.
+              assert !(host.systemd.services ? "belmont-log");
+              true;
+
+            # The image a cloud host's entry records is palm's alone, and
+            # nix must never read it. If composition depended on it, the disk
+            # built from a lock would change the image name recorded in that
+            # lock, which would change the disk — the two would chase each
+            # other and every apply would plan a replacement. Proved by
+            # construction: the same lock with an image stamped on a host
+            # composes to the identical derivations.
+            imageIsPalmsAlone =
+              let
+                stamped = inputs.self.lib.composeLock {
+                  inherit topology trusted;
+                  lock = pinned // {
+                    hosts = pinned.hosts // {
+                      tenant = pinned.hosts.tenant // {
+                        image = {
+                          name = "belmont-fixture-tenant-0123456789abcdef";
+                          size-gb = 3;
+                        };
+                      };
+                    };
+                  };
+                };
+                host = stamped.tenant.config.system.build;
+                same = composed.tenant.config.system.build;
+              in
+              assert host.toplevel.drvPath == same.toplevel.drvPath;
+              assert host.uki.drvPath == same.uki.drvPath;
+              assert host.pool.drvPath == same.pool.drvPath;
+              true;
+
             # Log transition (049) propagates: a cluster naming a different
             # log host composes to a different closure, so relocating the
             # role reaches every member as an ordinary deploy.
@@ -365,6 +428,8 @@
                 logRender
                 objectRender
                 builderRender
+                cloudRender
+                imageIsPalmsAlone
                 logTransition
               ] (pkgs.runCommand "lock-composes" { } "touch $out")
             );

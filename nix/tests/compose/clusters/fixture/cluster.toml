@@ -1,10 +1,11 @@
 # The compose fixture: one cluster exercising the grammar end to end — a
 # feature group with a root/ tree, a feature leaf riding the pkgs.<name>
 # convention, a settings selection carrying a root-owned sealed file, a user
-# with a home tree and a sealed file of their own, and every service the
-# grammar names placed on a host: log and builder together, object and the
-# database app-service on the other. Both architectures, so both are reached
-# — and the builder host's emulation set derives to exactly the other one.
+# with a home tree and a sealed file of their own, every service the grammar
+# names placed on a host (log and builder together, object and the database
+# app-service on the other), and both placements, so the metal carrier and
+# the cloud one are each composed. Both architectures too — the builder
+# host's emulation set derives to exactly the other one.
 # palm/tests/resolve.rs holds cluster.lock to be exactly what resolve authors
 # from this file (BLESS=1 re-authors it).
 
@@ -32,6 +33,16 @@ metal = {
 }
 worker = {
   placement    = "metal",
+  architecture = "x86_64",
+  features     = ["base"],
+  settings     = ["tuning"],
+  users        = ["dyl"],
+}
+# The cloud arm: the provider's own vocabulary, tagged by `cloud`, with the
+# optional boot-disk floor declared so the grammar's third placement key is
+# exercised too.
+tenant = {
+  placement    = { cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a", disk-gb = 40 },
   architecture = "x86_64",
   features     = ["base"],
   settings     = ["tuning"],
