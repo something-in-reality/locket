@@ -21,6 +21,17 @@ let
   # sealed files into the closure — placement of some other file is not what
   # brings them along.
   manifest = pkgs.writeText "belmont-secrets.json" (builtins.toJSON secrets);
+  # Everything that reads a path this opener lands: sshd's authorized keys,
+  # the broker's environment, the daemon's own reads, and nix — whose
+  # nix.conf may include an opened path (the access-tokens a private data
+  # repo's fetch rides), and an include nix cannot read is an error on every
+  # invocation, the daemon's first build among them.
+  consumers = [
+    "sshd.service"
+    "belmont-log.service"
+    "belmont-nixos.service"
+    "nix-daemon.service"
+  ];
 in
 {
   config = lib.mkIf (secrets != [ ]) {
@@ -36,16 +47,14 @@ in
       # nix access-tokens include. Ordering against a unit a host does not
       # run is a no-op, so this names consumers rather than asking which of
       # them exist here.
-      before = [
-        "sshd.service"
-        "belmont-log.service"
-        "belmont-nixos.service"
-        # nix.conf may include an opened path — the access-tokens a private
-        # data repo's fetch rides — and an include nix cannot read is an
-        # error on every invocation, the daemon's first build among them.
-        "nix-daemon.service"
-        "multi-user.target"
-      ];
+      before = consumers ++ [ "multi-user.target" ];
+      # And required by each of them, from this side: `RequiredBy=` lands the
+      # `Requires=` in the consumer's own drop-in, so a failed opener fails
+      # the units that read what it opens instead of starting them over a
+      # dangling link. Paired with the ordering above, a consumer both waits
+      # for the opener and dies with it — and a consumer this host does not
+      # run gets a drop-in directory nothing ever loads.
+      requiredBy = consumers;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;

@@ -261,8 +261,9 @@
             # What every member carries, whatever it holds: the daemon's
             # unit, the closure's word on where the log is, the builder's
             # trusted half, and the opener — a real unit with its tmpfs
-            # root, ordered before every consumer of an opened path, over
-            # sealed files that each declare owner, group and mode.
+            # root, ordered before every consumer of an opened path and
+            # required by each of them, over sealed files that each declare
+            # owner, group and mode.
             memberRender =
               name:
               let
@@ -273,8 +274,12 @@
               assert host.belmont.topology.log == topology.log;
               assert lib.elem (lib.head trusted) host.nix.settings.extra-trusted-public-keys;
               assert opener.serviceConfig.Type == "oneshot";
-              assert lib.elem "sshd.service" opener.before;
-              assert lib.elem "belmont-nixos.service" opener.before;
+              assert lib.all (unit: lib.elem unit opener.before && lib.elem unit opener.requiredBy) [
+                "sshd.service"
+                "belmont-log.service"
+                "belmont-nixos.service"
+                "nix-daemon.service"
+              ];
               assert lib.any (lib.hasPrefix "d /run/belmont-secrets ") host.systemd.tmpfiles.rules;
               assert host.belmont.secrets != [ ];
               assert lib.all (
