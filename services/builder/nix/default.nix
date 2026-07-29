@@ -51,6 +51,16 @@
       nix.settings = {
         max-jobs = cfg.jobs;
         cores = cfg.cores;
+        # The duty's every nix invocation — flake prefetch, build --expr,
+        # store sign — is flakes-shaped; the builder host grants that
+        # itself rather than leaning on a settings selection. A private
+        # data repo's fetch credential is stage 3's secrets opener
+        # rendering an access-tokens include; until then the fetch rides
+        # whatever the host's ambient nix config carries.
+        experimental-features = [
+          "nix-command"
+          "flakes"
+        ];
       };
       # Emulation is first class: an emulated build is the same derivation
       # as a native one, so any builder serves any system — a preference,

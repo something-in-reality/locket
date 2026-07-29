@@ -31,11 +31,14 @@
 }:
 {
   options.belmont.builder = {
-    cores = lib.mkOption {
+    # `vcpus`, not `cores`: on a cluster builder host `belmont.builder.cores`
+    # is nix's per-derivation cores; this is the VM's whole allotment — a
+    # different thing deserving a different name.
+    vcpus = lib.mkOption {
       type = lib.types.ints.unsigned;
       # The hand-rolled builder ran 1 vCPU and serialised every linux
-      # build. Six cores parallelise a rustc build while the smallest
-      # current operator machine (8 cores) stays interactive beside it.
+      # build. Six parallelise a rustc build while the smallest current
+      # operator machine (8 cores) stays interactive beside it.
       default = 6;
       description = "vCPUs the builder VM holds.";
     };
@@ -76,7 +79,7 @@
         # cores between them.
         maxJobs = 2;
         config = {
-          virtualisation.cores = cfg.cores;
+          virtualisation.cores = cfg.vcpus;
           virtualisation.darwin-builder = {
             memorySize = cfg.memory * 1024;
             # nixos closure builds overflow the upstream 20 GiB default

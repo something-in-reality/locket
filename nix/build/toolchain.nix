@@ -244,11 +244,17 @@
                 host.config.system.build.pool.drvPath
               ]) composed
             );
-            # The emulation set is derived, never declared: the builder host
-            # (aarch64) emulates exactly the fixture's other system.
-            emulation =
+            # The builder host's render, asserted: the emulation set is
+            # derived (every lock system but its own), the lock's knobs
+            # reach nix.settings, and the duty's gate and environment — the
+            # declared remote and the belmont source — are present.
+            builderRender =
               assert composed.metal.config.boot.binfmt.emulatedSystems == [ "x86_64-linux" ];
               assert composed.metal.config.nix.settings.max-jobs == 2;
+              assert composed.metal.config.nix.settings.cores == 4;
+              assert
+                composed.metal.config.belmont.builder.repo == "https://github.com/012-dev/fixture.git";
+              assert composed.metal.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE;
               true;
           in
           builtins.addErrorContext (
@@ -256,7 +262,7 @@
             + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
             + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
             + "discovered after `palm apply` has made a rev truth"
-          ) (builtins.deepSeq [ drvPaths emulation ] (pkgs.runCommand "lock-composes" { } "touch $out"));
+          ) (builtins.deepSeq [ drvPaths builderRender ] (pkgs.runCommand "lock-composes" { } "touch $out"));
 
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.
