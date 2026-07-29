@@ -64,7 +64,7 @@ async fn main() -> Result<()> {
     let (secret, name) = identity()?;
     let roster = config.roster()?;
 
-    let endpoint = mesh::endpoint(secret, roster.relay.as_ref(), mesh::PORT).await?;
+    let endpoint = mesh::endpoint(secret, mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");
 
     // One router — an endpoint accepts a single ALPN set: each cluster service

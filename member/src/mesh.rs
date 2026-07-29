@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
-pub use palm::mesh::{Relay, addr, endpoint};
+pub use palm::mesh::{addr, endpoint};
 
 /// One member as the roster declares it: a name and the key the name dials to.
 #[derive(Debug, Clone)]
@@ -14,22 +14,17 @@ pub struct Member {
     pub id: EndpointId,
 }
 
-/// Every cluster member — this process included — plus the relay they all
-/// home to. The roster is rendered from the lock; holding one is the only
-/// addressing knowledge any 012 process has.
+/// Every cluster member, this process included. The roster is rendered from
+/// the lock; holding one is the only addressing knowledge any 012 process has.
 #[derive(Debug, Clone)]
 pub struct Roster {
     pub members: Vec<Member>,
-    pub relay: Option<Relay>,
 }
 
 impl Roster {
     /// Builds a roster from `(name, endpoint-id)` pairs as they appear in
     /// the lock and in the member config.
-    pub fn parse<'a>(
-        members: impl IntoIterator<Item = (&'a str, &'a str)>,
-        relay: Option<&str>,
-    ) -> Result<Self> {
+    pub fn parse<'a>(members: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self> {
         let members = members
             .into_iter()
             .map(|(name, id)| {
@@ -42,10 +37,7 @@ impl Roster {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Roster {
-            members,
-            relay: Relay::parse_opt(relay)?,
-        })
+        Ok(Roster { members })
     }
 
     /// The roster member holding `id` — how the daemon learns its own name.
@@ -59,9 +51,9 @@ impl Roster {
             .with_context(|| format!("endpoint {id} is not in the roster"))
     }
 
-    /// The dialable address of a roster member, under the cluster's relay.
+    /// The dialable address of a roster member.
     pub fn addr_for(&self, member: &Member) -> EndpointAddr {
-        addr(self.relay.as_ref(), member.id)
+        addr(member.id)
     }
 
     /// The dialable address of a named member, or `None` when the roster has
@@ -90,13 +82,10 @@ mod tests {
     fn identify_finds_the_name_our_endpoint_carries() {
         let us = id(1);
         let them = id(2);
-        let roster = Roster::parse(
-            [
-                ("worker", them.to_string().as_str()),
-                ("dev", us.to_string().as_str()),
-            ],
-            None,
-        )
+        let roster = Roster::parse([
+            ("worker", them.to_string().as_str()),
+            ("dev", us.to_string().as_str()),
+        ])
         .unwrap();
         assert_eq!(roster.identify(us).unwrap().name, "dev");
         assert_eq!(roster.identify(them).unwrap().name, "worker");
@@ -105,7 +94,7 @@ mod tests {
     #[test]
     fn identify_fails_when_the_roster_lacks_our_endpoint() {
         let them = id(2);
-        let roster = Roster::parse([("worker", them.to_string().as_str())], None).unwrap();
+        let roster = Roster::parse([("worker", them.to_string().as_str())]).unwrap();
         let err = roster.identify(id(1)).unwrap_err();
         assert!(err.to_string().contains("not in the roster"));
     }

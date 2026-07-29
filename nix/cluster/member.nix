@@ -39,9 +39,6 @@ let
       endpoint = host.endpoint;
     }) config.cluster.hosts;
   }
-  // lib.optionalAttrs (config.cluster.relay or null != null) {
-    relay = config.cluster.relay;
-  }
   // lib.optionalAttrs (logHost != null) {
     log = {
       host = logHost;

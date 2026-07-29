@@ -95,9 +95,6 @@ pub struct Lock {
     /// pen, the lock distributes the trust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key: Option<String>,
-    /// Where the mesh homes: `"default"` (n0's public relays) or the owned
-    /// relay's url. None: direct paths and mDNS only.
-    pub relay: Option<String>,
     /// Content-addressed pin to the feature tree. `None` only in the
     /// pre-author draft `resolve` produces; a committed lock always carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

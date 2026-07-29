@@ -1,7 +1,7 @@
 # The native host plane: the daemon every buildable host runs (member), the
-# deploy tool (palm), the replay harness, and the two foreign binaries a
-# cluster's services are — the log node and the relay. All build through palm's
-# shared crane toolchain (nix/build/toolchain.nix).
+# deploy tool (palm), the replay harness, and the foreign binary a cluster's
+# log service is. All build through palm's shared crane toolchain
+# (nix/build/toolchain.nix).
 # The plane's own binaries are Linux; darwin is an operator seat, and carries
 # palm and the replay harness alone.
 { ... }:
@@ -27,20 +27,6 @@
           }
         );
 
-      # iroh-relay needs --features server, which cargo can't set on a transitive dep.
-      # The version comes from Cargo.lock (iroh already pins it), so relay and client
-      # can't drift. The hash is irreducible: fetchCrate hashes unpacked source, which
-      # differs from the lock's tarball checksum.
-      irohRelayVersion =
-        let
-          lock = builtins.fromTOML (builtins.readFile ../../Cargo.lock);
-        in
-        (builtins.head (builtins.filter (p: p.name == "iroh-relay") lock.package)).version;
-      irohRelaySrc = pkgs.fetchCrate {
-        pname = "iroh-relay";
-        version = irohRelayVersion;
-        hash = "sha256-lQtHjNcqz54WiCYW1z0FqMjiogyPqpKyieHyIKDAsas=";
-      };
     in
     {
       packages =
@@ -76,15 +62,6 @@
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           {
             member = workspaceBin "member" "-p member";
-
-            iroh-relay = craneLib.buildPackage {
-              pname = "iroh-relay";
-              version = irohRelayVersion;
-              src = irohRelaySrc;
-              cargoExtraArgs = "--features server";
-              doCheck = false;
-              strictDeps = true;
-            };
           }
           # Foreign member daemon for the disk image: rustc dies under qemu
           # emulation, so a host builds the image's daemon by cross-compiling

@@ -208,8 +208,7 @@ pub struct ManifestApp {
     pub hosts: Vec<HostName>,
 }
 
-/// `[cluster]` — what holds for the whole cluster: the two service tables,
-/// the relay, and the cloud members' shared facts.
+/// `[cluster]` — what holds for the whole cluster: the two service tables.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterDefaults {
@@ -221,10 +220,6 @@ pub struct ClusterDefaults {
     /// world import.
     #[serde(default, rename = "app-services")]
     pub app_services: AppServices,
-    /// Where the mesh homes when no direct path exists. `"default"` leans on
-    /// n0's public relays; a table declares our own machine — substrate below
-    /// the mesh, belonging to the cluster, not to any host.
-    pub relay: Option<Relay>,
 }
 
 impl ClusterDefaults {
@@ -293,44 +288,6 @@ pub struct ManifestHost {
     /// flatten, so validation must check every key names a declared feature.
     #[serde(flatten)]
     pub settings: BTreeMap<String, toml::Value>,
-}
-
-/// The `relay` declaration: one word for a borrowed relay, a table for an
-/// owned one.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum Relay {
-    /// `relay = "default"` — n0's public relays.
-    Named(String),
-    /// `[cluster.relay]` — our own machine.
-    Owned(RelayDecl),
-}
-
-/// `[cluster.relay]` — the mesh's pre-mesh rendezvous. Not a host: no
-/// identity, no features, no deploys — substrate, composed by `relayImage`
-/// and converged by machine replacement. This table declares its existence;
-/// the cloud renderer makes it so.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RelayDecl {
-    /// The relay's fully-qualified domain — its A record and ACME hostname.
-    pub domain: String,
-    /// The ACME contact email — iroh-relay's LetsEncrypt integration refuses
-    /// to run without one. Defaults to `admin@<domain>`.
-    pub contact: Option<String>,
-    pub size: String,
-    pub region: String,
-    /// URL of a published `relayImage` build — the machine's whole content.
-    pub image: String,
-}
-
-impl RelayDecl {
-    /// The ACME contact: declared, or the domain's own admin address.
-    pub fn contact(&self) -> String {
-        self.contact
-            .clone()
-            .unwrap_or_else(|| format!("admin@{}", self.domain))
-    }
 }
 
 /// How a host comes into existence. One word today: a machine whose disk we
@@ -522,16 +479,6 @@ impl Manifest {
             && memory.trim().is_empty()
         {
             bail!("builder memory is empty — declare a systemd size (e.g. \"6G\") or drop the key");
-        }
-        if let Some(Relay::Named(name)) = &self.cluster.relay
-            && name != "default"
-        {
-            bail!("relay = \"{name}\" — the one named relay set is \"default\" (n0's)");
-        }
-        // The relay is substrate, never a member; the name is reserved so no
-        // host can shadow it.
-        if self.nixos.hosts.contains_key("relay") {
-            bail!("`relay` is not a host name — the relay is substrate, declared under [cluster]");
         }
         for (host, decl) in &self.nixos.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {

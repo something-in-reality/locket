@@ -25,7 +25,6 @@
     "grace_days": 30
   },
   "signing_key": "fixture:WztfuPbdnsfmD/gsYbfIJupFsdcKyP+W8vQX6XdPrZ0=",
-  "relay": "default",
   "pin": {
     "type": "path",
     "narHash": "sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk="

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::Seed;
-use crate::lock::manifest::{Manifest, Relay};
+use crate::lock::manifest::Manifest;
 use crate::lock::{App, Lock, Pin};
 
 mod check;
@@ -111,11 +111,6 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         );
     }
 
-    let relay = manifest.cluster.relay.as_ref().map(|r| match r {
-        Relay::Named(name) => name.clone(),
-        Relay::Owned(decl) => format!("https://{}", decl.domain),
-    });
-
     let lock = Lock {
         cluster: name.clone(),
         log: manifest.cluster.services.log.clone(),
@@ -129,7 +124,6 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
             .as_ref()
             .map(|_| crate::seed::identity::nix_signing_key(seed, &name))
             .transpose()?,
-        relay,
         // resolve is pure; the impure edge computes the pin after minting and
         // completes the lock before commit.
         pin: None,

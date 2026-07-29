@@ -13,9 +13,6 @@ use crate::mesh;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where the mesh homes: `"default"` (n0's public relays) or the owned
-    /// relay's url. Absent until the cluster declares one.
-    pub relay: Option<String>,
     /// The cluster log; absent until the log host exists.
     pub log: Option<Service>,
     /// The cluster database; absent until the database host exists.
@@ -93,7 +90,6 @@ impl Config {
             self.members
                 .iter()
                 .map(|m| (m.name.as_str(), m.endpoint.as_str())),
-            self.relay.as_deref(),
         )
     }
 }
