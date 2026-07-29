@@ -75,7 +75,7 @@ let
               };
             });
           default = null;
-          description = "Where the cluster's services are: endpoint ids, derived at release and rendered into the closure — never learned at runtime.";
+          description = "Where the cluster's services are: endpoint ids, derived at release and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
         };
         secrets = lib.mkOption {
           type =
@@ -201,9 +201,6 @@ let
             nixpkgs.hostPlatform = host.system;
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
             belmont.topology = topology;
-            # The daemon's config file says where the log is — the closure's
-            # word, superseding the credential's birth values.
-            belmont.nixos.log = lib.mkIf (topology != null) topology.log;
           }
           (placeModule (host.files or [ ]))
         ]

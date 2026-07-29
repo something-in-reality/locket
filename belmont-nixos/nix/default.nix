@@ -40,27 +40,21 @@ let
   # (services/builder/nix) was — presence in the config is the duty's gate.
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
+  # Where the cluster's services are, from the one option composition writes
+  # (`belmont.topology`, nix/compose.nix). The config file says where the log
+  # is — the closure's word, superseding the credential's birth values, so a
+  # relocated log reaches this host as an ordinary deploy. Object placement
+  # rides each Deploy fact instead, which is where the daemon reads it.
+  # A host with no topology is the generic image's: birth values alone.
+  topology = config.belmont.topology;
   settings = {
-    log = config.belmont.nixos.log;
+    log = if topology == null then [ ] else topology.log;
   }
   // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
   // lib.optionalAttrs (repo != null) { builder.repo = repo; };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
-  options.belmont.nixos.log = lib.mkOption {
-    type = lib.types.listOf lib.types.str;
-    default = [ ];
-    example = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
-    description = ''
-      The log hosts' endpoint ids as the lock derives them, rendered into
-      every member's closure — what supersedes the credential's birth values,
-      so a relocated log propagates as an ordinary deploy. Empty, the daemon
-      falls back to the credential: the generic image's system, which has no
-      lock to read.
-    '';
-  };
-
   config = {
     # The mesh's two UDP ports: the daemon's fixed QUIC socket (PORT in
     # src/main.rs, one directory away) and mDNS discovery. Every protocol
