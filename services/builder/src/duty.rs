@@ -290,6 +290,12 @@ pub struct Machinery {
     host_root: protocol::HostRoot,
     /// The declared remote, rendered from the lock into the duty's config.
     repo: String,
+    /// What every member must trust to realise a closure: each builder
+    /// host's public signing half. Derived from the seed at compose and
+    /// rendered into this duty's config beside the remote — a builder holds
+    /// only its own secret, so the other builders' halves reach it the way
+    /// the topology does, as the closure's word.
+    trusted: Vec<String>,
     store: object::Store,
     /// The pass asks for one revision several times — the host list, then
     /// each host's build; fetch and verify (a staging and a hash) run once
@@ -309,6 +315,7 @@ impl Machinery {
         host: String,
         host_root: protocol::HostRoot,
         repo: String,
+        trusted: Vec<String>,
         store: object::Store,
     ) -> Self {
         Machinery {
@@ -316,6 +323,7 @@ impl Machinery {
             host,
             host_root,
             repo,
+            trusted,
             store,
             checkout: std::sync::Mutex::new(None),
         }
@@ -350,11 +358,13 @@ impl Produce for Machinery {
     }
 
     async fn produce(&self, revision: &str, topology: &Topology, host: &str) -> Result<Built> {
-        // The key every member must trust to realise what this pass signs,
-        // derived here from this builder's own credential — the identical
-        // bytes palm derives from the seed, so a genesis closure and a
-        // cluster-built one verify under one key.
-        let trusted = vec![sign::public_key(&self.host_root, &self.cluster, &self.host)];
+        // Every builder host's key rides into what this pass composes, so a
+        // cluster with several builders renders one closure whichever of
+        // them built it.
+        consistent(
+            &self.trusted,
+            &sign::public_key(&self.host_root, &self.cluster, &self.host),
+        )?;
         let toplevel = tokio::task::block_in_place(|| -> Result<_> {
             let (fetched, lock) = self.checkout(revision)?;
             let (jobs, cores) = lock
@@ -367,7 +377,7 @@ impl Produce for Machinery {
                 lock: &lock.to_json()?,
                 host,
                 topology,
-                trusted: &trusted,
+                trusted: &self.trusted,
                 jobs,
                 cores,
             }
@@ -380,5 +390,42 @@ impl Produce for Machinery {
             toplevel: toplevel.display().to_string(),
             facts,
         })
+    }
+}
+
+/// The two derivations of one key, held equal: the seed derived the whole
+/// trusted set at compose and rendered it into this duty's config, and the
+/// duty derives `own` from its own credential. `own` is in the set exactly
+/// when the seed behind the closure is the seed behind the credential — and
+/// a closure signed outside its own members' trust is one nothing realises.
+fn consistent(trusted: &[String], own: &str) -> Result<()> {
+    if !trusted.iter().any(|key| key == own) {
+        bail!(
+            "this builder signs as `{own}`, which the trusted set its closure carries \
+             ({}) does not name — the seed that derived the set and the credential that \
+             derived the key are different seeds",
+            trusted.join(", ")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::HostRoot;
+
+    use super::*;
+
+    /// The joint the guard watches, in the values it really sees: a
+    /// cluster's trusted set is every builder's key, and the builder whose
+    /// credential derives one of them is the one that may compose with it.
+    #[test]
+    fn a_builder_composes_only_with_a_set_holding_its_own_key() {
+        let key = |host| sign::public_key(&HostRoot::new([7u8; 32]), "dev", host);
+        let (mine, other) = (key("metal"), key("worker"));
+
+        assert!(consistent(&[other.clone(), mine.clone()], &mine).is_ok());
+        assert!(consistent(&[other], &mine).is_err());
+        assert!(consistent(&[], &mine).is_err());
     }
 }

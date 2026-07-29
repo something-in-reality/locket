@@ -40,6 +40,11 @@ let
   # (services/builder/nix) was — presence in the config is the duty's gate.
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
+  # The builder hosts' public signing halves, derived from the seed at
+  # compose (nix/compose.nix) and carried to the duty here: a builder
+  # derives its own secret and no other host's public half, so the set every
+  # closure it builds must trust travels the closure that told it to build.
+  trusted = config.belmont.builder.trusted or [ ];
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, nix/compose.nix). The config file says where the log
   # is — the closure's word, superseding the credential's birth values, so a
@@ -51,7 +56,7 @@ let
     log = if topology == null then [ ] else topology.log;
   }
   // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
-  // lib.optionalAttrs (repo != null) { builder.repo = repo; };
+  // lib.optionalAttrs (repo != null) { builder = { inherit repo trusted; }; };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {

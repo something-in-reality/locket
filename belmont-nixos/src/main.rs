@@ -159,6 +159,7 @@ async fn duties(
     if let Some(builder_config) = config.builder() {
         info!(repo = %builder_config.repo, "holding the builder duty");
         let repo = builder_config.repo.clone();
+        let trusted = builder_config.trusted.clone();
         let endpoint = endpoint.clone();
         let store = store.clone();
         let log_hosts = log_hosts.to_vec();
@@ -187,6 +188,7 @@ async fn duties(
                         host.clone(),
                         protocol::HostRoot::new(*root.as_bytes()),
                         repo.clone(),
+                        trusted.clone(),
                         store.clone(),
                     ),
                     wait: builder::Wait::default(),

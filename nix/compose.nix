@@ -178,6 +178,11 @@ let
           # Every system the lock names; the module subtracts the host's own.
           systems = lib.unique (lib.mapAttrsToList (_: host: host.system) lock.hosts);
           flake = belmont;
+          # The same set this host's own closure trusts, handed to the duty
+          # so every closure it builds renders it too. Whoever holds the
+          # seed derives the whole set; a builder derives only its own
+          # secret, so the set travels the channel the topology travels.
+          inherit trusted;
         };
       }
     ];

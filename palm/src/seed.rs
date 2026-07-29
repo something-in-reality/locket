@@ -90,9 +90,12 @@ pub fn operator_endpoint_key(seed: &Seed, cluster: &str) -> iroh_base::SecretKey
 }
 
 /// What every member trusts to realise a closure: the builder hosts' public
-/// signing halves, in nix's `trusted-public-keys` form. Derived at compose
-/// and stored nowhere — the builder computes the identical value from its
-/// own credential, since both sides derive under the same `host_root`.
+/// signing halves, in nix's `trusted-public-keys` form. The seed reaches
+/// every host's root, so this is the one place the whole set exists;
+/// composition renders it into each member and into the builder duty's
+/// config, and it is stored nowhere else. A builder derives its own half
+/// from its own credential under the same `host_root` and finds it here,
+/// which is what holds the two derivations to the same bytes.
 pub fn trusted_keys(seed: &Seed, lock: &protocol::Lock) -> Vec<String> {
     lock.builder_hosts()
         .iter()

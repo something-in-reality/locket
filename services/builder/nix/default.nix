@@ -41,6 +41,11 @@
       type = lib.types.str;
       description = "The belmont source the duty evaluates composeLock from — the revision that built this daemon, riding the closure.";
     };
+    trusted = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      example = [ "belmont-dev-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU=" ];
+      description = "Every builder host's public signing half, in nix's trusted-public-keys form — derived from the seed at compose (palm/src/seed.rs) and handed on so the duty renders the same set into every closure it builds.";
+    };
   };
 
   config =

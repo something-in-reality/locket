@@ -315,6 +315,10 @@
               assert composed.metal.config.nix.settings.max-jobs == 2;
               assert composed.metal.config.nix.settings.cores == 4;
               assert composed.metal.config.belmont.builder.repo == "https://github.com/012-dev/fixture.git";
+              # The trusted set reaches the duty whole, by the channel the
+              # topology takes: a builder derives only its own secret, so
+              # the other builders' public halves are the closure's word.
+              assert composed.metal.config.belmont.builder.trusted == trusted;
               assert composed.metal.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE;
               assert !(composed.worker.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE);
               true;

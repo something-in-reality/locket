@@ -47,6 +47,12 @@ struct Object {
 pub struct Builder {
     /// The data repo's declared git url — where BUILD revisions are fetched.
     pub repo: String,
+    /// Every builder host's public signing half, in nix's
+    /// `trusted-public-keys` form: the seed's derivation at compose, so a
+    /// closure this duty builds trusts the same set whichever builder
+    /// produced it. This host derives its own half from its credential and
+    /// finds it here.
+    pub trusted: Vec<String>,
 }
 
 impl Config {
@@ -135,13 +141,22 @@ mod tests {
     }
 
     /// The builder section is the duty's gate: rendered onto builder hosts
-    /// alone, absent everywhere else.
+    /// alone, absent everywhere else. It carries the trusted set the seed
+    /// derived, because the duty renders that set into every closure it
+    /// builds and can derive only its own half of it.
     #[test]
     fn the_builder_duty_is_gated_by_its_section() {
-        let config = load("[builder]\nrepo = \"https://github.com/012-dev/infra.git\"\n").unwrap();
+        let config = load(concat!(
+            "[builder]\n",
+            "repo = \"https://github.com/012-dev/infra.git\"\n",
+            "trusted = [\"belmont-dev-metal:a=\", \"belmont-dev-worker:b=\"]\n",
+        ))
+        .unwrap();
+        let builder = config.builder().unwrap();
+        assert_eq!(builder.repo, "https://github.com/012-dev/infra.git");
         assert_eq!(
-            config.builder().unwrap().repo,
-            "https://github.com/012-dev/infra.git"
+            builder.trusted,
+            ["belmont-dev-metal:a=", "belmont-dev-worker:b="]
         );
         assert!(load("").unwrap().builder().is_none());
         assert!(Config::default().builder().is_none());
