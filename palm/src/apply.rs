@@ -67,13 +67,17 @@ pub fn author(cluster: &Path) -> Result<Resolved> {
 
 /// The nixpkgs pin `apply` authors under: the committed resolution while the
 /// declared branch stands, a fresh one when it moves — so an apply never
-/// silently advances the pin, and `palm update` is the verb that does.
+/// silently advances the pin, and `palm update` is the verb that does. The
+/// pin is read as the one node it is, not through the whole lock schema:
+/// re-authoring is exactly when the rest of the lock may predate the
+/// schema, and a grammar change must not advance the pin as a side effect.
 fn nixpkgs_pin(cluster: &Path, branch: &str) -> Result<NixpkgsPin> {
     if let Ok(text) = std::fs::read_to_string(cluster.join("cluster.lock"))
-        && let Ok(lock) = protocol::Lock::parse(&text)
-        && lock.nixpkgs.branch == branch
+        && let Ok(committed) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Ok(pin) = serde_json::from_value::<NixpkgsPin>(committed["nixpkgs"].clone())
+        && pin.branch == branch
     {
-        return Ok(lock.nixpkgs);
+        return Ok(pin);
     }
     resolve_nixpkgs(branch)
 }
@@ -124,4 +128,28 @@ pub fn update(cluster: &Path) -> Result<()> {
     resolved.commit()?;
     resolved.report();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A committed lock that predates the current schema still carries its
+    /// pin: the pin is one node, and a grammar change elsewhere in the lock
+    /// must not advance it as a side effect of re-authoring.
+    #[test]
+    fn the_pin_survives_a_lock_schema_change() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("cluster.lock"),
+            r#"{"cluster":"dev","nixpkgs":{"type":"github","owner":"nixos",
+                "repo":"nixpkgs","branch":"nixos-unstable",
+                "rev":"e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+                "narHash":"sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="},
+                "key-this-schema-never-had":{}}"#,
+        )
+        .unwrap();
+        let pin = nixpkgs_pin(dir.path(), "nixos-unstable").unwrap();
+        assert_eq!(pin.rev, "e4bae1bd10c9c57b2cf517953ab70060a828ee6f");
+    }
 }
