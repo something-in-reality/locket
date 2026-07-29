@@ -1,19 +1,13 @@
-//! palm — the operator's tool over a cluster-data repo: author the lock, ship
-//! it to remote main, and stand hosts up on the mesh. One binary; each
-//! subcommand is one verb of that workflow.
+//! palm — the operator's tool over a cluster-data repo. The verb semantics
+//! are the crate doc of `palm`; this binary is their thin front.
 
-use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::converge::{image, status};
-use palm::lock::resolve;
+use palm::manifest::AppName;
 use palm::proc::run;
-use palm::repo::push;
-use palm::seed::{rotate, secret};
-use palm::{AppName, Seed};
 
 #[derive(Parser)]
 #[command(
@@ -22,11 +16,13 @@ use palm::{AppName, Seed};
     disable_help_subcommand = true,
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
-        Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
-        Ship:    push, image        — release remote main; take the disk a host boots.\n\
-        Operate: status             — read the plane.\n\
-        Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
-        Most verbs take --seed, the 32-byte hex root of trust; check needs none."
+        Validate: check                  — seedless; what CI runs.\n\
+        Produce:  build <cluster>/<host> — a local stamped image.\n\
+        Ship:     apply, release         — author and push the lock; publish the build fact.\n\
+        Operate:  status                 — readiness off the log.\n\
+        Author:   new, secret, update    — scaffold an app, seal secrets, refresh the pin.\n\
+        Maintain: rotate                 — move custody to a new seed.\n\n\
+        Every verb but check takes --seed, the 32-byte hex root of trust."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -35,90 +31,83 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Validate a cluster without a seed — what a git hook runs.
+    Check {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
+    },
+    /// Produce one host's stamped disk image, locally.
+    Build {
+        /// `<cluster-dir>/<host>` — the host whose disk to assemble.
+        target: String,
+        /// Also build the host's closure into the image's pool, so its
+        /// first convergence reads no bytes off the mesh.
+        #[arg(long)]
+        with_closure: bool,
+        /// Where to write the image. The file carries the host's identity:
+        /// without this, palm refuses to write into a git worktree.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Path to the seed — the credential and topology derive from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Author the lock, validate it, converge the cloud, commit and push.
+    Apply {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — secrets validation derives recipients from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Publish the build fact for remote main; the cluster takes it from
+    /// there.
+    Release {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — topology, the dial and the log credential
+        /// derive from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Readiness: the latest converge outcome per host, off the log.
+    Status {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
+        /// Path to the seed — the dial and the log credential derive from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
+    /// Seal a `.secret` — or reseal one in place — to its placement's hosts.
+    Secret {
+        /// The `.secret` file (inside a root's `home/` or `root/` tree).
+        #[arg(long)]
+        path: PathBuf,
+        /// Any cluster directory of the repo; placement is read across all
+        /// of its clusters.
+        #[arg(long)]
+        cluster: PathBuf,
+        /// The plaintext; read from stdin when omitted. With neither, an
+        /// existing sealed file is resealed to the current recipient set.
+        #[arg(long)]
+        secret: Option<String>,
+        /// Path to the seed — recipients derive from it.
+        #[arg(long)]
+        seed: PathBuf,
+    },
     /// Scaffold an app repo from the belmont app template.
-    ///
-    /// Creates the directory, applies `#app`, substitutes the app name, and
-    /// makes the first commit.
     New {
-        /// The app's name — lowercase, digits, dashes (the crate/host grammar).
+        /// The app's name — lowercase, digits, dashes.
         name: String,
         /// Where to create it (default: `./<name>`).
         #[arg(long)]
         dir: Option<PathBuf>,
     },
-    /// The latest converge outcome per host, folded from the status topic.
-    ///
-    /// Reads the committed lock and authenticates as the operator reader
-    /// derived from the seed.
-    Status {
-        /// The cluster directory (`<repo>/clusters/<name>`).
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the operator reader credential derives from it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
-    /// Seal plaintext into a `.secret` a feature tree carries.
-    Secret {
-        /// Destination `.secret` file (inside a feature's home/ or root/ tree).
-        #[arg(long)]
-        path: PathBuf,
-        /// The plaintext; read from stdin when omitted — that keeps it out of
-        /// shell history and process listings.
-        #[arg(long)]
-        secret: Option<String>,
-        /// Path to the seed — the sealing recipient derives from it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
-    /// Validate a cluster without a seed — what a git hook runs.
-    Check {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-    },
-    /// Release remote main — the plane's one trigger.
-    ///
-    /// Re-authors every cluster, commits, pushes with the sealed credential
-    /// and publishes the Build fact; members converge themselves from the log.
-    Push {
-        /// The cluster directory (`<repo>/clusters/<name>`); the data repo
-        /// derives from it.
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — the push credential is sealed to it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
-    /// Take the disk a machine boots, off remote main.
-    ///
-    /// `palm image <arch>` is the generic artifact — one per architecture, no
-    /// identity, what a provider uploads. `palm image <cluster-dir>/<host>`
-    /// names one host's disk and is refused: a host's identity has no carrier.
-    Image {
-        /// `x86_64` | `aarch64`, or `<cluster-dir>/<host>` — a named host
-        /// carries its architecture in the manifest.
-        #[arg(value_name = "ARCH|CLUSTER/HOST")]
-        target: image::Target,
-        /// Path to the seed — the host form's identity derives from it.
-        #[arg(long)]
-        seed: PathBuf,
-        /// Ship the host's closure in the image's pool, so its first
-        /// convergence reads no bytes off the mesh.
-        #[arg(long, conflicts_with = "http_boot")]
-        with_closure: bool,
-        /// Serve the image over HTTP rather than writing a disk.
-        #[arg(long)]
-        http_boot: bool,
-        /// Where to write it (default: `<arch>.img`).
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-    /// Reseal every secret and re-lock every cluster under a new seed.
-    ///
-    /// Commit and push afterward. A host whose identity changes takes a fresh
-    /// image — identity keys never ride the log.
+    /// Reseal every secret and re-author every lock under a new seed.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
         #[arg(long)]
@@ -130,6 +119,12 @@ enum Cmd {
         #[arg(long)]
         new_seed: PathBuf,
     },
+    /// Refresh the cluster's nixpkgs pin to its branch's newest revision.
+    Update {
+        /// The cluster directory (`<repo>/clusters/<name>`).
+        #[arg(long)]
+        cluster: PathBuf,
+    },
 }
 
 /// The belmont app template and the placeholder name it scaffolds under.
@@ -140,15 +135,15 @@ fn app_name(name: &str) -> Result<AppName> {
     AppName::try_from(name.to_string()).context("invalid app name")
 }
 
-/// Rewrite the template's placeholder to the app's name. The scaffold plants one
-/// sentinel — the crate name `app-template` — at every name/schema/wasm site, so a
-/// single literal replace lands the name in each shape.
+/// Rewrite the template's placeholder to the app's name. The scaffold plants
+/// one sentinel — the crate name `app-template` — at every name/schema/wasm
+/// site, so a single literal replace lands the name in each shape.
 fn substitute(text: &str, name: &str) -> String {
     text.replace(PLACEHOLDER, name)
 }
 
 /// Scaffold an app repo: create the dir, apply the template, substitute the
-/// app name, and initialise git with one commit. One product line per fact.
+/// app name, and initialise git with one commit.
 fn new(name: &str, dir: Option<&Path>) -> Result<()> {
     let name = app_name(name)?;
     let dir = dir
@@ -165,9 +160,8 @@ fn new(name: &str, dir: Option<&Path>) -> Result<()> {
         "nix flake init",
     )?;
 
-    // Name the app at every site the scaffold carries the placeholder: the crate
-    // (Cargo.toml/lock) and the manifest's name and schema (app.toml). flake.nix
-    // needs none — buildApp reads the name from Cargo.toml.
+    // Name the app at every site the scaffold carries the placeholder: the
+    // crate (Cargo.toml/lock) and the manifest's name and schema (app.toml).
     for file in ["Cargo.toml", "Cargo.lock", "app.toml"] {
         let path = dir.join(file);
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -203,83 +197,31 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     // stdout is the product report; diagnostics ride stderr, quiet by default.
-    let mut filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
-        .from_env_lossy();
-    // The log's tcp client ERRORs `stream_id_not_found` before the cluster's
-    // first publish; `palm status` would echo it ahead of its own error
-    // handling. ERROR is tracing's least verbose level, so the only per-module
-    // silencer is `off`; RUST_LOG restores it for debugging.
-    if std::env::var_os("RUST_LOG").is_none() {
-        filter = filter.add_directive("iggy::tcp::tcp_client=off".parse()?);
-    }
+    use std::io::IsTerminal;
     tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .without_time()
         .init();
 
     match cli.cmd {
+        Cmd::Check { cluster } => palm::check::check(&cluster),
         Cmd::New { name, dir } => new(&name, dir.as_deref()),
-        Cmd::Check { cluster } => resolve::check(&cluster),
-        Cmd::Status { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
-            status::run(&seed, &cluster)
-        }
-        Cmd::Image {
-            target,
-            seed,
-            with_closure,
-            http_boot,
-            out,
-        } => {
-            if http_boot {
-                bail!("http boot: not implemented");
-            }
-            let seed = Seed::load(&seed)?;
-            image::run(&seed, &target, with_closure, out.as_deref())
-        }
-        Cmd::Rotate {
-            cluster,
-            seed,
-            new_seed,
-        } => {
-            let old = Seed::load(&seed)?;
-            let new = Seed::load(&new_seed)?;
-            rotate::run(&old, &new, &cluster)
-        }
-        Cmd::Push { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
-            push::run(&seed, &cluster)
-        }
-        Cmd::Secret { path, secret, seed } => {
-            let seed = Seed::load(&seed)?;
-            if path.extension().is_none_or(|x| x != "secret") {
-                bail!(
-                    "{} does not end in .secret — only .secret is sealed",
-                    path.display()
-                );
-            }
-            let plain = match secret {
-                Some(s) => zeroize::Zeroizing::new(s.into_bytes()),
-                None => {
-                    let mut buf = zeroize::Zeroizing::new(Vec::new());
-                    std::io::stdin()
-                        .read_to_end(&mut buf)
-                        .context("reading plaintext from stdin")?;
-                    buf
-                }
-            };
-            let sealed = secret::seal(&seed, &plain)?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
-            std::fs::write(&path, sealed).with_context(|| format!("writing {}", path.display()))?;
-            println!("sealed → {}", path.display());
-            Ok(())
-        }
+        // The remaining verbs land with their halves of the rebuild:
+        // secrets (secret, rotate), then the ceremonies (build, apply,
+        // release, status, update).
+        Cmd::Build { .. } => bail!("build: arrives with the ceremony half of the rebuild"),
+        Cmd::Apply { .. } => bail!("apply: arrives with the ceremony half of the rebuild"),
+        Cmd::Release { .. } => bail!("release: arrives with the ceremony half of the rebuild"),
+        Cmd::Status { .. } => bail!("status: arrives with the ceremony half of the rebuild"),
+        Cmd::Secret { .. } => bail!("secret: arrives with the secrets half of the rebuild"),
+        Cmd::Rotate { .. } => bail!("rotate: arrives with the secrets half of the rebuild"),
+        Cmd::Update { .. } => bail!("update: arrives with the ceremony half of the rebuild"),
     }
 }
 
@@ -297,8 +239,8 @@ mod tests {
         }
     }
 
-    // The scaffold's placeholder must land the app name in every shape a template
-    // file carries: the crate name, the manifest name/schema, and the wasm path.
+    // The scaffold's placeholder must land the app name in every shape a
+    // template file carries.
     #[test]
     fn substitute_lands_the_name_in_every_shape() {
         let scaffold = "\

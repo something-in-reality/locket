@@ -4,27 +4,16 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-age.workspace = true
 anyhow.workspace = true
-base64.workspace = true
-bech32.workspace = true
-ed25519-dalek.workspace = true
-getrandom.workspace = true
 hex.workspace = true
 hkdf.workspace = true
-iroh.workspace = true
 iroh-base.workspace = true
-iroh-mdns-address-lookup.workspace = true
-libc.workspace = true
-event-log = { path = "../event-log" }
-prost = "0.14"
+mesh = { path = "../mesh" }
 protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
 toml.workspace = true
-tracing.workspace = true
 walkdir.workspace = true
 zeroize.workspace = true

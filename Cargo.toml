@@ -6,7 +6,6 @@ members = [
   "services/log",
   "palm",
   "palm/cli",
-  "member",
   "event-log",
   "runtime",
 ]

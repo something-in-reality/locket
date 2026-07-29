@@ -48,18 +48,44 @@ pub struct Lock {
     pub hosts: BTreeMap<String, Host>,
 }
 
-/// The locked nixpkgs: the branch the manifest declares and the revision it
-/// resolved to. `check` holds `branch` to the manifest; compose strips it
-/// and feeds the rest to `fetchTree`, which verifies the hash.
+/// The locked nixpkgs: a complete `fetchTree` node plus the branch it
+/// resolved from. `check` holds `branch` to the manifest; compose strips it
+/// and feeds the node to `fetchTree`, which verifies the hash — the same
+/// injection seam the tree pin uses, so a test can substitute a path node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NixpkgsPin {
+    #[serde(rename = "type")]
+    pub kind: NixpkgsKind,
+    pub owner: String,
+    pub repo: String,
     /// The declared branch (`nixos-25.11`) — recorded so a branch change in
     /// the manifest is visible against the lock without network.
     pub branch: String,
     pub rev: String,
     #[serde(rename = "narHash")]
     pub nar_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NixpkgsKind {
+    Github,
+}
+
+impl NixpkgsPin {
+    /// The one nixpkgs there is: a branch of `nixos/nixpkgs` on github,
+    /// resolved to `rev` with `nar_hash`.
+    pub fn github(branch: String, rev: String, nar_hash: String) -> Self {
+        NixpkgsPin {
+            kind: NixpkgsKind::Github,
+            owner: "nixos".into(),
+            repo: "nixpkgs".into(),
+            branch,
+            rev,
+            nar_hash,
+        }
+    }
 }
 
 /// The tree pin, shaped as the integrity half of a `fetchTree` path node.
@@ -304,11 +330,11 @@ mod tests {
     fn lock() -> Lock {
         Lock {
             cluster: "dev".into(),
-            nixpkgs: NixpkgsPin {
-                branch: "nixos-unstable".into(),
-                rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
-                nar_hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
-            },
+            nixpkgs: NixpkgsPin::github(
+                "nixos-unstable".into(),
+                "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+                "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
+            ),
             tree: TreePin::of("sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk=".into()),
             layout: Layout::declared(),
             services: Services {
@@ -359,6 +385,9 @@ mod tests {
         assert_eq!(
             value["nixpkgs"],
             json!({
+                "type": "github",
+                "owner": "nixos",
+                "repo": "nixpkgs",
                 "branch": "nixos-unstable",
                 "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
                 "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",

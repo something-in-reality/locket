@@ -1,0 +1,28 @@
+# The compose fixture: one cluster exercising the grammar end to end — a
+# feature group with a root/ tree, a feature leaf riding the pkgs.<name>
+# convention, a settings selection, a user with a home tree and a sealed
+# file, and the log service placed on one host. Both architectures, so both
+# are reached. palm/tests/resolve.rs holds cluster.lock to be exactly what
+# resolve authors from this file (BLESS=1 re-authors it).
+
+[cluster]
+nixpkgs = "nixos-unstable"
+
+[cluster.services]
+log = { hosts = ["metal"] }
+
+[nixos.hosts]
+metal = {
+  placement    = "metal",
+  architecture = "aarch64",
+  features     = ["base", "hello"],
+  settings     = ["tuning"],
+  users        = ["dyl"],
+}
+worker = {
+  placement    = "metal",
+  architecture = "x86_64",
+  features     = ["base"],
+  settings     = ["tuning"],
+  users        = ["dyl"],
+}

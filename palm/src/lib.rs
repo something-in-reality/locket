@@ -61,14 +61,15 @@
 //! Everything else is the impure edge: the store, the seal, git, the mesh.
 //! Modules are declared in dependency order: each uses only those above it.
 
-pub mod converge;
-pub mod lock;
 pub mod manifest;
-pub mod mesh;
 pub mod proc;
-pub mod repo;
 pub mod seed;
+pub mod tree;
 
-pub use lock::manifest::{AppName, FeaturePath, HostName, Manifest, Subpath, System};
-pub use lock::{File, Host, Lock, NarHash, Pin, StorePath, User};
-pub use seed::identity::Seed;
+pub mod nix;
+
+pub mod check;
+pub mod resolve;
+
+pub use manifest::Manifest;
+pub use seed::Seed;

@@ -1,12 +1,12 @@
-//! Subprocess plumbing shared by everything that shells out — palm, its cli
-//! and the member daemon: run to completion, bail on nonzero.
+//! Subprocess plumbing for everything that shells out: run to completion,
+//! bail on nonzero.
 
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
 /// Run to completion with stdout captured as the value, stderr inherited.
-pub(crate) fn output(cmd: &mut Command, what: &str) -> Result<String> {
+pub fn output(cmd: &mut Command, what: &str) -> Result<String> {
     let out = cmd
         .stderr(Stdio::inherit())
         .output()
@@ -17,8 +17,8 @@ pub(crate) fn output(cmd: &mut Command, what: &str) -> Result<String> {
     String::from_utf8(out.stdout).with_context(|| format!("{what} output is not utf-8"))
 }
 
-/// Run a subprocess to completion with stdout/stderr inherited, bailing on a
-/// nonzero exit.
+/// Run to completion with stdout/stderr inherited, bailing on a nonzero
+/// exit.
 pub fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
         .stdout(Stdio::inherit())
@@ -29,15 +29,4 @@ pub fn run(cmd: &mut Command, what: &str) -> Result<()> {
         bail!("{what} exited with {status}");
     }
     Ok(())
-}
-
-/// palm runs as the operator and escalates; the member daemon is already root.
-pub(crate) fn escalate(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    if unsafe { libc::geteuid() } == 0 {
-        Command::new(program)
-    } else {
-        let mut cmd = Command::new("sudo");
-        cmd.arg(program);
-        cmd
-    }
 }

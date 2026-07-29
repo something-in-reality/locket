@@ -1,10 +1,11 @@
-//! Seedless validation against a real tree: arrange a data repo with a
-//! committed lock, check it, and assert a drifted host set is caught.
+//! Seedless validation against a real tree. `check` re-derives the tree pin
+//! with `nix hash path`, so these tests run where nix runs — which is
+//! everywhere the workspace builds.
 
 use std::fs;
 use std::path::Path;
 
-use palm::lock::resolve;
+use protocol::lock::NixpkgsPin;
 
 fn write(root: &Path, rel: &str, body: &str) {
     let path = root.join(rel);
@@ -19,43 +20,91 @@ fn fixture(root: &Path) {
         root,
         "clusters/dev/cluster.toml",
         r#"
-        [nixos]
-        features = ["nix"]
-
+        [cluster]
+        nixpkgs = "nixos-unstable"
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
-        features = ["users/dyl"]
+        users = ["dyl"]
         "#,
     );
-    write(root, "features/nix/default.nix", "{ nixos = { }; }\n");
-    write(root, "features/users/dyl/default.nix", "{ user = { }; }\n");
+    write(root, "users/dyl/default.nix", "{ }\n");
 }
 
-fn write_lock(root: &Path, hosts: &str) {
-    write(
-        root,
-        "clusters/dev/cluster.lock",
-        &format!("{{ \"cluster\": \"dev\", \"hosts\": {hosts} }}\n"),
+/// Author the lock the way apply does: resolve under the re-derived tree
+/// pin, write it out.
+fn author(root: &Path) {
+    let nixpkgs = NixpkgsPin::github(
+        "nixos-unstable".into(),
+        "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+        "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
+    );
+    let tree = palm::nix::pin_tree(root).expect("pin");
+    let resolved =
+        palm::resolve::resolve(&root.join("clusters/dev"), nixpkgs, tree).expect("resolve");
+    resolved.commit().expect("write the lock");
+}
+
+#[test]
+fn check_accepts_the_lock_apply_authors() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    author(repo.path());
+
+    palm::check::check(&repo.path().join("clusters/dev")).expect("check");
+}
+
+#[test]
+fn check_refuses_a_drifted_tree() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    author(repo.path());
+    // The tree moves after authoring; the committed pin no longer matches.
+    write(repo.path(), "users/dyl/home/.zshrc", "z\n");
+
+    let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
+    assert!(
+        format!("{err:#}").contains("palm apply re-authors it"),
+        "{err:#}"
     );
 }
 
 #[test]
-fn check_accepts_a_matching_lock() {
+fn check_refuses_a_drifted_declaration() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
-    write_lock(repo.path(), r#"{ "a": {} }"#);
+    author(repo.path());
+    let manifest = repo.path().join("clusters/dev/cluster.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("aarch64", "x86_64")).unwrap();
 
-    resolve::check(&repo.path().join("clusters/dev")).expect("check");
+    let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
+    assert!(
+        format!("{err:#}").contains("palm apply re-authors it"),
+        "{err:#}"
+    );
 }
 
 #[test]
-fn check_refuses_a_drifted_lock_host_set() {
+fn check_holds_the_pin_to_the_declared_branch() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
-    write_lock(repo.path(), r#"{ "b": {} }"#);
+    author(repo.path());
+    let manifest = repo.path().join("clusters/dev/cluster.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("nixos-unstable", "nixos-25.11")).unwrap();
 
-    let err = resolve::check(&repo.path().join("clusters/dev")).expect_err("check should refuse");
+    let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
+    let err = format!("{err:#}");
+    assert!(err.contains("nixos-25.11"), "{err}");
+    assert!(err.contains("re-resolves"), "{err}");
+}
 
-    assert!(err.to_string().contains("host set"), "{err:#}");
+#[test]
+fn check_names_a_missing_lock() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+
+    let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
+    assert!(format!("{err:#}").contains("authored"), "{err:#}");
 }
