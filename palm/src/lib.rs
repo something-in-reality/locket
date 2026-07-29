@@ -73,6 +73,7 @@ pub mod resolve;
 
 pub mod secrets;
 
+pub mod cloud;
 pub mod dial;
 pub mod image;
 pub mod repo;

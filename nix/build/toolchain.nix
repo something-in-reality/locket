@@ -54,12 +54,14 @@
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time and image/tests holds the ESP credential
-          # `checks.credential-envelope` puts through systemd — keep both.
+          # build time, image/tests holds the ESP credential
+          # `checks.credential-envelope` puts through systemd, and palm/tests
+          # holds the rendered documents its snapshots are — keep all three.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
             || (lib.hasInfix "/image/tests/" path)
+            || (lib.hasInfix "/palm/tests/" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;

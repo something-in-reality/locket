@@ -85,6 +85,13 @@ prost = "0.14"
 # (prototext fixtures in, decoded transcripts out).
 prost-reflect = { version = "0.16", features = ["text-format"] }
 protox = "0.9"
+# The cloud arm speaks REST with an ADC bearer token: four request shapes and
+# a file upload, against a client the tree already carries. Its ceremony is
+# synchronous end to end, so `blocking` keeps a runtime out of it entirely.
+reqwest = { version = "0.13", features = ["blocking", "form", "json"] }
+# The image import's tarball: one gzipped `disk.raw` in old GNU format.
+tar = "0.4"
+flate2 = "1"
 tokio-postgres = "0.7"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"
