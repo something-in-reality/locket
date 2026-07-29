@@ -104,12 +104,19 @@ pub fn add_roots(repo: &Path, pin: &TreePin) -> Result<PathBuf> {
 
 /// The belmont flake palm evaluates compose from: pinned into the binary at
 /// its own build, so the Rust that authored the lock and the Nix that reads
-/// it are the same revision. A dev build falls back to the workspace.
+/// it are the same revision. A dev build falls back to the workspace. The
+/// value is a flake URL; a bare path — the pinned store path, the workspace
+/// — gets the `path:` scheme it means.
 fn belmont_flake() -> String {
-    option_env!("BELMONT_FLAKE")
+    let flake = option_env!("BELMONT_FLAKE")
         .map(str::to_owned)
         .or_else(|| std::env::var("BELMONT_FLAKE").ok())
-        .unwrap_or_else(|| format!("{}/..", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|| format!("{}/..", env!("CARGO_MANIFEST_DIR")));
+    if flake.starts_with('/') {
+        format!("path:{flake}")
+    } else {
+        flake
+    }
 }
 
 /// Build one attribute of a host's system through `composeLock`, with the
@@ -133,7 +140,7 @@ pub fn build_attr(
         add_roots(repo, &pin)?
     };
     let expr = format!(
-        "let flake = builtins.getFlake \"path:{belmont}\"; \
+        "let flake = builtins.getFlake \"{belmont}\"; \
          lock = builtins.fromJSON ''{lock}''; \
          pinned = lock // {{ tree = lock.tree // {{ path = \"{tree}\"; }}; }}; \
          topology = builtins.fromJSON ''{topology}''; \
