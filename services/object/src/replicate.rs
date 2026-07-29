@@ -1,9 +1,13 @@
-//! Replication is the fold: an object host eagerly fetches every rooted blob
-//! it lacks from the other object hosts and tags it persistently. Nothing
-//! pushes — a host that lacks bytes goes and gets them.
+//! Replication is the fold: an object host eagerly fetches every live blob
+//! it lacks from the other object hosts and tags it persistently. Live is
+//! rooted-or-in-grace, not rooted alone, because publication precedes
+//! rooting: the builder publishes a closure's facts and waits for every
+//! holder before it publishes the Deploy that roots them — a holder that
+//! fetched only rooted blobs would wait on the builder waiting on it.
+//! Nothing pushes — a host that lacks bytes goes and gets them.
 
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use iroh_blobs::Hash;
@@ -26,15 +30,22 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: Peers) {
     }
 }
 
-/// One pass: fetch every rooted blob this store lacks, tagging each arrival
-/// as rooted. Returns how many blobs arrived. Held deploys resolve on later
-/// passes as their facts land — a partial rooted set only defers fetches.
+/// One pass: fetch every live blob this store lacks, tagging each arrival.
+/// Returns how many blobs arrived. Held deploys resolve on later passes as
+/// their facts land — a partial rooted set only defers fetches.
 pub async fn sync(store: &Store, endpoint: &Endpoint, peers: &Peers) -> Result<usize> {
+    // Fact-time decides liveness; the wall clock enters only to ask "has
+    // grace elapsed", the same one honest read GC's mark takes.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("the clock predates the epoch")?
+        .as_micros() as u64;
     let wanted: Vec<Hash> = {
         let state = store.index.read().expect("index lock");
-        state
-            .rooted()
+        let live = state.liveness(store.grace, now);
+        live.rooted
             .iter()
+            .chain(live.grace.keys())
             .filter_map(|hash| state.info(hash))
             .map(|info| {
                 Hash::from_str(&info.blob_hash)

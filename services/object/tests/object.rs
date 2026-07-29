@@ -280,6 +280,95 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     assert!(format!("{err:#}").contains("await facts"), "{err:#}");
 }
 
+/// Publication is what obliges a holder; the deploy comes after. The
+/// builder publishes a closure's facts and waits for every holder before it
+/// publishes the Deploy that roots them — so a holder pulls a fact-named
+/// blob while nothing roots it, and the probe watches it arrive over the
+/// same wire the builder's wait uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it() {
+    let broker = Broker::start();
+
+    // Member A built the closure: the blob, its fact, and no Deploy at all.
+    let dir_a = tempfile::tempdir().unwrap();
+    let store_a = Store::open(
+        dir_a.path(),
+        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+    )
+    .await
+    .unwrap();
+    let nar: Vec<u8> = b"undeployed bytes ".repeat(1000);
+    let tag = store_a.blobs.add_bytes(nar.clone()).await.unwrap();
+    let ep_a = endpoint().await;
+    let host_a = ep_a.addr();
+    let _router_a = Handlers::new()
+        .route(object::ALPN, store_a.protocol())
+        .serve(ep_a.clone())
+        .unwrap();
+
+    let log = open(&broker).await;
+    let store_hash = "b".repeat(32);
+    log.publish(CLOSURE, &fact(&store_hash, tag.hash, nar.len() as u64))
+        .await
+        .unwrap();
+
+    // Member B is the other object host: empty store, the fold, its own wire.
+    let dir_b = tempfile::tempdir().unwrap();
+    let store_b = Store::open(
+        dir_b.path(),
+        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+    )
+    .await
+    .unwrap();
+    let folding = store_b.clone();
+    let follow = open(&broker).await;
+    tokio::spawn(async move { folding.follow(&follow).await });
+    let ep_b = endpoint().await;
+    let host_b = ep_b.addr();
+    let _router_b = Handlers::new()
+        .route(object::ALPN, store_b.protocol())
+        .serve(ep_b.clone())
+        .unwrap();
+
+    // The probe reads B's holdings off the wire: nothing there yet.
+    assert_eq!(
+        object::probe::absent(&store_a, &ep_a, &host_b, &[tag.hash])
+            .await
+            .unwrap(),
+        1
+    );
+
+    until("the fact never reached B's fold", async || {
+        store_b.index.read().unwrap().info(&store_hash).is_some()
+    })
+    .await;
+
+    // No Deploy roots the closure, and the holder pulls it anyway — the
+    // grace window is what makes a published fact live.
+    let peers = Peers::among([host_a, host_b.clone()], ep_b.id());
+    assert_eq!(
+        object::replicate::sync(&store_b, &ep_b, &peers)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
+    assert_eq!(
+        object::probe::absent(&store_a, &ep_a, &host_b, &[tag.hash])
+            .await
+            .unwrap(),
+        0
+    );
+    // A blob no fact ever named reads as absent, never as a failure.
+    let ghost = Hash::new(b"ghost");
+    assert_eq!(
+        object::probe::absent(&store_a, &ep_a, &host_b, &[tag.hash, ghost])
+            .await
+            .unwrap(),
+        1
+    );
+}
+
 /// The ingest race, run rather than argued. iroh calls the protect callback
 /// and reads its roots only afterwards, so a sweep whose replay finished
 /// before a build's facts were published sees a tag for a blob no fact names.

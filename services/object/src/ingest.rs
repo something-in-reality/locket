@@ -28,10 +28,12 @@ struct Info {
     ca: Option<String>,
 }
 
-/// Ingest `toplevel`'s closure and return the facts to publish. A path the
-/// index already carries whose blob this store already holds is skipped —
-/// its fact is on the log; correctness never depends on the skip, since
-/// re-publication is idempotent by store hash.
+/// Ingest `toplevel`'s closure and return the whole closure's facts — one
+/// per store path, publishable as they are. A path the index already
+/// carries whose blob this store already holds keeps its indexed fact and
+/// is spared the dump alone: re-publication is idempotent by store hash,
+/// and refreshing a still-unrooted path's fact is what keeps it inside the
+/// grace window while a rebuild is in flight.
 pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
@@ -43,11 +45,12 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
             .read()
             .expect("index lock")
             .info(&store_hash)
-            .map(|fact| fact.blob_hash.clone());
-        if let Some(blob) = known {
-            let blob = Hash::from_str(&blob)
+            .cloned();
+        if let Some(fact) = known {
+            let blob = Hash::from_str(&fact.blob_hash)
                 .map_err(|e| anyhow::anyhow!("indexed blob ref for {path}: {e}"))?;
             if store.blobs.blobs().has(blob).await? {
+                facts.push(fact);
                 continue;
             }
         }

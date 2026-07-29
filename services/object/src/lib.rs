@@ -12,6 +12,7 @@ mod gc;
 pub mod index;
 pub mod ingest;
 mod peers;
+pub mod probe;
 pub mod replicate;
 
 use std::collections::HashSet;
