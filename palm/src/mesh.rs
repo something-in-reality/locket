@@ -3,13 +3,7 @@
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
-
-/// The dialable address of an endpoint: its id alone. n0's discovery resolves
-/// the peer's home, so no relay guess rides the address.
-pub fn addr(id: EndpointId) -> EndpointAddr {
-    EndpointAddr::new(id)
-}
+use iroh::{Endpoint, SecretKey};
 
 /// Bind an endpoint under `secret`'s identity at `port` — 0 for an ephemeral
 /// socket, the member's fixed one where the firewall must name it. The mesh

@@ -1,14 +1,12 @@
 //! 012-member's configuration, rendered by the cluster plane from the lock.
 //! The daemon reads this one file and discovers nothing else; repo semantics
-//! live in palm. No name of our own appears here — the daemon knows itself
-//! by its endpoint id and finds its name in the roster.
+//! live in palm. No name of our own appears here — a host's name comes with
+//! its identity.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-
-use crate::mesh;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,18 +16,16 @@ pub struct Config {
     /// The cluster database; absent until the database host exists.
     pub database: Option<Service>,
     /// The builder role's hosts; absent until the cluster names a builder.
-    /// This member builds when its roster name appears here.
+    /// This member builds when its name appears here.
     pub builder: Option<Builder>,
     /// The object service: the durable holders and the grace window. This
-    /// member replicates eagerly when its roster name appears in `hosts`.
+    /// member replicates eagerly when its name appears in `hosts`.
     /// Absent: no declared holders, and the manifest's default grace.
     pub object: Option<Object>,
     /// Apps the lock places, each with its hosts; this member runs those
-    /// whose list names its roster name.
+    /// whose list names it.
     #[serde(default)]
     pub apps: Vec<App>,
-    /// Every cluster member, this one included.
-    pub members: Vec<MemberEntry>,
 }
 
 /// One placed app: the placement fact only — grants and artifacts arrive
@@ -64,18 +60,11 @@ fn default_grace_days() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Service {
-    /// The roster name of the host running it.
+    /// The name of the host running it.
     pub host: String,
     /// The at-home bridge target — the foreign server's loopback socket,
     /// dialed only on `host`.
     pub addr: std::net::SocketAddr,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemberEntry {
-    pub name: String,
-    pub endpoint: String,
 }
 
 impl Config {
@@ -83,13 +72,5 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
-    }
-
-    pub fn roster(&self) -> Result<mesh::Roster> {
-        mesh::Roster::parse(
-            self.members
-                .iter()
-                .map(|m| (m.name.as_str(), m.endpoint.as_str())),
-        )
     }
 }

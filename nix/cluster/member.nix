@@ -3,8 +3,8 @@
 # ALPNs at their homes, host the placed apps, consume deploy instructions
 # and switch the system, build on the builder host.
 # No loopback carry anywhere — services are dialed over the mesh by name.
-# The config carries no name of this host: the daemon identifies itself in
-# the roster by endpoint id.
+# The config carries no name of this host: a host's name comes with its
+# identity.
 {
   lib,
   pkgs,
@@ -32,46 +32,41 @@ let
       builder.memory or null
     else
       null;
-  member = {
-    # The full roster, this host included — the daemon finds itself by key.
-    members = lib.mapAttrsToList (name: host: {
-      inherit name;
-      endpoint = host.endpoint;
-    }) config.cluster.hosts;
-  }
-  // lib.optionalAttrs (logHost != null) {
-    log = {
-      host = logHost;
-      addr = addrs.log;
+  member =
+    { }
+    // lib.optionalAttrs (logHost != null) {
+      log = {
+        host = logHost;
+        addr = addrs.log;
+      };
+    }
+    // lib.optionalAttrs (databaseHost != null) {
+      database = {
+        host = databaseHost;
+        addr = addrs.database;
+      };
+    }
+    // lib.optionalAttrs (config.cluster.builder or null != null) {
+      builder = {
+        inherit (config.cluster.builder) hosts;
+      };
+    }
+    # The object service, verbatim from the lock: the durable holders and the
+    # grace window GC honors. A member finding its name in hosts replicates
+    # every rooted blob eagerly.
+    // lib.optionalAttrs (config.cluster.object or null != null) {
+      object = {
+        inherit (config.cluster.object) hosts grace_days;
+      };
+    }
+    # Placement, verbatim: every app with its hosts. The daemon filters by its
+    # own name, never the hostname.
+    // lib.optionalAttrs (config.cluster.apps or { } != { }) {
+      apps = lib.mapAttrsToList (name: app: {
+        inherit name;
+        inherit (app) hosts;
+      }) config.cluster.apps;
     };
-  }
-  // lib.optionalAttrs (databaseHost != null) {
-    database = {
-      host = databaseHost;
-      addr = addrs.database;
-    };
-  }
-  // lib.optionalAttrs (config.cluster.builder or null != null) {
-    builder = {
-      inherit (config.cluster.builder) hosts;
-    };
-  }
-  # The object service, verbatim from the lock: the durable holders and the
-  # grace window GC honors. A member finding its name in hosts replicates
-  # every rooted blob eagerly.
-  // lib.optionalAttrs (config.cluster.object or null != null) {
-    object = {
-      inherit (config.cluster.object) hosts grace_days;
-    };
-  }
-  # Placement, verbatim: every app with its hosts. The daemon filters by its
-  # roster-derived name, never the hostname.
-  // lib.optionalAttrs (config.cluster.apps or { } != { }) {
-    apps = lib.mapAttrsToList (name: app: {
-      inherit name;
-      inherit (app) hosts;
-    }) config.cluster.apps;
-  };
   configFile = (pkgs.formats.toml { }).generate "012-member.toml" member;
 in
 {

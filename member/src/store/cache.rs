@@ -41,7 +41,7 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
-    /// Where a nar miss reads through to, tried in order — the same roster
+    /// Where a nar miss reads through to, tried in order — the same
     /// sources a holder replicates from. Empty, a miss is a real miss.
     upstream: Vec<EndpointAddr>,
 }

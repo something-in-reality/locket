@@ -62,7 +62,6 @@ async fn main() -> Result<()> {
 
     let config = Config::load(Path::new(&first))?;
     let (secret, name) = identity()?;
-    let roster = config.roster()?;
 
     let endpoint = mesh::endpoint(secret, mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");
@@ -99,22 +98,21 @@ async fn main() -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = roles(&endpoint, &roster, &name, &config, &blob_store) => result?,
+        result = roles(&endpoint, &name, &config, &blob_store) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
     Ok(())
 }
 
-/// The roles this member's roster name carries: every member converges its
-/// own deploys, folds the closure and deploy topics behind its binary
-/// cache, and runs GC over the fold; the cluster's named builder also builds,
-/// and a declared holder replicates eagerly. Returns only when a loop dies —
-/// no committed positions exist anywhere; a restarted loop replays and
+/// The roles this member's name carries: every member converges its own
+/// deploys, folds the closure and deploy topics behind its binary cache, and
+/// runs GC over the fold; the cluster's named builder also builds, and a
+/// declared holder replicates eagerly. Returns only when a loop dies — no
+/// committed positions exist anywhere; a restarted loop replays and
 /// re-derives.
 async fn roles(
     endpoint: &mesh::Endpoint,
-    roster: &mesh::Roster,
     name: &str,
     config: &Config,
     blob_store: &store::Store,
@@ -130,7 +128,7 @@ async fn roles(
         .as_ref()
         .is_some_and(|b| b.hosts.iter().any(|h| h == name));
     if builder {
-        let log = log::open(endpoint, roster, name, service).await?;
+        let log = log::open(name, service).await?;
         let host = name.to_string();
         let store = blob_store.clone();
         tokio::spawn(async move {
@@ -140,7 +138,7 @@ async fn roles(
         });
     }
 
-    let log = log::open(endpoint, roster, name, service).await?;
+    let log = log::open(name, service).await?;
     let index = blob_store.index.clone();
     tokio::spawn(async move {
         if let Err(e) = store::fold::run(log, index).await {
@@ -153,17 +151,22 @@ async fn roles(
     let object = config.object.as_ref();
     let grace_days = object.map_or(palm::lock::manifest::DEFAULT_GRACE_DAYS, |o| o.grace_days);
     let grace = u64::from(grace_days) * 24 * 60 * 60 * 1_000_000;
-    let log = log::open(endpoint, roster, name, service).await?;
+    let log = log::open(name, service).await?;
     blob_store.arm(store::gc::Sweep {
         log,
         blobs: blob_store.blobs.clone(),
         grace,
     });
 
-    let sources = sources(config, roster, name);
+    // Where blobs come from, in the order to ask: the builder, then the
+    // declared holders, never this member. Their addresses came from the
+    // roster the lock rendered; a member's topology arrives in its closure
+    // now, and that is not built yet — so nothing is asked and every read is
+    // this member's own store.
+    let sources: Vec<mesh::EndpointAddr> = Vec::new();
 
     // A declared holder eagerly fetches every rooted blob it lacks, from the
-    // builder or another holder — location from the roster, never a fact.
+    // builder or another holder.
     if object.is_some_and(|o| o.hosts.iter().any(|h| h == name)) {
         if sources.is_empty() {
             warn!("declared holder with no other source — replication idle");
@@ -187,31 +190,6 @@ async fn roles(
     });
     info!(addr = %store::cache::ADDR, "serving the binary cache");
 
-    let log = log::open(endpoint, roster, name, service).await?;
+    let log = log::open(name, service).await?;
     converge::run(&log, name).await
-}
-
-/// Where blobs come from, in the order to ask: the builder, then the declared
-/// holders, never this member. The holder's eager replication and the cache's
-/// read-through ask the same question, so they read the same answer — a
-/// holder is a member whose whole job is to hold, and a builder that is down
-/// must not be the reason nothing can be substituted.
-fn sources(config: &Config, roster: &mesh::Roster, name: &str) -> Vec<mesh::EndpointAddr> {
-    let mut names: Vec<&str> = Vec::new();
-    if let Some(builder) = &config.builder {
-        names.extend(builder.hosts.iter().map(String::as_str));
-    }
-    if let Some(object) = &config.object {
-        names.extend(object.hosts.iter().map(String::as_str));
-    }
-    let mut sources = Vec::new();
-    for host in names {
-        if host != name
-            && let Some(addr) = roster.addr_of(host)
-            && !sources.contains(&addr)
-        {
-            sources.push(addr);
-        }
-    }
-    sources
 }

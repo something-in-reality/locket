@@ -17,7 +17,6 @@ use crate::lock::manifest::{
     AppName, BuilderDecl, FeaturePath, HostName, ObjectDecl, Placement, ServiceDecl, Subpath,
     System, name_type,
 };
-use crate::seed::identity::EndpointId;
 
 name_type!(
     /// A `/nix/store/…` path, as `nix store add` prints it.
@@ -184,9 +183,6 @@ pub struct Host {
     /// Users declared by this host's `users/<name>` features.
     pub users: Vec<User>,
     pub settings: serde_json::Map<String, serde_json::Value>,
-    /// The host's endpoint id: the public half of its iroh key, derived from
-    /// the seed at resolve. Always present — identity is a derived fact.
-    pub endpoint: EndpointId,
     /// Every config module, in merge order (features in declared order), as a
     /// tree-relative subpath into the pinned feature tree (e.g.
     /// `features/security/default.nix`). compose imports the real `.nix`.

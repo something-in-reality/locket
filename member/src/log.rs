@@ -1,22 +1,20 @@
 //! Opening the log as this member — the at-home rule, in one place: the log
 //! host speaks the broker's own loopback socket, the foreign protocol
-//! adapted at its home; every other member speaks the same wire across the
-//! mesh on the log ALPN.
+//! adapted at its home.
 
-use anyhow::{Context, Result};
+use anyhow::{Result, bail};
 use event_log::{At, Log};
 
 use crate::config::Service;
-use crate::mesh::{Endpoint, Roster};
 
-pub async fn open(endpoint: &Endpoint, roster: &Roster, name: &str, log: &Service) -> Result<Log> {
-    let at = if log.host == name {
-        At::Local(log.addr.to_string())
-    } else {
-        let broker = roster
-            .addr_of(&log.host)
-            .with_context(|| format!("log host `{}` is not in the roster", log.host))?;
-        At::Mesh(endpoint.clone(), broker)
-    };
-    Log::open(at).await
+pub async fn open(name: &str, log: &Service) -> Result<Log> {
+    if log.host != name {
+        bail!(
+            "log host `{}` has no address — every other member dials it over the \
+             mesh on the log ALPN, and where the mesh finds it arrives in this \
+             member's closure, which is not built yet",
+            log.host
+        );
+    }
+    Log::open(At::Local(log.addr.to_string())).await
 }

@@ -68,7 +68,7 @@ macro_rules! name_type {
 pub(crate) use name_type;
 
 name_type!(
-    /// A host's roster name.
+    /// A host's name in the cluster.
     HostName,
     lower_kebab,
     "^[a-z0-9-]+$"
@@ -556,7 +556,7 @@ mod tests {
     }
 
     /// TOML 1.1 admits newlines, comments and trailing commas inside an inline
-    /// table, which is how the roster spells a host. A `toml` below
+    /// table, which is how the cluster file spells a host. A `toml` below
     /// spec-1.1.0 fails here rather than in production, where the manifest
     /// would stop parsing.
     #[test]
@@ -576,7 +576,7 @@ mod tests {
             worker = {
               placement    = "metal",
               architecture = "aarch64",
-              # The roster reserves `mac` here, commented, for UEFI HTTP boot.
+              # The cluster file reserves `mac` here, commented, for HTTP boot.
               features     = ["dev"],
             }
             "#,

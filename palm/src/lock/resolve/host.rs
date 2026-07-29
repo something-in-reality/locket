@@ -6,14 +6,11 @@ use anyhow::{Result, bail};
 
 use crate::lock::manifest::{FeaturePath, ManifestHost, System};
 use crate::lock::{Host, Persist, PersistKind, User};
-use crate::seed::identity::{self, Seed};
 
 use super::features::{enumerate_modules, place_files};
 
 pub(super) fn resolve_host(
-    seed: &Seed,
     root: &Path,
-    cluster: &str,
     host: &str,
     decl: &ManifestHost,
     shared: &[FeaturePath],
@@ -23,7 +20,6 @@ pub(super) fn resolve_host(
     let features: Vec<FeaturePath> = shared.iter().chain(decl.features.iter()).cloned().collect();
 
     let system = System::linux(decl.architecture);
-    let endpoint = identity::node_id(seed, cluster, host)?;
 
     let (modules, users) = enumerate_modules(root, &features)?;
     // A feature naming no user places its `home/` tree in each of these.
@@ -49,7 +45,6 @@ pub(super) fn resolve_host(
         features,
         users,
         settings,
-        endpoint,
         modules,
         files,
     })

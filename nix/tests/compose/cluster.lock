@@ -45,7 +45,6 @@
         }
       ],
       "settings": {},
-      "endpoint": "01b22c4905a6ff21aca64fa00e18b3028653a5d99a30ae63eba72ca44e4921a1",
       "modules": [
         "features/base/default.nix"
       ],
@@ -112,7 +111,6 @@
           "program": "helix"
         }
       },
-      "endpoint": "017902dd1e70e0e116191fe68d33f9b7f7a9e534ce3f33c49b3cbbc2d039e3d0",
       "modules": [
         "features/base/default.nix",
         "features/editor/default.nix"

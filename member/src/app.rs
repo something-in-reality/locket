@@ -5,7 +5,7 @@ use tracing::warn;
 
 use crate::config::App;
 
-/// Report every app the lock places on this member — placement is by roster
+/// Report every app the lock places on this member — placement is by
 /// name, never hostname.
 pub fn placed(apps: &[App], name: &str) {
     for app in apps.iter().filter(|a| a.hosts.iter().any(|h| h == name)) {

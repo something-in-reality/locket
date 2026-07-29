@@ -18,7 +18,7 @@ use tracing::{Instrument, info, info_span, warn};
 /// instruction.
 #[derive(Debug, PartialEq)]
 struct State {
-    /// This member's roster name — deploys naming anyone else fold to nothing.
+    /// This member's name — deploys naming anyone else fold to nothing.
     host: String,
     /// The newest Deploy naming this host, by log offset.
     newest: Option<(u64, Deploy)>,
@@ -60,7 +60,7 @@ fn fold(state: &mut State, event: &Event) {
 }
 
 /// Fold `host`'s deploys forever, converging after every fold; `host` is
-/// this member's roster name.
+/// this member's name.
 pub async fn run(log: &Log, host: &str) -> Result<()> {
     let mut state = State::new(host);
     let events = log.replay(protocol::DEPLOY).await?;

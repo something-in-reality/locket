@@ -100,9 +100,7 @@ pub fn resolve(seed: &Seed, cluster: &Path) -> Result<Resolved> {
         hosts.insert(
             host.clone(),
             resolve_host(
-                seed,
                 &root,
-                &name,
                 host.as_str(),
                 decl,
                 &manifest.nixos.features,
