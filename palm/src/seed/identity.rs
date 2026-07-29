@@ -111,35 +111,12 @@ pub const OPERATOR_LOG_USER: &str = "operator";
 
 /// The operator's log credential: the seed-derived password `palm status`
 /// re-derives each invocation and presents as the [`OPERATOR_LOG_USER`] reader.
-/// A cluster role like `operator/ssh` — the leaf belongs to the cluster, not
-/// any host — and never leaves the seed-holder's memory: derived in hand,
-/// presented to the broker, stored nowhere.
+/// A cluster role — the leaf belongs to the cluster, not any host — and never
+/// leaves the seed-holder's memory: derived in hand, presented to the broker,
+/// stored nowhere.
 pub fn operator_log_token(seed: &Seed, cluster: &str) -> Result<Zeroizing<String>> {
     let key = role_key(seed, cluster, "operator/log")?;
     Ok(Zeroizing::new(format!("{}\n", hex::encode(key.as_slice()))))
-}
-
-/// The operator's public ssh key, OpenSSH-encoded — what cloud providers
-/// require registered to create a machine. The private half is never
-/// materialised by anyone: the key exists to satisfy the API and opens
-/// nothing.
-pub fn operator_key(seed: &Seed, cluster: &str) -> Result<String> {
-    use base64::Engine;
-    let scalar = role_key(seed, cluster, "operator/ssh")?;
-    let public = ed25519_dalek::SigningKey::from_bytes(&scalar)
-        .verifying_key()
-        .to_bytes();
-    // RFC 4253 wire format: two length-prefixed strings, the algorithm name
-    // and the raw public key.
-    let mut wire = Vec::new();
-    for field in [b"ssh-ed25519".as_slice(), &public] {
-        wire.extend_from_slice(&(field.len() as u32).to_be_bytes());
-        wire.extend_from_slice(field);
-    }
-    Ok(format!(
-        "ssh-ed25519 {} 012-operator",
-        base64::engine::general_purpose::STANDARD.encode(wire)
-    ))
 }
 
 fn secrets_scalar(root: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {

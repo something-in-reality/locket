@@ -31,13 +31,9 @@
     "narHash": "sha256-4f3xIn68Jy8HfE5XfPRkh6bifElJ4Fiw4c3AgvBZuSk="
   },
   "hosts": {
-    "cloud": {
+    "worker": {
       "system": "x86_64-linux",
-      "placement": {
-        "cloud": "digital-ocean",
-        "size": "s-1vcpu-2gb",
-        "region": "syd1"
-      },
+      "placement": "metal",
       "features": [
         "base",
         "users/dyl"

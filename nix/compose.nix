@@ -42,25 +42,18 @@ let
       ++ map (p: "L+ ${p.dst} - - - - ${tree + "/${p.src}"}") files;
   };
 
-  # A host's machine story, split by where the disk comes from: a declared
-  # cloud member rides its provider's image layout; everything else is metal —
-  # the boot contract and the one disk layout. (Substrate machines — the
-  # relay — are composed in substrate/relay.nix, not here.)
-  hardwareModules =
-    host:
-    if host.placement ? cloud then
-      [ ./hardware/cloud/digital-ocean.nix ]
-    else
-      [
-        ./hardware/metal/boot.nix
-        (import ./hardware/metal/pool.nix { inherit impermanence; })
-      ];
+  # A host's machine story: one placement, so one story — the boot contract
+  # and the one disk layout.
+  hardwareModules = [
+    ./hardware/metal/boot.nix
+    (import ./hardware/metal/pool.nix { inherit impermanence; })
+  ];
 
   mkHost =
     name: host:
     nixpkgs.lib.nixosSystem {
       modules =
-        hardwareModules host
+        hardwareModules
         ++ [
           {
             networking.hostName = name;

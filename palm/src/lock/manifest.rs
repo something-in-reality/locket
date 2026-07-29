@@ -225,9 +225,6 @@ pub struct ClusterDefaults {
     /// n0's public relays; a table declares our own machine — substrate below
     /// the mesh, belonging to the cluster, not to any host.
     pub relay: Option<Relay>,
-    /// What every cloud member shares. Required when any host is placed in
-    /// the cloud.
-    pub cloud: Option<CloudDefaults>,
 }
 
 impl ClusterDefaults {
@@ -336,25 +333,13 @@ impl RelayDecl {
     }
 }
 
-/// How a host comes into existence: you provide the machine, or a provider
-/// creates it. Its disk story follows.
+/// How a host comes into existence. One word today: a machine whose disk we
+/// write. A cloud table is grammatical and refused — no provider has a
+/// renderer or a hardware module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
     /// `placement = "metal"` — a machine whose disk we write.
     Metal,
-    /// `placement = { cloud = "<provider>", … }` — a machine the provider
-    /// makes, on the disk layout its image carries.
-    Cloud(CloudDecl),
-}
-
-impl Placement {
-    /// The machine to provision, for a host a provider creates.
-    pub fn cloud(&self) -> Option<&CloudDecl> {
-        match self {
-            Placement::Cloud(decl) => Some(decl),
-            Placement::Metal => None,
-        }
-    }
 }
 
 /// The one bare placement word.
@@ -364,13 +349,12 @@ impl Serialize for Placement {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Placement::Metal => s.serialize_str(METAL),
-            Placement::Cloud(decl) => decl.serialize(s),
         }
     }
 }
 
-/// Dispatched on the shape written, so a table's own field errors reach the
-/// operator by name.
+/// Dispatched on the shape written, so a cloud table is answered as a cloud
+/// table rather than as a malformed word.
 impl<'de> Deserialize<'de> for Placement {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Shape;
@@ -379,7 +363,7 @@ impl<'de> Deserialize<'de> for Placement {
             type Value = Placement;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "\"{METAL}\" or a cloud table")
+                write!(f, "\"{METAL}\"")
             }
 
             fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Placement, E> {
@@ -394,54 +378,17 @@ impl<'de> Deserialize<'de> for Placement {
 
             fn visit_map<M: serde::de::MapAccess<'de>>(
                 self,
-                map: M,
+                _map: M,
             ) -> Result<Placement, M::Error> {
-                CloudDecl::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-                    .map(Placement::Cloud)
+                Err(serde::de::Error::custom(
+                    "cloud placement: not implemented — no provider has a renderer \
+                     or a hardware module",
+                ))
             }
         }
 
         d.deserialize_any(Shape)
     }
-}
-
-/// Who makes the machine. One variant: the provider is the discriminator, so
-/// a name outside this set has no renderer and no hardware module — it is
-/// refused at parse rather than silently rendered as another provider's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Provider {
-    #[serde(rename = "digital-ocean")]
-    DigitalOcean,
-}
-
-/// `placement = { cloud = "<provider>", size, region }` — the machine to
-/// provision, stated in the provider's own vocabulary. The renderer maps it
-/// onto a resource.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloudDecl {
-    /// Which provider makes the machine — the key that discriminates a cloud
-    /// placement from a bare one.
-    #[serde(rename = "cloud")]
-    pub provider: Provider,
-    pub size: String,
-    pub region: String,
-}
-
-/// `[cluster.cloud]` — the cloud members' shared facts.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloudDefaults {
-    /// URL of the published generic image every cloud member boots from.
-    /// No identity, no cluster facts — what a host is arrives on its medium.
-    pub image: String,
-}
-
-/// The cluster's cloud fleet: the image its members boot from and the hosts a
-/// provider makes, read as one value.
-pub struct Fleet<'a> {
-    pub image: &'a str,
-    pub members: Vec<(&'a HostName, &'a CloudDecl)>,
 }
 
 /// `[cluster.services]` — what the cluster is. Every service names its hosts
@@ -539,24 +486,6 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// The cloud fleet, or `None` when the cluster places no host in the
-    /// cloud. `validate` holds the image and a cloud placement to a
-    /// biconditional, so the two arrive together — a renderer reading this
-    /// cannot meet a member without an image and has nothing left to refuse.
-    pub fn fleet(&self) -> Option<Fleet<'_>> {
-        let members: Vec<(&HostName, &CloudDecl)> = self
-            .nixos
-            .hosts
-            .iter()
-            .filter_map(|(host, decl)| decl.placement.cloud().map(|c| (host, c)))
-            .collect();
-        let image = self.cluster.cloud.as_ref()?;
-        (!members.is_empty()).then(|| Fleet {
-            image: &image.image,
-            members,
-        })
-    }
-
     /// Invariants the types can't express alone: relations between fields.
     /// Name grammars live in the name types and are enforced at parse.
     fn validate(&self) -> Result<()> {
@@ -604,23 +533,6 @@ impl Manifest {
         if self.nixos.hosts.contains_key("relay") {
             bail!("`relay` is not a host name — the relay is substrate, declared under [cluster]");
         }
-        // The image and a cloud member imply each other: neither fact means
-        // anything without the other, and the renderer needs both.
-        let placed = self
-            .nixos
-            .hosts
-            .iter()
-            .find(|(_, h)| h.placement.cloud().is_some())
-            .map(|(name, _)| name);
-        match (&self.cluster.cloud, placed) {
-            (Some(_), None) => {
-                bail!("[cluster.cloud] names an image but no host is placed in the cloud")
-            }
-            (None, Some(host)) => bail!(
-                "host `{host}` is placed in the cloud but [cluster.cloud] names no member image"
-            ),
-            _ => {}
-        }
         for (host, decl) in &self.nixos.hosts {
             if let Some(dup) = first_duplicate(decl.features.iter().map(|f| f.as_str())) {
                 bail!("host `{host}`: feature `{dup}` is listed twice");
@@ -654,45 +566,46 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use super::{Architecture, Manifest, Placement, Provider, System};
+    use super::{Architecture, Manifest, Placement, System};
 
-    /// One host of each placement, and nothing else the grammar needs.
-    const BOTH_PLACEMENTS: &str = r#"
-        [cluster.cloud]
-        image = "https://example.com/member-v1.qcow2.gz"
-
+    /// Both architectures, and nothing else the grammar needs.
+    const BOTH_ARCHITECTURES: &str = r#"
         [nixos.hosts.here]
         placement = "metal"
         architecture = "aarch64"
         features = []
 
         [nixos.hosts.there]
-        placement = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "syd1" }
+        placement = "metal"
         architecture = "x86_64"
         features = []
     "#;
 
     #[test]
-    fn both_placements_round_trip() {
-        let m = Manifest::parse(BOTH_PLACEMENTS).unwrap();
+    fn metal_round_trips() {
+        let m = Manifest::parse(BOTH_ARCHITECTURES).unwrap();
         assert_eq!(m.nixos.hosts["here"].placement, Placement::Metal);
-        let cloud = m.nixos.hosts["there"].placement.cloud().unwrap();
-        assert_eq!(cloud.provider, Provider::DigitalOcean);
-        assert_eq!(cloud.size, "s-2vcpu-4gb");
-        assert_eq!(cloud.region, "syd1");
 
         // The lock states placement in the grammar's own spelling.
         let metal = serde_json::to_value(&m.nixos.hosts["here"].placement).unwrap();
         assert_eq!(metal, serde_json::json!("metal"));
-        let there = serde_json::to_value(&m.nixos.hosts["there"].placement).unwrap();
-        assert_eq!(
-            there,
-            serde_json::json!({
-                "cloud": "digital-ocean",
-                "size": "s-2vcpu-4gb",
-                "region": "syd1",
-            })
-        );
+    }
+
+    /// A cloud table is grammatical and unbuildable: say which, so the
+    /// operator reads a decision rather than a parse error.
+    #[test]
+    fn a_cloud_placement_is_refused_by_name() {
+        let err = Manifest::parse(
+            r#"
+            [nixos.hosts.worker]
+            placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
+            architecture = "x86_64"
+            features = []
+            "#,
+        )
+        .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("cloud placement: not implemented"), "{err}");
     }
 
     /// TOML 1.1 admits newlines, comments and trailing commas inside an inline
@@ -706,9 +619,6 @@ mod tests {
             [nixos]
             features = ["base"]
 
-            [cluster.cloud]
-            image = "https://example.com/member-v1.qcow2.gz"
-
             [nixos.hosts]
             local-server = {
               placement    = "metal",
@@ -717,7 +627,7 @@ mod tests {
               persist      = ["/home/dyl"],
             }
             worker = {
-              placement    = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "syd1" },
+              placement    = "metal",
               architecture = "aarch64",
               # The roster reserves `mac` here, commented, for UEFI HTTP boot.
               features     = ["dev"],
@@ -731,9 +641,6 @@ mod tests {
             [nixos]
             features = ["base"]
 
-            [cluster.cloud]
-            image = "https://example.com/member-v1.qcow2.gz"
-
             [nixos.hosts.local-server]
             placement    = "metal"
             architecture = "x86_64"
@@ -741,7 +648,7 @@ mod tests {
             persist      = ["/home/dyl"]
 
             [nixos.hosts.worker]
-            placement    = { cloud = "digital-ocean", size = "s-2vcpu-4gb", region = "syd1" }
+            placement    = "metal"
             architecture = "aarch64"
             features     = ["dev"]
             "#,
@@ -755,28 +662,8 @@ mod tests {
     }
 
     #[test]
-    fn the_fleet_carries_its_image_with_its_members() {
-        let m = Manifest::parse(BOTH_PLACEMENTS).unwrap();
-        let fleet = m.fleet().unwrap();
-        assert_eq!(fleet.image, "https://example.com/member-v1.qcow2.gz");
-        assert_eq!(fleet.members.len(), 1);
-        assert_eq!(fleet.members[0].0.as_str(), "there");
-
-        let metal_only = Manifest::parse(
-            r#"
-            [nixos.hosts.here]
-            placement = "metal"
-            architecture = "aarch64"
-            features = []
-            "#,
-        )
-        .unwrap();
-        assert!(metal_only.fleet().is_none());
-    }
-
-    #[test]
     fn architecture_derives_the_nix_double() {
-        let m = Manifest::parse(BOTH_PLACEMENTS).unwrap();
+        let m = Manifest::parse(BOTH_ARCHITECTURES).unwrap();
         assert_eq!(m.nixos.hosts["here"].architecture, Architecture::Aarch64);
         assert_eq!(m.nixos.hosts["there"].architecture, Architecture::X86_64);
         assert_eq!(
@@ -873,80 +760,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("apps: not implemented"), "{err}");
-    }
-
-    #[test]
-    fn a_cloud_member_carries_the_cluster_image() {
-        let m = Manifest::parse(
-            r#"
-            [cluster.cloud]
-            image = "https://example.com/member-v1.qcow2.gz"
-
-            [nixos.hosts.worker]
-            placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
-            architecture = "x86_64"
-            features = []
-            "#,
-        )
-        .unwrap();
-        assert_eq!(
-            m.cluster.cloud.unwrap().image,
-            "https://example.com/member-v1.qcow2.gz"
-        );
-    }
-
-    #[test]
-    fn the_image_and_a_cloud_member_imply_each_other() {
-        let dead = Manifest::parse(
-            r#"
-            [cluster.cloud]
-            image = "https://example.com/member-v1.qcow2.gz"
-
-            [nixos.hosts.worker]
-            placement = "metal"
-            architecture = "x86_64"
-            features = []
-            "#,
-        )
-        .unwrap_err();
-        assert!(dead.to_string().contains("no host is placed"), "{dead}");
-
-        let imageless = Manifest::parse(
-            r#"
-            [nixos.hosts.worker]
-            placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
-            architecture = "x86_64"
-            features = []
-            "#,
-        )
-        .unwrap_err();
-        assert!(
-            imageless
-                .to_string()
-                .contains("host `worker` is placed in the cloud but [cluster.cloud] names no"),
-            "{imageless}"
-        );
-    }
-
-    #[test]
-    fn an_unknown_provider_is_refused_by_name() {
-        let err = Manifest::parse(
-            r#"
-            [cluster.cloud]
-            image = "https://example.com/member-v1.qcow2.gz"
-
-            [nixos.hosts.worker]
-            placement = { cloud = "hetzner", size = "cx22", region = "fsn1" }
-            architecture = "x86_64"
-            features = []
-            "#,
-        )
-        .unwrap_err();
-        let err = format!("{err:#}");
-        assert!(
-            err.contains("hetzner") && err.contains("digital-ocean"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -1065,21 +878,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_placement_takes_no_stray_keys() {
+    fn the_cluster_table_takes_no_cloud_defaults() {
         let err = Manifest::parse(
             r#"
             [cluster.cloud]
             image = "https://example.com/member-v1.qcow2.gz"
 
             [nixos.hosts.worker]
-            placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1", zone = "a" }
+            placement = "metal"
             architecture = "x86_64"
             features = []
             "#,
         )
         .unwrap_err();
-        // The table's own field error survives: the bad key is named.
         let err = format!("{err:#}");
-        assert!(err.contains("unknown field `zone`"), "{err}");
+        assert!(err.contains("unknown field `cloud`"), "{err}");
     }
 }

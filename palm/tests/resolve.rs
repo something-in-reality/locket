@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use palm::Seed;
-use palm::{FeaturePath, lock::manifest::Provider, lock::resolve};
+use palm::{FeaturePath, lock::resolve};
 
 /// A fixture seed; resolve derives each host's endpoint id from it.
 fn seed() -> Seed {
@@ -119,7 +119,7 @@ fn resolve_projects_a_minimal_cluster() {
 }
 
 #[test]
-fn a_cloud_member_locks_the_machine_it_is_made_from() {
+fn a_host_locks_the_machine_it_is_made_from() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(
@@ -132,11 +132,8 @@ fn a_cloud_member_locks_the_machine_it_is_made_from() {
         [cluster.services]
         log = { hosts = ["worker"] }
 
-        [cluster.cloud]
-        image = "https://example.com/member-v1.qcow2.gz"
-
         [nixos.hosts.worker]
-        placement = { cloud = "digital-ocean", size = "s-1vcpu-2gb", region = "syd1" }
+        placement = "metal"
         architecture = "x86_64"
         features = ["users/dyl"]
         persist = ["/home/dyl"]
@@ -147,20 +144,10 @@ fn a_cloud_member_locks_the_machine_it_is_made_from() {
     let host = &resolved.lock.hosts["worker"];
     // The double is derived; the manifest declared the architecture alone.
     assert_eq!(host.system.as_str(), "x86_64-linux");
-    let cloud = host
-        .placement
-        .cloud()
-        .expect("the machine to make rides the lock");
-    assert_eq!(cloud.provider, Provider::DigitalOcean);
-    assert_eq!(cloud.size, "s-1vcpu-2gb");
-    assert_eq!(cloud.region, "syd1");
-    // Persist is a NixOS fact, not a metal one: the declaration is resolved
-    // wherever a closure is composed.
     assert!(host.persist.iter().any(|p| p.path == "/home/dyl"));
     // compose reads the machine story off the placement.
     let json = resolved.lock.to_json().unwrap();
-    assert!(json.contains("\"placement\""));
-    assert!(json.contains("\"cloud\": \"digital-ocean\""), "{json}");
+    assert!(json.contains("\"placement\": \"metal\""), "{json}");
 }
 
 #[test]

@@ -4,7 +4,6 @@ use anyhow::{Result, bail};
 
 pub mod activate;
 pub mod build;
-pub mod cloud;
 pub mod image;
 pub mod nix;
 pub mod operator;

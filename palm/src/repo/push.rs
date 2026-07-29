@@ -1,8 +1,8 @@
 //! `palm push`: the release ceremony, the plane's one trigger. Refuse a dirty
 //! tree, re-author every cluster, commit what changed, push — then the log
-//! legs: publish the Build fact the builder consumes, provision the operator,
-//! converge cloud resources. Members converge themselves from the Deploy facts
-//! the builder publishes.
+//! legs: publish the Build fact the builder consumes and provision the
+//! operator. Members converge themselves from the Deploy facts the builder
+//! publishes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use event_log::Log;
 use zeroize::Zeroizing;
 
 use crate::Seed;
-use crate::converge::{build, cloud, converged, leg, nix, operator, protocol};
+use crate::converge::{build, converged, leg, nix, operator, protocol};
 use crate::lock::resolve::{self, Resolved};
 use crate::repo::remote;
 use crate::seed::{identity, secret};
@@ -72,28 +72,20 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         });
         ensure_operator_reader(seed, &resolved, &runtime, &log);
     }
-    // Resources are declarations of the same rev; a member droplet the render
-    // adds exists before that host enrols.
-    leg(&mut failed, "cloud", || {
-        cloud::converge(&resolved, &src.local)
-    });
     converged(&failed)
 }
 
-/// Author the cluster from the local tree: resolve, pin, write the lock and
-/// the rendered cloud config. The one verb that writes the repo — everything
-/// else reads remote main.
+/// Author the cluster from the local tree: resolve, pin, write the lock. The
+/// one verb that writes the repo — everything else reads remote main.
 pub fn author(seed: &Seed, cluster: &Path) -> Result<Vec<PathBuf>> {
     let mut resolved = resolve::resolve(seed, cluster)?;
     let pin = nix::pin_tree(&resolved.root)?;
     resolved.set_pin(pin)?;
     resolved.commit()?;
-    // The paths this re-author owns: the lock and the rendered cloud config.
-    // push commits exactly these and refuses anything else that appeared.
-    let mut authored = vec![resolved.path.clone()];
-    authored.extend(cloud::commit(seed, &resolved, &resolved.root)?);
     resolved.report();
-    Ok(authored)
+    // The one path this re-author owns; push commits exactly it and refuses
+    // anything else that appeared.
+    Ok(vec![resolved.path.clone()])
 }
 
 /// Push HEAD to remote main with the repo's sealed credential.
@@ -234,8 +226,8 @@ fn porcelain(root: &Path) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-/// palm's one auto-commit: exactly the lock and cloud config the re-author
-/// wrote — the paths `author` returned. Any other path in the porcelain
+/// palm's one auto-commit: exactly the lock the re-author wrote — the paths
+/// `author` returned. Any other path in the porcelain
 /// appeared from outside this push (an editor autosave, a concurrent agent)
 /// and is refused by name, never committed under the machine's credential.
 /// The guarantee is constructive: push commits only what it wrote.

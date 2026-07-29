@@ -215,10 +215,10 @@
         # The lock palm writes is a lock compose can read: the committed
         # fixture is the lock `palm/tests/resolve.rs` asserts resolve emits,
         # carried through the one interpreter to every host's toplevel. Both
-        # architectures and both placements, since compose forks on
-        # `placement ? cloud`. Evaluation only — forcing `drvPath`
-        # instantiates, never builds. It is the one gate whose absence is
-        # discovered after `palm push` has made a rev truth.
+        # architectures, so both cross-compiled plane binaries are reached.
+        # Evaluation only — forcing `drvPath` instantiates, never builds. It is
+        # the one gate whose absence is discovered after `palm push` has made a
+        # rev truth.
         lock-composes =
           let
             lock = builtins.fromJSON (builtins.readFile ../tests/compose/cluster.lock);
