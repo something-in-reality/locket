@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "protocol",
   "mesh",
+  "image",
   "services/log",
   "services/object",
   "palm",
@@ -87,3 +88,8 @@ protox = "0.9"
 tokio-postgres = "0.7"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"
+
+# Hashing an image is hashing a gigabyte, and sha2 unoptimized runs at 30 MB/s:
+# the one dependency whose debug build decides how long the inner loop takes.
+[profile.dev.package.sha2]
+opt-level = 3
