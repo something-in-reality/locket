@@ -54,12 +54,15 @@
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; bindgen reads the WIT at
-          # build time and image/tests holds the ESP credential
-          # `checks.credential-envelope` puts through systemd — keep both.
+          # build time, image/tests holds the ESP credential
+          # `checks.credential-envelope` puts through systemd, and
+          # protocol/pool.json is the pool contract its pinning test reads —
+          # keep all three.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
             || (lib.hasInfix "/image/tests/" path)
+            || (lib.hasSuffix "/protocol/pool.json" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
