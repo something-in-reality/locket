@@ -231,29 +231,32 @@
               log = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
               object = [ ];
             };
+            composed = inputs.self.lib.composeLock {
+              lock = pinned;
+              inherit topology;
+            };
             # The three attrs palm builds: the toplevel a deploy names, and
             # the uki and pool `palm build` assembles a disk from.
             drvPaths = lib.concatLists (
-              lib.mapAttrsToList
-                (_: host: [
-                  host.config.system.build.toplevel.drvPath
-                  host.config.system.build.uki.drvPath
-                  host.config.system.build.pool.drvPath
-                ])
-                (
-                  inputs.self.lib.composeLock {
-                    lock = pinned;
-                    inherit topology;
-                  }
-                )
+              lib.mapAttrsToList (_: host: [
+                host.config.system.build.toplevel.drvPath
+                host.config.system.build.uki.drvPath
+                host.config.system.build.pool.drvPath
+              ]) composed
             );
+            # The emulation set is derived, never declared: the builder host
+            # (aarch64) emulates exactly the fixture's other system.
+            emulation =
+              assert composed.metal.config.boot.binfmt.emulatedSystems == [ "x86_64-linux" ];
+              assert composed.metal.config.nix.settings.max-jobs == 2;
+              true;
           in
           builtins.addErrorContext (
             "the lock palm writes is not a lock compose can read — "
             + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
             + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
             + "discovered after `palm apply` has made a rev truth"
-          ) (builtins.deepSeq drvPaths (pkgs.runCommand "lock-composes" { } "touch $out"));
+          ) (builtins.deepSeq [ drvPaths emulation ] (pkgs.runCommand "lock-composes" { } "touch $out"));
 
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.

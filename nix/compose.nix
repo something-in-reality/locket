@@ -15,6 +15,9 @@
   topology,
   # The plane's own binaries for a system, added to pkgs as an overlay.
   packagesFor,
+  # belmont's own source, rendered into a builder host's duty environment so
+  # the daemon evaluates composeLock from the revision that built it.
+  belmont,
 }:
 let
   # fetchTree verifies each injected path against the committed hash; a
@@ -135,9 +138,9 @@ let
 
   # The plane modules a host runs: palm selects per host from the lock's
   # service tables, so the modules themselves carry no am-I-this-host
-  # guards. builder arrives with its crate (the parallel wave), and
-  # database with the app-services pass — until each module lands, its
-  # hosts compose without the role; that absence is the named seam.
+  # guards. database arrives with the app-services pass — until its module
+  # lands, its hosts compose without the role; that absence is the named
+  # seam.
   serviceModules =
     name:
     let
@@ -148,6 +151,18 @@ let
     ++ lib.optionals (holds (services.object or null)) [
       (import ../services/object/nix)
       { belmont.object.grace-days = services.object.grace-days; }
+    ]
+    ++ lib.optionals (holds (services.builder or null)) [
+      (import ../services/builder/nix)
+      {
+        belmont.builder = {
+          inherit (services.builder) jobs cores;
+          repo = lock.repo;
+          # Every system the lock names; the module subtracts the host's own.
+          systems = lib.unique (lib.mapAttrsToList (_: host: host.system) lock.hosts);
+          flake = belmont;
+        };
+      }
     ];
 
   # A host's machine story rides its placement. The cloud story arrives

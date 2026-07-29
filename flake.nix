@@ -54,6 +54,11 @@
           path = ./template/app;
           description = "A 012 app: a function from log events to effects, compiled to a wasm component.";
         };
+
+        # The operator's declared linux builder (services/builder/nix/darwin.nix)
+        # — imported by the operator's own nix-darwin flake; activation is that
+        # flake's deliberate step, documented in the module's header.
+        flake.darwinModules.builder = ./services/builder/nix/darwin.nix;
       }
     );
 }

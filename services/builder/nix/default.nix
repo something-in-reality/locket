@@ -1,0 +1,62 @@
+# The builder host: nix tuned to the lock's declared knobs, binfmt for
+# every system the lock names except this host's own, and the daemon's duty
+# environment — the declared remote rides the daemon's config
+# (belmont-nixos/nix), the belmont source rides the unit's environment
+# here. Placement is the composer's (nix/compose.nix): the module is
+# selected exactly for hosts in the lock's builder service, so it carries
+# no am-I-this-host guard, and every option is required — the lock always
+# carries a value, so a default would only launder a missing render.
+{
+  lib,
+  pkgs,
+  config,
+  ...
+}:
+{
+  options.belmont.builder = {
+    jobs = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      example = 2;
+      description = "Concurrent derivations (nix.settings.max-jobs) — the lock's word, also handed to each duty build as --max-jobs.";
+    };
+    cores = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      example = 4;
+      description = "Cores per derivation (nix.settings.cores); 0 gives each job the machine.";
+    };
+    repo = lib.mkOption {
+      type = lib.types.str;
+      example = "https://github.com/012-dev/infra.git";
+      description = "The data repo's declared git url — where the duty fetches BUILD revisions.";
+    };
+    systems = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      example = [
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+      description = "Every system the lock's hosts build for; the host emulates all but its own.";
+    };
+    flake = lib.mkOption {
+      type = lib.types.str;
+      description = "The belmont source the duty evaluates composeLock from — the revision that built this daemon, riding the closure.";
+    };
+  };
+
+  config =
+    let
+      cfg = config.belmont.builder;
+    in
+    {
+      nix.settings = {
+        max-jobs = cfg.jobs;
+        cores = cfg.cores;
+      };
+      # Emulation is first class: an emulated build is the same derivation
+      # as a native one, so any builder serves any system — a preference,
+      # never a constraint. The binfmt module renders these into
+      # nix.settings.extra-platforms and the sandbox paths itself.
+      boot.binfmt.emulatedSystems = lib.filter (s: s != pkgs.stdenv.hostPlatform.system) cfg.systems;
+      systemd.services.belmont-nixos.environment.BELMONT_FLAKE = cfg.flake;
+    };
+}

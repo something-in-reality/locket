@@ -1,16 +1,19 @@
 # The compose fixture: one cluster exercising the grammar end to end — a
 # feature group with a root/ tree, a feature leaf riding the pkgs.<name>
 # convention, a settings selection, a user with a home tree and a sealed
-# file, and the log service placed on one host. Both architectures, so both
-# are reached. palm/tests/resolve.rs holds cluster.lock to be exactly what
-# resolve authors from this file (BLESS=1 re-authors it).
+# file, the log service placed on one host and the builder beside it. Both
+# architectures, so both are reached — and the builder host's emulation set
+# derives to exactly the other one. palm/tests/resolve.rs holds
+# cluster.lock to be exactly what resolve authors from this file (BLESS=1
+# re-authors it).
 
 [cluster]
 nixpkgs = "nixos-unstable"
 repo    = "https://github.com/012-dev/fixture.git"
 
 [cluster.services]
-log = { hosts = ["metal"] }
+log     = { hosts = ["metal"] }
+builder = { hosts = ["metal"], jobs = 2, cores = 4 }
 
 [nixos.hosts]
 metal = {

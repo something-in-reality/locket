@@ -32,6 +32,7 @@ in
         lib = inputs.nixpkgs.lib;
         inherit (inputs) impermanence;
         inherit lock topology packagesFor;
+        belmont = "${inputs.self}";
       }).nixosConfigurations;
   };
 }

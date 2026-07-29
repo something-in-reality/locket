@@ -35,6 +35,13 @@
       "hosts": [
         "metal"
       ]
+    },
+    "builder": {
+      "hosts": [
+        "metal"
+      ],
+      "jobs": 2,
+      "cores": 4
     }
   },
   "hosts": {
