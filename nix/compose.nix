@@ -136,24 +136,13 @@ let
       }) secrets;
     };
 
-  # What composes the lock's app-services: nothing. A database exists only
-  # because an app asked for a projection, and apps are refused until the
-  # runtime redesign (palm's manifest says so by name) — so an app-service in
-  # the lock backs nothing that can exist yet. Composition names the hosts
-  # that are short of the role rather than passing over the declaration in
-  # silence; the hosts themselves still compose, because the plane they run
-  # is whole without it.
-  appServiceSeam =
-    let
-      declared = lib.mapAttrsToList (
-        name: service: "${name} on ${lib.concatStringsSep ", " service.hosts}"
-      ) (lock."app-services" or { });
-    in
-    lib.warnIf (declared != [ ]) (
-      "belmont: the lock declares app-services (${lib.concatStringsSep "; " declared}) "
-      + "and no module composes them — an app-service arrives with the runtime redesign, "
-      + "which is also what would demand one"
-    );
+  # `[cluster.app-services]` is a reserved surface, exactly as
+  # `[embedded.hosts]` is: protocol/ parses and validates it, and
+  # composition acts on it with nothing. A database exists only because an
+  # app asked for a projection, and apps are refused until the runtime
+  # redesign — the wave that brings an app-service module is the wave that
+  # would demand one. The slot holds its place in the grammar meanwhile, and
+  # a host composes whole without it.
 
   # The plane modules a host runs: palm selects per host from the lock's
   # service tables, so the modules themselves carry no am-I-this-host
@@ -260,5 +249,5 @@ let
     };
 in
 {
-  nixosConfigurations = appServiceSeam (lib.mapAttrs mkHost lock.hosts);
+  nixosConfigurations = lib.mapAttrs mkHost lock.hosts;
 }
