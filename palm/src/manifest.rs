@@ -332,6 +332,14 @@ impl Manifest {
         }) {
             bail!("`{name}` is declared in both [nixos.hosts] and [embedded.hosts]");
         }
+        if let Some(object) = &self.cluster.services.object
+            && object.grace_days == 0
+        {
+            bail!(
+                "object: grace-days is at least 1 — the builder's durability \
+                 wait rides the grace window, and a zero window deadlocks it"
+            );
+        }
         for (service, hosts, plural) in self.declared_services() {
             if hosts.is_empty() {
                 bail!("service `{service}` names no host");
@@ -717,6 +725,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("grace-days"), "{err:#}");
+    }
+
+    /// A zero grace window would collapse replication's want-set to
+    /// rooted-only and deadlock the builder's durability wait.
+    #[test]
+    fn a_zero_grace_window_is_refused() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-25.11"
+            repo = "https://github.com/012-dev/fixture.git"
+            [cluster.services]
+            object = { hosts = ["a"], grace-days = 0 }
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("at least 1"), "{err:#}");
     }
 
     // The double is derived; the manifest never writes one down.

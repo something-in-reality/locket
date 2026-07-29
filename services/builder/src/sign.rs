@@ -34,9 +34,13 @@ pub fn secret_key(root: &HostRoot, cluster: &str, host: &str) -> Zeroizing<Strin
     let mut bytes = Zeroizing::new([0u8; 64]);
     bytes[..32].copy_from_slice(key.as_bytes());
     bytes[32..].copy_from_slice(key.verifying_key().as_bytes());
-    // Encoded in place into the zeroizing string: no plain intermediate
-    // copy of the secret survives on the heap.
-    let mut rendered = Zeroizing::new(format!("{}:", key_name(cluster, host)));
+    // Capacity reserved up front — 64 bytes encode to 88 base64 chars — so
+    // the buffer never reallocates while it holds secret material; a realloc
+    // would free the partial copy unzeroized.
+    let name = key_name(cluster, host);
+    let mut rendered = Zeroizing::new(String::with_capacity(name.len() + 1 + 88));
+    rendered.push_str(&name);
+    rendered.push(':');
     BASE64.encode_string(bytes.as_slice(), &mut rendered);
     rendered
 }

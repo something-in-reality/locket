@@ -84,7 +84,7 @@ palm secret  --path … --seed …                         # seal (--reseal afte
 
 ```
 nix flake check
-nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,credential-envelope,template-replay,wit-resolve,wit-template-drift}
+nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,route-merge,credential-envelope,template-replay,wit-resolve,wit-template-drift}
 ```
 
 clippy `-D warnings`, nextest, lock-composes, credential-envelope, template-replay, treefmt,

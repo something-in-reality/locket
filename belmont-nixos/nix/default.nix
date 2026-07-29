@@ -93,6 +93,10 @@ in
         # protocol::CREDENTIAL, from the manager's encrypted credential set —
         # where the initrd import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = "belmont";
+        # The signing secret transits a 0600 tempfile; a private /tmp keeps a
+        # SIGKILL mid-sign from leaving it in the shared namespace, and
+        # systemd collects the private one with the unit.
+        PrivateTmp = true;
         Restart = "on-failure";
         RestartSec = 5;
       };

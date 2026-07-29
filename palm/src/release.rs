@@ -29,6 +29,15 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     if resolved.lock.log_hosts().is_empty() {
         bail!("cluster `{name}` names no log host — nothing to publish to");
     }
+    let url = repo::remote_url(&root)?;
+    if url != resolved.lock.repo {
+        bail!(
+            "the checkout's remote is `{url}` but the lock declares `{}` — \
+             the builder fetches the declared repo, so a fact from here would \
+             name a rev it cannot see; fix the declaration or the remote",
+            resolved.lock.repo
+        );
+    }
 
     let build = protocol::Build {
         revision: rev.clone(),

@@ -118,6 +118,16 @@ pub fn remote_main_rev(root: &Path) -> Result<String> {
 
 pub use builder::repo::short;
 
+/// The one remote's url — what release compares against the lock's declared
+/// `repo`, so a fact never names a rev the builder would fetch from
+/// somewhere else.
+pub fn remote_url(root: &Path) -> Result<String> {
+    let remote = remote(root)?;
+    Ok(git(root, &["remote", "get-url", &remote])?
+        .trim()
+        .to_string())
+}
+
 /// Fetch `rev` of the repo's remote to the store — the tree `release` acts
 /// on, so every published fact corresponds to a pushed rev and the working
 /// tree is never a source. The fetch itself is the builder's: the daemon
