@@ -63,6 +63,7 @@
 
 pub mod converge;
 pub mod lock;
+pub mod manifest;
 pub mod mesh;
 pub mod proc;
 pub mod repo;

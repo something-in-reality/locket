@@ -1,0 +1,679 @@
+//! The manifest: `clusters/<c>/cluster.toml`, exactly as written — the
+//! declaration grammar. Three keys mirror the data repo's three roots
+//! (`features`, `settings`, `users`), so a category error is not expressible;
+//! two host categories carry the embedded permutation in the grammar.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+pub use protocol::lock::Placement;
+
+// ---------------------------------------------------------------------------
+// Validated string newtypes: parse, don't validate — a value that exists fits
+// its grammar, checked at deserialization.
+
+fn lower_kebab(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+macro_rules! name_type {
+    ($(#[$doc:meta])* $name:ident, $check:expr, $grammar:expr) => {
+        $(#[$doc])*
+        #[derive(
+            Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+        )]
+        #[serde(try_from = "String")]
+        pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = anyhow::Error;
+            fn try_from(s: String) -> Result<Self> {
+                #[allow(clippy::redundant_closure_call)]
+                if ($check)(&s) {
+                    Ok(Self(s))
+                } else {
+                    bail!("`{s}` is not a valid {}: {}", stringify!($name), ($grammar)(&s));
+                }
+            }
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                // `pad`, not `write_str`, so width and alignment flags apply.
+                f.pad(&self.0)
+            }
+        }
+
+        // `Ord` orders as the inner `str`, so a `BTreeMap<$name, _>` can be
+        // indexed by `&str` without allocating.
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+
+name_type!(
+    /// A host's name in the cluster.
+    HostName,
+    lower_kebab,
+    |_: &str| "lowercase letters, digits and dashes"
+);
+
+name_type!(
+    /// An app's name — the same grammar as a host's, its own meaning.
+    AppName,
+    lower_kebab,
+    |_: &str| "lowercase letters, digits and dashes"
+);
+
+name_type!(
+    /// A top-level name in one of the three roots. Selection is top-level
+    /// only: a path below the root would compose an unnamed set, so it is
+    /// refused by naming the rule that replaces it.
+    RootName,
+    lower_kebab,
+    |s: &str| if s.contains('/') {
+        "selection is top-level only — a nested path composes an unnamed set; \
+         make a named group in the tree whose default.nix imports what it wants"
+    } else {
+        "lowercase letters, digits and dashes"
+    }
+);
+
+/// A machine architecture a NixOS host declares. No OS suffix — the host
+/// category supplies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Architecture {
+    #[serde(rename = "x86_64")]
+    X86_64,
+    #[serde(rename = "aarch64")]
+    Aarch64,
+}
+
+impl Architecture {
+    /// Every architecture, so a reader over the set cannot miss one.
+    pub const ALL: [Architecture; 2] = [Architecture::X86_64, Architecture::Aarch64];
+
+    /// The word a host declares — and the word `palm build` takes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Architecture::X86_64 => "x86_64",
+            Architecture::Aarch64 => "aarch64",
+        }
+    }
+
+    /// The nix double a `[nixos.hosts]` entry builds for: the architecture
+    /// on Linux, derived and never written down.
+    pub fn linux_double(self) -> &'static str {
+        match self {
+            Architecture::X86_64 => "x86_64-linux",
+            Architecture::Aarch64 => "aarch64-linux",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    /// `[cluster]` — the pin's source and the service tables.
+    pub cluster: Cluster,
+    /// `[nixos]` — the hosts that hold a closure.
+    #[serde(default)]
+    pub nixos: Nixos,
+    /// `[embedded]` — reserved: parsed and validated, acted on by nothing.
+    /// The slot exists so adding embedded later is not a grammar change.
+    #[serde(default)]
+    pub embedded: Embedded,
+    /// `[apps.<name>]` — parsed, and refused until the runtime redesign.
+    #[serde(default)]
+    pub apps: BTreeMap<AppName, ManifestApp>,
+}
+
+/// `[cluster]` — what holds for the whole cluster. There is no defaults
+/// level: every host names what it gets.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cluster {
+    /// The nixpkgs branch the cluster's hosts build from (`nixos-25.11`).
+    /// `apply` resolves it to a revision; the lock holds the resolution.
+    pub nixpkgs: String,
+    /// `[cluster.services]` — what the cluster is.
+    #[serde(default)]
+    pub services: Services,
+    /// `[cluster.app-services]` — what apps consume.
+    #[serde(default, rename = "app-services")]
+    pub app_services: AppServices,
+}
+
+/// `[cluster.services]` — every service names its hosts in the one shape;
+/// services with knobs extend it, none escape it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Services {
+    pub log: Option<ServiceDecl>,
+    pub object: Option<ObjectDecl>,
+    pub builder: Option<BuilderDecl>,
+}
+
+/// `[cluster.app-services]` — an absent entry backs nothing.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppServices {
+    pub database: Option<ServiceDecl>,
+}
+
+/// The one service shape: the hosts that hold it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceDecl {
+    pub hosts: Vec<HostName>,
+}
+
+/// `object = { hosts, grace-days }` — the durable holders and the days a
+/// tombstoned object lingers before collection.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectDecl {
+    pub hosts: Vec<HostName>,
+    #[serde(default = "default_grace_days", rename = "grace-days")]
+    pub grace_days: u32,
+}
+
+fn default_grace_days() -> u32 {
+    7
+}
+
+/// `builder = { hosts, jobs, cores }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuilderDecl {
+    pub hosts: Vec<HostName>,
+    /// nix `--max-jobs`; the default bounds rustc on the smallest member.
+    #[serde(default = "default_jobs")]
+    pub jobs: u32,
+    /// nix `--cores`; 0 gives each job the whole machine.
+    #[serde(default = "default_cores")]
+    pub cores: u32,
+}
+
+fn default_jobs() -> u32 {
+    2
+}
+
+fn default_cores() -> u32 {
+    0
+}
+
+/// `[nixos]` — the NixOS host category.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nixos {
+    #[serde(default)]
+    pub hosts: BTreeMap<HostName, NixosHost>,
+}
+
+/// One NixOS host: how it comes to exist, what it builds for, and its
+/// selections from the three roots — by top-level name only. No persist key
+/// exists: persistence is derived, every module declaring its own.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NixosHost {
+    pub placement: Placement,
+    pub architecture: Architecture,
+    #[serde(default)]
+    pub features: Vec<RootName>,
+    #[serde(default)]
+    pub settings: Vec<RootName>,
+    #[serde(default)]
+    pub users: Vec<RootName>,
+}
+
+/// `[embedded]` — the reserved category: hosts that run mesh and runtime on
+/// a fixed image. An embedded host selects no features, settings or users,
+/// because it has no NixOS to configure.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Embedded {
+    #[serde(default)]
+    pub hosts: BTreeMap<HostName, EmbeddedHost>,
+}
+
+/// One embedded host. `architecture` is free text (`xtensa` has no double to
+/// derive); nothing reads it yet.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddedHost {
+    pub placement: Placement,
+    pub architecture: String,
+}
+
+/// `[apps.<name>]` — one app placed onto hosts of either category.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestApp {
+    /// A flake ref, e.g. `github:012-dev/app-name`.
+    pub source: String,
+    pub hosts: Vec<HostName>,
+}
+
+/// The first name that appears twice.
+fn first_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = std::collections::BTreeSet::new();
+    names.into_iter().find(|name| !seen.insert(*name))
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self> {
+        let manifest: Manifest = toml::from_str(text).context("parsing cluster manifest")?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Each declared service: its grammar name, its hosts, and whether it
+    /// may name more than one host.
+    pub fn declared_services(&self) -> impl Iterator<Item = (&'static str, &[HostName], bool)> {
+        let services = &self.cluster.services;
+        [
+            ("log", services.log.as_ref().map(|s| &s.hosts), false),
+            ("object", services.object.as_ref().map(|s| &s.hosts), true),
+            (
+                "builder",
+                services.builder.as_ref().map(|s| &s.hosts),
+                false,
+            ),
+            (
+                "database",
+                self.cluster
+                    .app_services
+                    .database
+                    .as_ref()
+                    .map(|s| &s.hosts),
+                false,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, hosts, plural)| hosts.map(|h| (name, h.as_slice(), plural)))
+    }
+
+    /// Invariants the types can't express alone: relations between fields.
+    fn validate(&self) -> Result<()> {
+        if !self.apps.is_empty() {
+            bail!("apps: not implemented — parsed, and refused until the runtime redesign");
+        }
+        if self.cluster.nixpkgs.trim().is_empty() {
+            bail!("[cluster] nixpkgs is empty — name the branch the hosts build from");
+        }
+        if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
+            bail!("cluster declares no hosts");
+        }
+        if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
+            self.embedded
+                .hosts
+                .contains_key(h.as_str())
+                .then_some(h.as_str())
+        }) {
+            bail!("`{name}` is declared in both [nixos.hosts] and [embedded.hosts]");
+        }
+        for (service, hosts, plural) in self.declared_services() {
+            if hosts.is_empty() {
+                bail!("service `{service}` names no host");
+            }
+            if !plural && hosts.len() > 1 {
+                bail!("multiple hosts for {service}: not implemented");
+            }
+            if let Some(dup) = first_duplicate(hosts.iter().map(|h| h.as_str())) {
+                bail!("service `{service}` names `{dup}` twice");
+            }
+            for host in hosts {
+                if !self.nixos.hosts.contains_key(host.as_str()) {
+                    bail!(
+                        "cluster names {service} host `{host}` but [nixos.hosts] declares no \
+                         such host"
+                    );
+                }
+            }
+        }
+        for (host, decl) in &self.nixos.hosts {
+            for (root, names) in [
+                ("features", &decl.features),
+                ("settings", &decl.settings),
+                ("users", &decl.users),
+            ] {
+                if let Some(dup) = first_duplicate(names.iter().map(|n| n.as_str())) {
+                    bail!("host `{host}`: {root} lists `{dup}` twice");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grammar's own example, in the 1.1 multi-line inline style the
+    /// cluster file is written in.
+    const CLUSTER: &str = r#"
+        [cluster]
+        nixpkgs = "nixos-unstable"
+
+        [cluster.services]
+        log     = { hosts = ["dev-3"] }
+        object  = { hosts = ["local-server"], grace-days = 30 }
+        builder = { hosts = ["local-server"], jobs = 2, cores = 4 }
+
+        [cluster.app-services]
+        database = { hosts = ["dev-3"] }
+
+        [nixos.hosts]
+        local-server = {
+          placement    = "metal",
+          architecture = "x86_64",
+          features     = ["dev", "shell"],
+          settings     = ["base"],
+          users        = ["dyl"],
+        }
+        dev-3 = {
+          placement    = "metal",
+          architecture = "aarch64",
+          features     = ["dev", "shell"],
+          settings     = ["base"],
+          users        = ["dyl"],
+        }
+    "#;
+
+    #[test]
+    fn the_grammar_parses_its_own_example() {
+        let m = Manifest::parse(CLUSTER).unwrap();
+        assert_eq!(m.cluster.nixpkgs, "nixos-unstable");
+        let host = &m.nixos.hosts["dev-3"];
+        assert_eq!(host.architecture.linux_double(), "aarch64-linux");
+        assert_eq!(host.placement, Placement::Metal);
+        assert_eq!(
+            host.settings,
+            [RootName::try_from("base".to_string()).unwrap()]
+        );
+        assert_eq!(host.users, [RootName::try_from("dyl".to_string()).unwrap()]);
+        assert_eq!(m.cluster.services.object.as_ref().unwrap().grace_days, 30);
+        assert_eq!(m.cluster.services.builder.as_ref().unwrap().cores, 4);
+        let names: Vec<_> = m.declared_services().map(|(n, _, _)| n).collect();
+        assert_eq!(names, ["log", "object", "builder", "database"]);
+    }
+
+    #[test]
+    fn a_cloud_host_is_a_tagged_table() {
+        let m = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+
+            [nixos.hosts]
+            cloud-1 = {
+              placement    = { cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a" },
+              architecture = "x86_64",
+              features     = ["shell"],
+              settings     = ["base"],
+              users        = ["dyl"],
+            }
+            "#,
+        )
+        .unwrap();
+        match &m.nixos.hosts["cloud-1"].placement {
+            Placement::Cloud { provider, fields } => {
+                assert_eq!(provider, "gcp");
+                assert_eq!(fields["machine-type"], "e2-small");
+                assert_eq!(fields["zone"], "us-central1-a");
+            }
+            other => panic!("parsed {other:?}"),
+        }
+    }
+
+    /// Selection is top-level only: the refusal names the rule that replaces
+    /// the nested path.
+    #[test]
+    fn a_nested_feature_path_is_refused_by_the_named_group_rule() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            features = ["shell/tmux"]
+            "#,
+        )
+        .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("top-level only"), "{err}");
+        assert!(err.contains("named group"), "{err}");
+    }
+
+    /// There is no cluster-wide defaults level: every host names what it gets.
+    #[test]
+    fn the_defaults_level_is_gone() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [nixos]
+            features = ["base"]
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("features"), "{err:#}");
+    }
+
+    /// No host declares a persist set — persistence is derived, module by
+    /// module.
+    #[test]
+    fn the_persist_key_is_gone() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            persist = ["/home/dyl"]
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("persist"), "{err:#}");
+    }
+
+    /// The relay retired with its vocabulary; the key has no home.
+    #[test]
+    fn the_relay_key_is_gone() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            relay = "default"
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("relay"), "{err:#}");
+    }
+
+    #[test]
+    fn nixpkgs_is_required() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("nixpkgs"), "{err:#}");
+    }
+
+    /// `[embedded.hosts]` is reserved: it parses, it validates, and nothing
+    /// acts on it. An embedded host selects nothing, because it has no NixOS
+    /// to configure.
+    #[test]
+    fn an_embedded_host_parses_and_selects_nothing() {
+        let m = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+
+            [embedded.hosts]
+            esp32-1 = { placement = "metal", architecture = "xtensa" }
+
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(m.embedded.hosts["esp32-1"].architecture, "xtensa");
+
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [embedded.hosts]
+            esp32-1 = { placement = "metal", architecture = "xtensa", features = ["shell"] }
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("features"), "{err:#}");
+    }
+
+    #[test]
+    fn a_name_cannot_sit_in_both_categories() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            [embedded.hosts.a]
+            placement = "metal"
+            architecture = "xtensa"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("both"), "{err:#}");
+    }
+
+    #[test]
+    fn apps_parse_and_refuse() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            [apps.app-name]
+            source = "github:012-dev/app-name"
+            hosts = ["a"]
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("apps: not implemented"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_service_must_name_a_declared_host() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [cluster.services]
+            log = { hosts = ["ghost"] }
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("ghost"), "{err:#}");
+    }
+
+    #[test]
+    fn a_singular_service_refuses_plurality_and_object_accepts_it() {
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [cluster.services]
+            log = { hosts = ["a", "b"] }
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            [nixos.hosts.b]
+            placement = "metal"
+            architecture = "x86_64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("multiple hosts for log"),
+            "{err:#}"
+        );
+
+        let m = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            [cluster.services]
+            object = { hosts = ["a", "b"] }
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            [nixos.hosts.b]
+            placement = "metal"
+            architecture = "x86_64"
+            "#,
+        )
+        .unwrap();
+        let object = m.cluster.services.object.unwrap();
+        assert_eq!(object.hosts.len(), 2);
+        assert_eq!(object.grace_days, 7);
+    }
+
+    // The double is derived; the manifest never writes one down.
+    #[test]
+    fn the_nix_double_is_not_an_architecture() {
+        assert!(
+            Manifest::parse(
+                r#"
+                [cluster]
+                nixpkgs = "nixos-unstable"
+                [nixos.hosts.a]
+                placement = "metal"
+                architecture = "x86_64-linux"
+                "#,
+            )
+            .is_err()
+        );
+    }
+}
