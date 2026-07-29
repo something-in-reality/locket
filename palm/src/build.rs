@@ -103,10 +103,11 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         &out,
     )?;
     println!(
-        "{}: {} → {}",
+        "{}: {} → {} ({})",
         target.host,
         host.system,
-        image.path.display()
+        image.path.display(),
+        image.name
     );
     Ok(())
 }

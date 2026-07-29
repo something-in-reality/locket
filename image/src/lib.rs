@@ -37,18 +37,14 @@ pub struct Parts<'a> {
     pub pool: Option<&'a Path>,
 }
 
-/// An assembled disk: the artifact, and the name its bytes give it.
+/// An assembled disk: the artifact, and the name its host and its bytes give
+/// it — see [`Digest::name`].
 #[derive(Debug)]
 pub struct Image {
     pub path: PathBuf,
     pub digest: Digest,
-}
-
-impl Image {
-    /// What this image is called wherever it is stored — see [`Digest::name`].
-    pub fn name(&self) -> String {
-        self.digest.name()
-    }
+    /// What this image is called wherever it is stored.
+    pub name: String,
 }
 
 /// Assemble `parts` into a disk at `out`, shaped by `layout`.
@@ -86,9 +82,11 @@ pub fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Image>
     file.sync_all()
         .with_context(|| format!("flushing {}", out.display()))?;
 
+    let digest = Digest::of(out)?;
     Ok(Image {
         path: out.to_path_buf(),
-        digest: Digest::of(out)?,
+        name: digest.name(&parts.credential.cluster, &parts.credential.host)?,
+        digest,
     })
 }
 
@@ -392,8 +390,14 @@ mod tests {
         let again = assemble_for("dev-3", "again.raw");
         let other = assemble_for("dev-4", "other.raw");
         assert_eq!(once.digest, again.digest);
-        assert_eq!(once.name(), again.name());
+        assert_eq!(once.name, again.name);
         assert_ne!(once.digest, other.digest);
+        assert!(once.name.starts_with("belmont-dev-dev-3-"), "{}", once.name);
+        assert!(
+            other.name.starts_with("belmont-dev-dev-4-"),
+            "{}",
+            other.name
+        );
     }
 
     /// The disk carries `host_root`, so it is the operator's file from the

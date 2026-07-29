@@ -94,7 +94,8 @@ pub struct CloudHost<'a> {
     pub architecture: Architecture,
     /// The disk `palm build` wrote — apply never builds one.
     pub disk: PathBuf,
-    /// `belmont-<hash>`: the name those bytes give the image everywhere.
+    /// `belmont-<cluster>-<host>-<hash>`: the name this host and those bytes
+    /// give the image everywhere.
     pub image: String,
 }
 
@@ -135,8 +136,9 @@ fn declared(lock: &Lock) -> BTreeSet<String> {
 }
 
 /// The cluster's hosts placed on `provider`, each paired with the disk image
-/// it is stood up from. Hashing the disk is what names the image, so the file
-/// has to be here: apply never builds, and says which `palm build` to run.
+/// it is stood up from. The host and the disk's hash together name the image,
+/// so the file has to be here: apply never builds, and says which
+/// `palm build` to run.
 pub fn hosts<'a>(
     resolved: &'a Resolved,
     provider: &str,
@@ -155,7 +157,7 @@ pub fn hosts<'a>(
             continue;
         }
         let disk = disk(resolved, name, images)?;
-        let image = ::image::Digest::of(&disk)?.name();
+        let image = ::image::Digest::of(&disk)?.name(&resolved.lock.cluster, name)?;
         cloud.push(CloudHost {
             name,
             fields,
