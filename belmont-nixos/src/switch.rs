@@ -1,20 +1,52 @@
-//! The machine edge: realise a closure into /nix/store and switch the system
-//! to it. The daemon is already root, and nix rides the unit's PATH.
+//! The machine edge, in two halves. The blocking half — realise a closure
+//! into /nix/store and switch the system to it — runs in its own process:
+//! genesis calls it before the runtime exists, and every later switch is the
+//! `belmont-nixos switch` subcommand inside a transient systemd unit. The
+//! async half is [`Units`]: how the daemon launches that unit and reads its
+//! outcome back, all by observation.
+//!
+//! The transient unit is the deploy plane's load-bearing move: PID 1 owns it,
+//! so switch-to-configuration stopping this daemon mid-activation — what
+//! deploying the daemon means — leaves the switch running to completion. The
+//! systemd contract this file leans on, verified against v258 on the pinned
+//! nixpkgs: a transient service without `--collect` stays loaded in `failed`
+//! state, its `Result`/`ExecMainStatus` and journal readable until
+//! `reset-failed` unloads it; a unit that succeeds unloads itself, so success
+//! is read from the disk (`current == deployed`), never from the unit; a
+//! loaded name refuses `systemd-run` reuse, so every start sweeps first;
+//! `RuntimeMaxSec` fails a wedged switch as `timeout` (and needs `Type=exec`
+//! — oneshot ignores it); switch-to-configuration only touches units whose
+//! fragments live under /etc/systemd/system, so the transient unit rides
+//! through the activation it performs; and a lingering failed unit turns
+//! every later activation's exit code to 4, which is why the converged pass
+//! sweeps corpses too.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-/// The generation the machine is running, by observation — `None` when the
-/// question cannot be answered.
-pub fn current_generation() -> Option<PathBuf> {
-    std::fs::read_link("/run/current-system").ok()
-}
+/// How long a switch — realise, profile, activate — may run before systemd
+/// fails it as `timeout`: generous for a whole system pulled over a slow
+/// wire, finite for a wedged one, which the retry tick then re-derives.
+const SWITCH_DEADLINE: Duration = Duration::from_secs(60 * 60);
+
+/// How many journal lines ride into a Failed detail.
+const JOURNAL_TAIL: u32 = 15;
+
+/// The longest detail a Failed carries — the journal's newest end wins.
+const DETAIL_MAX: usize = 2000;
+
+/// Every transient switch unit matches this — the sweep's address.
+const UNIT_GLOB: &str = "belmont-switch-*.service";
 
 /// The one switch: realise the closure, record the generation, activate —
-/// every deploy takes the same steps.
+/// every deploy takes the same steps. This is the body of the
+/// `belmont-nixos switch` subcommand, so the daemon that launched the unit
+/// is free to die under the activation it asked for.
 pub fn apply(toplevel: &Path) -> Result<()> {
     realise(toplevel)?;
     set_profile(toplevel)?;
@@ -83,4 +115,277 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
         bail!("{what} exited with {status}");
     }
     Ok(())
+}
+
+/// One look at the switch units — the observable state of the transient
+/// attempt, from which a pass derives what to publish and whether to act.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    /// A switch unit is running — the system is mid-mutation; the pass
+    /// rests and the next pass reads the outcome.
+    pub running: bool,
+    /// The asked closure's attempt failed: the unit result and journal
+    /// tail, ready to ride a Failed.
+    pub failed: Option<String>,
+    /// Any switch unit is loaded at all — failed corpses included, whoever
+    /// they belonged to. A converged pass sweeps these, because a lingering
+    /// failed unit poisons every later activation's exit code.
+    pub loaded: bool,
+}
+
+/// The machine as the pass observes and drives it: the generation on the
+/// disk, one look at the switch attempt for a closure, the sweep of dead
+/// attempts, the start of one. [`Systemd`] is the real machine; a pass
+/// proof substitutes its own.
+pub trait Machine: Send + Sync {
+    fn current(&self) -> Option<PathBuf>;
+    fn look(&self, closure: &Path) -> impl Future<Output = Result<Look>> + Send;
+    fn sweep(&self) -> impl Future<Output = Result<()>> + Send;
+    fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// The real machine: the /run symlink, and systemctl, systemd-run and
+/// journalctl spoken asynchronously so no pass blocks the runtime on a
+/// subprocess.
+pub struct Systemd;
+
+impl Machine for Systemd {
+    /// The generation the machine is running, by observation — `None` when
+    /// the question cannot be answered.
+    fn current(&self) -> Option<PathBuf> {
+        std::fs::read_link("/run/current-system").ok()
+    }
+
+    /// One `list-units` over the switch glob decides everything cheap; the
+    /// asked unit failing is the one case that reads deeper — its result
+    /// and journal tail, gathered before any sweep destroys them.
+    async fn look(&self, closure: &Path) -> Result<Look> {
+        let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
+            .await
+            .context("listing the switch units")?;
+        let units = parse_units(&listing);
+        let mine = unit_name(closure);
+        let mut look = Look {
+            loaded: !units.is_empty(),
+            ..Look::default()
+        };
+        for (unit, active) in &units {
+            if matches!(active.as_str(), "active" | "activating" | "deactivating") {
+                look.running = true;
+            }
+            if *unit == mine && active == "failed" {
+                look.failed = Some(failure_detail(unit).await);
+            }
+        }
+        Ok(look)
+    }
+
+    /// Clear every dead switch attempt from the manager's memory. The glob
+    /// matches in-memory units only and matching nothing is silent success,
+    /// so the sweep is idempotent; a running unit is untouched by
+    /// `reset-failed`.
+    async fn sweep(&self) -> Result<()> {
+        systemctl(&["reset-failed", UNIT_GLOB])
+            .await
+            .context("sweeping the switch units")?;
+        Ok(())
+    }
+
+    /// Sweep, then hand the switch to PID 1: this binary's own `switch`
+    /// subcommand as a transient unit the daemon does not parent, named for
+    /// the closure so the restarted daemon finds the attempt it left.
+    async fn start(&self, closure: &Path) -> Result<()> {
+        self.sweep().await?;
+        let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
+        let mut cmd = tokio::process::Command::new("systemd-run");
+        cmd.args([
+            format!("--unit={}", unit_name(closure)),
+            format!("--description=belmont switch to {}", closure.display()),
+            "--no-block".into(),
+            "--quiet".into(),
+            "--property=Type=exec".into(),
+            format!("--property=RuntimeMaxSec={}", SWITCH_DEADLINE.as_secs()),
+        ]);
+        // The unit inherits this daemon's PATH — nix for the realise, and
+        // the toplevel's own switch-to-configuration by absolute path.
+        if let Some(path) = std::env::var_os("PATH") {
+            let mut setenv = std::ffi::OsString::from("--setenv=PATH=");
+            setenv.push(path);
+            cmd.arg(setenv);
+        }
+        cmd.arg(exe).arg("switch").arg(closure);
+        let output = cmd
+            .output()
+            .await
+            .context("running systemd-run for the switch")?;
+        if !output.status.success() {
+            bail!(
+                "systemd-run refused the switch unit: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One systemctl invocation's stdout, nonzero exits refused by name.
+async fn systemctl(args: &[&str]) -> Result<String> {
+    let output = tokio::process::Command::new("systemctl")
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("running systemctl {}", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "systemctl {} exited with {}: {}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The failed unit's story: its result properties and the journal's tail
+/// from the newest invocation. Best-effort by design — a machine that
+/// cannot narrate still reports the failure itself.
+async fn failure_detail(unit: &str) -> String {
+    let shown = systemctl(&[
+        "show",
+        unit,
+        "--property=Result,ExecMainStatus,ExecMainCode",
+    ])
+    .await
+    .unwrap_or_default();
+    let properties = parse_show(&shown);
+    let result = properties.get("Result").map_or("unknown", |s| s.as_str());
+    let status = properties.get("ExecMainStatus").map_or("?", |s| s.as_str());
+    let journal = tokio::process::Command::new("journalctl")
+        .args([
+            "-u",
+            unit,
+            "--invocation=0",
+            "-n",
+            &JOURNAL_TAIL.to_string(),
+            "--no-pager",
+            "-o",
+            "cat",
+        ])
+        .output()
+        .await
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default();
+    truncate_detail(&format!(
+        "{unit}: result={result} status={status}; journal: {journal}"
+    ))
+}
+
+/// The unit a closure's switch runs as — named by the store hash, so a
+/// restarted daemon finds the attempt its predecessor left, and two
+/// closures' attempts can never be confused for one another.
+fn unit_name(closure: &Path) -> String {
+    let base = closure
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let hash = base.split('-').next().unwrap_or_default();
+    format!("belmont-switch-{hash}.service")
+}
+
+/// `list-units --plain --no-legend` rows to (unit, active). The columns are
+/// UNIT LOAD ACTIVE SUB…, whitespace-split, stable whether or not the job
+/// column appears behind them.
+fn parse_units(listing: &str) -> Vec<(String, String)> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let unit = fields.next()?;
+            let _load = fields.next()?;
+            let active = fields.next()?;
+            Some((unit.to_owned(), active.to_owned()))
+        })
+        .collect()
+}
+
+/// `systemctl show` output: one Key=Value per line.
+fn parse_show(shown: &str) -> BTreeMap<String, String> {
+    shown
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// Cap a detail at [`DETAIL_MAX`], keeping the newest end — the journal's
+/// last lines are where a failure names itself.
+fn truncate_detail(detail: &str) -> String {
+    let over = detail.len().saturating_sub(DETAIL_MAX);
+    if over == 0 {
+        return detail.to_owned();
+    }
+    let mut start = over;
+    while !detail.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &detail[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name is the closure's store hash: stable across the daemon's
+    /// death, distinct across closures, valid as a unit name.
+    #[test]
+    fn the_unit_is_named_by_the_store_hash() {
+        assert_eq!(
+            unit_name(Path::new(
+                "/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-nixos-system-dev-3-25.11"
+            )),
+            "belmont-switch-pp8rjcdv7d9mm9nwlnyxayi8r250i5iy.service"
+        );
+        // Off-wire strings still name something rather than panic.
+        assert_eq!(
+            unit_name(Path::new("plain")),
+            "belmont-switch-plain.service"
+        );
+        assert_eq!(unit_name(Path::new("/")), "belmont-switch-.service");
+    }
+
+    /// The listing parse reads the first three columns and survives the job
+    /// column appearing behind them.
+    #[test]
+    fn list_units_rows_parse_to_unit_and_active() {
+        let listing = "belmont-switch-aaa.service loaded failed failed belmont switch to /nix/store/aaa-x\n\
+                       belmont-switch-bbb.service loaded active running start belmont switch to /nix/store/bbb-x\n";
+        assert_eq!(
+            parse_units(listing),
+            [
+                ("belmont-switch-aaa.service".into(), "failed".into()),
+                ("belmont-switch-bbb.service".into(), "active".into()),
+            ]
+        );
+        assert_eq!(parse_units(""), []);
+    }
+
+    #[test]
+    fn show_output_parses_to_properties() {
+        let shown = "Result=exit-code\nExecMainStatus=1\nExecMainCode=1\n";
+        let properties = parse_show(shown);
+        assert_eq!(properties["Result"], "exit-code");
+        assert_eq!(properties["ExecMainStatus"], "1");
+    }
+
+    /// A long journal keeps its newest end — where the failure names itself
+    /// — and the cut lands on a character boundary.
+    #[test]
+    fn a_detail_keeps_its_newest_end() {
+        let long = format!("{}THE END", "α".repeat(DETAIL_MAX));
+        let cut = truncate_detail(&long);
+        assert!(cut.len() <= DETAIL_MAX + '…'.len_utf8());
+        assert!(cut.ends_with("THE END"));
+        assert!(cut.starts_with('…'));
+        assert_eq!(truncate_detail("short"), "short");
+    }
 }

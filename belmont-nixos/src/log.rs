@@ -1,79 +1,97 @@
-//! Opening the log as this daemon — the at-home rule in one place: the log
-//! host speaks the broker's own loopback socket, every other member the same
-//! wire over the mesh. Patient: the log is the one thing a member cannot
-//! converge without, so absence is waited out, never died on.
+//! The daemon's way to the log — [`Reach`], shared by every duty: the
+//! at-home rule in one place (the log host speaks the broker's own loopback
+//! socket, every other member the same wire over the mesh), the address
+//! taken from the newest deploy fact's word with the closure's word as the
+//! factless fallback, and one bounded round per ask. Nothing here waits a
+//! log out: a round that finds no broker is an error the asking duty paces
+//! with its own backoff, so a log outage degrades convergence only.
 //!
 //! What this host presents is derived from its credential at each dial. At
 //! home that is the broker's root, whose credential is a leaf of this very
 //! host's root and nobody else's; away it is this member's own account,
 //! which the seed-holder provisioned under the same family.
 
-use std::time::Duration;
-
-use anyhow::anyhow;
+use anyhow::{Context, Result, anyhow};
 use belmont_log::{At, Log, ROOT_USER, credential};
 use mesh::endpoint::EndpointAddr;
 use mesh::{Endpoint, EndpointId};
 use protocol::HostRoot;
-use tracing::warn;
 
-/// How long a failed round waits before asking again.
-const RETRY: Duration = Duration::from_secs(5);
-
-/// Who this daemon dials the log as: the two fields of its credential the
-/// log's derivation family reads. Borrowed, so a duty holding its own copies
-/// dials without another clone of the root.
-#[derive(Clone, Copy)]
-pub struct Member<'a> {
-    pub host: &'a str,
-    pub root: &'a HostRoot,
+/// One handle to everything a dial derives from. Cloning hands a duty its
+/// own copy; the root is reconstructed per clone so each carrier zeroizes
+/// its own.
+pub struct Reach {
+    pub endpoint: Endpoint,
+    /// Whether this host is the log's home — the closure's word, because
+    /// the broker beside this daemon is the closure's doing.
+    pub at_home: bool,
+    /// The factless fallback: the closure's word where one was rendered,
+    /// the credential's birth values on the generic image.
+    pub fallback: Vec<EndpointId>,
+    /// The newest deploy fact's word on where the log is — written by the
+    /// converge fold, empty until a fact names one.
+    pub fact: tokio::sync::watch::Receiver<Vec<EndpointId>>,
+    pub host: String,
+    pub root: HostRoot,
 }
 
-/// One connection to the broker, waited for as long as it takes: loopback at
-/// the log's home — the broker is a unit beside this one, racing this open —
-/// and the mesh everywhere else, each named host tried in order.
-///
-/// A genesis log host reaches here with its broker already beside it: the
-/// machine boots into the pool's closure and `crate::genesis` has settled
-/// ownership before this open is asked for, so the wait below is the same
-/// unit race as every other boot.
-pub async fn open(
-    endpoint: &Endpoint,
-    at_home: bool,
-    hosts: &[EndpointId],
-    member: Member<'_>,
-) -> Log {
-    loop {
-        let outcome = if at_home {
-            Log::open(
+impl Clone for Reach {
+    fn clone(&self) -> Self {
+        Self {
+            endpoint: self.endpoint.clone(),
+            at_home: self.at_home,
+            fallback: self.fallback.clone(),
+            fact: self.fact.clone(),
+            host: self.host.clone(),
+            root: HostRoot::new(*self.root.as_bytes()),
+        }
+    }
+}
+
+impl Reach {
+    /// One bounded round: loopback at the log's home, and the mesh
+    /// everywhere else — each named host tried once, in order, the newest
+    /// fact's list first and the fallback only while no fact names one.
+    /// Every leg is deadlined below this call (the connect in the client,
+    /// the dial and every exchange in the mesh transport), so the round
+    /// costs attempts, never a hang.
+    ///
+    /// A genesis log host reaches here with its broker already beside it:
+    /// the machine boots into the pool's closure and `crate::genesis` has
+    /// settled ownership before anything asks for the log.
+    pub async fn dial(&self) -> Result<Log> {
+        if self.at_home {
+            return Log::open(
                 At::Local(belmont_log::LOCAL.into()),
                 ROOT_USER,
-                &credential::root(member.root),
+                &credential::root(&self.root),
             )
             .await
-        } else {
-            let user = credential::user(member.host);
-            let secret = credential::member(member.root);
-            let mut outcome = Err(anyhow!("no log host to dial"));
-            for id in hosts {
-                outcome = Log::open(
-                    At::Mesh(endpoint.clone(), EndpointAddr::new(*id)),
-                    &user,
-                    &secret,
-                )
-                .await;
-                if outcome.is_ok() {
-                    break;
-                }
+            .context("the broker beside this daemon");
+        }
+        let hosts = {
+            let fact = self.fact.borrow();
+            if fact.is_empty() {
+                self.fallback.clone()
+            } else {
+                fact.clone()
             }
-            outcome
         };
-        match outcome {
-            Ok(log) => return log,
-            Err(e) => {
-                warn!(error = format!("{e:#}"), "the log is not answering yet");
-                tokio::time::sleep(RETRY).await;
+        let user = credential::user(&self.host);
+        let secret = credential::member(&self.root);
+        let mut outcome = Err(anyhow!("no log host to dial"));
+        for id in hosts {
+            outcome = Log::open(
+                At::Mesh(self.endpoint.clone(), EndpointAddr::new(id)),
+                &user,
+                &secret,
+            )
+            .await
+            .with_context(|| format!("the log on {id}"));
+            if outcome.is_ok() {
+                break;
             }
         }
+        outcome
     }
 }

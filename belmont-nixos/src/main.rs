@@ -9,6 +9,7 @@ mod config;
 mod converge;
 mod genesis;
 mod log;
+mod retry;
 mod switch;
 
 use std::io::IsTerminal;
@@ -21,7 +22,7 @@ use protocol::Credential;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: belmont-nixos [config.toml]";
+const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel>";
 
 /// The daemon's QUIC socket — fixed so the firewall can name it; the module
 /// in `nix/`, one directory away, opens exactly this and mDNS. Daemon
@@ -35,9 +36,10 @@ fn guests(handlers: Handlers) -> Handlers {
     handlers
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
+    // Both entries narrate here — under the transient switch unit stderr is
+    // the journal, which is exactly where a Failed detail reads back from.
     let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
@@ -56,12 +58,24 @@ async fn main() -> Result<()> {
         .init();
 
     let mut args = std::env::args_os().skip(1);
-    let config = match args.next() {
-        Some(path) if args.next().is_none() => Config::load(Path::new(&path))?,
-        None => Config::default(),
+    match args.next() {
+        // The transient unit's entry: the whole blocking chain — realise,
+        // profile, activate — in a process PID 1 owns, so the daemon that
+        // asked for it is free to die under the activation.
+        Some(verb) if verb == "switch" => match (args.next(), args.next()) {
+            (Some(toplevel), None) => switch::apply(Path::new(&toplevel)),
+            _ => bail!(USAGE),
+        },
+        Some(path) if args.next().is_none() => daemon(Config::load(Path::new(&path))?),
+        None => daemon(Config::default()),
         Some(_) => bail!(USAGE),
-    };
+    }
+}
 
+/// The daemon: credential, genesis, then the runtime. Genesis runs before
+/// the runtime exists — it is process work by nature, and nothing async is
+/// alive to starve.
+fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once, the keys derived from its root —
     // this startup and every other. The age pair's secret half belongs to
     // the opener beside this daemon (`belmont-secrets`, src/bin/); the public
@@ -79,6 +93,18 @@ async fn main() -> Result<()> {
         info!("genesis: the system owns its generation");
     }
 
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building the runtime")?
+        .block_on(serve(config, credential))
+}
+
+/// Everything the daemon is, from the endpoint out — serve before depend:
+/// the endpoint binds, the handlers register, the cache listens, and only
+/// then does anything ask for the log. A log outage degrades convergence
+/// only; a rebooting member still serves every blob it holds.
+async fn serve(config: Config, credential: Credential) -> Result<()> {
     let identity = mesh::endpoint_key(&credential.host_root);
     let recipient = mesh::secret_recipient(&credential.host_root);
 
@@ -86,24 +112,38 @@ async fn main() -> Result<()> {
     info!(host = %credential.host, id = %endpoint.id(), age = %recipient, "joined the mesh");
 
     // Roles are presence in lists, never a flag: this host serves the log
-    // exactly when its own derived endpoint appears among the log hosts.
-    let log_hosts = config.log_hosts(&credential);
-    let at_log_home = log_hosts.contains(&endpoint.id());
+    // exactly when its own derived endpoint appears among the log hosts —
+    // the closure's word, because the broker beside this daemon is the
+    // closure's doing.
+    let at_log_home = config.log_hosts(&credential).contains(&endpoint.id());
 
-    // Every member holds a blob store and serves it; GC marks against a log
-    // connection dialed per sweep, and a fold that cannot complete aborts
-    // the sweep.
-    let member = log::Member {
-        host: &credential.host,
-        root: &credential.host_root,
+    // The address book, factless until the converge fold writes the first
+    // fact through it: the object peers, and the log hosts every dial asks
+    // first.
+    let (peers_tx, peers_rx) = tokio::sync::watch::channel(object::Peers::default());
+    let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::<EndpointId>::new());
+
+    // The one way every duty reaches the log: the newest fact's word, the
+    // closure's word as the factless fallback, one bounded round per ask.
+    let reach = log::Reach {
+        endpoint: endpoint.clone(),
+        at_home: at_log_home,
+        fallback: config.log_hosts(&credential),
+        fact: log_rx,
+        host: credential.host.clone(),
+        root: protocol::HostRoot::new(*credential.host_root.as_bytes()),
     };
-    let gc_log = log::open(&endpoint, at_log_home, &log_hosts, member).await;
+
+    // Every member holds a blob store and serves it. The store stands with
+    // no log answering: GC dials at each mark, and a mark that cannot
+    // complete aborts that sweep alone.
+    let gc_reach = reach.clone();
     let store = object::Store::open(
         Path::new(object::STATE),
         object::Policy::new(
             object::dial(move || {
-                let log = gc_log.clone();
-                async move { Ok(log) }
+                let reach = gc_reach.clone();
+                async move { reach.dial().await }
             }),
             config.retention(),
         ),
@@ -123,123 +163,8 @@ async fn main() -> Result<()> {
     }
     let router = guests(handlers).serve(endpoint.clone())?;
 
-    let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-        result = duties(&endpoint, &credential, &config, at_log_home, &log_hosts, &store) => result?,
-    }
-    router.shutdown().await.ok();
-    endpoint.close().await;
-    Ok(())
-}
-
-/// The duty loops, each on a log connection of its own, and then the converge
-/// fold in the foreground. Returns only when the fold dies — no committed
-/// positions exist anywhere; a restarted daemon replays and re-derives.
-async fn duties(
-    endpoint: &mesh::Endpoint,
-    credential: &Credential,
-    config: &Config,
-    at_log_home: bool,
-    log_hosts: &[EndpointId],
-    store: &object::Store,
-) -> Result<()> {
-    // The index fold: closure and deploy facts behind the binary cache,
-    // forever.
-    let member = log::Member {
-        host: &credential.host,
-        root: &credential.host_root,
-    };
-    let index_log = log::open(endpoint, at_log_home, log_hosts, member).await;
-    let index_store = store.clone();
-    tokio::spawn(async move {
-        if let Err(e) = index_store.follow(&index_log).await {
-            warn!(error = format!("{e:#}"), "the index fold died");
-        }
-    });
-
-    // The builder duty, gated by its config section — rendered exactly onto
-    // the lock's builder hosts. A failed pass (a broken build, a stalled
-    // durability wait) is re-derived from a fresh replay on a slow tick:
-    // everything already done is skipped by derivation, not memory.
-    if let Some(builder_config) = config.builder() {
-        info!(repo = %builder_config.repo, "holding the builder duty");
-        let repo = builder_config.repo.clone();
-        let trusted = builder_config.trusted.clone();
-        let endpoint = endpoint.clone();
-        let store = store.clone();
-        let log_hosts = log_hosts.to_vec();
-        let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
-        // The task's own copy of the root stays in a zeroizing carrier; the
-        // per-retry reconstruction below is transient by construction.
-        let root = protocol::HostRoot::new(*credential.host_root.as_bytes());
-        tokio::spawn(async move {
-            const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
-            loop {
-                let deps = builder::Deps {
-                    endpoint: endpoint.clone(),
-                    store: store.clone(),
-                    publisher: log::open(
-                        &endpoint,
-                        at_log_home,
-                        &log_hosts,
-                        log::Member {
-                            host: &host,
-                            root: &root,
-                        },
-                    )
-                    .await,
-                    produce: builder::Machinery::new(
-                        cluster.clone(),
-                        host.clone(),
-                        protocol::HostRoot::new(*root.as_bytes()),
-                        repo.clone(),
-                        trusted.clone(),
-                        store.clone(),
-                    ),
-                    wait: builder::Wait::default(),
-                };
-                let duty_log = log::open(
-                    &endpoint,
-                    at_log_home,
-                    &log_hosts,
-                    log::Member {
-                        host: &host,
-                        root: &root,
-                    },
-                )
-                .await;
-                if let Err(e) = builder::follow(duty_log, deps).await {
-                    warn!(
-                        error = format!("{e:#}"),
-                        "the builder duty failed — re-deriving"
-                    );
-                }
-                tokio::time::sleep(RETRY).await;
-            }
-        });
-    }
-
-    // The address book: the newest Deploy naming this host carries the
-    // topology its closure was rendered with — read from the fact, held as a
-    // value. A topology change arrives as a new closure whose switch restarts
-    // this daemon, so the fact is re-read exactly when it can have changed.
-    let publisher = log::open(endpoint, at_log_home, log_hosts, member).await;
-    let topology = converge::topology(&publisher, &credential.host).await?;
-    let peers = match &topology {
-        Some(topology) => object::Peers::of(topology, endpoint.id())?,
-        None => object::Peers::default(),
-    };
-
-    if peers.hosting() {
-        info!(others = peers.others().len(), "hosting the object service");
-    }
-    // The peers as a watched value: replication and the cache read the
-    // newest derivation at each pass. An object host — its own presence
-    // among the hosts, never a flag — eagerly replicates every rooted blob
-    // it lacks; everyone else's replicate tick reads its absence and rests.
-    let (peers_tx, peers_rx) = tokio::sync::watch::channel(peers);
+    // Replication runs on every member; each tick reads the watched peers
+    // and pulls exactly when this host is among the object hosts.
     tokio::spawn(object::replicate::run(
         store.clone(),
         endpoint.clone(),
@@ -259,8 +184,114 @@ async fn duties(
     });
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
-    let deploys = log::open(endpoint, at_log_home, log_hosts, member).await;
-    let converged = converge::run(&deploys, &publisher, &credential.host).await;
-    drop(peers_tx);
-    converged
+    let book = converge::Book {
+        us: endpoint.id(),
+        peers: peers_tx,
+        log: log_tx,
+    };
+    let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+        result = duties(&reach, &config, &credential, &store, &book) => result?,
+    }
+    router.shutdown().await.ok();
+    endpoint.close().await;
+    Ok(())
+}
+
+/// The duty loops — every one of them rounds of dial-and-follow with the
+/// backoff between, so a log outage is waited out with a slow knock and
+/// recovery is a fresh replay. The converge duty runs in the foreground;
+/// no committed positions exist anywhere, and a restarted daemon re-derives.
+async fn duties(
+    reach: &log::Reach,
+    config: &Config,
+    credential: &Credential,
+    store: &object::Store,
+    book: &converge::Book,
+) -> Result<()> {
+    // The index fold: closure and deploy facts behind the binary cache,
+    // forever.
+    let index_reach = reach.clone();
+    let index_store = store.clone();
+    tokio::spawn(async move {
+        let mut backoff = retry::Backoff::new();
+        loop {
+            let started = std::time::Instant::now();
+            match index_reach.dial().await {
+                Ok(log) => {
+                    if let Err(e) = index_store.follow(&log).await {
+                        warn!(
+                            error = format!("{e:#}"),
+                            "the index fold died — re-deriving"
+                        );
+                    }
+                }
+                Err(e) => warn!(
+                    error = format!("{e:#}"),
+                    "the index fold cannot reach the log"
+                ),
+            }
+            tokio::time::sleep(backoff.after(started.elapsed())).await;
+        }
+    });
+
+    // The builder duty, gated by its config section — rendered exactly onto
+    // the lock's builder hosts. A failed pass (a broken build, a stalled
+    // durability wait) is re-derived from a fresh replay after the backoff:
+    // everything already done is skipped by derivation, not memory.
+    if let Some(builder_config) = config.builder() {
+        info!(repo = %builder_config.repo, "holding the builder duty");
+        let repo = builder_config.repo.clone();
+        let trusted = builder_config.trusted.clone();
+        let duty_reach = reach.clone();
+        let store = store.clone();
+        let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
+        tokio::spawn(async move {
+            let mut backoff = retry::Backoff::new();
+            loop {
+                let started = std::time::Instant::now();
+                if let Err(e) =
+                    build_round(&duty_reach, &store, &cluster, &host, &repo, &trusted).await
+                {
+                    warn!(
+                        error = format!("{e:#}"),
+                        "the builder duty failed — re-deriving"
+                    );
+                }
+                tokio::time::sleep(backoff.after(started.elapsed())).await;
+            }
+        });
+    }
+
+    converge::run(reach, &switch::Systemd, &credential.host, book).await
+}
+
+/// One builder round: two connections of the duty's own, the machinery
+/// rebuilt from the closure's word, and the fold until it dies.
+async fn build_round(
+    reach: &log::Reach,
+    store: &object::Store,
+    cluster: &str,
+    host: &str,
+    repo: &str,
+    trusted: &[String],
+) -> Result<()> {
+    let deps = builder::Deps {
+        endpoint: reach.endpoint.clone(),
+        store: store.clone(),
+        publisher: reach.dial().await?,
+        produce: builder::Machinery::new(
+            cluster.to_owned(),
+            host.to_owned(),
+            protocol::HostRoot::new(*reach.root.as_bytes()),
+            repo.to_owned(),
+            trusted.to_vec(),
+            store.clone(),
+        ),
+        wait: builder::Wait::default(),
+    };
+    let duty_log = reach.dial().await?;
+    builder::follow(duty_log, deps).await
 }
