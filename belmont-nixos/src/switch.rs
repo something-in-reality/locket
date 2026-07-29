@@ -1,6 +1,7 @@
 //! The machine edge: realise a closure into /nix/store and switch the system
 //! to it. The daemon is already root, and nix rides the unit's PATH.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,6 +18,18 @@ pub fn current_generation() -> Option<PathBuf> {
 pub fn apply(toplevel: &Path) -> Result<()> {
     realise(toplevel)?;
     activate(toplevel)
+}
+
+/// Register a shipped closure with nix — `nix-store --load-db`, fed the
+/// registration the pool carries. Additive: paths already registered stay
+/// registered, so replaying it costs nothing.
+pub fn register(registration: File) -> Result<()> {
+    run(
+        Command::new("nix-store")
+            .arg("--load-db")
+            .stdin(Stdio::from(registration)),
+        "nix-store --load-db",
+    )
 }
 
 /// Ensure `toplevel` is present in the local store, substituting when it is

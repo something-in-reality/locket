@@ -18,9 +18,10 @@ const RETRY: Duration = Duration::from_secs(5);
 /// the log's home — the broker is a unit beside this one, racing this open —
 /// and the mesh everywhere else, each named host tried in order.
 ///
-/// A genesis log host never returns from here: its broker arrives only with
-/// its first closure, which is in the pool, and realising a pool closure with
-/// no log to read is the seam `image/` fills (claude/049 "Genesis").
+/// A genesis log host reaches here with its broker already beside it: the
+/// machine boots into the pool's closure and `crate::genesis` has settled
+/// ownership before this open is asked for, so the wait below is the same
+/// unit race as every other boot.
 pub async fn open(endpoint: &Endpoint, at_home: bool, hosts: &[EndpointId]) -> Log {
     loop {
         let outcome = if at_home {
