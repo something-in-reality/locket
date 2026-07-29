@@ -24,6 +24,11 @@ let
   nixosSystem = import (nixpkgs + "/nixos/lib/eval-config.nix");
   route = import ./route.nix { inherit lib; };
 
+  # What the pool carries, by name — the genesis agreement between the pool
+  # this file builds and the daemon that converges from it. protocol/ owns
+  # the copy; protocol::pool pins the daemon's constants to it.
+  contract = builtins.fromJSON (builtins.readFile ../protocol/pool.json);
+
   # The typed surface plane modules write into and palm's machinery reads.
   optionsModule =
     { lib, ... }:
@@ -130,17 +135,20 @@ let
 
   # The plane modules a host runs: palm selects per host from the lock's
   # service tables, so the modules themselves carry no am-I-this-host
-  # guards. object and builder arrive with their crates (the parallel
-  # wave), and database with the app-services pass — until each module
-  # lands, its hosts compose without the role; that absence is the named
-  # seam.
+  # guards. builder arrives with its crate (the parallel wave), and
+  # database with the app-services pass — until each module lands, its
+  # hosts compose without the role; that absence is the named seam.
   serviceModules =
     name:
     let
       holds = svc: svc != null && lib.elem name svc.hosts;
       services = lock.services or { };
     in
-    lib.optional (holds (services.log or null)) (import ../services/log/nix);
+    lib.optional (holds (services.log or null)) (import ../services/log/nix)
+    ++ lib.optionals (holds (services.object or null)) [
+      (import ../services/object/nix)
+      { belmont.object.grace-days = services.object.grace_days; }
+    ];
 
   # A host's machine story rides its placement. The cloud story arrives
   # with the provider wave.
@@ -150,7 +158,7 @@ let
       [
         ./hardware/metal/boot.nix
         (import ./hardware/metal/pool.nix {
-          inherit impermanence;
+          inherit impermanence contract;
           inherit (lock) layout;
         })
       ]
@@ -165,11 +173,22 @@ let
         hardware host
         ++ [
           optionsModule
+          # The daemon: every member is one, so its module rides every host.
+          (import ../belmont-nixos/nix)
+          # The genesis pool — `palm build --with-closure`'s attr; a host
+          # deployed over the mesh simply never has it built.
+          (import ./genesis.nix {
+            inherit contract;
+            inherit (lock) layout;
+          })
           {
             networking.hostName = name;
             nixpkgs.hostPlatform = host.system;
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
             belmont.topology = topology;
+            # The daemon's config file says where the log is — the closure's
+            # word, superseding the credential's birth values.
+            belmont.nixos.log = lib.mkIf (topology != null) topology.log;
           }
           (placeModule (host.files or [ ]))
         ]

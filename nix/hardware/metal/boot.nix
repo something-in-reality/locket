@@ -5,6 +5,10 @@
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
+  # The systemd initrd: it imports the ESP credential systemd-stub packs for
+  # the daemon (belmont-nixos/nix spells the chain), and it is where repart
+  # instantiates the layout on first boot (pool.nix).
+  boot.initrd.systemd.enable = true;
   # First boot is never invisible: the kernel speaks on the display and the
   # platform serial port both; serial last, so a headless bench owns
   # /dev/console.

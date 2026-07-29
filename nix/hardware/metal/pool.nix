@@ -2,8 +2,24 @@
 # reinstall, /nix and /persist bound out of the pool, and the derived
 # persist set — belmont.persist, contributed by the module that owns each
 # path, never declared by a host. Everything else starts empty.
-{ impermanence, layout }:
-{ config, lib, ... }:
+#
+# repart runs in the initrd on every boot with the same layout: it grows the
+# pool into whatever disk the machine turns out to have, and on a disk whose
+# image carried no pool at all — a host that converges from the log — it
+# creates and formats one. The filesystem then grows to match at mount time
+# (autoResize renders as x-systemd.growfs).
+{
+  impermanence,
+  contract,
+  layout,
+}:
+{
+  config,
+  lib,
+  pkgs,
+  utils,
+  ...
+}:
 let
   # The layout comes from the lock — the one copy image assembly also reads,
   # so the disk that was written and the disk being mounted cannot drift.
@@ -13,6 +29,10 @@ let
       lib.attrValues layout.partitions
     );
   device = label: "/dev/disk/by-partlabel/${(byLabel label).Label}";
+
+  # Where the pool lands — protocol/pool.json's word, the same one the
+  # daemon's genesis converge reads paths under.
+  mount = contract.mount;
 
   # What survives on any member, then what this system's modules declare.
   directories = [
@@ -51,7 +71,7 @@ in
   # The binds' source: stage 1 must mount the pool before anything bound
   # from it. autoResize because repart grows the partition and not the
   # filesystem in it.
-  fileSystems."/pool" = {
+  fileSystems.${mount} = {
     device = device "pool";
     fsType = (byLabel "pool").Format;
     neededForBoot = true;
@@ -59,17 +79,63 @@ in
   };
 
   fileSystems."/nix" = {
-    device = "/pool/nix";
+    device = "${mount}/nix";
     fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
   };
   fileSystems."/persist" = {
-    device = "/pool/persist";
+    device = "${mount}/persist";
     fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
   };
+
+  # The layout, fed to repart as the repart.d sections it already is.
+  boot.initrd.systemd.repart.enable = true;
+  systemd.repart.partitions = layout.partitions;
+
+  # The disk repart operates on is the one the firmware loaded the UKI from:
+  # systemd-stub publishes that partition in LoaderDevicePartUUID, and its
+  # parent is the disk. repart's own discovery walks up from the root
+  # filesystem instead, and this root is tmpfs — so the resolution is spelled
+  # here, and a boot that cannot name its disk refuses rather than guesses.
+  boot.initrd.systemd.services.systemd-repart = {
+    wantedBy = [ "initrd-root-fs.target" ];
+    # The partition must exist and be grown before the mount that uses it.
+    before = [ "${utils.escapeSystemdPath "/sysroot${mount}"}.mount" ];
+    serviceConfig.ExecStart = lib.mkForce [
+      " "
+      (pkgs.writeShellScript "repart-the-boot-disk" ''
+        set -eu
+        PATH=/bin:/sbin
+        udevadm settle
+        var=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+        if [ ! -r "$var" ]; then
+          echo "012: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
+          exit 1
+        fi
+        # efivarfs prefixes four attribute bytes; the value is UTF-16LE, so
+        # for an ASCII UUID the same bytes with the NULs taken out. The
+        # firmware spells it in capitals and udev in lower case.
+        uuid=$(tail -c +5 "$var" | tr -d '\0' | tr '[:upper:]' '[:lower:]')
+        part=$(readlink -f "/dev/disk/by-partuuid/$uuid")
+        sys=$(readlink -f "/sys/class/block/''${part##*/}")
+        if [ ! -e "$sys/partition" ]; then
+          echo "012: booted from $part, which is a whole disk" >&2
+          exit 1
+        fi
+        exec ${config.boot.initrd.systemd.package}/bin/systemd-repart \
+          --definitions=/etc/repart.d --dry-run=no --empty=refuse --discard=yes \
+          "/dev/$(basename "''${sys%/*}")"
+      '')
+    ];
+  };
+  # growfs, for the mount above — the initrd ships only the binaries named
+  # here, and repart makes this one necessary.
+  boot.initrd.systemd.storePaths = [
+    "${config.boot.initrd.systemd.package}/lib/systemd/systemd-growfs"
+  ];
 
   environment.persistence."/persist" = {
     hideMounts = true;

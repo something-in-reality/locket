@@ -28,8 +28,11 @@
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
-      # The root credential: a seed-derived leaf, never declared, never stock.
-      EnvironmentFile = "/var/lib/secrets/log-env";
+      # The root credential: a seed-derived leaf. Optional (`-`) because a
+      # broker nobody has provisioned runs on its stock root — the same
+      # fallback the client keeps (services/log/src/client.rs) — which is
+      # what a genesis host boots on before any secret can exist.
+      EnvironmentFile = "-/var/lib/secrets/log-env";
       DynamicUser = true;
       StateDirectory = "012-log";
       Restart = "on-failure";
