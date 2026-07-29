@@ -97,7 +97,7 @@ pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
             cluster,
             region: &region,
             instances,
-            held: &actual.network,
+            actual: &actual,
         })?;
         cloud::tofu(&document)?;
     }

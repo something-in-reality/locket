@@ -137,6 +137,8 @@
             pkgs.cargo-nextest
             pkgs.wasm-tools
             pkgs.sccache
+            # The cloud arm shells out to it, the way it shells out to nix.
+            pkgs.opentofu
             # initdb and postgres, for the tests that start an ephemeral one.
             pkgs.postgresql
           ];

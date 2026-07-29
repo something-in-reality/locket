@@ -8,12 +8,10 @@
 //! which imports unset and reads as a rebuild), and `ignore_changes` naming
 //! exactly `labels`.
 
-use std::collections::BTreeSet;
-
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
-use crate::cloud::{BELMONT, CLUSTER, HOST, MANAGED_BY};
+use crate::cloud::{Actual, BELMONT, CLUSTER, HOST, MANAGED_BY};
 
 /// The provider this render is written against. Pinned: the ceremony throws
 /// its state away every run, so the render and the provider reading it are
@@ -34,10 +32,12 @@ pub struct Plan<'a> {
     pub cluster: &'a str,
     pub region: &'a str,
     pub instances: Vec<Instance>,
-    /// Names the provider already holds. Each becomes an `import` block:
-    /// with no state to remember them, an existing resource that is not
-    /// imported is one an apply tries to create a second time.
-    pub held: &'a BTreeSet<String>,
+    /// What the provider already holds. Each match becomes an `import`
+    /// block: with no state to remember them, an existing resource that is
+    /// not imported is one an apply tries to create a second time. An
+    /// instance is imported at the zone it is actually in, so a host that
+    /// moved zones is one tofu replaces rather than duplicates.
+    pub actual: &'a Actual,
 }
 
 /// One instance, as the lock and its image decide it.
@@ -95,7 +95,7 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
     let mut instances = Map::new();
     let mut imports = Vec::new();
     for held in [&network, &subnetwork, &firewall] {
-        if !plan.held.contains(held) {
+        if !plan.actual.network.contains(held) {
             continue;
         }
         let (address, id) = if held == &network {
@@ -123,12 +123,14 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
     for host in &plan.instances {
         let name = instance(plan.cluster, &host.host);
         let address = format!("google_compute_instance.{}", label(&host.host));
-        if plan.held.contains(&name) {
+        // At the zone it is in, not the zone it is wanted in: importing a
+        // machine that moved is what lets tofu replace it in one apply.
+        if let Some(held) = plan.actual.instances.iter().find(|i| i.name == name) {
             imports.push(json!({
                 "to": address,
                 "id": format!(
                     "projects/{}/zones/{}/instances/{name}",
-                    plan.project, host.zone
+                    plan.project, held.zone
                 ),
             }));
         }

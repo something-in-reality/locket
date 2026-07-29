@@ -205,6 +205,10 @@ pub fn store(provider: &dyn Provider, host: &CloudHost<'_>, actual: &Actual) -> 
         return Ok(size);
     }
 
+    // Before the tarball: writing gigabytes and then finding out the store
+    // cannot be had is the one ordering with nothing to recommend it.
+    provider.ensure_store()?;
+
     let artifact = format!("{}.tar.gz", host.image);
     let tar = tempfile::Builder::new()
         .prefix("belmont-")
@@ -213,7 +217,6 @@ pub fn store(provider: &dyn Provider, host: &CloudHost<'_>, actual: &Actual) -> 
         .context("a scratch file for the image tarball")?;
     tarball::write(&host.disk, size, tar.path())?;
 
-    provider.ensure_store()?;
     println!("{}: uploading {artifact}", host.name);
     provider.upload(&artifact, tar.path())?;
     provider.ensure_image(&ImageSpec {
@@ -243,6 +246,20 @@ where
 /// lock and actual from the provider, so there is nothing for a state file to
 /// remember.
 pub fn tofu(document: &str) -> Result<()> {
+    // tofu is the operator's binary, like nix and git — said plainly here,
+    // because a missing one this deep in a ceremony reads as a broken apply.
+    if Command::new("tofu")
+        .arg("version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_err()
+    {
+        bail!(
+            "`tofu` is not on PATH — the cloud arm renders for opentofu, which `nix develop` carries"
+        );
+    }
+
     let dir = tempfile::tempdir().context("a scratch directory for the tofu render")?;
     fs::write(dir.path().join("cluster.tf.json"), document)
         .context("writing the rendered cluster.tf.json")?;
