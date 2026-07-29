@@ -12,7 +12,6 @@ mod deliver;
 mod enroll;
 mod log;
 mod mesh;
-mod ssh;
 mod store;
 
 use std::io::IsTerminal;
@@ -73,13 +72,11 @@ async fn main() -> Result<()> {
     let endpoint = mesh::endpoint(secret, roster.relay.as_ref(), mesh::PORT).await?;
     info!(member = %name, id = %endpoint.id(), "joined the mesh");
 
-    // One router — an endpoint accepts a single ALPN set: ssh on every
-    // member, deliver wherever the key is known, and each cluster service
-    // only at its home, the foreign protocol adapted at its host. Everyone
-    // else speaks the service's wire across the mesh; no loopback carry
-    // remains anywhere.
+    // One router — an endpoint accepts a single ALPN set: deliver wherever the
+    // key is known, and each cluster service only at its home, the foreign
+    // protocol adapted at its host. Everyone else speaks the service's wire
+    // across the mesh; no loopback carry remains anywhere.
     let mut router = Router::builder(endpoint.clone());
-    router = router.accept(ssh::ALPN, bridge::Forward::to(ssh::ADDR));
     match &config.deliver_key {
         Some(key) => {
             let handler = deliver::Handler::new(deliver::verifying_key(key)?);
@@ -109,7 +106,6 @@ async fn main() -> Result<()> {
     let blob_store = store::Store::open(Path::new(store::STATE)).await?;
     router = router.accept(store::ALPN, blob_store.protocol());
     let router = router.spawn();
-    info!(addr = %ssh::ADDR, "serving ssh");
 
     app::placed(&config.apps, &name);
 

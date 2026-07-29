@@ -10,7 +10,6 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use palm::converge::{image, status};
 use palm::lock::resolve;
-use palm::mesh::ssh;
 use palm::proc::run;
 use palm::repo::push;
 use palm::seed::{rotate, secret};
@@ -25,10 +24,9 @@ use palm::{AppName, Seed};
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Author:  new, secret, check — scaffold an app, seal secrets, validate locally.\n\
         Ship:    push, image        — release remote main; take the disk a host boots.\n\
-        Operate: ssh, status        — reach a host's shell, read the plane.\n\
+        Operate: status             — read the plane.\n\
         Maintain: rotate            — reseal the whole repo under a new seed.\n\n\
-        Most verbs take --seed, the 32-byte hex root of trust; check and ssh\n\
-        need none."
+        Most verbs take --seed, the 32-byte hex root of trust; check needs none."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -120,14 +118,6 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Bridge to a host's sshd over the mesh (an ssh ProxyCommand).
-    ///
-    /// Seedless: reads the committed lock.
-    /// Usage: ssh -o ProxyCommand='palm ssh clusters/dev/%n' dyl@<host>
-    Ssh {
-        /// The host as `<cluster-dir>/<host>`, e.g. `clusters/dev/local-server`.
-        target: PathBuf,
-    },
     /// Reseal every secret and re-lock every cluster under a new seed.
     ///
     /// Commit and push afterward — the ceremony delivers the new values;
@@ -144,22 +134,6 @@ enum Cmd {
         #[arg(long)]
         new_seed: PathBuf,
     },
-}
-
-/// `<cluster-dir>/<host>` — one target, the same shape identity derives from.
-fn split_target(target: &std::path::Path) -> Result<(PathBuf, String)> {
-    let host = target
-        .file_name()
-        .and_then(|h| h.to_str())
-        .filter(|h| !h.is_empty())
-        .context("target must end in a host name (<cluster-dir>/<host>)")?
-        .to_string();
-    let cluster = target
-        .parent()
-        .filter(|c| !c.as_os_str().is_empty())
-        .context("target must carry a cluster directory (<cluster-dir>/<host>)")?
-        .to_path_buf();
-    Ok((cluster, host))
 }
 
 /// The belmont app template and the placeholder name it scaffolds under.
@@ -236,13 +210,6 @@ fn main() -> Result<()> {
     let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::WARN.into())
         .from_env_lossy();
-    // The ssh bridge shares the user's terminal mid-session, so the whole
-    // transport substrate under iroh (noq_udp sendmsg errors, netwatch/portmapper
-    // route churn) would overlay the shell. Raise the floor to ERROR unless
-    // RUST_LOG asks otherwise; palm reports its own errors through the exit path.
-    if matches!(cli.cmd, Cmd::Ssh { .. }) && std::env::var_os("RUST_LOG").is_none() {
-        filter = filter.add_directive(tracing::level_filters::LevelFilter::ERROR.into());
-    }
     // The log's tcp client ERRORs `stream_id_not_found` before the cluster's
     // first publish; `palm status` would echo it ahead of its own error
     // handling. ERROR is tracing's least verbose level, so the only per-module
@@ -276,10 +243,6 @@ fn main() -> Result<()> {
             }
             let seed = Seed::load(&seed)?;
             image::run(&seed, &target, with_closure, out.as_deref())
-        }
-        Cmd::Ssh { target } => {
-            let (cluster, host) = split_target(&target)?;
-            ssh::run(&cluster, &host)
         }
         Cmd::Rotate {
             cluster,

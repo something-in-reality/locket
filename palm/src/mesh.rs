@@ -4,7 +4,6 @@
 //! daemon reads.
 
 pub mod enroll;
-pub mod ssh;
 
 use anyhow::{Context, Result};
 use iroh::endpoint::presets;

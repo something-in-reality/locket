@@ -1,7 +1,7 @@
 //! The at-home bridge: [`Forward`] pipes every stream accepted on a service
-//! ALPN to the foreign server's loopback socket — sshd on every member, a
-//! cluster service's server at its home. The only place a service's wire
-//! touches loopback; everywhere else it crosses the mesh.
+//! ALPN to the foreign server's loopback socket — a cluster service's server
+//! at its home. The only place a service's wire touches loopback; everywhere
+//! else it crosses the mesh.
 
 use std::net::SocketAddr;
 
