@@ -1,7 +1,7 @@
 # belmont
 
 The 012 deploy plane. `palm` reads `~/infra` (the cluster-data repo) and
-converges machines toward their declarations. `member` is the member daemon
+converges machines toward their declarations. `belmont-nixos` is the daemon
 every host runs; it links `palm` for the lock, the medium, the deploy-plane
 wire and the converge steps.
 
@@ -9,9 +9,9 @@ wire and the converge steps.
 
 ```
 palm/           library + palm/cli (the palm binary)
-member/         the member daemon (the 012-member binary): the mesh floor, the converge/build/deliver roles, enrolment
-event-log/      the log client — a thin front over Iggy
-runtime/        the data-plane host library (member seats it on the log) + 012-replay (apps from fixture tapes)
+belmont-nixos/  the NixOS daemon (the belmont-nixos binary): the mesh floor, the converge/build/deliver roles, enrolment
+services/log/   the log client (belmont-log) — a thin front over Iggy
+runtime/        the data-plane host library (the daemon seats it on the log) + belmont-replay (apps from fixture tapes)
 template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
 wit/            the interface home: vendored wasi/spin packages + belmont:object, gated for drift and resolve
 nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
@@ -54,8 +54,8 @@ closures into the store, and publishes a Deploy per host; each member, the
 builder's included, converges itself from those facts. Its knobs are nix's:
 `jobs` (`--max-jobs`, default 2), `cores` (`--cores`, default 0 — the whole
 machine), and `memory`, the member unit's `MemoryMax` on builder hosts.
-`object` names the store's durable holders, and `grace-days` (default 7) the
-window a tombstoned object lingers in. `database` is single-node postgres,
+`object` names the store's durable holders, and `grace-days` the window a
+tombstoned object lingers in — stated, never defaulted. `database` is single-node postgres,
 loopback-bound, dialed over the mesh.
 
 Every credential a service reads derives from the seed and is delivered —
@@ -87,7 +87,7 @@ trigger: it re-authors every cluster's lock and cloud config, commits what
 it wrote (palm's one auto-commit), and pushes — lock freshness is by
 construction — then publishes the Build fact, delivers secrets to every
 enrolled host over the mesh, and converges cloud resources. The builder
-consumes the Build and publishes a Deploy per host; each host's 012-member
+consumes the Build and publishes a Deploy per host; each host's belmont-nixos
 converges itself. `palm image` takes the disk a machine boots — one generic
 image per architecture, or one host's, stamped with its medium.
 
