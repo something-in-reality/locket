@@ -7,4 +7,5 @@
 
 pub mod proc;
 pub mod repo;
+pub mod sign;
 pub mod store;

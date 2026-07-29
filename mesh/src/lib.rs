@@ -9,5 +9,6 @@ pub mod identity;
 pub use dispatch::{AcceptError, Handlers, ProtocolHandler, Router};
 pub use endpoint::{Connection, Endpoint, bind, dial};
 pub use identity::{
-    EndpointId, SecretKey, endpoint_id, endpoint_key, secret_identity, secret_recipient,
+    EndpointId, SecretKey, endpoint_id, endpoint_key, nix_signing_key, secret_identity,
+    secret_recipient,
 };

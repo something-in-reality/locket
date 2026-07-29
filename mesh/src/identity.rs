@@ -51,6 +51,16 @@ pub fn secret_identity(root: &HostRoot) -> Zeroizing<String> {
     Zeroizing::new(encoded)
 }
 
+/// The host's nix signing key, at `key/nix-signing` under its root — the
+/// ed25519 pair a builder signs the store paths it builds with. The daemon
+/// derives it from its credential; palm derives the identical key from the
+/// seed, so `palm build --with-closure` signs as the host's builder would.
+/// The nix key-file rendering — name, base64, `nix store sign` — is the
+/// builder crate's; this is the derivation alone.
+pub fn nix_signing_key(root: &HostRoot) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&derive(root.as_bytes(), "key/nix-signing"))
+}
+
 /// The host's age recipient (`age1…`) — what its `.secret` files are sealed
 /// to. The x25519 public half of [`secret_identity`], computed directly so
 /// sealing never handles the secret side.
@@ -115,5 +125,25 @@ mod tests {
         // One leaked key must not be the other: the wire identity and the
         // secret opener share a root, never bytes.
         assert_ne!(endpoint_key(&root()).to_bytes(), *secret_scalar(&root()));
+    }
+
+    /// The signing leaf joins the pinned family: deterministic, distinct
+    /// from its siblings, and moved only by a deliberate re-cut of the
+    /// scheme — which invalidates every signature every member trusts.
+    #[test]
+    fn the_signing_leaf_is_pinned_and_its_own() {
+        let key = nix_signing_key(&root());
+        assert_eq!(
+            hex::encode(key.verifying_key().as_bytes()),
+            "9630db08090ddada401d782ccb4c6d219f4dd97d57c79a5a4b2d24658efe6ac5"
+        );
+        assert_ne!(*key.as_bytes(), endpoint_key(&root()).to_bytes());
+        assert_ne!(*key.as_bytes(), *secret_scalar(&root()));
+        assert_ne!(
+            key.verifying_key().as_bytes(),
+            nix_signing_key(&HostRoot::new([8u8; 32]))
+                .verifying_key()
+                .as_bytes()
+        );
     }
 }

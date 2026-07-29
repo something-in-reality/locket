@@ -67,13 +67,13 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
     // The pool: the host's closure realised into a finished filesystem by
     // compose (system.build.pool), carrying everything protocol::pool names.
     let pool = with_closure
-        .then(|| {
+        .then(|| -> Result<_> {
             let services = &resolved.lock.services;
             let (jobs, cores) = services
                 .builder
                 .as_ref()
                 .map_or((2, 0), |b| (b.jobs, b.cores));
-            build_attr(
+            let pool = build_attr(
                 &resolved.root,
                 &resolved.rendered,
                 &target.host,
@@ -81,7 +81,22 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
                 "pool",
                 jobs,
                 cores,
-            )
+            )?;
+            // Sign the closure as the host's builder would: the identical
+            // key derives here from the seed and there from the credential,
+            // so a genesis-built path and a cluster-built path verify under
+            // one trusted key when stage 3 renders it into members.
+            let toplevel = build_attr(
+                &resolved.root,
+                &resolved.rendered,
+                &target.host,
+                &topology_json(&topology)?,
+                "toplevel",
+                jobs,
+                cores,
+            )?;
+            builder::sign::closure(&credential.host_root, cluster_name, &target.host, &toplevel)?;
+            Ok(pool)
         })
         .transpose()?;
     let uki = uki_file(&build_attr(

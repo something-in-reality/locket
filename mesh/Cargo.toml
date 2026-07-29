@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 bech32.workspace = true
+ed25519-dalek.workspace = true
 hkdf.workspace = true
 iroh.workspace = true
 iroh-base.workspace = true
@@ -19,4 +20,5 @@ zeroize.workspace = true
 [dev-dependencies]
 # Proves the hand-encoded recipient is the public half age itself computes.
 age.workspace = true
+hex.workspace = true
 tokio.workspace = true
