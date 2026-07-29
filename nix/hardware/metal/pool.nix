@@ -140,6 +140,17 @@ in
     "${config.boot.initrd.systemd.package}/lib/systemd/systemd-growfs"
   ];
 
+  # On this layout the store reaches /sysroot through the pool's binds,
+  # well after the tmpfs root itself is up. initrd-parse-etc is the
+  # synchronization point whose completion starts the cleanup/switch-root
+  # chain, and that chain cancels whatever has not run yet — including
+  # finding the NixOS closure, which must wait for the store. Holding
+  # parse-etc until the closure is found keeps the whole handoff ordered.
+  boot.initrd.systemd.services.initrd-parse-etc = {
+    requires = [ "initrd-find-nixos-closure.service" ];
+    after = [ "initrd-find-nixos-closure.service" ];
+  };
+
   environment.persistence."/persist" = {
     hideMounts = true;
     inherit directories;
