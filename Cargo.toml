@@ -5,6 +5,7 @@ members = [
   "mesh",
   "services/log",
   "services/object",
+  "belmont-nixos",
   "palm",
   "palm/cli",
   "member",

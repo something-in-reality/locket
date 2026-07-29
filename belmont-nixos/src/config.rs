@@ -1,0 +1,142 @@
+//! 012-nixos's configuration: what the closure tells the daemon that the
+//! credential and the log do not. One interface, two expressions — this
+//! parser and the nix module one directory away that renders it. No file at
+//! all is a host running the generic image: birth values only.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use mesh::EndpointId;
+use object::Retention;
+use protocol::Credential;
+use serde::Deserialize;
+
+#[derive(Debug, Default)]
+pub struct Config {
+    /// The log hosts as the lock derived them — what supersedes the
+    /// credential's birth values, so a relocated log reaches this host as an
+    /// ordinary deploy.
+    log: Vec<EndpointId>,
+    object: Option<Object>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    log: Vec<String>,
+    object: Option<Object>,
+}
+
+/// The object service's retention policy — rendered exactly onto its hosts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Object {
+    #[serde(rename = "grace-days")]
+    grace_days: u32,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        let file: File =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let log = file
+            .log
+            .iter()
+            .map(|id| {
+                id.parse()
+                    .with_context(|| format!("`{id}` in the config's log endpoints"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            log,
+            object: file.object,
+        })
+    }
+
+    /// The log hosts to dial: the closure's word when it says one, the
+    /// credential's birth values otherwise.
+    pub fn log_hosts(&self, credential: &Credential) -> Vec<EndpointId> {
+        if self.log.is_empty() {
+            credential.log.clone()
+        } else {
+            self.log.clone()
+        }
+    }
+
+    /// What this host keeps beyond the rooted set: the declared grace window
+    /// where the closure carries the object policy, rootedness everywhere
+    /// else — a rule, not a knob.
+    pub fn retention(&self) -> Retention {
+        match &self.object {
+            Some(object) => Retention::GraceDays(object.grace_days),
+            None => Retention::Rooted,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::HostRoot;
+
+    use super::*;
+
+    fn endpoint(n: u8) -> EndpointId {
+        mesh::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    fn credential() -> Credential {
+        Credential {
+            host_root: HostRoot::new([7; 32]),
+            cluster: "dev".into(),
+            host: "dev-3".into(),
+            log: vec![endpoint(1)],
+        }
+    }
+
+    fn load(text: &str) -> Result<Config> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("012-nixos.toml");
+        std::fs::write(&path, text).unwrap();
+        Config::load(&path)
+    }
+
+    #[test]
+    fn a_rendered_config_supersedes_the_birth_values() {
+        let config = load(&format!(
+            "log = [\"{}\"]\n[object]\ngrace-days = 30\n",
+            endpoint(2)
+        ))
+        .unwrap();
+        assert_eq!(config.log_hosts(&credential()), vec![endpoint(2)]);
+        assert_eq!(config.retention(), Retention::GraceDays(30));
+    }
+
+    /// The generic image's system: no file, so no config — birth values and
+    /// the every-member rule.
+    #[test]
+    fn no_config_is_birth_values_and_rootedness() {
+        let config = Config::default();
+        assert_eq!(config.log_hosts(&credential()), vec![endpoint(1)]);
+        assert_eq!(config.retention(), Retention::Rooted);
+
+        let empty = load("").unwrap();
+        assert_eq!(empty.log_hosts(&credential()), vec![endpoint(1)]);
+        assert_eq!(empty.retention(), Retention::Rooted);
+    }
+
+    #[test]
+    fn a_mangled_endpoint_is_refused_by_name() {
+        let err = format!("{:#}", load("log = [\"not-a-key\"]\n").unwrap_err());
+        assert!(err.contains("not-a-key"), "{err}");
+    }
+
+    /// Drift guard: a field the nix module renders that this parser does not
+    /// read would be a silent divergence — refused instead.
+    #[test]
+    fn an_unknown_field_is_refused() {
+        assert!(load("relay = \"default\"\n").is_err());
+    }
+}
