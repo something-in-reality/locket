@@ -1,0 +1,30 @@
+[package]
+name = "image"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# The ESP is a FAT volume written into a region of a file: no loop device, no
+# mount, and nothing the operator's machine has to be Linux to do. `alloc`
+# carries long file names, which `belmont.cred` needs and 8.3 has no room for;
+# `chrono` is left off, so entries are stamped with the FAT epoch and one host
+# assembles to one image.
+fatfs = { version = "0.3", default-features = false, features = [
+  "std",
+  "alloc",
+] }
+# The table, its CRCs and the backup header — a format with one spelling.
+# `tracing` because the workspace has one subscriber, and it is not `log`'s.
+gpt = { version = "4", features = ["tracing"] }
+hex.workspace = true
+protocol.workspace = true
+sha2.workspace = true
+# GUIDs derived from the host rather than drawn at random (v5): assembling one
+# host twice must produce one image, or its content name names two.
+uuid = { version = "1", features = ["v5"] }
+
+[dev-dependencies]
+# The endpoints a fixture credential names.
+iroh-base.workspace = true
+tempfile.workspace = true
