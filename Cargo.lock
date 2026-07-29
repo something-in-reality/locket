@@ -5281,6 +5281,7 @@ dependencies = [
  "protox",
  "serde",
  "serde_json",
+ "tempfile",
  "zeroize",
 ]
 

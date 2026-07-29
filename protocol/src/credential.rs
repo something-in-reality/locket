@@ -175,6 +175,39 @@ mod tests {
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
+    /// The boot read: the file image assembly left in the ESP, under the name
+    /// systemd hands the daemon.
+    #[test]
+    fn a_credential_survives_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CREDENTIAL);
+        std::fs::write(&path, credential().encode().as_slice()).unwrap();
+        let read = Credential::load(&path).unwrap();
+        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
+        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.log, vec![endpoint(1)]);
+    }
+
+    /// The numbering, spelled out: a credential sits in an ESP for the life of
+    /// the machine, and the boot that reads it can be any number of releases
+    /// later. Each tag byte below is `field << 3 | 2`, so moving a field to
+    /// another number lands here before it lands on a host that will not boot.
+    #[test]
+    fn the_credential_encodes_under_the_numbers_an_esp_carries() {
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 32]); // 1: host_root
+        expected.extend_from_slice(&[7; 32]);
+        expected.extend_from_slice(&[0x12, 3]); // 2: cluster
+        expected.extend_from_slice(b"dev");
+        expected.extend_from_slice(&[0x1a, 5]); // 3: host
+        expected.extend_from_slice(b"dev-3");
+        expected.extend_from_slice(&[0x22, 7]); // 4: relay
+        expected.extend_from_slice(b"default");
+        expected.extend_from_slice(&[0x2a, 32]); // 5: log
+        expected.extend_from_slice(endpoint(1).as_bytes());
+        assert_eq!(credential().encode().as_slice(), expected);
+    }
+
     /// The expansion the format promises: a reader skips fields it predates,
     /// so a future capability layer extends the credential in place. The
     /// foreign field here is tag 15, a length-delimited blob this version
