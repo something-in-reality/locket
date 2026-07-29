@@ -11,7 +11,7 @@
   },
   "tree": {
     "type": "path",
-    "narHash": "sha256-mxBkfT71jpWUIyJQ+GRlIDJuIIas7eQTk1Z+94VDPBE="
+    "narHash": "sha256-eM8A3QwbQRElLyBb5B2cP4CX0BjotBWJ1SuN7sSqcV0="
   },
   "layout": {
     "partitions": {
@@ -36,12 +36,25 @@
         "metal"
       ]
     },
+    "object": {
+      "hosts": [
+        "worker"
+      ],
+      "grace-days": 7
+    },
     "builder": {
       "hosts": [
         "metal"
       ],
       "jobs": 2,
       "cores": 4
+    }
+  },
+  "app-services": {
+    "database": {
+      "hosts": [
+        "worker"
+      ]
     }
   },
   "hosts": {
@@ -70,6 +83,17 @@
           "dst": "/home/dyl/.hello",
           "owner": "dyl",
           "group": "users"
+        },
+        {
+          "src": "settings/tuning/root/var/lib/secrets/nix-access-tokens.secret",
+          "dst": "/var/lib/secrets/nix-access-tokens",
+          "owner": "root",
+          "group": "root",
+          "dirs": [
+            "/var/lib",
+            "/var/lib/secrets"
+          ],
+          "secret": true
         },
         {
           "src": "users/dyl/home/.config/git/config",
@@ -112,6 +136,17 @@
           "dst": "/etc/issue",
           "owner": "root",
           "group": "root"
+        },
+        {
+          "src": "settings/tuning/root/var/lib/secrets/nix-access-tokens.secret",
+          "dst": "/var/lib/secrets/nix-access-tokens",
+          "owner": "root",
+          "group": "root",
+          "dirs": [
+            "/var/lib",
+            "/var/lib/secrets"
+          ],
+          "secret": true
         },
         {
           "src": "users/dyl/home/.config/git/config",

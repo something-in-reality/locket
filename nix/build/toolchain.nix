@@ -229,11 +229,18 @@
             # nothing — the option is typed, the daemon is not here to dial.
             topology = {
               log = [ "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849" ];
-              object = [ ];
+              object = [ "9630db08090ddada401d782ccb4c6d219f4dd97d57c79a5a4b2d24658efe6ac5" ];
             };
+            # The builder's public signing half in trusted-public-keys form,
+            # shaped as `builder::sign::public_key` renders it. Injected
+            # beside the topology and derived by the same rule: palm from the
+            # seed, the builder from its own credential.
+            trusted = [
+              "belmont-fixture-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU="
+            ];
             composed = inputs.self.lib.composeLock {
               lock = pinned;
-              inherit topology;
+              inherit topology trusted;
             };
             # The three attrs palm builds: the toplevel a deploy names, and
             # the uki and pool `palm build` assembles a disk from.
@@ -244,10 +251,58 @@
                 host.config.system.build.pool.drvPath
               ]) composed
             );
+            # What every member carries, whatever it holds: the daemon's
+            # unit, the closure's word on where the log is, the builder's
+            # trusted half, and the opener — a real unit with its tmpfs
+            # root, ordered before every consumer of an opened path, over
+            # sealed files that each declare owner, group and mode.
+            memberRender =
+              name:
+              let
+                host = composed.${name}.config;
+                opener = host.systemd.services."belmont-secrets";
+              in
+              assert host.systemd.services ? "belmont-nixos";
+              assert host.belmont.topology.log == topology.log;
+              assert lib.elem (lib.head trusted) host.nix.settings.extra-trusted-public-keys;
+              assert opener.serviceConfig.Type == "oneshot";
+              assert lib.elem "sshd.service" opener.before;
+              assert lib.elem "belmont-nixos.service" opener.before;
+              assert lib.any (lib.hasPrefix "d /run/belmont-secrets ") host.systemd.tmpfiles.rules;
+              assert host.belmont.secrets != [ ];
+              assert lib.all (
+                s: s.mode != "" && lib.hasPrefix "/run/belmont-secrets/" s.target
+              ) host.belmont.secrets;
+              true;
+
+            # The log host: the broker, and the root credential it reads from
+            # a path something writes.
+            logRender =
+              let
+                host = composed.metal.config;
+              in
+              assert host.systemd.services ? "belmont-log";
+              assert host.systemd.services ? "belmont-log-credential";
+              assert host.systemd.services."belmont-log".serviceConfig.EnvironmentFile == "/run/belmont-log/env";
+              assert lib.elem "belmont-log-credential.service" host.systemd.services."belmont-log".after;
+              true;
+
+            # The object host: the lock's retention window rendered, and the
+            # blobs no member can fetch back kept across a reboot.
+            objectRender =
+              let
+                host = composed.worker.config;
+              in
+              assert host.belmont.object.grace-days == 7;
+              assert lib.elem "/var/lib/belmont-object" (map (p: p.directory) host.belmont.persist);
+              true;
+
             # The builder host's render, asserted: the emulation set is
             # derived (every lock system but its own), the lock's knobs
             # reach nix.settings, and the duty's gate and environment — the
-            # declared remote and the belmont source — are present.
+            # declared remote and the belmont source — are present. The
+            # object host holds no builder duty, so the gate reads an
+            # absence too: placement selects, and nothing else does.
             builderRender =
               assert composed.metal.config.boot.binfmt.emulatedSystems == [ "x86_64-linux" ];
               assert composed.metal.config.nix.settings.max-jobs == 2;
@@ -255,6 +310,26 @@
               assert
                 composed.metal.config.belmont.builder.repo == "https://github.com/012-dev/fixture.git";
               assert composed.metal.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE;
+              assert !(composed.worker.config.systemd.services.belmont-nixos.environment ? BELMONT_FLAKE);
+              true;
+
+            # Log transition (049) propagates: a cluster naming a different
+            # log host composes to a different closure, so relocating the
+            # role reaches every member as an ordinary deploy.
+            relocated = inputs.self.lib.composeLock {
+              lock = pinned;
+              inherit trusted;
+              topology = topology // {
+                log = [ "9630db08090ddada401d782ccb4c6d219f4dd97d57c79a5a4b2d24658efe6ac5" ];
+              };
+            };
+            logTransition =
+              assert
+                relocated.metal.config.system.build.toplevel.drvPath
+                != composed.metal.config.system.build.toplevel.drvPath;
+              assert
+                relocated.worker.config.system.build.toplevel.drvPath
+                != composed.worker.config.system.build.toplevel.drvPath;
               true;
           in
           builtins.addErrorContext (
@@ -262,7 +337,16 @@
             + "nix/tests/compose/clusters/fixture/cluster.lock is the lock palm/tests/resolve.rs "
             + "asserts resolve authors, and lib.composeLock must interpret it; a break here is "
             + "discovered after `palm apply` has made a rev truth"
-          ) (builtins.deepSeq [ drvPaths builderRender ] (pkgs.runCommand "lock-composes" { } "touch $out"));
+          ) (
+            builtins.deepSeq [
+              drvPaths
+              (map memberRender (lib.attrNames composed))
+              logRender
+              objectRender
+              builderRender
+              logTransition
+            ] (pkgs.runCommand "lock-composes" { } "touch $out")
+          );
 
         # The template's WIT deps are a copy of the vendored source; this diff
         # is what holds the two equal.
