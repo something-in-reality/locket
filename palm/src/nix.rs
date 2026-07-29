@@ -104,14 +104,22 @@ pub fn add_roots(repo: &Path, pin: &TreePin) -> Result<PathBuf> {
 
 /// The belmont flake palm evaluates compose from: pinned into the binary at
 /// its own build, so the Rust that authored the lock and the Nix that reads
-/// it are the same revision. A dev build falls back to the workspace. The
-/// value is a flake URL; a bare path — the pinned store path, the workspace
-/// — gets the `path:` scheme it means.
+/// it are the same revision. The value is a flake URL; a bare path — the
+/// store path a release build carries — gets the `path:` scheme it means.
+///
+/// A dev build falls back to the workspace as `git+file:`, so the source
+/// filter is git's and the tree that reaches the store is the tree that is
+/// committed. `path:` copies the directory whole, `target/` and all.
 fn belmont_flake() -> String {
-    let flake = option_env!("BELMONT_FLAKE")
+    let Some(flake) = option_env!("BELMONT_FLAKE")
         .map(str::to_owned)
         .or_else(|| std::env::var("BELMONT_FLAKE").ok())
-        .unwrap_or_else(|| format!("{}/..", env!("CARGO_MANIFEST_DIR")));
+    else {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the palm crate sits inside the workspace");
+        return format!("git+file://{}", workspace.display());
+    };
     if flake.starts_with('/') {
         format!("path:{flake}")
     } else {
