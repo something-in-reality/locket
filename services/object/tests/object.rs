@@ -36,6 +36,13 @@ async fn open(broker: &Broker) -> Log {
     .unwrap()
 }
 
+/// A store's way to the log: a fresh connection per ask, exactly the
+/// production shape.
+fn dial(broker: &Broker) -> object::Dial {
+    let addr = broker.addr;
+    object::dial(move || Log::open(At::Local(addr.to_string()), ROOT_USER, Broker::CREDENTIAL))
+}
+
 fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     PathInfo {
         store_path: format!("/nix/store/{store_hash}-hello-1.0"),
@@ -98,12 +105,9 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     // Member A holds the blob and serves it on the object ALPN — a handler
     // in the daemon's table, which is the only way this crate reaches a wire.
     let dir_a = tempfile::tempdir().unwrap();
-    let store_a = Store::open(
-        dir_a.path(),
-        Policy::new(open(&broker).await, Retention::Rooted),
-    )
-    .await
-    .unwrap();
+    let store_a = Store::open(dir_a.path(), Policy::new(dial(&broker), Retention::Rooted))
+        .await
+        .unwrap();
     let nar: Vec<u8> = b"nar bytes, fake but faithful ".repeat(1000);
     let tag = store_a.blobs.add_bytes(nar.clone()).await.unwrap();
     let ep_a = endpoint().await;
@@ -121,12 +125,9 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 
     // Member B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
-    let store_b = Store::open(
-        dir_b.path(),
-        Policy::new(open(&broker).await, Retention::Rooted),
-    )
-    .await
-    .unwrap();
+    let store_b = Store::open(dir_b.path(), Policy::new(dial(&broker), Retention::Rooted))
+        .await
+        .unwrap();
     let folding = store_b.clone();
     let follow = open(&broker).await;
     tokio::spawn(async move { folding.follow(&follow).await });
@@ -137,7 +138,8 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let dead = SecretKey::from_bytes(&[7u8; 32]).public().into();
     let peers = Peers::among([dead, host], SecretKey::from_bytes(&[9u8; 32]).public());
     assert!(!peers.hosting());
-    let the_cache = object::cache::Cache::new(store_b.clone(), endpoint().await, peers);
+    let (_peers_tx, peers_rx) = tokio::sync::watch::channel(peers);
+    let the_cache = object::cache::Cache::new(store_b.clone(), endpoint().await, peers_rx);
     tokio::spawn(object::cache::serve(listener, the_cache));
 
     let (status, body) = get(addr, "/nix-cache-info").await;
@@ -179,12 +181,9 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
 
     // Member A holds the blob and serves it.
     let dir_a = tempfile::tempdir().unwrap();
-    let store_a = Store::open(
-        dir_a.path(),
-        Policy::new(open(&broker).await, Retention::Rooted),
-    )
-    .await
-    .unwrap();
+    let store_a = Store::open(dir_a.path(), Policy::new(dial(&broker), Retention::Rooted))
+        .await
+        .unwrap();
     let nar: Vec<u8> = b"rooted bytes ".repeat(1000);
     let tag = store_a.blobs.add_bytes(nar.clone()).await.unwrap();
     let ep_a = endpoint().await;
@@ -207,7 +206,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(
         dir_b.path(),
-        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
     )
     .await
     .unwrap();
@@ -293,7 +292,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(
         dir_a.path(),
-        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
     )
     .await
     .unwrap();
@@ -316,7 +315,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(
         dir_b.path(),
-        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
     )
     .await
     .unwrap();
@@ -385,7 +384,7 @@ async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
         dir.path(),
         Policy {
             sweep: Duration::from_millis(200),
-            ..Policy::new(open(&broker).await, Retention::GraceDays(7))
+            ..Policy::new(dial(&broker), Retention::GraceDays(7))
         },
     )
     .await

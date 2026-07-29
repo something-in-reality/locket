@@ -44,20 +44,20 @@ impl Retention {
     }
 }
 
-/// How a store collects: the log its mark folds, what this host keeps, and
-/// how often it checks.
+/// How a store collects: the dial its mark reaches the log by, what this
+/// host keeps, and how often it checks.
 #[derive(Clone)]
 pub struct Policy {
-    pub log: Log,
+    pub dial: crate::Dial,
     pub retention: Retention,
     pub sweep: Duration,
 }
 
 impl Policy {
     /// The cluster's policy, sweeping every [`SWEEP`].
-    pub fn new(log: Log, retention: Retention) -> Self {
+    pub fn new(dial: crate::Dial, retention: Retention) -> Self {
         Self {
-            log,
+            dial,
             retention,
             sweep: SWEEP,
         }
@@ -71,15 +71,17 @@ pub fn root_tag(blob: &Hash) -> String {
 
 /// The protect callback the blob store's own GC loop calls before each sweep.
 /// It runs on the store's private runtime, which has no I/O driver, so the
-/// mark is delegated to `runtime` — the daemon's.
+/// mark is delegated to `runtime` — the daemon's. Each sweep dials the log
+/// afresh at the moment it marks; a log that does not answer aborts that
+/// sweep and costs nothing else.
 pub(crate) fn protect(
-    log: Log,
+    dial: crate::Dial,
     blobs: Arc<OnceLock<FsStore>>,
     grace: u64,
     runtime: tokio::runtime::Handle,
 ) -> ProtectCb {
     Arc::new(move |live| {
-        let log = log.clone();
+        let dial = dial.clone();
         let blobs = blobs.clone();
         let runtime = runtime.clone();
         Box::pin(async move {
@@ -88,7 +90,10 @@ pub(crate) fn protect(
                 return ProtectOutcome::Abort;
             };
             match runtime
-                .spawn(async move { mark(&log, &blobs, grace).await })
+                .spawn(async move {
+                    let log = dial().await.context("dialing the log for the mark")?;
+                    mark(&log, &blobs, grace).await
+                })
                 .await
             {
                 Ok(Ok(keep)) => {

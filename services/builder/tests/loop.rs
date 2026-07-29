@@ -36,6 +36,13 @@ async fn open(broker: &Broker) -> Log {
     .unwrap()
 }
 
+/// A store's way to the log: a fresh connection per ask, exactly the
+/// production shape.
+fn dial(broker: &Broker) -> object::Dial {
+    let addr = broker.addr;
+    object::dial(move || Log::open(At::Local(addr.to_string()), ROOT_USER, Broker::CREDENTIAL))
+}
+
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !ready().await {
@@ -96,7 +103,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(
         dir_a.path(),
-        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
     )
     .await
     .unwrap();
@@ -109,7 +116,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(
         dir_b.path(),
-        Policy::new(open(&broker).await, Retention::GraceDays(7)),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
     )
     .await
     .unwrap();

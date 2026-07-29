@@ -41,13 +41,18 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
-    /// Where a nar miss reads through to — the object hosts, tried in order.
-    /// With none, a miss is a real miss.
-    peers: Peers,
+    /// Where a nar miss reads through to — the object hosts, tried in
+    /// order, read at each miss from the watch the deploy fold writes: the
+    /// newest fact's word, not the boot's. With none, a miss is a real miss.
+    peers: tokio::sync::watch::Receiver<Peers>,
 }
 
 impl Cache {
-    pub fn new(store: Store, endpoint: Endpoint, peers: Peers) -> Self {
+    pub fn new(
+        store: Store,
+        endpoint: Endpoint,
+        peers: tokio::sync::watch::Receiver<Peers>,
+    ) -> Self {
         Self {
             store,
             endpoint,
@@ -154,8 +159,9 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .await
         .context("pinning the nar for the response")?;
     if !cache.store.blobs.blobs().has(hash).await? {
+        let peers = cache.peers.borrow().clone();
         let mut outcome = Err(anyhow!("no object host is known"));
-        for peer in cache.peers.others() {
+        for peer in peers.others() {
             outcome = read_through(cache, peer, hash).await;
             if outcome.is_ok() {
                 break;
@@ -173,21 +179,27 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
 }
 
 /// One read-through attempt: the blob is the whole request, so a peer that
-/// cannot serve it leaves the next one to try.
+/// cannot serve it leaves the next one to try. Bounded by [`crate::FETCH`]
+/// whole — a stalled peer costs the deadline, never wedges the request.
 async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
-    let connection = cache
-        .endpoint
-        .connect(peer.clone(), ALPN)
+    let attempt = async {
+        let connection = cache
+            .endpoint
+            .connect(peer.clone(), ALPN)
+            .await
+            .context("dialing the object host")?;
+        cache
+            .store
+            .blobs
+            .remote()
+            .fetch(connection, hash)
+            .await
+            .context("fetching over the mesh")?;
+        Ok(())
+    };
+    tokio::time::timeout(crate::FETCH, attempt)
         .await
-        .context("dialing the object host")?;
-    cache
-        .store
-        .blobs
-        .remote()
-        .fetch(connection, hash)
-        .await
-        .context("fetching over the mesh")?;
-    Ok(())
+        .map_err(|_| anyhow!("no {hash} from {} within {:?}", peer.id, crate::FETCH))?
 }
 
 fn text(body: String) -> Response<Body> {

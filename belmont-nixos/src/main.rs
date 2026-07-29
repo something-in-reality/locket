@@ -90,8 +90,9 @@ async fn main() -> Result<()> {
     let log_hosts = config.log_hosts(&credential);
     let at_log_home = log_hosts.contains(&endpoint.id());
 
-    // Every member holds a blob store and serves it; GC marks against its own
-    // log connection, and a fold that cannot complete aborts the sweep.
+    // Every member holds a blob store and serves it; GC marks against a log
+    // connection dialed per sweep, and a fold that cannot complete aborts
+    // the sweep.
     let member = log::Member {
         host: &credential.host,
         root: &credential.host_root,
@@ -99,7 +100,13 @@ async fn main() -> Result<()> {
     let gc_log = log::open(&endpoint, at_log_home, &log_hosts, member).await;
     let store = object::Store::open(
         Path::new(object::STATE),
-        object::Policy::new(gc_log, config.retention()),
+        object::Policy::new(
+            object::dial(move || {
+                let log = gc_log.clone();
+                async move { Ok(log) }
+            }),
+            config.retention(),
+        ),
     )
     .await?;
 
@@ -225,23 +232,26 @@ async fn duties(
         None => object::Peers::default(),
     };
 
-    // An object host — its own presence among the hosts, never a flag —
-    // eagerly replicates every rooted blob it lacks.
     if peers.hosting() {
         info!(others = peers.others().len(), "hosting the object service");
-        tokio::spawn(object::replicate::run(
-            store.clone(),
-            endpoint.clone(),
-            peers.clone(),
-        ));
     }
+    // The peers as a watched value: replication and the cache read the
+    // newest derivation at each pass. An object host — its own presence
+    // among the hosts, never a flag — eagerly replicates every rooted blob
+    // it lacks; everyone else's replicate tick reads its absence and rests.
+    let (peers_tx, peers_rx) = tokio::sync::watch::channel(peers);
+    tokio::spawn(object::replicate::run(
+        store.clone(),
+        endpoint.clone(),
+        peers_rx.clone(),
+    ));
 
     // The binary cache: nix substitutes every member through its own daemon;
     // a nar miss reads through the mesh from the object hosts.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
-    let cache = object::cache::Cache::new(store.clone(), endpoint.clone(), peers);
+    let cache = object::cache::Cache::new(store.clone(), endpoint.clone(), peers_rx);
     tokio::spawn(async move {
         if let Err(e) = object::cache::serve(listener, cache).await {
             warn!(error = format!("{e:#}"), "the binary cache died");
@@ -250,5 +260,7 @@ async fn duties(
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
     let deploys = log::open(endpoint, at_log_home, log_hosts, member).await;
-    converge::run(&deploys, &publisher, &credential.host).await
+    let converged = converge::run(&deploys, &publisher, &credential.host).await;
+    drop(peers_tx);
+    converged
 }

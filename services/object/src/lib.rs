@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
 use belmont_log::Log;
+use futures_util::future::BoxFuture;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
@@ -36,13 +37,34 @@ pub use peers::Peers;
 /// two from drifting.
 pub const STATE: &str = "/var/lib/belmont-object";
 
+/// How the store reaches the log at the moment of use: a connection asked
+/// for per pass — the GC mark before each sweep — so the store opens and
+/// serves with no log standing, and a log outage costs the asking pass
+/// alone. [`dial`] builds one from an async closure.
+pub type Dial = Arc<dyn Fn() -> BoxFuture<'static, Result<Log>> + Send + Sync>;
+
+/// A [`Dial`] from an async closure — the one constructor.
+pub fn dial<F, Fut>(f: F) -> Dial
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Log>> + Send + 'static,
+{
+    Arc::new(move || Box::pin(f()))
+}
+
+/// How long fetching one blob across the mesh may take — replication's pull
+/// and the cache's read-through. A stalled peer costs this much, then the
+/// next peer or the next pass takes over; a healthy transfer of the largest
+/// single nar sits far inside it.
+pub(crate) const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// One member's holdings: the blobs it has and the index it folded them
 /// against. Cloning shares both.
 #[derive(Clone)]
 pub struct Store {
     pub blobs: FsStore,
     pub index: Index,
-    log: Log,
+    dial: Dial,
     /// The retention window, μs — zero under [`Retention::Rooted`].
     grace: u64,
 }
@@ -61,7 +83,7 @@ impl Store {
         options.gc = Some(GcConfig {
             interval: policy.sweep,
             add_protected: Some(gc::protect(
-                policy.log.clone(),
+                policy.dial.clone(),
                 opened.clone(),
                 grace,
                 tokio::runtime::Handle::current(),
@@ -74,7 +96,7 @@ impl Store {
         Ok(Self {
             blobs,
             index: Index::default(),
-            log: policy.log,
+            dial: policy.dial,
             grace,
         })
     }
@@ -92,10 +114,13 @@ impl Store {
         index::follow(log, self.index.clone()).await
     }
 
-    /// The mark, run on demand: a replay of its own, the liveness derived
-    /// from it, and the root tags reconciled against it. Every blob named
-    /// here must survive the sweep.
+    /// The mark, run on demand: a connection of its own, a replay of its
+    /// own, the liveness derived from it, and the root tags reconciled
+    /// against it. Every blob named here must survive the sweep.
     pub async fn mark(&self) -> Result<HashSet<Hash>> {
-        gc::mark(&self.log, &self.blobs, self.grace).await
+        let log = (self.dial)()
+            .await
+            .context("dialing the log for the mark")?;
+        gc::mark(&log, &self.blobs, self.grace).await
     }
 }

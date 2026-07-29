@@ -19,11 +19,19 @@ use crate::{ALPN, Peers, Store, gc};
 /// How often an object host reconciles its holdings against the fold.
 const INTERVAL: Duration = Duration::from_secs(30);
 
-/// The duty loop: reconcile forever. A failed pass is retried on the next
-/// tick — the fold keeps saying what must exist.
-pub async fn run(store: Store, endpoint: Endpoint, peers: Peers) {
+/// The duty loop: reconcile forever. Every member runs it; each tick reads
+/// the peers the deploy fold currently derives and pulls exactly when this
+/// member is among the object hosts — presence in the newest fact's word,
+/// decided per pass, so a host the declaration promotes mid-life starts
+/// pulling on its next tick. A failed pass is retried on the next tick —
+/// the fold keeps saying what must exist.
+pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Receiver<Peers>) {
     loop {
         tokio::time::sleep(INTERVAL).await;
+        let peers = peers.borrow().clone();
+        if !peers.hosting() {
+            continue;
+        }
         if let Err(e) = sync(&store, &endpoint, &peers).await {
             warn!(error = format!("{e:#}"), "replication pass failed");
         }
@@ -76,6 +84,8 @@ pub async fn sync(store: &Store, endpoint: &Endpoint, peers: &Peers) -> Result<u
     Ok(fetched)
 }
 
+/// One pull, bounded by [`crate::FETCH`] whole: a stalled peer costs the
+/// deadline, then the next peer or the next tick takes over.
 async fn fetch(store: &Store, endpoint: &Endpoint, peer: &EndpointAddr, blob: Hash) -> Result<()> {
     // A sweep runs on its own schedule, and the fs store shields only what it
     // has written since the sweep began: a stalled fetch — a bad relay, a
@@ -87,16 +97,21 @@ async fn fetch(store: &Store, endpoint: &Endpoint, peer: &EndpointAddr, blob: Ha
         .temp_tag(blob)
         .await
         .context("pinning the blob for the fetch")?;
-    let connection = endpoint
-        .connect(peer.clone(), ALPN)
+    let pull = async {
+        let connection = endpoint
+            .connect(peer.clone(), ALPN)
+            .await
+            .context("dialing the object host")?;
+        store
+            .blobs
+            .remote()
+            .fetch(connection, blob)
+            .await
+            .context("fetching over the mesh")
+    };
+    tokio::time::timeout(crate::FETCH, pull)
         .await
-        .context("dialing the object host")?;
-    store
-        .blobs
-        .remote()
-        .fetch(connection, blob)
-        .await
-        .context("fetching over the mesh")?;
+        .map_err(|_| anyhow!("no {blob} from {} within {:?}", peer.id, crate::FETCH))??;
     // An object host's copy is a rooted ref the moment it lands: persist the
     // tag now rather than wait for the next sweep's reconcile.
     store
