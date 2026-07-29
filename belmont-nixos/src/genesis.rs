@@ -45,14 +45,18 @@ fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
     })
 }
 
-/// Enact it: load the shipped registration into the nix database, then the
-/// one switch every deploy takes. Idempotent — a kill anywhere leaves the
-/// profile unwritten, so the next boot's look finds the same genesis due.
+/// Enact it: load the shipped registration into the nix database, switch —
+/// installing the bootloader an ESP that has only ever held the UKI lacks —
+/// and record the generation last. The profile is the commit point the look
+/// above reads, so a kill anywhere before it leaves the same genesis due,
+/// and every step replays clean: load-db is additive, the install
+/// idempotent, the running system already this closure.
 pub fn converge(genesis: &Genesis) -> Result<()> {
     let registration = File::open(&genesis.registration)
         .with_context(|| format!("opening {}", genesis.registration.display()))?;
     switch::register(registration)?;
-    switch::apply(&genesis.toplevel)
+    switch::switch_to(&genesis.toplevel, true)?;
+    switch::set_profile(&genesis.toplevel)
 }
 
 #[cfg(test)]

@@ -34,6 +34,35 @@ let
   # daemon's genesis converge reads paths under.
   mount = contract.mount;
 
+  # The disk repart operates on is the one the firmware loaded the UKI from:
+  # systemd-stub publishes that partition in LoaderDevicePartUUID, and its
+  # parent is the disk. repart's own discovery walks up from the root
+  # filesystem instead, and this root is tmpfs — so the resolution is spelled
+  # here, and a boot that cannot name its disk refuses rather than guesses.
+  repartBootDisk = pkgs.writeShellScript "repart-the-boot-disk" ''
+    set -eu
+    PATH=/bin:/sbin
+    udevadm settle
+    var=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+    if [ ! -r "$var" ]; then
+      echo "012: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
+      exit 1
+    fi
+    # efivarfs prefixes four attribute bytes; the value is UTF-16LE, so
+    # for an ASCII UUID the same bytes with the NULs taken out. The
+    # firmware spells it in capitals and udev in lower case.
+    uuid=$(tail -c +5 "$var" | tr -d '\0' | tr '[:upper:]' '[:lower:]')
+    part=$(readlink -f "/dev/disk/by-partuuid/$uuid")
+    sys=$(readlink -f "/sys/class/block/''${part##*/}")
+    if [ ! -e "$sys/partition" ]; then
+      echo "012: booted from $part, which is a whole disk" >&2
+      exit 1
+    fi
+    exec ${config.boot.initrd.systemd.package}/bin/systemd-repart \
+      --definitions=/etc/repart.d --dry-run=no --empty=refuse --discard=yes \
+      "/dev/$(basename "''${sys%/*}")"
+  '';
+
   # What survives on any member, then what this system's modules declare.
   directories = [
     { directory = "/var/lib/nixos"; }
@@ -95,45 +124,19 @@ in
   boot.initrd.systemd.repart.enable = true;
   systemd.repart.partitions = layout.partitions;
 
-  # The disk repart operates on is the one the firmware loaded the UKI from:
-  # systemd-stub publishes that partition in LoaderDevicePartUUID, and its
-  # parent is the disk. repart's own discovery walks up from the root
-  # filesystem instead, and this root is tmpfs — so the resolution is spelled
-  # here, and a boot that cannot name its disk refuses rather than guesses.
   boot.initrd.systemd.services.systemd-repart = {
     wantedBy = [ "initrd-root-fs.target" ];
     # The partition must exist and be grown before the mount that uses it.
     before = [ "${utils.escapeSystemdPath "/sysroot${mount}"}.mount" ];
     serviceConfig.ExecStart = lib.mkForce [
       " "
-      (pkgs.writeShellScript "repart-the-boot-disk" ''
-        set -eu
-        PATH=/bin:/sbin
-        udevadm settle
-        var=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
-        if [ ! -r "$var" ]; then
-          echo "012: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
-          exit 1
-        fi
-        # efivarfs prefixes four attribute bytes; the value is UTF-16LE, so
-        # for an ASCII UUID the same bytes with the NULs taken out. The
-        # firmware spells it in capitals and udev in lower case.
-        uuid=$(tail -c +5 "$var" | tr -d '\0' | tr '[:upper:]' '[:lower:]')
-        part=$(readlink -f "/dev/disk/by-partuuid/$uuid")
-        sys=$(readlink -f "/sys/class/block/''${part##*/}")
-        if [ ! -e "$sys/partition" ]; then
-          echo "012: booted from $part, which is a whole disk" >&2
-          exit 1
-        fi
-        exec ${config.boot.initrd.systemd.package}/bin/systemd-repart \
-          --definitions=/etc/repart.d --dry-run=no --empty=refuse --discard=yes \
-          "/dev/$(basename "''${sys%/*}")"
-      '')
+      "${repartBootDisk}"
     ];
   };
-  # growfs, for the mount above — the initrd ships only the binaries named
-  # here, and repart makes this one necessary.
+  # The initrd ships only the binaries named here: the boot-disk resolution
+  # above, and growfs for the mount it makes room for.
   boot.initrd.systemd.storePaths = [
+    repartBootDisk
     "${config.boot.initrd.systemd.package}/lib/systemd/systemd-growfs"
   ];
 

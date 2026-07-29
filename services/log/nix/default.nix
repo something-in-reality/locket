@@ -24,7 +24,9 @@
       # speaks it here.
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/012-log";
-      IGGY_ROOT_USERNAME = "iggy";
+      # The root credential rides the env file below as a username+password
+      # pair — iggy refuses one without the other, so the unit itself names
+      # neither and a broker without the file runs on its stock root.
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
