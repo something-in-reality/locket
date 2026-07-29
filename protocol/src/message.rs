@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use iroh_base::EndpointId;
 
+pub use crate::wire::status::Outcome;
 pub use crate::wire::{Build, Deploy, PathInfo, Status, Topology};
 
 /// The build-instruction topic; the builder consumes it.
@@ -40,6 +41,24 @@ pub fn content_type_for(full_name: &str) -> String {
 pub fn message_name(content_type: &str) -> Option<&str> {
     let name = content_type.split_once("type=")?.1;
     Some(name.split(';').next().unwrap_or(name).trim())
+}
+
+impl Status {
+    /// The fact that `host` acted on its instruction — the constructor is how
+    /// an outcome never rides as `OUTCOME_UNSPECIFIED`.
+    pub fn of(
+        host: impl Into<String>,
+        closure: impl Into<String>,
+        outcome: Outcome,
+        detail: impl Into<String>,
+    ) -> Self {
+        Status {
+            host: host.into(),
+            closure: closure.into(),
+            detail: detail.into(),
+            outcome: outcome.into(),
+        }
+    }
 }
 
 impl Topology {
@@ -113,6 +132,41 @@ mod tests {
         let err = format!("{:#}", topology.log_endpoints().unwrap_err());
         assert!(err.contains("`log`"), "{err}");
         assert!(err.contains("32 bytes, not 31"), "{err}");
+    }
+
+    /// The numbering, spelled out: 3 carried the retired `ok` and stays
+    /// retired — the outcome took the next number, and no byte of a Status
+    /// ever lands on the old tag again.
+    #[test]
+    fn a_status_encodes_past_the_retired_bool() {
+        let status = Status::of(
+            "dev-3",
+            "/nix/store/0-toplevel",
+            Outcome::Switched,
+            "switched",
+        );
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 5]); // 1: host
+        expected.extend_from_slice(b"dev-3");
+        expected.extend_from_slice(&[0x12, 21]); // 2: closure
+        expected.extend_from_slice(b"/nix/store/0-toplevel");
+        expected.extend_from_slice(&[0x22, 8]); // 4: detail — 3 is retired
+        expected.extend_from_slice(b"switched");
+        expected.extend_from_slice(&[0x28, 1]); // 5: outcome
+        assert_eq!(status.encode_to_vec(), expected);
+    }
+
+    /// The growth the enum buys: an outcome this reader predates decodes and
+    /// reads as unspecified — never an error, never someone else's state.
+    #[test]
+    fn an_outcome_from_the_future_reads_as_unspecified() {
+        let status = Status {
+            outcome: 7,
+            ..Status::of("dev-3", "/nix/store/0-toplevel", Outcome::Failed, "")
+        };
+        let decoded = Status::decode(status.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.outcome(), Outcome::Unspecified);
+        assert_eq!(decoded.outcome, 7);
     }
 
     /// The content type is the package's full name — the spelling both sides
