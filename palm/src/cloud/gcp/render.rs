@@ -260,8 +260,13 @@ mod tests {
         }
     }
 
+    /// This module composes every name, and discovery matches the whole of
+    /// one — so the naming is where scoping is decided. A prefix would not
+    /// do it: cluster names nest, and `dev`'s prefix reads `dev-2`'s
+    /// resources, which is a cross-cluster delete the moment a set of names
+    /// licenses one.
     #[test]
-    fn every_name_carries_the_prefix_discovery_reads() {
+    fn a_name_is_the_whole_of_what_discovery_matches() {
         for name in [
             network("dev"),
             subnetwork("dev", "us-central1"),
@@ -270,6 +275,13 @@ mod tests {
         ] {
             assert!(name.starts_with(PREFIX), "{name}");
         }
+        // The nesting a prefix cannot separate, and an exact name does.
+        assert_ne!(network("dev"), network("dev-2"));
+        assert!(network("dev-2").starts_with(&format!("{}-", network("dev"))));
+        assert_ne!(
+            subnetwork("dev", "us-central1"),
+            subnetwork("dev-2", "us-central1")
+        );
     }
 
     #[test]

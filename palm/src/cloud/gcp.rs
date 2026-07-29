@@ -431,8 +431,20 @@ impl Provider for Gcp {
             .send()
             .with_context(|| format!("GET {url}"))?;
         if found.status() != StatusCode::NOT_FOUND {
-            read(found, &url)?;
-            return Ok(());
+            let held = read(found, &url)?;
+            let location = held
+                .get("location")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if location.eq_ignore_ascii_case(region) {
+                return Ok(());
+            }
+            // A store in a region the cluster has left would send every
+            // artifact through it — and there is nothing to preserve: the
+            // object's whole life is one call, so the store is empty between
+            // ceremonies by design.
+            println!("the artifact store is in {location} and the cluster is in {region} — remade");
+            self.delete(&url)?;
         }
         let create = format!("{STORAGE}/b?project={}", self.project);
         let sent = self

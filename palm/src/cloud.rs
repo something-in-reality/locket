@@ -4,7 +4,16 @@
 //! is the whole of its state and no tofu state is needed for it. Tofu owns
 //! the network plane and the instances, which are relational; it runs
 //! stateless, because desired comes from the lock and actual from the
-//! provider, and the delta drives create and delete.
+//! provider.
+//!
+//! Desired is the lock's alone. Every field an instance is rendered from —
+//! the image, the boot disk, the zone — is a committed resolution, so what
+//! the provider is asked for changes when the lock changed and at no other
+//! moment; discovery says only what exists, which decides imports and
+//! deletions. Tofu creates and updates what the lock names, and deletion is
+//! this arm's own, through the API: a ceremony that holds no state has
+//! nothing to destroy from, so what the lock stopped naming is collected by
+//! the delta between an exact desired set and a complete read.
 
 pub mod gcp;
 pub mod tarball;
