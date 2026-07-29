@@ -4,6 +4,7 @@ members = [
   "protocol",
   "mesh",
   "services/log",
+  "services/object",
   "palm",
   "palm/cli",
   "member",
