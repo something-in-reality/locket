@@ -29,9 +29,9 @@ impl Seed {
         Seed(Zeroizing::new(bytes))
     }
 
-    /// Loads the root of trust from `path`: 64 hex characters, file mode 0600.
-    /// The location is the caller's to supply — the seed lives wherever the
-    /// seed-holder keeps it, never a path baked into the tool.
+    /// Loads the root of trust from `path`: 64 hex characters. The location is
+    /// the caller's to supply — the seed lives wherever the seed-holder keeps
+    /// it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             bail!(

@@ -72,8 +72,10 @@ let
           # The cluster plane, rendered onto the host: what membership *is*
           # (the member daemon) and what the cluster's facts name (log,
           # database, builder).
-          # Injected, not features — membership is not optional, so it is
-          # not declarable.
+          # Injected, not features, because their scope is referential: a
+          # service is a cluster-scoped value read by hosts that do not run it,
+          # and the feature vocabulary has no term for "and every other host
+          # must know".
           ./cluster/member.nix
           ./cluster/log.nix
           ./cluster/database.nix

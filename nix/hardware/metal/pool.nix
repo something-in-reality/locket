@@ -7,22 +7,14 @@ let
   layout = import ./layout.nix;
   by = part: "/dev/disk/by-partlabel/${part.Label}";
 
-  # The host's persist facts from the lock: declared directories plus every
-  # delivered secret's destination, ownership derived by palm.
+  # The host's persist facts from the lock: the declared directories, with
+  # ownership derived by palm.
   facts = config.cluster.hosts.${config.networking.hostName}.persist or [ ];
   of = kind: lib.filter (p: p.kind == kind) facts;
 
   # What survives on any member, then what this host's lock adds.
   directories = [
     { directory = "/var/lib/nixos"; }
-    # The identity key's home — every member holds one.
-    { directory = "/var/lib/012-member"; }
-    # Where every delivered credential lands — every member is pushed at
-    # least its own opener. The files are 0600, so the directory is root's.
-    {
-      directory = "/var/lib/secrets";
-      mode = "0700";
-    }
     { directory = "/var/lib/systemd"; }
     { directory = "/var/log"; }
   ]
