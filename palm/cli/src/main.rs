@@ -4,8 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use std::io::IsTerminal;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use palm::Seed;
 use palm::manifest::AppName;
 use palm::proc::run;
 
@@ -197,7 +200,6 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     // stdout is the product report; diagnostics ride stderr, quiet by default.
-    use std::io::IsTerminal;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::builder()
@@ -212,15 +214,79 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Check { cluster } => palm::check::check(&cluster),
         Cmd::New { name, dir } => new(&name, dir.as_deref()),
-        // The remaining verbs land with their halves of the rebuild:
-        // secrets (secret, rotate), then the ceremonies (build, apply,
-        // release, status, update).
+        Cmd::Secret {
+            path,
+            cluster,
+            secret,
+            seed,
+        } => {
+            let seed = Seed::load(&seed)?;
+            let (repo, _) = palm::resolve::locate(&cluster)?;
+            if path.extension().is_none_or(|x| x != "secret") {
+                bail!(
+                    "{} does not end in .secret — only .secret is sealed",
+                    path.display()
+                );
+            }
+            let plain: Option<zeroize::Zeroizing<Vec<u8>>> = match secret {
+                Some(s) => Some(zeroize::Zeroizing::new(s.into_bytes())),
+                // Piped plaintext stays out of history and process listings;
+                // on a terminal, no input means reseal-in-place.
+                None if !std::io::stdin().is_terminal() => {
+                    let mut buf = zeroize::Zeroizing::new(Vec::new());
+                    std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf)
+                        .context("reading plaintext from stdin")?;
+                    Some(buf)
+                }
+                None => None,
+            };
+            match plain {
+                Some(plain) => {
+                    let sealed = palm::secrets::seal(&seed, &repo, &path, &plain)?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .with_context(|| format!("creating {}", parent.display()))?;
+                    }
+                    std::fs::write(&path, sealed)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    println!("sealed → {}", path.display());
+                }
+                None => {
+                    palm::secrets::reseal(&seed, &repo, &path)?;
+                    println!("resealed in place → {}", path.display());
+                }
+            }
+            Ok(())
+        }
+        Cmd::Rotate {
+            cluster,
+            seed,
+            new_seed,
+        } => {
+            let old = Seed::load(&seed)?;
+            let new = Seed::load(&new_seed)?;
+            let (repo, _) = palm::resolve::locate(&cluster)?;
+            let mut count = 0usize;
+            for path in palm::secrets::all_secrets(&repo)? {
+                let sealed =
+                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                let plain = palm::secrets::open(&old, &sealed)
+                    .with_context(|| format!("{} — sealed to the old seed?", path.display()))?;
+                std::fs::write(&path, palm::secrets::seal(&new, &repo, &path, &plain)?)
+                    .with_context(|| format!("resealing {}", path.display()))?;
+                count += 1;
+            }
+            println!(
+                "resealed {count} secrets to the new seed — every identity moved with it; \
+                 run palm apply per cluster to re-pin, and re-image the hosts"
+            );
+            Ok(())
+        }
+        // The ceremonies land with the last half of the rebuild.
         Cmd::Build { .. } => bail!("build: arrives with the ceremony half of the rebuild"),
         Cmd::Apply { .. } => bail!("apply: arrives with the ceremony half of the rebuild"),
         Cmd::Release { .. } => bail!("release: arrives with the ceremony half of the rebuild"),
         Cmd::Status { .. } => bail!("status: arrives with the ceremony half of the rebuild"),
-        Cmd::Secret { .. } => bail!("secret: arrives with the secrets half of the rebuild"),
-        Cmd::Rotate { .. } => bail!("rotate: arrives with the secrets half of the rebuild"),
         Cmd::Update { .. } => bail!("update: arrives with the ceremony half of the rebuild"),
     }
 }

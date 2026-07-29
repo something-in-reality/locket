@@ -99,8 +99,9 @@ fn root_file(src: String, sub: &str, secret: bool) -> File {
 
 /// The placement tree `p` belongs to and its path within it; `None` for
 /// files outside any tree (modules, and whatever else a selection carries).
-/// Components before the tree are grouping (`git/home/…`), skipped.
-fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
+/// Components before the tree are grouping (`git/home/…`), skipped. Pure in
+/// the paths, so it answers for a file that does not exist yet.
+pub(crate) fn tree_of(unit: &Path, p: &Path) -> Option<(&'static str, String)> {
     let rel = p.strip_prefix(unit).ok()?;
     let mut comps = rel.components();
     let tree = comps

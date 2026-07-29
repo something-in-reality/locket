@@ -71,5 +71,7 @@ pub mod nix;
 pub mod check;
 pub mod resolve;
 
+pub mod secrets;
+
 pub use manifest::Manifest;
 pub use seed::Seed;

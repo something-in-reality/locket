@@ -69,6 +69,20 @@ let
           default = null;
           description = "Where the cluster's services are: endpoint ids, derived at release and rendered into the closure — never learned at runtime.";
         };
+        secrets = lib.mkOption {
+          type =
+            with lib.types;
+            listOf (submodule {
+              options = {
+                source = lib.mkOption { type = path; };
+                target = lib.mkOption { type = str; };
+                owner = lib.mkOption { type = str; };
+                group = lib.mkOption { type = str; };
+              };
+            });
+          default = [ ];
+          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/012-secrets).";
+        };
       };
     };
 
@@ -76,16 +90,43 @@ let
   # owned by the file's principal. A plain file links into the pinned tree;
   # a secret's destination links into tmpfs, where activation opens the
   # sealed bytes — consumers see one path either way.
-  placeModule = files: {
-    systemd.tmpfiles.rules =
-      lib.unique (lib.concatMap (f: map (d: "d ${d} 0755 ${f.owner} ${f.group} -") (f.dirs or [ ])) files)
-      ++ map (
-        f:
-        "L+ ${f.dst} - - - - ${
-          if f.secret or false then "/run/012-secrets" + f.dst else "${tree}/${f.src}"
-        }"
-      ) files;
-  };
+  placeModule =
+    files:
+    let
+      secrets = lib.filter (f: f.secret or false) files;
+    in
+    { lib, ... }:
+    {
+      systemd.tmpfiles.rules =
+        lib.unique (lib.concatMap (f: map (d: "d ${d} 0755 ${f.owner} ${f.group} -") (f.dirs or [ ])) files)
+        ++ map (
+          f:
+          "L+ ${f.dst} - - - - ${
+            if f.secret or false then "/run/012-secrets" + f.dst else "${tree}/${f.src}"
+          }"
+        ) files;
+
+      belmont.secrets = map (f: {
+        source = "${tree}/${f.src}";
+        target = "/run/012-secrets" + f.dst;
+        inherit (f) owner group;
+      }) secrets;
+
+      # The opener: derive the host's age identity from its credential and
+      # open each sealed source to its tmpfs target. That derivation is the
+      # daemon's (belmont-nixos) — until it lands, the unit fails by naming
+      # it rather than leaving dangling links unexplained.
+      systemd.services."012-secrets" = lib.mkIf (secrets != [ ]) {
+        description = "012 secrets: open sealed files into tmpfs";
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.Type = "oneshot";
+        script = ''
+          echo "012-secrets: the opener arrives with the belmont-nixos daemon;" >&2
+          echo "sealed files are in the closure, unopened — their symlinks dangle." >&2
+          exit 1
+        '';
+      };
+    };
 
   # The plane modules a host runs: palm selects per host from the lock's
   # service tables, so the modules themselves carry no am-I-this-host
