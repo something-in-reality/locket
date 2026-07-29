@@ -1,42 +1,47 @@
 # belmont
 
-The 012 deploy plane. `palm` reads `~/infra` (the cluster-data repo) and
-converges machines toward their declarations. `belmont-nixos` is the daemon
-every host runs; it links `palm` for the lock, the medium, the deploy-plane
-wire and the converge steps.
+The 012 deploy plane: declared clusters of NixOS hosts, joined by a mesh, converging from a log.
+`palm` reads `~/infra` (the cluster-data repo), authors the lock, and writes facts; every host runs
+`belmont-nixos`, which derives its identity from a credential at each boot and converges from the
+log. Nothing pushes: palm writes facts, hosts pull what they need.
 
 ## Layout
 
 ```
-palm/           library + palm/cli (the palm binary)
-belmont-nixos/  the NixOS daemon (the belmont-nixos binary): the mesh floor, the converge/build/deliver roles, enrolment
-services/log/   the log client (belmont-log) — a thin front over Iggy
-runtime/        the data-plane host library (the daemon seats it on the log) + belmont-replay (apps from fixture tapes)
-template/       the app scaffold palm new stamps (interface/ layout, fixtures, committed transcripts)
-wit/            the interface home: vendored wasi/spin packages + belmont:object, gated for drift and resolve
-nix/            compose.nix (lock → nixosConfigurations) + cluster/ + hardware/ + substrate/ + build/
-flake.nix       wires everything; exposes lib.composeLock, buildApp, image, relayImage, the app template
+protocol/       the wire (package belmont.v1): log messages, credential, disk layout, the lock
+mesh/           identity, endpoint, dispatch — portable; keys derive from host_root
+image/          operator-side disk assembly: GPT, ESP (UKI + credential), optional closure pool
+services/log/   the log service (belmont-log): iggy client, the Fold primitive, broker module
+services/object/ the object service: blob store, nar cache, GC, replication
+belmont-nixos/  the NixOS daemon: credential boot, mesh floor, converge, its unit module
+palm/           parser, composer, driver + palm/cli (the palm binary)
+runtime/        the data-plane host library + belmont-replay (apps from fixture tapes)
+template/       the app scaffold palm new stamps
+wit/            vendored wasi/spin packages + belmont:object, gated for drift and resolve
+nix/            compose.nix (lock → nixosConfigurations) + route.nix + hardware/ + build/
+flake.nix       wires everything; exposes lib.composeLock and lib.buildApp
 ```
-
-Each crate carries a short README; `palm/README.md` is the module index.
 
 ## The pipeline
 
 ```
 clusters/<c>/cluster.toml   (human-written)
         │
-        ▼  palm push        resolve → lock → remote main
-clusters/<c>/cluster.lock           (generated, committed by palm)
+        ▼  palm apply       author → validate → lock → commit to main
+clusters/<c>/cluster.lock   (generated, committed by palm — the only pin)
         │
-        ▼  nix/compose.nix  interpret
-nixosConfigurations         (closures)
+        ▼  palm release     publish Build{revision, topology} over the mesh
+        ▼  builder          build closures, sign, ingest, publish Deploy
+        ▼  belmont-nixos    fold Deploy, realise, switch, publish Status
 ```
+
+Every effect derives from exactly two inputs: the lock (which pins the tree) and the seed.
+Evaluation and validation take the lock alone — `palm check` is seedless.
 
 ## Cluster services
 
-`[cluster.services]` is what the cluster is; `[cluster.app-services]` is what
-apps consume. Every service takes one shape — `{ hosts = [...] }` — with its
-knobs beside it.
+`[cluster.services]` is what the cluster is; `[cluster.app-services]` is what apps consume. Every
+service takes one shape — `{ hosts = [...] }` — with its knobs beside it.
 
 ```toml
 [cluster.services]
@@ -48,22 +53,31 @@ object  = { hosts = ["local-server"], grace-days = 30 }
 database = { hosts = ["dev-3"] }
 ```
 
-`log` is the broker. `builder` turns pushed revs into signed closures: it
-consumes the Build fact, builds every host — its own included — ingests the
-closures into the store, and publishes a Deploy per host; each member, the
-builder's included, converges itself from those facts. Its knobs are nix's:
-`jobs` (`--max-jobs`, default 2), `cores` (`--cores`, default 0 — the whole
-machine), and `memory`, the member unit's `MemoryMax` on builder hosts.
-`object` names the store's durable holders, and `grace-days` the window a
-tombstoned object lingers in — stated, never defaulted. `database` is single-node postgres,
-loopback-bound, dialed over the mesh.
+`log` is the broker. `builder` turns released revisions into signed closures. `object` names the
+store's durable holders; `grace-days` is the window an unrooted blob lingers — stated, never
+defaulted. `database` is single-node postgres, loopback-bound, dialed over the mesh. The `relay`
+key is reserved and refuses loudly — the mesh rides n0's default relays until the owned-relay
+design lands.
 
-Every credential a service reads derives from the seed and is delivered —
-nothing key-shaped is ever declared. The relay is not a host: `relay =
-"default"` borrows n0's public set, `[cluster.relay]` declares our own
-substrate below the mesh, composed by `relayImage` and converged by machine
-replacement. Dropping `[cluster.relay]` decommissions it — the next push
-applies an empty cloud config that prunes its resources.
+## How a machine exists
+
+One carrier: `palm build <cluster>/<host> [--with-closure]` assembles a raw disk — a generic UKI,
+the host's credential beside it in the ESP, and optionally its closure in the pool. Written to a
+device or uploaded as a cloud image, the machine boots UEFI, systemd hands the daemon its
+credential, and the daemon derives its keys and converges. First boot is not special. Secrets
+travel inside the closure, age-sealed to the hosts that place them, opened into tmpfs at
+activation.
+
+## Commands
+
+```sh
+palm check   --cluster ~/infra/clusters/dev            # seedless: declaration, tree, lock agree
+palm build   clusters/dev/dev-3 --with-closure --out … # a stamped disk, locally
+palm apply   --cluster … --seed ~/code/seed.key        # lock + cloud; never builds
+palm release --cluster … --seed …                      # publish the Build fact
+palm status  --cluster … --seed …                      # readiness, folded from the log
+palm secret  --path … --seed …                         # seal (--reseal after placement changes)
+```
 
 ## Gate
 
@@ -71,33 +85,6 @@ applies an empty cloud config that prunes its resources.
 nix flake check --all-systems
 ```
 
-clippy `-D warnings`, nextest, template-replay, treefmt (rustfmt + nixfmt),
-wit-resolve, wit-template-drift. `--all-systems` is the gate: on darwin a bare
-`nix flake check` exits 0 having omitted both Linux systems. Run once per
-landing, before any push.
-
-## Commands
-
-```sh
-palm push --cluster ~/infra/clusters/dev --seed ~/seed.key
-```
-
-`--seed` is the 32-byte hex root of trust. `palm push` is the plane's one
-trigger: it re-authors every cluster's lock and cloud config, commits what
-it wrote (palm's one auto-commit), and pushes — lock freshness is by
-construction — then publishes the Build fact, delivers secrets to every
-enrolled host over the mesh, and converges cloud resources. The builder
-consumes the Build and publishes a Deploy per host; each host's belmont-nixos
-converges itself. `palm image` takes the disk a machine boots — one generic
-image per architecture, or one host's, stamped with its medium.
-
-## ssh
-
-`palm ssh` is an ssh ProxyCommand — a seedless stdio bridge to a host's sshd
-over the mesh, addressed from the committed lock. Paste once:
-
-```
-Host dev
-  User dyl
-  ProxyCommand palm ssh ~/infra/clusters/dev/%n
-```
+clippy `-D warnings`, nextest, lock-composes, credential-envelope, template-replay, treefmt,
+wit-resolve, wit-template-drift. `--all-systems` is the gate: on darwin a bare `nix flake check`
+exits 0 having omitted both Linux systems. Run once per landing, before any push.
