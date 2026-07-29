@@ -82,9 +82,12 @@ palm secret  --path … --seed …                         # seal (--reseal afte
 ## Gate
 
 ```
-nix flake check --all-systems
+nix flake check
+nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,credential-envelope,template-replay,wit-resolve,wit-template-drift}
 ```
 
 clippy `-D warnings`, nextest, lock-composes, credential-envelope, template-replay, treefmt,
-wit-resolve, wit-template-drift. `--all-systems` is the gate: on darwin a bare `nix flake check`
-exits 0 having omitted both Linux systems. Run once per landing, before any push.
+wit-resolve, wit-template-drift — the host system's column, plus aarch64-linux built explicitly
+through the declared linux-builder. The x86_64-linux column runs where a native x86_64-linux
+builder exists (local-server, or CI later): nextest *executes* the workspace's binaries, which
+emulation cannot make native. Run once per landing, before any push.
