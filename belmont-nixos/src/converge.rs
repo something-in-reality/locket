@@ -1,13 +1,15 @@
 //! The converge duty — STATUS is a derivation, never a record. The fold
 //! reduces the log to three observables: *deployed*, the newest DEPLOY fact
 //! naming this host; *published*, the newest STATUS the log holds from it;
-//! and, at each pass, *current* — the generation on the disk. A pass
-//! computes the observed outcome from (current, deployed) and publishes
-//! exactly when it differs from published. No in-process memory survives a
-//! pass: the daemon killed by its own switch — the normal case — restarts,
-//! replays, observes current == deployed and publishes the Switched its
-//! predecessor never could; a crash between activate and publish heals the
-//! same way, because the fact was never a side effect, only not-yet-derived.
+//! and, at each pass, *current* — the generation on the disk, read once the
+//! switch unit is gone, because an activation flips the generation ahead of
+//! the units it starts. A pass computes the observed outcome from (current,
+//! deployed) and publishes exactly when it differs from published. No
+//! in-process memory survives a pass: the daemon killed by its own switch —
+//! the normal case — restarts, replays, observes current == deployed and
+//! publishes the Switched its predecessor never could; a crash between
+//! activate and publish heals the same way, because the fact was never a
+//! side effect, only not-yet-derived.
 //!
 //! Passes run at boot (the replay's head), on every fact batch, and on the
 //! pace [`TICK`] — the slow retry. A failed switch is retried on the paced
@@ -222,6 +224,17 @@ async fn pass<M: Machine>(
     let closure = Path::new(&deploy.closure);
     let look = machine.look(closure).await?;
 
+    if look.running {
+        // Mid-mutation, and the running unit outranks the disk:
+        // switch-to-configuration sets /run/current-system inside activate,
+        // ahead of the units it starts and restarts, so the generation
+        // already reads as the deployed closure while the switch is still
+        // working. Judgment waits for the pass that sees the unit gone —
+        // nothing is observed yet, and nothing unobservable rides the wire,
+        // so the vocabulary stays {Switched, Failed}.
+        return Ok(());
+    }
+
     if machine.current().as_deref() == Some(closure) {
         // Converged — however that came to be: this process's own launch,
         // a predecessor the switch killed, a crash between activate and
@@ -234,17 +247,10 @@ async fn pass<M: Machine>(
         };
         speak(state, &deploy, Outcome::Switched, &detail, publisher).await?;
         // A dead attempt still loaded poisons every later activation's
-        // exit code; converged, nothing is running, so sweep the corpses.
-        if look.loaded && !look.running {
+        // exit code; nothing is running here, so sweep the corpses.
+        if look.loaded {
             machine.sweep().await?;
         }
-        return Ok(());
-    }
-
-    if look.running {
-        // Mid-mutation: nothing is observed yet, and nothing unobservable
-        // rides the wire — the vocabulary stays {Switched, Failed}. The
-        // next pass reads the outcome.
         return Ok(());
     }
 
@@ -630,6 +636,55 @@ mod tests {
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*machine.started.lock().unwrap(), Vec::<PathBuf>::new());
+    }
+
+    /// The generation flips inside the activation, ahead of the units it
+    /// starts, so a running switch is observed beside a disk that already
+    /// reads as converged. The running unit wins: the pass publishes
+    /// nothing, and the word the log ends up with is the one derived after
+    /// the unit is gone — here a partial activation, whose failure rides as
+    /// the Switched's testimony.
+    #[tokio::test]
+    async fn a_switch_running_past_the_generation_flip_defers_the_word() {
+        let broker = fixture::Broker::start();
+        let publisher = scratch(&broker).await;
+        let (book, _, _) = book();
+        let mut state = State::new("a");
+        state.deploy(deploy("a", 2), 1);
+
+        let activating = Fake {
+            current: Some("/nix/store/2-toplevel".into()),
+            look: Look {
+                running: true,
+                loaded: true,
+                failed: None,
+            },
+            ..Fake::default()
+        };
+        pass(&mut state, Wake::Tick, &activating, &publisher, &book)
+            .await
+            .unwrap();
+        assert_eq!(statuses(&publisher).await, []);
+        assert_eq!(*activating.swept.lock().unwrap(), 0);
+
+        // The unit exits 4 — a unit failed to start after the generation
+        // flipped. The pass that sees the corpse derives the failure.
+        let partial = Fake {
+            current: Some("/nix/store/2-toplevel".into()),
+            look: Look {
+                running: false,
+                loaded: true,
+                failed: Some("belmont-switch-2.service: result=exit-code status=4".into()),
+            },
+            ..Fake::default()
+        };
+        pass(&mut state, Wake::Tick, &partial, &publisher, &book)
+            .await
+            .unwrap();
+        let said = statuses(&publisher).await;
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].outcome(), Outcome::Switched);
+        assert!(said[0].detail.contains("status=4"), "{}", said[0].detail);
     }
 
     /// Converged with a corpse loaded: the pass sweeps it, because a dead
