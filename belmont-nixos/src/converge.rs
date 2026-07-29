@@ -68,7 +68,7 @@ pub async fn topology(log: &Log, host: &str) -> Result<Option<Topology>> {
 pub async fn run(log: &Log, publisher: &Log, host: &str) -> Result<()> {
     info!(host = %host, "folding deploys");
     reduce(host)
-        .follow(log, host, async |state: &mut State| {
+        .follow(log, host, None, async |state: &mut State, _| {
             converge(publisher, state).await
         })
         .await

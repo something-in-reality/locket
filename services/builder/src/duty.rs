@@ -116,6 +116,7 @@ pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()>
     where
         F: for<'a> FnMut(
             &'a mut State,
+            belmont_log::Wake,
         )
             -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
     {
@@ -128,7 +129,8 @@ pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()>
         .follow(
             &log,
             CONSUMER,
-            constrain(move |state| {
+            None,
+            constrain(move |state, _| {
                 let deps = deps.clone();
                 Box::pin(async move { pass(state, &deps).await })
             }),

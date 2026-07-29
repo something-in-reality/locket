@@ -15,4 +15,4 @@ mod mesh;
 
 pub use client::{ALPN, At, Cursor, Event, LOCAL, Log, STREAM};
 pub use credential::ROOT_USER;
-pub use fold::{Fact, Fold};
+pub use fold::{Fact, Fold, Wake};

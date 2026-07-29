@@ -3,6 +3,7 @@
 //! is one of these; `publish` is the only other verb.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
@@ -11,6 +12,17 @@ use futures_util::stream::select_all;
 use protocol::{Payload, message_name};
 
 use crate::{Cursor, Event, Log};
+
+/// Why a derivation ran: the replay reaching the head, a live batch folded
+/// in, or [`Fold::follow`]'s pace firing with nothing new — the wake a
+/// deriver keys retry work on, so facts landing hot never hot-loop the
+/// retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    Head,
+    Batch,
+    Tick,
+}
 
 /// A folded message and where it sat on the log: `offset` is the order the
 /// log assigned it — one partition, so it totally orders a topic — and
@@ -101,15 +113,20 @@ impl<S> Fold<S> {
 
     /// [`replay`](Fold::replay), then keep folding as facts land, forever.
     ///
-    /// `derive` runs once when the replay reaches the head and once after
-    /// every batch — a batch folds whole, so a fact superseded inside one
-    /// never derives. `consumer` names this reader at the broker; the fold
-    /// commits no position, because its recovery is the replay.
+    /// `derive` runs once when the replay reaches the head, once after every
+    /// batch — a batch folds whole, so a fact superseded inside one never
+    /// derives — and, when `pace` is given, once per tick while nothing
+    /// lands. Each run is told its [`Wake`]: retry work keys on
+    /// [`Wake::Tick`] (and [`Wake::Head`], the fresh start), never on the
+    /// batches other hosts' facts drive, so a busy log cannot hot-loop a
+    /// retry. `consumer` names this reader at the broker; the fold commits
+    /// no position, because its recovery is the replay.
     pub async fn follow(
         mut self,
         log: &Log,
         consumer: &str,
-        mut derive: impl AsyncFnMut(&mut S) -> Result<()>,
+        pace: Option<Duration>,
+        mut derive: impl AsyncFnMut(&mut S, Wake) -> Result<()>,
     ) -> Result<()> {
         if self.reductions.is_empty() {
             bail!("a fold with no handlers reads nothing");
@@ -124,15 +141,33 @@ impl<S> Fold<S> {
             live.push(Box::pin(log.consume(consumer, topic, Cursor::At(next))?));
         }
         let mut live = select_all(live);
+        let mut pace = pace.map(|tick| {
+            let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
+            // A long derive owes no burst of catch-up ticks.
+            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            pace
+        });
+        let mut wake = Wake::Head;
         loop {
-            derive(&mut self.state).await?;
-            let Some(event) = live.next().await else {
+            derive(&mut self.state, wake).await?;
+            let event = match pace.as_mut() {
+                Some(pace) => tokio::select! {
+                    event = live.next() => event,
+                    _ = pace.tick() => {
+                        wake = Wake::Tick;
+                        continue;
+                    }
+                },
+                None => live.next().await,
+            };
+            let Some(event) = event else {
                 return Ok(());
             };
             self.apply(&event)?;
             while let Some(Some(event)) = poll_immediate(live.next()).await {
                 self.apply(&event)?;
             }
+            wake = Wake::Batch;
         }
     }
 
@@ -360,7 +395,7 @@ mod tests {
             .on::<Deploy>(topic, |seen: &mut Vec<String>, fact| {
                 seen.push(fact.message.host)
             })
-            .follow(&log, "follower", async |seen: &mut Vec<String>| {
+            .follow(&log, "follower", None, async |seen: &mut Vec<String>, _| {
                 tx.send(seen.clone())?;
                 Ok(())
             });
@@ -383,12 +418,59 @@ mod tests {
         feed.await.unwrap().unwrap();
     }
 
+    /// The pace: a follower with nothing landing still derives, told so —
+    /// and a fact landing derives as a batch. The retry seam every duty
+    /// hangs off.
+    #[tokio::test]
+    async fn the_tick_derives_while_nothing_lands() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let topic = "tick-test";
+        log.publish(topic, &deploy("a", "rev-1")).await.unwrap();
+
+        let publisher = scratch(&broker).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let follow = Fold::new(Vec::new())
+            .on::<Deploy>(topic, |seen: &mut Vec<String>, fact| {
+                seen.push(fact.message.host)
+            })
+            .follow(
+                &log,
+                "ticker",
+                Some(Duration::from_millis(100)),
+                async |seen: &mut Vec<String>, wake| {
+                    tx.send((wake, seen.len()))?;
+                    Ok(())
+                },
+            );
+        tokio::select! {
+            result = follow => result.unwrap(),
+            () = async {
+                let (wake, seen) = rx.recv().await.unwrap();
+                assert_eq!((wake, seen), (Wake::Head, 1));
+                // Nothing lands; the pace fires anyway.
+                let (wake, seen) = rx.recv().await.unwrap();
+                assert_eq!((wake, seen), (Wake::Tick, 1));
+                // A fact lands; the next derive is its batch.
+                publisher.publish(topic, &deploy("a", "rev-2")).await.unwrap();
+                loop {
+                    let (wake, seen) = rx.recv().await.unwrap();
+                    if wake == Wake::Batch {
+                        assert_eq!(seen, 2);
+                        break;
+                    }
+                    assert_eq!((wake, seen), (Wake::Tick, 1));
+                }
+            } => {}
+        }
+    }
+
     #[tokio::test]
     async fn a_fold_with_no_handlers_is_refused() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let err = Fold::new(())
-            .follow(&log, "nobody", async |()| Ok(()))
+            .follow(&log, "nobody", None, async |(), _| Ok(()))
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("no handlers"), "{err:#}");
