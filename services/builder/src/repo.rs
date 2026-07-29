@@ -1,7 +1,12 @@
 //! The data repo's fetch edge: a declared git url and a revision become a
 //! store path, through nix's own fetcher — so every build acts on a pushed
-//! rev's tree, never a working tree, and the fetch rides whatever access
-//! tokens the host's nix already carries.
+//! rev's tree, never a working tree.
+//!
+//! A private repo's credential is nix's own `access-tokens`: the cluster
+//! seals it as a `.secret`, the opener lands it on the builder host before
+//! this daemon starts, and nix.conf includes it. That keeps the mechanism
+//! the fetcher's rather than this module's — a public repo declares nothing
+//! and the fetch is anonymous.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

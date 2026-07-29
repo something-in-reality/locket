@@ -53,10 +53,10 @@
         cores = cfg.cores;
         # The duty's every nix invocation — flake prefetch, build --expr,
         # store sign — is flakes-shaped; the builder host grants that
-        # itself rather than leaning on a settings selection. A private
-        # data repo's fetch credential is stage 3's secrets opener
-        # rendering an access-tokens include; until then the fetch rides
-        # whatever the host's ambient nix config carries.
+        # itself rather than leaning on a settings selection. The fetch of
+        # a private data repo rides nix's own `access-tokens`, which the
+        # cluster declares as a sealed file the opener lands and nix.conf
+        # includes; a public repo declares none and the fetch is anonymous.
         experimental-features = [
           "nix-command"
           "flakes"

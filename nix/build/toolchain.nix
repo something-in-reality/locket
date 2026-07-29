@@ -116,6 +116,9 @@
             pkgs.sccache
             # The cloud arm shells out to it, the way it shells out to nix.
             pkgs.opentofu
+            # `gcloud auth application-default login` is what puts the ADC
+            # credential where the cloud arm's REST calls read it.
+            pkgs.google-cloud-sdk
             # initdb and postgres, for the tests that start an ephemeral one.
             pkgs.postgresql
           ];
