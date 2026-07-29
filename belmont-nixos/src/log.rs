@@ -50,11 +50,14 @@ impl Clone for Reach {
 
 impl Reach {
     /// One bounded round: loopback at the log's home, and the mesh
-    /// everywhere else — each named host tried once, in order, the newest
-    /// fact's list first and the fallback only while no fact names one.
-    /// Every leg is deadlined below this call (the connect in the client,
-    /// the dial and every exchange in the mesh transport), so the round
-    /// costs attempts, never a hang.
+    /// everywhere else — each named host tried once, in order: the newest
+    /// fact's list first, then whatever of the fallback it does not name.
+    /// The fallback stays in the round because a log transition's fact
+    /// names the new home before the new home answers — the outgoing log
+    /// keeps this member reachable until the incoming one is. Every leg is
+    /// deadlined below this call (the connect in the client, the dial and
+    /// every exchange in the mesh transport), so the round costs attempts,
+    /// never a hang.
     ///
     /// A genesis log host reaches here with its broker already beside it:
     /// the machine boots into the pool's closure and `crate::genesis` has
@@ -69,14 +72,12 @@ impl Reach {
             .await
             .context("the broker beside this daemon");
         }
-        let hosts = {
-            let fact = self.fact.borrow();
-            if fact.is_empty() {
-                self.fallback.clone()
-            } else {
-                fact.clone()
+        let mut hosts = self.fact.borrow().clone();
+        for id in &self.fallback {
+            if !hosts.contains(id) {
+                hosts.push(*id);
             }
-        };
+        }
         let user = credential::user(&self.host);
         let secret = credential::member(&self.root);
         let mut outcome = Err(anyhow!("no log host to dial"));

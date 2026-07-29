@@ -55,14 +55,11 @@ pub struct Book {
 }
 
 impl Book {
-    /// The newest fact's word, written through. A topology that does not
-    /// parse is warned and skipped — the closure it rendered is equally
-    /// broken, and the pass's other work is not hostage to it.
+    /// The newest word on the topology, written through. A topology that
+    /// does not parse is warned and skipped — the closure it rendered is
+    /// equally broken, and the pass's other work is not hostage to it.
     fn note(&self, state: &State) {
-        let topology = state
-            .deployed
-            .as_ref()
-            .and_then(|(_, deploy)| deploy.topology.as_ref());
+        let topology = state.topology.as_ref().map(|(_, topology)| topology);
         let peers = match topology.map(|t| Peers::of(t, self.us)).transpose() {
             Ok(peers) => peers.unwrap_or_default(),
             Err(e) => {
@@ -96,6 +93,10 @@ struct State {
     /// The newest Status from this host, by log offset — what the log
     /// already says, against which a pass decides whether to speak.
     published: Option<(u64, Status)>,
+    /// The newest word on the topology, kept apart from `deployed`: an
+    /// instruction that says nothing about topology supersedes the switch
+    /// without demoting the address book.
+    topology: Option<(u64, protocol::Topology)>,
 }
 
 impl State {
@@ -104,15 +105,26 @@ impl State {
             host: host.to_string(),
             deployed: None,
             published: None,
+            topology: None,
         }
     }
 
     fn deploy(&mut self, deploy: Deploy, offset: u64) {
-        if deploy.host == self.host
+        if deploy.host != self.host {
+            return;
+        }
+        if let Some(topology) = &deploy.topology
             && self
-                .deployed
+                .topology
                 .as_ref()
                 .is_none_or(|(have, _)| offset > *have)
+        {
+            self.topology = Some((offset, topology.clone()));
+        }
+        if self
+            .deployed
+            .as_ref()
+            .is_none_or(|(have, _)| offset > *have)
         {
             self.deployed = Some((offset, deploy));
         }
@@ -687,5 +699,18 @@ mod tests {
             [endpoint(2)]
         );
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
+
+        // A newer instruction that says nothing about topology supersedes
+        // the switch without demoting the address book.
+        state.deploy(deploy("a", 2), 5);
+        pass(&mut state, Wake::Batch, &machine, &publisher, &book)
+            .await
+            .unwrap();
+        assert!(peers_rx.borrow().hosting());
+        assert_eq!(*log_rx.borrow(), [endpoint(1)]);
+        assert_eq!(
+            state.deployed.as_ref().unwrap().1.closure,
+            "/nix/store/2-toplevel"
+        );
     }
 }

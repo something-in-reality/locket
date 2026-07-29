@@ -30,6 +30,25 @@ fn short(closure: &str) -> &str {
     }
 }
 
+/// How much of a detail one status line carries.
+const DETAIL: usize = 120;
+
+/// A detail as the one-line report carries it: the first line, cut to
+/// [`DETAIL`] characters — a Failed's detail is a unit result and a journal
+/// tail, and the journal belongs to the journal.
+fn brief(detail: &str) -> String {
+    let line = detail.lines().next().unwrap_or_default();
+    let cut = match line.char_indices().nth(DETAIL) {
+        Some((end, _)) => &line[..end],
+        None => line,
+    };
+    if cut.len() < detail.len() {
+        format!("{cut}…")
+    } else {
+        cut.to_string()
+    }
+}
+
 pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let lock_path = cluster.join("cluster.lock");
     let text = std::fs::read_to_string(&lock_path)
@@ -61,7 +80,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
                 let closure = short(&s.closure);
                 match s.detail.is_empty() {
                     true => println!("{host}: {verdict} → {closure}"),
-                    false => println!("{host}: {verdict} → {closure} ({})", s.detail),
+                    false => println!("{host}: {verdict} → {closure} ({})", brief(&s.detail)),
                 }
             }
             None => println!("{host}: no status — never converged through the log"),
@@ -89,5 +108,18 @@ mod tests {
     fn a_closure_no_peer_should_have_sent_still_reports() {
         assert_eq!(short("ααααααααααααα"), "αααααααααααα");
         assert_eq!(short(""), "");
+    }
+
+    /// A Failed detail carries a journal tail; the report keeps one line of
+    /// it and says there is more.
+    #[test]
+    fn a_detail_reports_as_one_bounded_line() {
+        assert_eq!(brief("switched"), "switched");
+        assert_eq!(brief("result=exit-code\njournal line"), "result=exit-code…");
+        let long = "α".repeat(DETAIL + 5);
+        let cut = brief(&long);
+        assert!(cut.ends_with('…'));
+        assert_eq!(cut.chars().count(), DETAIL + 1);
+        assert_eq!(brief(""), "");
     }
 }

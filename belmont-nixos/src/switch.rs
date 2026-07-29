@@ -158,7 +158,10 @@ impl Machine for Systemd {
 
     /// One `list-units` over the switch glob decides everything cheap; the
     /// asked unit failing is the one case that reads deeper — its result
-    /// and journal tail, gathered before any sweep destroys them.
+    /// and journal tail, gathered before any sweep destroys them. Every
+    /// loaded unit that has not failed reads as running: `--no-block`
+    /// leaves the just-enqueued unit `inactive` with a pending job for a
+    /// moment, and a pass landing in that window must rest, not relaunch.
     async fn look(&self, closure: &Path) -> Result<Look> {
         let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
             .await
@@ -170,7 +173,7 @@ impl Machine for Systemd {
             ..Look::default()
         };
         for (unit, active) in &units {
-            if matches!(active.as_str(), "active" | "activating" | "deactivating") {
+            if active != "failed" {
                 look.running = true;
             }
             if *unit == mine && active == "failed" {
@@ -193,7 +196,9 @@ impl Machine for Systemd {
 
     /// Sweep, then hand the switch to PID 1: this binary's own `switch`
     /// subcommand as a transient unit the daemon does not parent, named for
-    /// the closure so the restarted daemon finds the attempt it left.
+    /// the closure so the restarted daemon finds the attempt it left. A
+    /// unit already loaded under that name is an attempt already in hand —
+    /// success, since the pass and the enqueue can race by a moment.
     async fn start(&self, closure: &Path) -> Result<()> {
         self.sweep().await?;
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
@@ -205,6 +210,13 @@ impl Machine for Systemd {
             "--quiet".into(),
             "--property=Type=exec".into(),
             format!("--property=RuntimeMaxSec={}", SWITCH_DEADLINE.as_secs()),
+            // The safety line under the normal death: activation stops this
+            // daemon before it starts the new one, and a switch killed in
+            // that window — the runtime deadline, the OOM killer — would
+            // otherwise leave the host daemonless with nothing to retry.
+            // Runs however the unit ends; starting a running daemon is a
+            // no-op.
+            "--property=ExecStopPost=systemctl start belmont-nixos.service".into(),
         ]);
         // The unit inherits this daemon's PATH — nix for the realise, and
         // the toplevel's own switch-to-configuration by absolute path.
@@ -218,11 +230,9 @@ impl Machine for Systemd {
             .output()
             .await
             .context("running systemd-run for the switch")?;
-        if !output.status.success() {
-            bail!(
-                "systemd-run refused the switch unit: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+        let refusal = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() && !refusal.contains("already loaded") {
+            bail!("systemd-run refused the switch unit: {}", refusal.trim());
         }
         Ok(())
     }

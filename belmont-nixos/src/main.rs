@@ -172,14 +172,42 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     ));
 
     // The binary cache: nix substitutes every member through its own daemon;
-    // a nar miss reads through the mesh from the object hosts.
+    // a nar miss reads through the mesh from the object hosts. A bind that
+    // fails at boot is fatal — the address is the closure's promise — and a
+    // serve that dies later is rebound after the backoff: every deploy's
+    // realise reads through here, so the listener owes the same patience as
+    // every duty.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
-    let cache = object::cache::Cache::new(store.clone(), endpoint.clone(), peers_rx);
+    let cache_store = store.clone();
+    let cache_endpoint = endpoint.clone();
     tokio::spawn(async move {
-        if let Err(e) = object::cache::serve(listener, cache).await {
-            warn!(error = format!("{e:#}"), "the binary cache died");
+        let mut backoff = retry::Backoff::new();
+        let mut bound = Some(listener);
+        loop {
+            let started = std::time::Instant::now();
+            let listener = match bound.take() {
+                Some(listener) => Ok(listener),
+                None => tokio::net::TcpListener::bind(object::cache::ADDR).await,
+            };
+            match listener {
+                Ok(listener) => {
+                    let cache = object::cache::Cache::new(
+                        cache_store.clone(),
+                        cache_endpoint.clone(),
+                        peers_rx.clone(),
+                    );
+                    if let Err(e) = object::cache::serve(listener, cache).await {
+                        warn!(
+                            error = format!("{e:#}"),
+                            "the binary cache died — rebinding"
+                        );
+                    }
+                }
+                Err(e) => warn!(error = %e, "the binary cache cannot bind"),
+            }
+            tokio::time::sleep(backoff.after(started.elapsed())).await;
         }
     });
     info!(addr = %object::cache::ADDR, "serving the binary cache");
