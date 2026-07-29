@@ -80,6 +80,7 @@ pub fn resolve(cluster: &Path, nixpkgs: NixpkgsPin, tree_pin: TreePin) -> Result
     let services = &manifest.cluster.services;
     let lock = Lock {
         cluster: name.clone(),
+        repo: manifest.cluster.repo.clone(),
         nixpkgs,
         tree: tree_pin,
         layout: Layout::declared(),

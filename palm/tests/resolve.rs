@@ -35,6 +35,7 @@ fn fixture(root: &Path) {
         r#"
         [cluster]
         nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
 
         [cluster.services]
         log = { hosts = ["a"] }
@@ -130,6 +131,7 @@ fn a_selection_outside_the_vocabulary_is_refused() {
         r#"
         [cluster]
         nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
@@ -153,6 +155,7 @@ fn an_embedded_host_composes_nothing() {
         r#"
         [cluster]
         nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
         [embedded.hosts]
         esp32-1 = { placement = "metal", architecture = "xtensa" }
         [nixos.hosts.a]

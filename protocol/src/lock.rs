@@ -23,6 +23,10 @@ use crate::Layout;
 #[serde(deny_unknown_fields)]
 pub struct Lock {
     pub cluster: String,
+    /// The data repo's git url, verbatim from `[cluster] repo` — where the
+    /// builder fetches BUILD revisions. Declared intent riding the lock, the
+    /// way the service tables do; never derived from a checkout's remotes.
+    pub repo: String,
     /// The nixpkgs pin — the resolution of the manifest's branch name, moved
     /// here from the data repo's deleted flake. The cluster's hosts build
     /// from this pin; palm's own binaries build from belmont's.
@@ -333,6 +337,7 @@ mod tests {
     fn lock() -> Lock {
         Lock {
             cluster: "dev".into(),
+            repo: "https://github.com/012-dev/fixture.git".into(),
             nixpkgs: NixpkgsPin::github(
                 "nixos-unstable".into(),
                 "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
@@ -385,6 +390,10 @@ mod tests {
     #[test]
     fn the_lock_renders_the_shape_compose_reads() {
         let value = serde_json::to_value(lock()).unwrap();
+        assert_eq!(
+            value["repo"],
+            json!("https://github.com/012-dev/fixture.git")
+        );
         assert_eq!(
             value["nixpkgs"],
             json!({

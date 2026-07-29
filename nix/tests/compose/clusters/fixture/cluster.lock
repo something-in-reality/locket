@@ -1,5 +1,6 @@
 {
   "cluster": "fixture",
+  "repo": "https://github.com/012-dev/fixture.git",
   "nixpkgs": {
     "type": "github",
     "owner": "nixos",

@@ -150,6 +150,10 @@ pub struct Cluster {
     /// The nixpkgs branch the cluster's hosts build from (`nixos-25.11`).
     /// `apply` resolves it to a revision; the lock holds the resolution.
     pub nixpkgs: String,
+    /// The data repo's git url — where the cluster's declaration lives. The
+    /// builder fetches BUILD revisions from here; declared intent, carried
+    /// by the lock verbatim, never derived from any checkout's remotes.
+    pub repo: String,
     /// `[cluster.services]` — what the cluster is.
     #[serde(default)]
     pub services: Services,
@@ -314,6 +318,9 @@ impl Manifest {
         if self.cluster.nixpkgs.trim().is_empty() {
             bail!("[cluster] nixpkgs is empty — name the branch the hosts build from");
         }
+        if self.cluster.repo.trim().is_empty() {
+            bail!("[cluster] repo is empty — name the data repo's git url");
+        }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
             bail!("cluster declares no hosts");
         }
@@ -368,6 +375,7 @@ mod tests {
     const CLUSTER: &str = r#"
         [cluster]
         nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
 
         [cluster.services]
         log     = { hosts = ["dev-3"] }
@@ -418,6 +426,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
 
             [nixos.hosts]
             cloud-1 = {
@@ -448,6 +457,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [nixos.hosts.a]
             placement = "metal"
             architecture = "aarch64"
@@ -467,6 +477,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [nixos]
             features = ["base"]
             [nixos.hosts.a]
@@ -486,6 +497,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [nixos.hosts.a]
             placement = "metal"
             architecture = "aarch64"
@@ -503,6 +515,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             relay = "default"
             [nixos.hosts.a]
             placement = "metal"
@@ -511,6 +524,27 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("relay"), "{err:#}");
+    }
+
+    /// The builder fetches revisions from the declared remote, so a cluster
+    /// without one is refused: intent is written down, never discovered.
+    #[test]
+    fn the_repo_remote_is_declared() {
+        let m = Manifest::parse(CLUSTER).unwrap();
+        assert_eq!(m.cluster.repo, "https://github.com/012-dev/fixture.git");
+
+        let err = Manifest::parse(
+            r#"
+            [cluster]
+            nixpkgs = "nixos-unstable"
+            repo = " "
+            [nixos.hosts.a]
+            placement = "metal"
+            architecture = "aarch64"
+            "#,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("repo"), "{err:#}");
     }
 
     #[test]
@@ -536,6 +570,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
 
             [embedded.hosts]
             esp32-1 = { placement = "metal", architecture = "xtensa" }
@@ -552,6 +587,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [embedded.hosts]
             esp32-1 = { placement = "metal", architecture = "xtensa", features = ["shell"] }
             "#,
@@ -566,6 +602,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [nixos.hosts.a]
             placement = "metal"
             architecture = "aarch64"
@@ -584,6 +621,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [nixos.hosts.a]
             placement = "metal"
             architecture = "aarch64"
@@ -605,6 +643,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [cluster.services]
             log = { hosts = ["ghost"] }
             [nixos.hosts.a]
@@ -622,6 +661,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [cluster.services]
             log = { hosts = ["a", "b"] }
             [nixos.hosts.a]
@@ -642,6 +682,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [cluster.services]
             object = { hosts = ["a", "b"], grace-days = 30 }
             [nixos.hosts.a]
@@ -666,6 +707,7 @@ mod tests {
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            repo = "https://github.com/012-dev/fixture.git"
             [cluster.services]
             object = { hosts = ["a"] }
             [nixos.hosts.a]
@@ -685,6 +727,7 @@ mod tests {
                 r#"
                 [cluster]
                 nixpkgs = "nixos-unstable"
+                repo = "https://github.com/012-dev/fixture.git"
                 [nixos.hosts.a]
                 placement = "metal"
                 architecture = "x86_64-linux"

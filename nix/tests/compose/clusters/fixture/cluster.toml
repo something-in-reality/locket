@@ -7,6 +7,7 @@
 
 [cluster]
 nixpkgs = "nixos-unstable"
+repo    = "https://github.com/012-dev/fixture.git"
 
 [cluster.services]
 log = { hosts = ["metal"] }

@@ -22,6 +22,7 @@ fn fixture(root: &Path) {
         r#"
         [cluster]
         nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
         [nixos.hosts.a]
         placement = "metal"
         architecture = "aarch64"
