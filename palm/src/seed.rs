@@ -96,6 +96,19 @@ pub fn operator_endpoint_key(seed: &Seed, cluster: &str) -> iroh_base::SecretKey
     iroh_base::SecretKey::from_bytes(&role_key(seed, cluster, "operator/endpoint"))
 }
 
+/// What every member trusts to realise a closure: the builder hosts' public
+/// signing halves, in nix's `trusted-public-keys` form. Derived at compose
+/// and stored nowhere — the builder computes the identical value from its
+/// own credential, since both sides derive under the same `host_root`.
+pub fn trusted_keys(seed: &Seed, lock: &protocol::Lock) -> Vec<String> {
+    lock.builder_hosts()
+        .iter()
+        .map(|host| {
+            builder::sign::public_key(&host_root(seed, &lock.cluster, host), &lock.cluster, host)
+        })
+        .collect()
+}
+
 /// Where the cluster's services are, derived: each service host's endpoint
 /// id under its root. `release` publishes this in `Build`; `palm build`
 /// renders the same values into a genesis closure — same derivation, two
@@ -142,6 +155,31 @@ mod tests {
         let id = mesh::identity::endpoint_id(&root);
         assert_eq!(id, mesh::identity::endpoint_key(&root).public());
     }
+
+    /// The trust channel's joint: what palm renders into every member is
+    /// exactly what the builder derives from its own credential, and a
+    /// cluster naming no builder renders no trust at all.
+    #[test]
+    fn the_trusted_key_is_the_builders_own() {
+        let mut lock = protocol::Lock::parse(FIXTURE).expect("the fixture lock");
+        let keys = trusted_keys(&seed(), &lock);
+        let credential = host_root(&seed(), &lock.cluster, "metal");
+        assert_eq!(
+            keys,
+            [builder::sign::public_key(
+                &credential,
+                &lock.cluster,
+                "metal"
+            )]
+        );
+
+        lock.services.builder = None;
+        assert!(trusted_keys(&seed(), &lock).is_empty());
+    }
+
+    /// The lock the compose gate interprets, so this derivation is held
+    /// against the same artifact both expressions of the interface read.
+    const FIXTURE: &str = include_str!("../../nix/tests/compose/clusters/fixture/cluster.lock");
 
     #[test]
     fn cluster_roles_are_leaves_of_their_cluster() {

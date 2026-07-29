@@ -13,6 +13,11 @@
   # never carries an endpoint — and null only where nothing will dial
   # (evaluation gates).
   topology,
+  # The builder hosts' public signing halves, in nix's trusted-public-keys
+  # form. Derived like the topology and injected the same way: palm computes
+  # them from the seed, a builder computes its own from its credential, and
+  # both land the identical bytes — so no key is ever stored.
+  trusted,
   # The plane's own binaries for a system, added to pkgs as an overlay.
   packagesFor,
   # belmont's own source, rendered into a builder host's duty environment so
@@ -196,6 +201,11 @@ let
             nixpkgs.hostPlatform = host.system;
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
             belmont.topology = topology;
+            # A member realises what the cluster's builder signed, and
+            # nothing else: `extra-` because cache.nixos.org's key is
+            # nixpkgs' own default and the public cache is still where a
+            # public path comes from.
+            nix.settings.extra-trusted-public-keys = trusted;
           }
           (placeModule (host.files or [ ]))
         ]

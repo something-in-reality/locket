@@ -9,10 +9,10 @@ use std::process::Command;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use builder::store::{build_attr, topology_json};
+use builder::store::Compose;
 use protocol::Credential;
 
-use crate::seed::{Seed, host_root, topology};
+use crate::seed::{Seed, host_root, topology, trusted_keys};
 use crate::{check, resolve};
 
 /// `<cluster-dir>/<host>`: the path names the cluster and the last segment
@@ -64,50 +64,48 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         log: topology.log_endpoints()?,
     };
 
+    // The two derived arguments composition takes beside the lock, and the
+    // knobs its builds run under.
+    let trusted = trusted_keys(seed, &resolved.lock);
+    let (jobs, cores) = resolved
+        .lock
+        .services
+        .builder
+        .as_ref()
+        .map_or((2, 0), |b| (b.jobs, b.cores));
+    let compose = |jobs, cores| Compose {
+        repo: &resolved.root,
+        lock: &resolved.rendered,
+        host: &target.host,
+        topology: &topology,
+        trusted: &trusted,
+        jobs,
+        cores,
+    };
+
     // The pool: the host's closure realised into a finished filesystem by
     // compose (system.build.pool), carrying everything protocol::pool names.
     let pool = with_closure
         .then(|| -> Result<_> {
-            let services = &resolved.lock.services;
-            let (jobs, cores) = services
-                .builder
-                .as_ref()
-                .map_or((2, 0), |b| (b.jobs, b.cores));
-            let pool = build_attr(
-                &resolved.root,
-                &resolved.rendered,
-                &target.host,
-                &topology_json(&topology)?,
-                "pool",
-                jobs,
-                cores,
-            )?;
-            // Sign the closure as the host's builder would: the identical
-            // key derives here from the seed and there from the credential,
-            // so a genesis-built path and a cluster-built path verify under
-            // one trusted key when stage 3 renders it into members.
-            let toplevel = build_attr(
-                &resolved.root,
-                &resolved.rendered,
-                &target.host,
-                &topology_json(&topology)?,
-                "toplevel",
-                jobs,
-                cores,
-            )?;
-            builder::sign::closure(&credential.host_root, cluster_name, &target.host, &toplevel)?;
+            let pool = compose(jobs, cores).build("pool")?;
+            // Signed as the cluster's builder and not as this host: members
+            // trust the builder's derived key alone, so a genesis closure
+            // carries that signature or is substitutable from nowhere. The
+            // key derives here from the seed and there from the builder's
+            // credential — the same bytes by construction.
+            let toplevel = compose(jobs, cores).build("toplevel")?;
+            if let Some(builder_host) = resolved.lock.builder_hosts().first() {
+                builder::sign::closure(
+                    &host_root(seed, cluster_name, builder_host),
+                    cluster_name,
+                    builder_host,
+                    &toplevel,
+                )?;
+            }
             Ok(pool)
         })
         .transpose()?;
-    let uki = uki_file(&build_attr(
-        &resolved.root,
-        &resolved.rendered,
-        &target.host,
-        &topology_json(&topology)?,
-        "uki",
-        2,
-        0,
-    )?)?;
+    let uki = uki_file(&compose(2, 0).build("uki")?)?;
 
     let image = image::assemble(
         &resolved.lock.layout,

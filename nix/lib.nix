@@ -27,11 +27,17 @@ in
       {
         lock,
         topology ? null,
+        trusted ? [ ],
       }:
       (import ./compose.nix {
         lib = inputs.nixpkgs.lib;
         inherit (inputs) impermanence;
-        inherit lock topology packagesFor;
+        inherit
+          lock
+          topology
+          trusted
+          packagesFor
+          ;
         belmont = "${inputs.self}";
       }).nixosConfigurations;
   };

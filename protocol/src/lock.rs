@@ -326,6 +326,12 @@ impl Lock {
     pub fn object_hosts(&self) -> &[String] {
         self.services.object.as_ref().map_or(&[], |s| &s.hosts)
     }
+
+    /// The builder hosts — whose derived signing keys every member trusts,
+    /// and empty while a cluster is being stood up.
+    pub fn builder_hosts(&self) -> &[String] {
+        self.services.builder.as_ref().map_or(&[], |s| &s.hosts)
+    }
 }
 
 #[cfg(test)]

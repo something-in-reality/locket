@@ -46,10 +46,10 @@ pub fn secret_key(root: &HostRoot, cluster: &str, host: &str) -> Zeroizing<Strin
 }
 
 /// The public half in trusted-public-keys form — `<name>:base64(public)`.
-/// The named seam for stage 3: compose renders this value into every
-/// member's `nix.settings.trusted-public-keys`, from the same derivation
-/// the builder signs under; until it is wired, members hold no trusted key
-/// and substitute nothing.
+/// Composition renders it into every member's trusted keys, from the same
+/// derivation this module signs under: the duty computes it from its own
+/// credential and palm from the seed, so a member trusts exactly one key
+/// and no key is ever stored.
 pub fn public_key(root: &HostRoot, cluster: &str, host: &str) -> String {
     let key = mesh::identity::nix_signing_key(root);
     format!(

@@ -53,12 +53,15 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; five sets the build
+          # filterCargoSources drops non-Rust files; six sets the build
           # reads must survive it: the WIT bindgen compiles, the `.proto`
           # schemas protocol's build script compiles, image/tests' ESP
           # credential `checks.credential-envelope` puts through systemd,
-          # palm/tests' rendered documents its snapshots hold, and
-          # protocol/pool.json — the pool contract its pinning test reads.
+          # palm/tests' rendered documents its snapshots hold,
+          # protocol/pool.json — the pool contract its pinning test reads —
+          # and the compose fixture, which is one data repo palm's tests
+          # resolve and hash whole, `.nix` fragments and sealed files
+          # included.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
@@ -66,6 +69,7 @@
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasInfix "/palm/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
+            || (lib.hasInfix "/nix/tests/compose/" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;

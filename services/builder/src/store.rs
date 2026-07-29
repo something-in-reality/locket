@@ -126,64 +126,81 @@ fn belmont_flake() -> String {
     }
 }
 
-/// The topology as compose's injected argument: endpoint ids as hex.
-pub fn topology_json(topology: &protocol::Topology) -> Result<String> {
+/// One host's composition: the pinned tree, the lock it reads, and the two
+/// derived arguments that ride beside it. Both invocations meet in this
+/// type — `palm build` fills it from the seed, the duty from its credential
+/// — so a closure is built through one entry whichever drives it.
+pub struct Compose<'a> {
+    /// The data repo whose three roots the tree pin covers.
+    pub repo: &'a Path,
+    /// The lock as it was rendered, verbatim.
+    pub lock: &'a str,
+    pub host: &'a str,
+    /// Where the cluster's services are — derived, never stored.
+    pub topology: &'a protocol::Topology,
+    /// The builder hosts' public signing halves, in nix's
+    /// `trusted-public-keys` form — derived the same way and stored the same
+    /// nowhere.
+    pub trusted: &'a [String],
+    /// nix `--max-jobs` and `--cores`, the lock's declared knobs.
+    pub jobs: u32,
+    pub cores: u32,
+}
+
+impl Compose<'_> {
+    /// Build one attribute of the host's system through `composeLock`, with
+    /// the tree path re-materialised and verified against the lock's pin.
+    pub fn build(&self, attr: &str) -> Result<PathBuf> {
+        println!("building {}.{attr}", self.host);
+        let lock: serde_json::Value =
+            serde_json::from_str(self.lock).context("re-reading the rendered lock")?;
+        let tree_path = {
+            let pin = serde_json::from_value::<TreePin>(lock["tree"].clone())
+                .context("the rendered lock's tree pin")?;
+            add_roots(self.repo, &pin)?
+        };
+        let expr = format!(
+            "let flake = builtins.getFlake \"{belmont}\"; \
+             lock = builtins.fromJSON ''{lock}''; \
+             pinned = lock // {{ tree = lock.tree // {{ path = \"{tree}\"; }}; }}; \
+             topology = builtins.fromJSON ''{topology}''; \
+             trusted = builtins.fromJSON ''{trusted}''; \
+             in (flake.lib.composeLock {{ lock = pinned; inherit topology trusted; }})\
+                .\"{host}\".config.system.build.{attr}",
+            belmont = belmont_flake(),
+            tree = tree_path.display(),
+            topology = topology_json(self.topology)?,
+            trusted = serde_json::to_string(self.trusted).context("rendering the trusted keys")?,
+            host = self.host,
+        );
+        let out = proc::output(
+            Command::new("nix").args([
+                "build",
+                "--no-link",
+                "--print-out-paths",
+                "--impure",
+                "--max-jobs",
+                &self.jobs.to_string(),
+                "--cores",
+                &self.cores.to_string(),
+                "--expr",
+                &expr,
+            ]),
+            "nix build",
+        )?;
+        Ok(PathBuf::from(out.trim()))
+    }
+}
+
+/// The topology as compose's injected argument: endpoint ids as hex, which
+/// is `EndpointId::to_string`'s own form and what the daemon's config parses.
+fn topology_json(topology: &protocol::Topology) -> Result<String> {
     let hex = |ids: &[Vec<u8>]| -> Vec<String> { ids.iter().map(hex::encode).collect() };
     serde_json::to_string(&serde_json::json!({
         "log": hex(&topology.log),
         "object": hex(&topology.object),
     }))
     .context("rendering topology")
-}
-
-/// Build one attribute of a host's system through `composeLock`, with the
-/// two store paths and the topology injected — the one entry a closure is
-/// built through, whichever invocation drives it.
-pub fn build_attr(
-    repo: &Path,
-    lock_rendered: &str,
-    host: &str,
-    topology_json: &str,
-    attr: &str,
-    jobs: u32,
-    cores: u32,
-) -> Result<PathBuf> {
-    println!("building {host}.{attr}");
-    let lock: serde_json::Value =
-        serde_json::from_str(lock_rendered).context("re-reading the rendered lock")?;
-    let tree_path = {
-        let pin = serde_json::from_value::<TreePin>(lock["tree"].clone())
-            .context("the rendered lock's tree pin")?;
-        add_roots(repo, &pin)?
-    };
-    let expr = format!(
-        "let flake = builtins.getFlake \"{belmont}\"; \
-         lock = builtins.fromJSON ''{lock}''; \
-         pinned = lock // {{ tree = lock.tree // {{ path = \"{tree}\"; }}; }}; \
-         topology = builtins.fromJSON ''{topology}''; \
-         in (flake.lib.composeLock {{ lock = pinned; inherit topology; }})\
-            .\"{host}\".config.system.build.{attr}",
-        belmont = belmont_flake(),
-        lock = lock,
-        tree = tree_path.display(),
-        topology = topology_json,
-    );
-    let out = proc::output(
-        Command::new("nix").args([
-            "build",
-            "--no-link",
-            "--print-out-paths",
-            "--impure",
-            "--max-jobs",
-            &jobs.to_string(),
-            "--cores",
-            &cores.to_string(),
-            "--expr",
-            &expr,
-        ]),
-        "nix build",
-    )?;
-    Ok(PathBuf::from(out.trim()))
 }
 
 #[cfg(test)]

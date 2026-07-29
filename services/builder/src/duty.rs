@@ -350,7 +350,11 @@ impl Produce for Machinery {
     }
 
     async fn produce(&self, revision: &str, topology: &Topology, host: &str) -> Result<Built> {
-        let topology = store::topology_json(topology)?;
+        // The key every member must trust to realise what this pass signs,
+        // derived here from this builder's own credential — the identical
+        // bytes palm derives from the seed, so a genesis closure and a
+        // cluster-built one verify under one key.
+        let trusted = vec![sign::public_key(&self.host_root, &self.cluster, &self.host)];
         let toplevel = tokio::task::block_in_place(|| -> Result<_> {
             let (fetched, lock) = self.checkout(revision)?;
             let (jobs, cores) = lock
@@ -358,15 +362,16 @@ impl Produce for Machinery {
                 .builder
                 .as_ref()
                 .map_or((2, 0), |b| (b.jobs, b.cores));
-            let toplevel = store::build_attr(
-                &fetched,
-                &lock.to_json()?,
+            let toplevel = store::Compose {
+                repo: &fetched,
+                lock: &lock.to_json()?,
                 host,
-                &topology,
-                "toplevel",
+                topology,
+                trusted: &trusted,
                 jobs,
                 cores,
-            )?;
+            }
+            .build("toplevel")?;
             sign::closure(&self.host_root, &self.cluster, &self.host, &toplevel)?;
             Ok(toplevel)
         })?;
