@@ -3,7 +3,7 @@
 //! what it presents from a root it already holds, and this proof is where
 //! they are held compatible.
 
-use belmont_log::{At, Log, ROOT_USER, credential, fixture::Broker};
+use belmont_log::{At, Log, ROOT_USER, STREAM, credential, fixture::Broker};
 use protocol::{HostRoot, Outcome, STATUS, Status};
 
 /// The two roots a cluster's log involves: the log host's, which the broker's
@@ -63,6 +63,61 @@ async fn a_member_reaches_the_log_on_its_own_derivation() {
     let read = member.replay(STATUS).await.expect("and reads them back");
     assert_eq!(read.len(), 1);
     assert_eq!(read[0].decode::<Status>().unwrap(), published);
+}
+
+/// A member's reach stops at the cluster's own stream. The account the
+/// seed-holder provisions is scoped to it, so a member appends and reads
+/// there and has nothing at all on any other stream — and no stream,
+/// including the durable log, is a member's to delete.
+#[tokio::test]
+async fn a_member_reaches_the_cluster_stream_and_no_other() {
+    let (broker, root) = broker_and_root().await;
+    root.create_stream("foreign")
+        .await
+        .expect("another tenant's stream, made by the broker's root");
+    root.ensure_member(
+        &credential::user("dev-3"),
+        &credential::member(&member_host()),
+    )
+    .await
+    .expect("the seed-holder provisions the member");
+
+    let member = Log::open(
+        At::Local(broker.addr.to_string()),
+        &credential::user("dev-3"),
+        &credential::member(&member_host()),
+    )
+    .await
+    .expect("the member opens the log as itself");
+
+    assert!(
+        member.delete_stream("foreign").await.is_err(),
+        "a member reaches no stream but the cluster's"
+    );
+    assert!(
+        member.delete_stream(STREAM).await.is_err(),
+        "the durable log is nobody's to delete but the broker's root"
+    );
+    assert!(
+        member.create_stream("second").await.is_err(),
+        "minting a stream is the broker's root's, not a member's"
+    );
+
+    // And the member still does its whole job on the stream it was given.
+    member
+        .publish(
+            STATUS,
+            &Status::of("dev-3", "/nix/store/0-toplevel", Outcome::Switched, ""),
+        )
+        .await
+        .expect("a member appends its own facts");
+    assert_eq!(
+        member.replay(STATUS).await.expect("and reads them").len(),
+        1
+    );
+    root.delete_stream("foreign")
+        .await
+        .expect("the root the member could not delete it as");
 }
 
 /// Provisioning tracks the current derivation: running it again replaces the

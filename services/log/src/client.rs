@@ -26,8 +26,9 @@ pub const LOCAL: &str = "127.0.0.1:8012";
 pub const ALPN: &[u8] = b"belmont/log/0";
 
 /// One stream namespaces the cluster; a topic is one ordered sequence on a
-/// single partition.
-const STREAM: &str = "log";
+/// single partition. The stream is also the whole of a member's reach —
+/// [`Log::ensure_member`] scopes the grant to it.
+pub const STREAM: &str = "log";
 const PARTITION_COUNT: u32 = 1;
 const PARTITION_ID: u32 = 0;
 
@@ -130,27 +131,45 @@ impl Log {
         }
     }
 
-    /// Provision `username` as a member: it reads and appends, and creates
-    /// the stream and topic it first publishes to, but manages no users —
-    /// so no member can mint another principal. `password` replaces any
-    /// prior, which keeps the account tracking the current derivation and
-    /// makes the call idempotent across a seed rotation.
+    /// Provision `username` as a member: on the cluster's one stream —
+    /// [`STREAM`], created here so the grant has an id to name — it reads,
+    /// appends, and creates the topics it publishes to. The grant is
+    /// scoped to that stream and holds nothing globally, so a member
+    /// reaches no other stream at all, deletes and purges none (including
+    /// the durable log itself), creates none, and manages no users — no
+    /// member can mint another principal. `password` replaces any prior,
+    /// which keeps the account tracking the current derivation and makes
+    /// the call idempotent across a seed rotation.
     ///
     /// Only the seed-holder can make it: the broker and a member share no
     /// root, so nothing on the cluster can derive what a member presents.
     /// `palm release` is where it runs.
     pub async fn ensure_member(&self, username: &str, password: &str) -> Result<()> {
+        // iggy keys a stream-scoped grant by the broker's numeric id, so
+        // the stream exists before a member is told about it. Every global
+        // flag reaches every stream — `manage_streams` carries delete and
+        // purge — so the global set stays empty and the whole grant hangs
+        // off this one id.
+        let stream = self.stream().await?;
         let permissions = Permissions {
-            global: GlobalPermissions {
-                read_streams: true,
-                manage_streams: true,
-                read_topics: true,
-                manage_topics: true,
-                poll_messages: true,
-                send_messages: true,
-                ..Default::default()
-            },
-            streams: None,
+            global: GlobalPermissions::default(),
+            streams: Some(BTreeMap::from([(
+                stream as usize,
+                StreamPermissions {
+                    // `get_stream` and `get_topic`, which every publish and
+                    // every replay begins with.
+                    read_stream: true,
+                    // `create_topic`: a member's first publish to a topic
+                    // makes it. iggy scopes topic creation and topic
+                    // deletion to the one flag; both stop at this stream.
+                    manage_topics: true,
+                    // The two the log is: poll (and the consumer offsets a
+                    // resume reads and a commit writes), and append.
+                    poll_messages: true,
+                    send_messages: true,
+                    ..Default::default()
+                },
+            )])),
         };
         let id = Identifier::named(username)?;
         if self.client.get_user(&id).await?.is_some() {
@@ -207,6 +226,26 @@ impl Log {
         Ok(())
     }
 
+    /// The cluster's one stream, by the numeric id the broker assigned it,
+    /// created on first use. Losing the creation race to another writer is
+    /// success: the stream exists, under the id the winner was given.
+    async fn stream(&self) -> Result<u32> {
+        let named = Identifier::named(STREAM)?;
+        if let Some(stream) = self.client.get_stream(&named).await? {
+            return Ok(stream.id);
+        }
+        match self.client.create_stream(STREAM).await {
+            Ok(stream) => Ok(stream.id),
+            Err(IggyError::StreamNameAlreadyExists(_)) => self
+                .client
+                .get_stream(&named)
+                .await?
+                .map(|stream| stream.id)
+                .context("the log stream that just existed"),
+            Err(e) => Err(e).context("create the log stream"),
+        }
+    }
+
     /// Create the stream and `topic` on first use. Losing the creation race
     /// to another writer is success: the topic exists.
     async fn ensure(&self, topic: &str) -> Result<()> {
@@ -215,13 +254,8 @@ impl Log {
         if topics.contains(topic) {
             return Ok(());
         }
+        self.stream().await?;
         let stream_id = Identifier::named(STREAM)?;
-        if self.client.get_stream(&stream_id).await?.is_none() {
-            match self.client.create_stream(STREAM).await {
-                Ok(_) | Err(IggyError::StreamNameAlreadyExists(_)) => {}
-                Err(e) => return Err(e).context("create the log stream"),
-            }
-        }
         if self
             .client
             .get_topic(&stream_id, &Identifier::named(topic)?)
@@ -369,6 +403,26 @@ impl Log {
     #[cfg(feature = "fixture")]
     pub async fn replay(&self, topic: &str) -> Result<Vec<Event>> {
         Ok(self.drain(topic).await?.0)
+    }
+
+    /// Make a stream by name — the broker's own surface, exposed for the
+    /// proof that stands a member's credential against the moves
+    /// [`ensure_member`](Log::ensure_member) withholds. The cluster's one
+    /// stream is made on first use, so nothing in production calls this.
+    #[cfg(feature = "fixture")]
+    pub async fn create_stream(&self, stream: &str) -> Result<()> {
+        self.client.create_stream(stream).await?;
+        Ok(())
+    }
+
+    /// Delete a stream and every topic in it — the move a member must not
+    /// have, exposed for the proof that it does not.
+    #[cfg(feature = "fixture")]
+    pub async fn delete_stream(&self, stream: &str) -> Result<()> {
+        self.client
+            .delete_stream(&Identifier::named(stream)?)
+            .await?;
+        Ok(())
     }
 
     /// Record a consumer's progress: a later [`Cursor::Resume`] continues

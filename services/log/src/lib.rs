@@ -13,6 +13,6 @@ pub mod fixture;
 mod fold;
 mod mesh;
 
-pub use client::{ALPN, At, Cursor, Event, LOCAL, Log};
+pub use client::{ALPN, At, Cursor, Event, LOCAL, Log, STREAM};
 pub use credential::ROOT_USER;
 pub use fold::{Fact, Fold};
