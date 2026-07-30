@@ -32,8 +32,11 @@ message Topology {
 
   // 3 carried the relay and is retired with it: the mesh rides the n0
   // default, and the owned-relay design returns as a new field when it is
-  // designed (dyl/026 §5.3).
+  // designed (dyl/026 §5.3). The name is reserved beside the number, so the
+  // returning field takes a fresh number and readers of generated code never
+  // meet two `relay`s.
   reserved 3;
+  reserved "relay";
 }
 
 // Converge `host` to `closure` — a /nix/store toplevel the host can realise.
@@ -69,7 +72,10 @@ message Status {
   Outcome outcome = 5;
 
   // 3 carried `ok`, the bool that could not grow — retired for `outcome`.
+  // The name is reserved beside the number: a later boolean-shaped field is
+  // never spelled `ok` again.
   reserved 3;
+  reserved "ok";
 }
 
 // One store path of a built closure: its narinfo fields plus the blob ref of

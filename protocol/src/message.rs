@@ -17,6 +17,12 @@ pub const STATUS: &str = "status";
 /// ingests; every member's store module folds it into its index.
 pub const CLOSURE: &str = "closure";
 
+/// The platform's own topics — the deploy plane's four, reserved by name.
+/// A guest's grant reaches none of them: the runtime's send gate refuses
+/// these names whatever an app manifest asks for, so an app cannot publish
+/// where the plane's facts live.
+pub const TOPICS: [&str; 4] = [BUILD, DEPLOY, STATUS, CLOSURE];
+
 /// A log payload: a protobuf message whose type name rides the event as its
 /// content type — the one encoding for everything on the log.
 pub trait Payload: prost::Message + prost::Name + Default {}
@@ -154,6 +160,105 @@ mod tests {
         expected.extend_from_slice(b"switched");
         expected.extend_from_slice(&[0x28, 1]); // 5: outcome
         assert_eq!(status.encode_to_vec(), expected);
+    }
+
+    /// The endpoint list's tags, spelled out: 3 carried the retired `relay`
+    /// and stays retired, so no byte of a Topology ever lands on it.
+    #[test]
+    fn a_topology_encodes_past_the_retired_relay() {
+        let topology = Topology {
+            log: vec![vec![0xab; 32]],
+            object: vec![vec![0xcd; 32], vec![0xef; 32]],
+        };
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 32]); // 1: log
+        expected.extend_from_slice(&[0xab; 32]);
+        expected.extend_from_slice(&[0x12, 32]); // 2: object — 3 is retired
+        expected.extend_from_slice(&[0xcd; 32]);
+        expected.extend_from_slice(&[0x12, 32]);
+        expected.extend_from_slice(&[0xef; 32]);
+        assert_eq!(topology.encode_to_vec(), expected);
+    }
+
+    /// The instruction's tags, spelled out. A renumbering — a `reserved 3;`
+    /// and a fresh number for `revision` — passes every same-schema
+    /// round-trip in this file and deploys daemons that decode `revision =
+    /// ""`, which the builder reads as "never built" for every host forever.
+    #[test]
+    fn a_deploy_pins_its_field_numbers() {
+        let deploy = Deploy {
+            host: "dev-3".into(),
+            closure: "/nix/store/0-toplevel".into(),
+            revision: "abc123".into(),
+            topology: Some(Topology {
+                log: vec![vec![0xab; 32]],
+                object: vec![],
+            }),
+        };
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 5]); // 1: host
+        expected.extend_from_slice(b"dev-3");
+        expected.extend_from_slice(&[0x12, 21]); // 2: closure
+        expected.extend_from_slice(b"/nix/store/0-toplevel");
+        expected.extend_from_slice(&[0x1a, 6]); // 3: revision
+        expected.extend_from_slice(b"abc123");
+        expected.extend_from_slice(&[0x22, 34]); // 4: topology
+        expected.extend_from_slice(&[0x0a, 32]);
+        expected.extend_from_slice(&[0xab; 32]);
+        assert_eq!(deploy.encode_to_vec(), expected);
+    }
+
+    /// The build instruction's tags, spelled out.
+    #[test]
+    fn a_build_pins_its_field_numbers() {
+        let build = Build {
+            revision: "abc123".into(),
+            topology: Some(Topology {
+                log: vec![vec![0xab; 32]],
+                object: vec![],
+            }),
+        };
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 6]); // 1: revision
+        expected.extend_from_slice(b"abc123");
+        expected.extend_from_slice(&[0x12, 34]); // 2: topology
+        expected.extend_from_slice(&[0x0a, 32]);
+        expected.extend_from_slice(&[0xab; 32]);
+        assert_eq!(build.encode_to_vec(), expected);
+    }
+
+    /// The closure fact's tags, spelled out — every field of the one message
+    /// a member's narinfo is rendered from, so a renumbering cannot silently
+    /// move a signature into a reference or a size into a name.
+    #[test]
+    fn a_path_info_pins_its_field_numbers() {
+        let info = PathInfo {
+            store_path: "/nix/store/aa-hi".into(),
+            store_hash: "aa".into(),
+            nar_hash: "sha256-x".into(),
+            nar_size: 300,
+            references: vec!["bb-lib".into()],
+            signatures: vec!["cluster:s".into()],
+            ca: Some("fixed:r".into()),
+            blob_hash: "0b".repeat(2),
+        };
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 16]); // 1: store_path
+        expected.extend_from_slice(b"/nix/store/aa-hi");
+        expected.extend_from_slice(&[0x12, 2]); // 2: store_hash
+        expected.extend_from_slice(b"aa");
+        expected.extend_from_slice(&[0x1a, 8]); // 3: nar_hash
+        expected.extend_from_slice(b"sha256-x");
+        expected.extend_from_slice(&[0x20, 0xac, 0x02]); // 4: nar_size, varint 300
+        expected.extend_from_slice(&[0x2a, 6]); // 5: references
+        expected.extend_from_slice(b"bb-lib");
+        expected.extend_from_slice(&[0x32, 9]); // 6: signatures
+        expected.extend_from_slice(b"cluster:s");
+        expected.extend_from_slice(&[0x3a, 7]); // 7: ca
+        expected.extend_from_slice(b"fixed:r");
+        expected.extend_from_slice(&[0x42, 4]); // 8: blob_hash
+        expected.extend_from_slice(b"0b0b");
+        assert_eq!(info.encode_to_vec(), expected);
     }
 
     /// The growth the enum buys: an outcome this reader predates decodes and
