@@ -145,19 +145,25 @@ pub struct CloudHost<'a> {
     /// this host, so a rebuild on an operator's disk moves nothing until an
     /// apply records it.
     pub image: &'a Image,
-    /// Where `palm build` writes this host's disk. Read only when the image
-    /// has to be uploaded: apply never builds one, and an image already
-    /// stored needs no artifact at all.
-    pub disk: PathBuf,
+    /// The disk `palm build` wrote, in the directory `--images` named. Read
+    /// only when the image has to be uploaded: apply never builds one, and an
+    /// image already stored needs no artifact at all. `None` when the
+    /// ceremony named no directory, which is the apply that resolves every
+    /// image from the lock.
+    pub disk: Option<PathBuf>,
 }
 
 /// Converge every cloud host the lock declares. The provider set is the union
-/// of what the lock now declares and what `prior` — the lock this apply
-/// authored over — declared, so dropping the last cloud host still collects
-/// what it left behind.
-pub fn converge(resolved: &Resolved, prior: Option<&Lock>, images: &Path) -> Result<()> {
+/// of what the lock now declares and `prior` — the providers the lock this
+/// apply authored over declared — so dropping the last cloud host still
+/// collects what it left behind.
+pub fn converge(
+    resolved: &Resolved,
+    prior: &BTreeSet<String>,
+    images: Option<&Path>,
+) -> Result<()> {
     let mut providers = declared(&resolved.lock);
-    providers.extend(prior.into_iter().flat_map(declared));
+    providers.extend(prior.iter().cloned());
 
     for provider in providers {
         match provider.as_str() {
@@ -172,14 +178,17 @@ pub fn converge(resolved: &Resolved, prior: Option<&Lock>, images: &Path) -> Res
 }
 
 /// Each cloud host's image, as an apply resolves it: the disk `palm build`
-/// wrote when that disk is here, and the committed resolution otherwise — so
-/// an apply run where no image was ever built leaves the plan exactly where
-/// the lock left it, and a freshly built disk is the one thing that moves it.
+/// wrote when `--images` names the directory holding it, and the committed
+/// resolution otherwise — so an apply that names no directory leaves the plan
+/// exactly where the lock left it, and a disk the operator pointed at is the
+/// one thing that moves it. The directory is named and never assumed: the
+/// image's name is a ForceNew field, so a disk found by where the ceremony
+/// happened to be run would replace the machine it names.
 pub fn resolutions(
     cluster: &str,
     manifest: &Manifest,
     committed: &BTreeMap<String, Image>,
-    images: &Path,
+    images: Option<&Path>,
 ) -> Result<BTreeMap<String, Image>> {
     let mut resolved = BTreeMap::new();
     for (host, decl) in &manifest.nixos.hosts {
@@ -187,10 +196,12 @@ pub fn resolutions(
             continue;
         }
         let host = host.as_str();
-        let disk = images.join(format!("{host}.img"));
-        let image = match disk.is_file() {
-            true => Some(resolution(&disk, cluster, host)?),
-            false => committed.get(host).cloned(),
+        let built = images
+            .map(|dir| dir.join(format!("{host}.img")))
+            .filter(|disk| disk.is_file());
+        let image = match &built {
+            Some(disk) => Some(resolution(disk, cluster, host)?),
+            None => committed.get(host).cloned(),
         };
         if let Some(image) = image {
             resolved.insert(host.to_string(), image);
@@ -209,6 +220,27 @@ fn resolution(disk: &Path, cluster: &str, host: &str) -> Result<Image> {
         name: ::image::Digest::of(disk)?.name(cluster, host)?,
         size_gb: tarball::gigabytes(len)?,
     })
+}
+
+/// Every cloud host's placement, read by the provider whose vocabulary it is
+/// written in. The reading is pure and is the one `converge` plans from, so a
+/// placement that cannot be planned is refused by `check` in CI rather than at
+/// the ceremony.
+pub fn validate(lock: &Lock) -> Result<()> {
+    for (name, host) in &lock.hosts {
+        let Placement::Cloud { provider, fields } = &host.placement else {
+            continue;
+        };
+        match provider.as_str() {
+            gcp::PROVIDER => gcp::placement(name, fields).map(drop)?,
+            other => bail!(
+                "host `{name}`: placement names cloud `{other}` — `{}` is the provider palm \
+                 implements",
+                gcp::PROVIDER
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// The providers a lock's hosts name.
@@ -230,7 +262,7 @@ fn declared(lock: &Lock) -> BTreeSet<String> {
 pub fn hosts<'a>(
     resolved: &'a Resolved,
     provider: &str,
-    images: &Path,
+    images: Option<&Path>,
 ) -> Result<Vec<CloudHost<'a>>> {
     let mut cloud = Vec::new();
     for (name, host) in &resolved.lock.hosts {
@@ -247,13 +279,13 @@ pub fn hosts<'a>(
         let image = host.image.as_ref().with_context(|| {
             format!(
                 "host `{name}` is placed in the cloud and the lock records no image for it — \
-                 apply never builds; run `palm build {}/{name} --out {}`, then apply again",
+                 apply never builds; run `palm build {}/{name} --out <dir>/{name}.img`, then \
+                 `palm apply --images <dir>`",
                 resolved
                     .root
                     .join("clusters")
                     .join(&resolved.lock.cluster)
                     .display(),
-                images.join(format!("{name}.img")).display()
             )
         })?;
         cloud.push(CloudHost {
@@ -261,7 +293,7 @@ pub fn hosts<'a>(
             fields,
             architecture: architecture(host)?,
             image,
-            disk: images.join(format!("{name}.img")),
+            disk: images.map(|dir| dir.join(format!("{name}.img"))),
         });
     }
     Ok(cloud)
@@ -292,14 +324,21 @@ pub fn store(
     }
     // The disk is needed only from here: the lock carries the image's name
     // and size, so an apply whose image is already stored never looks for one.
-    if !host.disk.is_file() {
-        bail!(
+    let disk = match host.disk.as_deref() {
+        Some(disk) if disk.is_file() => disk,
+        Some(disk) => bail!(
             "host `{}` needs image {name} stored and {} does not exist — apply never builds; \
              run the `palm build` that wrote the disk the lock records",
             host.name,
-            host.disk.display()
-        );
-    }
+            disk.display()
+        ),
+        None => bail!(
+            "host `{}` needs image {name} stored and this apply named no `--images` directory — \
+             apply never builds; run the `palm build` that wrote the disk the lock records, then \
+             apply with `--images` naming where it is",
+            host.name
+        ),
+    };
 
     // Before the tarball: writing gigabytes and then finding out the store
     // cannot be had is the one ordering with nothing to recommend it.
@@ -311,11 +350,7 @@ pub fn store(
         .suffix(".tar.gz")
         .tempfile()
         .context("a scratch file for the image tarball")?;
-    tarball::write(
-        &host.disk,
-        host.image.size_gb * tarball::GIGABYTE,
-        tar.path(),
-    )?;
+    tarball::write(disk, host.image.size_gb * tarball::GIGABYTE, tar.path())?;
 
     println!("{}: uploading {artifact}", host.name);
     provider.upload(&artifact, tar.path())?;

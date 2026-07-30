@@ -63,11 +63,36 @@ pub fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
     run(root, &["commit", "-m", "lock"], "git commit")
 }
 
-/// Push HEAD to remote main with the repo's sealed credential. Exactly one
-/// credential, by construction: the empty helper clears the ambient list,
-/// the url is https so no ssh agent is consulted, and the token reaches git
-/// through the environment, never argv or disk.
-pub fn push(seed: &Seed, root: &Path) -> Result<()> {
+/// Everything the push needs, verified before the ceremony does anything it
+/// cannot take back: the credential opens, the remote answers, and remote main
+/// is an ancestor of what this apply will push. Each is knowable up front, and
+/// a push that fails after the cloud leg leaves a live instance on a lock
+/// revision nobody else has.
+pub fn preflight(seed: &Seed, root: &Path) -> Result<()> {
+    token(seed, root)?;
+    // No main yet is the repo's first push, which creates it.
+    let Some(rev) = remote_main(root)? else {
+        return Ok(());
+    };
+    if !holds(root, &rev)? {
+        bail!(
+            "remote main is {} and this checkout does not hold it — apply pushes HEAD to main, \
+             so fetch and merge first",
+            short(&rev)
+        );
+    }
+    if !ancestor(root, &rev)? {
+        bail!(
+            "remote main {} is not an ancestor of HEAD — apply pushes HEAD to main and remote \
+             main is truth; merge it, then run apply",
+            short(&rev)
+        );
+    }
+    Ok(())
+}
+
+/// The repo's push credential, opened.
+fn token(seed: &Seed, root: &Path) -> Result<Zeroizing<String>> {
     let sealed = std::fs::read(root.join(REMOTE_SECRET)).with_context(|| {
         format!(
             "reading {REMOTE_SECRET} — seal the push token once: \
@@ -75,12 +100,47 @@ pub fn push(seed: &Seed, root: &Path) -> Result<()> {
         )
     })?;
     let token = secrets::open(seed, &sealed).context("opening the push credential")?;
-    let token = Zeroizing::new(
+    Ok(Zeroizing::new(
         std::str::from_utf8(&token)
             .context("the push credential is not utf-8")?
             .trim()
             .to_string(),
-    );
+    ))
+}
+
+/// Whether this checkout holds `rev` as a commit — what makes the ancestry
+/// below a question the local repo can answer. A rev it does not hold is an
+/// ordinary answer here, so git's own account of the miss is not the operator's
+/// diagnostic; the refusal above is.
+fn holds(root: &Path, rev: &str) -> Result<bool> {
+    asked(root, &["cat-file", "-e", &format!("{rev}^{{commit}}")])
+}
+
+/// Whether `rev` is an ancestor of HEAD: a push of HEAD to main fast-forwards
+/// exactly when it is.
+fn ancestor(root: &Path, rev: &str) -> Result<bool> {
+    asked(root, &["merge-base", "--is-ancestor", rev, "HEAD"])
+}
+
+/// A git question whose answer is its exit status.
+fn asked(root: &Path, args: &[&str]) -> Result<bool> {
+    Ok(Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .with_context(|| format!("running git {}", args.join(" ")))?
+        .success())
+}
+
+/// Push HEAD to remote main with the repo's sealed credential. Exactly one
+/// credential, by construction: the empty helper clears the ambient list,
+/// the url is https so no ssh agent is consulted, and the token reaches git
+/// through the environment, never argv or disk.
+pub fn push(seed: &Seed, root: &Path) -> Result<()> {
+    let token = token(seed, root)?;
     let url = push_url(root)?;
     let status = Command::new("git")
         .arg("-C")
@@ -107,13 +167,18 @@ pub fn push(seed: &Seed, root: &Path) -> Result<()> {
 
 /// Remote main's revision — what `release` publishes.
 pub fn remote_main_rev(root: &Path) -> Result<String> {
+    remote_main(root)?.context("the remote has no main branch")
+}
+
+/// Remote main as the remote reports it, `None` when the remote holds no main
+/// yet — the state a repo's first push leaves behind. A remote that could not
+/// be read is an error rather than an absent main: reachability is the thing
+/// the push needs, and a remote nobody could ask says nothing about what it
+/// holds.
+fn remote_main(root: &Path) -> Result<Option<String>> {
     let remote = remote(root)?;
     let ls = git(root, &["ls-remote", &remote, "refs/heads/main"])?;
-    Ok(ls
-        .split_whitespace()
-        .next()
-        .context("the remote has no main branch")?
-        .to_string())
+    Ok(ls.split_whitespace().next().map(str::to_owned))
 }
 
 pub use builder::repo::short;

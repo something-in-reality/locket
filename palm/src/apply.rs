@@ -4,9 +4,10 @@
 //!
 //! # The order, and why it is that order
 //!
-//! 1. **Refuse before mutate.** The branch and the tree are checked first,
-//!    because an apply that cannot push is one that must not converge — and
-//!    a dirty tree would let the ceremony commit bytes nobody reviewed.
+//! 1. **Refuse before mutate.** The branch, the tree and everything the push
+//!    will need are checked first, because an apply that cannot push is one
+//!    that must not converge — and a dirty tree would let the ceremony commit
+//!    bytes nobody reviewed.
 //! 2. **Author, then validate.** Resolutions only: the pins, and each cloud
 //!    host's image resolved off the disk `palm build` wrote.
 //! 3. **Commit, then converge.** The lock reaches disk and git *before* the
@@ -19,20 +20,19 @@
 //!    never builds, and it commits exactly what it authored — both hold.
 //! 4. **Push last.** The push is what makes this apply the cluster's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use builder::proc;
-use protocol::Lock;
 use protocol::lock::{Image, NixpkgsPin};
 
 use crate::resolve::{Pins, Resolved};
 use crate::seed::Seed;
 use crate::{cloud, repo, resolve, secrets};
 
-pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
+pub fn run(seed: &Seed, cluster: &Path, images: Option<&Path>) -> Result<()> {
     let (root, name) = resolve::locate(cluster)?;
 
     // Remote main is truth, so an apply that could not push is one that must
@@ -55,10 +55,15 @@ pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
         );
     }
 
-    // The lock as it stood before this apply authored over it: dropping the
-    // last cloud host still has to collect what that host left behind, and
-    // the commit below is what stops the file saying so.
-    let prior = committed(cluster).and_then(|text| Lock::parse(&text).ok());
+    // The push's own inputs, on the same footing as the branch: the cloud leg
+    // below creates machines, and a push that fails after it leaves a live
+    // instance on a lock revision nobody else has.
+    repo::preflight(seed, &root)?;
+
+    // The cloud world the lock declared before this apply authored over it:
+    // dropping the last cloud host still has to collect what that host left
+    // behind, and the commit below is what stops the file saying so.
+    let prior = committed_providers(committed(cluster).as_deref());
 
     let resolved = author(cluster, images)?;
     secrets::validate(seed, &resolved)?;
@@ -67,7 +72,7 @@ pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
     resolved.report();
     repo::commit_authored(&root, std::slice::from_ref(&resolved.path))?;
 
-    cloud::converge(&resolved, prior.as_ref(), images)?;
+    cloud::converge(&resolved, &prior, images)?;
 
     repo::push(seed, &root)
 }
@@ -75,7 +80,7 @@ pub fn run(seed: &Seed, cluster: &Path, images: &Path) -> Result<()> {
 /// Author the lock from the working tree: pins resolved, each cloud host's
 /// image resolved off the disk `palm build` wrote, projection rendered.
 /// Seedless — the seed enters only for what apply validates.
-pub fn author(cluster: &Path, images: &Path) -> Result<Resolved> {
+pub fn author(cluster: &Path, images: Option<&Path>) -> Result<Resolved> {
     let (root, name) = resolve::locate(cluster)?;
     let dir = root.join("clusters").join(&name);
     let manifest_path = dir.join("cluster.toml");
@@ -121,27 +126,43 @@ fn nixpkgs_pin(committed: Option<&str>, branch: &str) -> Result<NixpkgsPin> {
     resolve_nixpkgs(branch)
 }
 
+/// The committed lock's host entries, as the nodes they are. Re-authoring is
+/// exactly when the rest of the lock may predate the schema, so the two
+/// readings below take what they need from the nodes rather than through the
+/// whole schema — each of them is a fact whose loss costs a machine.
+fn committed_hosts(committed: Option<&str>) -> serde_json::Map<String, serde_json::Value> {
+    committed
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|lock| lock["hosts"].as_object().cloned())
+        .unwrap_or_default()
+}
+
 /// Each cloud host's committed image, read as the nodes they are for exactly
 /// the reason the pin above is: a grammar change elsewhere in the lock must
 /// not cost a host its image, because losing one plans a replacement of the
 /// machine it names.
 fn committed_images(committed: Option<&str>) -> BTreeMap<String, Image> {
-    let Some(text) = committed else {
-        return BTreeMap::new();
-    };
-    let Ok(lock) = serde_json::from_str::<serde_json::Value>(text) else {
-        return BTreeMap::new();
-    };
-    let Some(hosts) = lock["hosts"].as_object() else {
-        return BTreeMap::new();
-    };
-    hosts
+    committed_hosts(committed)
         .iter()
         .filter_map(|(host, entry)| {
             serde_json::from_value::<Image>(entry["image"].clone())
                 .ok()
                 .map(|image| (host.clone(), image))
         })
+        .collect()
+}
+
+/// The cloud providers the lock this apply authored over declared — the prior
+/// world the collection pass reconciles against, so a host dropped from the
+/// declaration is a host whose instance, plane and image are taken away. Read
+/// as the nodes it is for the same reason as the two above, and a louder
+/// consequence still: a prior read as nothing declares an empty provider set,
+/// and what the lock stopped naming stays live and billed with no verb that
+/// will ever collect it.
+fn committed_providers(committed: Option<&str>) -> BTreeSet<String> {
+    committed_hosts(committed)
+        .values()
+        .filter_map(|entry| entry["placement"]["cloud"].as_str().map(str::to_owned))
         .collect()
 }
 
@@ -203,6 +224,8 @@ pub fn update(cluster: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use protocol::Lock;
+
     use super::*;
 
     const LOCK: &str = r#"{"cluster":"dev","nixpkgs":{"type":"github","owner":"nixos",
@@ -238,5 +261,23 @@ mod tests {
             }
         );
         assert!(committed_images(None).is_empty());
+    }
+
+    /// And so does the prior lock's cloud world, whose loss costs money: the
+    /// collection pass reconciles what the lock stopped naming against the
+    /// providers it named before, and a prior read as nothing leaves the
+    /// instance, the plane and the image live with nothing to collect them.
+    #[test]
+    fn a_stale_prior_lock_still_names_its_cloud_providers() {
+        assert!(
+            Lock::parse(LOCK).is_err(),
+            "the fixture carries a key the schema does not name"
+        );
+        assert_eq!(
+            committed_providers(Some(LOCK)),
+            BTreeSet::from(["gcp".to_string()]),
+            "a metal host names no provider"
+        );
+        assert!(committed_providers(None).is_empty());
     }
 }

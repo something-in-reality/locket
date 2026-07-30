@@ -57,9 +57,28 @@ const PAGES: usize = 1000;
 /// raw disk is minutes of work.
 const OPERATION: Duration = Duration::from_secs(30 * 60);
 
-/// How often a resource with no operation to wait on is read back. The
-/// operation wait blocks server-side; this one is a poll, so it paces itself.
+/// How often a resource is read back while an operation runs. `operations.wait`
+/// blocks server-side and `settle` is a plain poll; both pace themselves by
+/// this, because a wait the api answers at once is a poll too.
 const POLL: Duration = Duration::from_secs(5);
+
+/// How long any one api call may take. `operations.wait` blocks server-side
+/// for up to two minutes by contract, so this is the ceiling that leaves it
+/// room; the upload is the one request that carries gigabytes and names its
+/// own below.
+const REQUEST: Duration = Duration::from_secs(3 * 60);
+
+/// How long the artifact upload may take: the whole disk in one request, over
+/// whatever line the operator has.
+const TRANSFER: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// How long a minted access token is used before another is minted. The
+/// ceremony outlives its own credential — two thirty-minute operation waits and
+/// an upload of gigabytes — so every request takes the token from one place and
+/// that place re-mints on the way past. With `REQUEST` above, a token is at
+/// most this old when a call starts and this plus `REQUEST` when it ends, both
+/// well inside the hour the api gives one.
+const TOKEN: Duration = Duration::from_secs(20 * 60);
 
 /// Converge the cluster's gcp hosts: their images stored, their instances and
 /// network plane reconciled, and whatever the lock no longer names deleted.
@@ -69,7 +88,7 @@ const POLL: Duration = Duration::from_secs(5);
 /// the lock changed and never because a rebuild left different bytes on the
 /// operator's disk. Discovery supplies only what exists, which decides
 /// imports and deletions and nothing else.
-pub fn converge(resolved: &Resolved, images: &Path) -> Result<()> {
+pub fn converge(resolved: &Resolved, images: Option<&Path>) -> Result<()> {
     let cluster = &resolved.lock.cluster;
     let hosts = cloud::hosts(resolved, PROVIDER, images)?;
 
@@ -193,7 +212,7 @@ fn region(instances: &[render::Instance]) -> Result<Option<String>> {
 
 /// A host's placement, as its table declares it.
 #[derive(Debug)]
-struct Placed {
+pub(crate) struct Placed {
     zone: String,
     machine_type: String,
     /// The boot disk's floor. Optional, because the floor already gives way
@@ -202,7 +221,11 @@ struct Placed {
     disk_gb: u64,
 }
 
-fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> {
+/// A gcp placement, read whole: every key this provider takes, every word it
+/// takes them as, and nothing else. Pure, and the one reading there is — the
+/// converge below plans from it and `check` validates through it, so a typo is
+/// refused in CI rather than at the ceremony.
+pub(crate) fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> {
     let mut fields = declared.clone();
     let mut take = |key: &str| -> Result<String> {
         fields.remove(key).with_context(|| {
@@ -229,6 +252,8 @@ fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> 
              `{DISK_GB}`, not `{unknown}`"
         );
     }
+    // The region the store, the image and the subnetwork all derive from.
+    render::region(&zone).with_context(|| format!("host `{host}`"))?;
     Ok(Placed {
         zone,
         machine_type,
@@ -236,11 +261,11 @@ fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> 
     })
 }
 
-/// The project's hold on the provider: one token for the ceremony, and the
-/// names everything else derives from.
+/// The project's hold on the provider: the credential every request is signed
+/// with, and the names everything else derives from.
 pub struct Gcp {
     http: Client,
-    token: Zeroizing<String>,
+    bearer: Bearer,
     project: String,
     cluster: String,
     bucket: String,
@@ -251,27 +276,31 @@ impl Gcp {
         let adc = Adc::read()?;
         let project = adc.project()?;
         let http = Client::builder()
-            // An artifact is gigabytes and an upload is one request: the
-            // ceremony's own operation waits are what bound it.
-            .timeout(None)
+            .timeout(REQUEST)
             .connect_timeout(Duration::from_secs(30))
             .build()
             .context("building the https client")?;
-        let token = adc.token(&http)?;
+        let bearer = Bearer::open(adc, &http)?;
         Ok(Gcp {
             http,
-            token,
+            bearer,
             bucket: policy::bucket(render::PREFIX, cluster, &project)?,
             project,
             cluster: cluster.to_string(),
         })
     }
 
+    /// The token this request rides, minted again when the held one has been
+    /// held long enough that the api would refuse it.
+    fn token(&self) -> Result<Zeroizing<String>> {
+        self.bearer.token(&self.http)
+    }
+
     fn get(&self, url: &str) -> Result<Value> {
         let sent = self
             .http
             .get(url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .send()
             .with_context(|| format!("GET {url}"))?;
         read(sent, url)
@@ -281,7 +310,7 @@ impl Gcp {
         let sent = self
             .http
             .post(url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .json(body)
             .send()
             .with_context(|| format!("POST {url}"))?;
@@ -294,7 +323,7 @@ impl Gcp {
         let sent = self
             .http
             .delete(url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .send()
             .with_context(|| format!("DELETE {url}"))?;
         if sent.status() == StatusCode::NOT_FOUND {
@@ -354,18 +383,23 @@ impl Gcp {
         );
         let deadline = std::time::Instant::now() + OPERATION;
         let mut state = operation.clone();
-        loop {
-            if state.get("status").and_then(Value::as_str) == Some("DONE") {
-                if let Some(error) = state.get("error") {
-                    bail!("{what}: {error}");
-                }
-                return Ok(());
-            }
+        while !finished(&state, what)? {
             if std::time::Instant::now() > deadline {
                 bail!("{what}: operation {name} is still running after {OPERATION:?}");
             }
+            let asked = std::time::Instant::now();
             state = self.post(&url, &json!({}))?;
+            // `operations.wait` blocks server-side, and answering at once is
+            // within its contract — so what the call did not spend waiting is
+            // spent here, and a resource that finishes fast is polled at
+            // `settle`'s pace rather than as fast as the wire allows.
+            if !finished(&state, what)?
+                && let Some(rest) = POLL.checked_sub(asked.elapsed())
+            {
+                std::thread::sleep(rest);
+            }
         }
+        Ok(())
     }
 
     fn object_url(&self, artifact: &str) -> String {
@@ -382,7 +416,7 @@ impl Gcp {
         let sent = self
             .http
             .post(&url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .json(&image_body(spec, &self.bucket, &self.cluster))
             .send()
             .with_context(|| format!("POST {url}"))?;
@@ -414,6 +448,19 @@ impl Gcp {
     }
 }
 
+/// Whether a long-running operation is over, and its outcome: an operation
+/// that finished carrying an error failed, and the error is the api's own
+/// account of why.
+fn finished(state: &Value, what: &str) -> Result<bool> {
+    if state.get("status").and_then(Value::as_str) != Some("DONE") {
+        return Ok(false);
+    }
+    match state.get("error") {
+        Some(error) => bail!("{what}: {error}"),
+        None => Ok(true),
+    }
+}
+
 /// What posting an image found: a name free to take, or one already held.
 #[derive(PartialEq, Eq)]
 enum Insert {
@@ -427,15 +474,21 @@ impl Provider for Gcp {
         let found = self
             .http
             .get(&url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .send()
             .with_context(|| format!("GET {url}"))?;
+        // The region a store was deleted from for being in the wrong one. The
+        // create below can be refused for a name already held, and this is what
+        // tells a store somebody else just made from the one this call thought
+        // it had taken away.
+        let mut vacated = None;
         if found.status() != StatusCode::NOT_FOUND {
             let held = read(found, &url)?;
             let location = held
                 .get("location")
                 .and_then(Value::as_str)
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .to_string();
             if location.eq_ignore_ascii_case(region) {
                 return Ok(());
             }
@@ -445,16 +498,29 @@ impl Provider for Gcp {
             // ceremonies by design.
             println!("the artifact store is in {location} and the cluster is in {region} — remade");
             self.delete(&url)?;
+            vacated = Some(location);
         }
         let create = format!("{STORAGE}/b?project={}", self.project);
         let sent = self
             .http
             .post(&create)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .json(&store_body(&self.bucket, region))
             .send()
             .with_context(|| format!("POST {create}"))?;
         if sent.status() == StatusCode::CONFLICT {
+            // A name still taken after the store under it was deleted is that
+            // store: a bucket name stays reserved for a moment after deletion,
+            // and calling this success would send the artifact to the region
+            // the cluster has left.
+            if let Some(location) = vacated {
+                bail!(
+                    "the artifact store {} was deleted for being in {location} and the name is \
+                     still held — a bucket name is reserved for a short while after deletion; \
+                     run apply again",
+                    self.bucket
+                );
+            }
             return Ok(());
         }
         read(sent, &create).map(drop)
@@ -469,8 +535,11 @@ impl Provider for Gcp {
         let sent = self
             .http
             .post(&url)
-            .bearer_auth(&*self.token)
+            .bearer_auth(&*self.token()?)
             .header("content-type", "application/gzip")
+            // The one request that carries the artifact whole, and the one
+            // that needs longer than an api call is given.
+            .timeout(TRANSFER)
             .body(file)
             .send()
             .with_context(|| format!("uploading {}", path.display()))?;
@@ -808,6 +877,34 @@ fn read(response: Response, what: &str) -> Result<Value> {
     serde_json::from_str(&body).with_context(|| format!("the answer to {what} is not json"))
 }
 
+/// The credential every request is signed with. An access token lives about an
+/// hour and this ceremony's own bounds are longer than that — two thirty-minute
+/// operation waits and an upload of gigabytes — so the token is held here and
+/// minted again once it is old. One place holds the refresh credential, and no
+/// request rides a token past its life.
+struct Bearer {
+    adc: Adc,
+    held: std::cell::RefCell<(Zeroizing<String>, std::time::Instant)>,
+}
+
+impl Bearer {
+    fn open(adc: Adc, http: &Client) -> Result<Self> {
+        let token = adc.token(http)?;
+        Ok(Bearer {
+            adc,
+            held: std::cell::RefCell::new((token, std::time::Instant::now())),
+        })
+    }
+
+    fn token(&self, http: &Client) -> Result<Zeroizing<String>> {
+        let mut held = self.held.borrow_mut();
+        if held.1.elapsed() >= TOKEN {
+            *held = (self.adc.token(http)?, std::time::Instant::now());
+        }
+        Ok(Zeroizing::new(held.0.to_string()))
+    }
+}
+
 /// Application default credentials, as this machine holds them: the operator's
 /// own, written by `gcloud auth application-default login`.
 struct Adc {
@@ -916,6 +1013,24 @@ mod tests {
             Some("more"),
             "a short page mid-answer is ordinary"
         );
+    }
+
+    /// An operation is over when the api says so, and an error carried on a
+    /// finished operation is what it failed with. Any other status is work
+    /// still running — which is what the wait above paces itself against.
+    #[test]
+    fn only_a_done_operation_is_over_and_an_error_on_one_is_a_failure() {
+        assert!(!finished(&json!({ "status": "RUNNING" }), "image i").unwrap());
+        assert!(!finished(&json!({}), "image i").unwrap());
+        assert!(finished(&json!({ "status": "DONE" }), "image i").unwrap());
+        let err = finished(
+            &json!({ "status": "DONE", "error": { "errors": [{ "code": "QUOTA" }] } }),
+            "image i",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("image i"), "{err}");
+        assert!(err.contains("QUOTA"), "{err}");
     }
 
     /// A scope's warning is either "nothing here" or "this was not read", and

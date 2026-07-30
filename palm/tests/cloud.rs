@@ -255,7 +255,7 @@ fn stored(state: Option<ImageState>, disk: Option<&std::path::Path>) -> Result<V
         fields: &fields,
         architecture: palm::manifest::Architecture::X86_64,
         image: &image,
-        disk: disk.unwrap_or(std::path::Path::new("absent.img")).into(),
+        disk: disk.map(std::path::Path::to_path_buf),
     };
     let actual = Actual {
         images: state
@@ -299,9 +299,19 @@ fn only_a_ready_image_counts_as_stored() {
     }
 
     // And an image that must be stored with no disk to store is refused by
-    // name rather than by a failure deep in the upload.
-    let err = stored(None, None).expect_err("no disk").to_string();
+    // name rather than by a failure deep in the upload — whether the ceremony
+    // named a directory that does not hold it, or named none at all.
+    let err = stored(None, Some(std::path::Path::new("absent.img")))
+        .expect_err("no disk")
+        .to_string();
     assert!(err.contains("apply never builds"), "{err}");
+    assert!(err.contains("absent.img"), "{err}");
+
+    let err = stored(None, None)
+        .expect_err("no images directory")
+        .to_string();
+    assert!(err.contains("apply never builds"), "{err}");
+    assert!(err.contains("--images"), "{err}");
 }
 
 /// A host that moved zones is imported where it is, so the one apply
