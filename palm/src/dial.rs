@@ -36,14 +36,31 @@ pub async fn log(seed: &Seed, lock: &Lock) -> Result<Log> {
 /// credential derived from its own root. The broker and a member share no
 /// root, so nothing on the cluster can derive what a member presents — the
 /// seed-holder, who derives both sides, is what makes them agree. Idempotent:
-/// an existing account is replaced by the current derivation, so a member
-/// added to the declaration joins the log at the next release.
+/// an existing account is brought to the current derivation in place, so a
+/// member added to the declaration joins the log at the next release.
 pub async fn provision(seed: &Seed, lock: &Lock, log: &Log) -> Result<()> {
     for host in lock.hosts.keys() {
         let root = host_root(seed, &lock.cluster, host);
-        log.ensure_member(&credential::user(host), &credential::member(&root))
-            .await
-            .with_context(|| format!("provisioning `{host}` on the log"))?;
+        log.ensure_member(
+            &credential::user(host),
+            &credential::member(&root),
+            &publishes(lock, host),
+        )
+        .await
+        .with_context(|| format!("provisioning `{host}` on the log"))?;
     }
     Ok(())
+}
+
+/// The topics this host's own duties append to, derived from where the lock
+/// places the services. Every member publishes the outcome of acting on its
+/// instruction; a builder host additionally publishes the closure facts and
+/// the deploys that root them. BUILD is the seed-holder's alone — `palm
+/// release` writes it as the broker's root, so no member's grant names it.
+fn publishes(lock: &Lock, host: &str) -> Vec<&'static str> {
+    let mut topics = vec![protocol::STATUS];
+    if lock.builder_hosts().iter().any(|builder| builder == host) {
+        topics.extend([protocol::CLOSURE, protocol::DEPLOY]);
+    }
+    topics
 }

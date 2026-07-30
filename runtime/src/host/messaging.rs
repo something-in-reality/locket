@@ -5,6 +5,13 @@ use wasmtime::component::Resource;
 
 use super::{Effect, Sink, State, wit_producer, wit_types};
 
+/// Whether `topic` is the platform's own. The deploy plane's four topics carry the facts
+/// every member converges on, so no app grant reaches them however the manifest is written
+/// — the gate refuses them by name, ahead of the grant it would otherwise consult.
+fn reserved(topic: &str) -> bool {
+    protocol::TOPICS.contains(&topic)
+}
+
 /// One event's message, host-owned. The guest reads it through the wasi:messaging `message`
 /// resource.
 pub struct HostMessage {
@@ -101,6 +108,12 @@ impl wit_producer::Host for State {
         topic: String,
         message: Resource<HostMessage>,
     ) -> Result<(), wit_types::Error> {
+        if reserved(&topic) {
+            return Err(wit_types::Error::PermissionDenied(format!(
+                "topic `{topic}` is the platform's own — an app produces its own topics, \
+                 never the deploy plane's"
+            )));
+        }
         if !self.produce.contains(&topic) {
             return Err(wit_types::Error::PermissionDenied(format!(
                 "topic `{topic}` is not granted — the manifest names what this app produces"
@@ -124,5 +137,22 @@ impl wit_producer::Host for State {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The platform's topic names are reserved at the guest gate: `produce =
+    /// ["closure"]` in a manifest is a grant nothing honours, so an app cannot
+    /// publish where the plane's own facts live.
+    #[test]
+    fn the_platform_topics_are_reserved_against_every_app_grant() {
+        for topic in protocol::TOPICS {
+            assert!(reserved(topic), "`{topic}` is the platform's");
+        }
+        assert!(!reserved("totals"));
+        assert!(!reserved("closures"));
     }
 }

@@ -66,3 +66,30 @@ pub fn check_declared(pool: Option<&DescriptorPool>, content_type: &str) -> Resu
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// The drift gate on the one media type two programs must agree on. A
+    /// scaffolded app is its own repo and cannot depend on `protocol`, so
+    /// `template/app/build.rs` generates the literal into the guest; this is
+    /// where the copy is held to protocol's own. Host and guest that disagree
+    /// reject every payload the other sends, and the template's replay check
+    /// records through the same guest, so nothing else would notice.
+    #[test]
+    fn the_template_generates_the_media_type_protocol_owns() {
+        let build_rs = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the runtime crate sits at the workspace root")
+            .join("template/app/build.rs");
+        let source = std::fs::read_to_string(&build_rs)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", build_rs.display()));
+        // `content_type_for` with the format hole where the message name goes:
+        // exactly the format string the guest's generated function carries.
+        let derived = protocol::content_type_for("{}");
+        assert!(
+            source.contains(&derived),
+            "{} generates no `{derived}` — the guest's media type has drifted from protocol's",
+            build_rs.display()
+        );
+    }
+}

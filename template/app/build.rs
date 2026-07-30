@@ -39,6 +39,12 @@ fn manifest(out: &Path) {
         }
         writeln!(code, "}}").unwrap();
     }
+    // The log's media type, which belmont's `protocol` crate owns. A scaffolded
+    // app is its own repo and links nothing of belmont's, so the literal is
+    // copied here — and held to protocol's by a gate in the belmont tree
+    // (`runtime/src/harness/messages.rs`), which reads this file and compares
+    // the two. Host and guest that disagree reject every payload the other
+    // sends.
     code.push_str(
         "\n/// The one payload encoding on the log: the content type names the message.\n\
          pub fn content_type<M: prost::Name>() -> String {\n\
