@@ -1,8 +1,14 @@
 //! `palm build <cluster>/<host>` — one host's stamped disk, locally: the
-//! UKI, the credential, the declared layout, and with `--with-closure` the
-//! host's pool — its closure as the filesystem a genesis machine converges
-//! from with no log to read. Always local, never dispatched — this verb
-//! exists to work when the cluster cannot.
+//! UKI, the credential, the declared layout, and the host's pool — its closure
+//! as the filesystem a genesis machine converges from with no log to read.
+//! Always local, never dispatched — this verb exists to work when the cluster
+//! cannot.
+//!
+//! `--with-closure` is required, and the flag stays because the disk it asks
+//! for is the one the boot path can use: the UKI's cmdline names this host's
+//! own toplevel, so a disk whose pool does not hold that closure boots into
+//! emergency with nothing there able to fetch it. What a credential-only disk
+//! should do instead is a design that has not landed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,6 +49,13 @@ impl FromStr for Target {
 }
 
 pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>) -> Result<()> {
+    if !with_closure {
+        bail!(
+            "a credential-only disk cannot boot: the UKI names a closure the pool does not hold, \
+             and nothing in the initrd can fetch one — pass --with-closure (the credential-only \
+             boot design has not landed)"
+        );
+    }
     let resolved = check::verify(&target.cluster)?;
     let (_, name) = resolve::locate(&target.cluster)?;
     let host = resolved

@@ -74,14 +74,31 @@ impl Layout {
             // nothing at all.
             make_directories: vec!["/nix/var".into(), "/persist".into()],
         };
-        Layout {
+        let layout = Layout {
             partitions: BTreeMap::from([("10-esp".into(), esp), ("20-pool".into(), pool)]),
-        }
+        };
+        assert!(
+            layout.pool_states_directories(),
+            "a declared pool states the directories it is formatted with"
+        );
+        layout
     }
 
     /// The section labelled `label`, when the layout carries one.
     pub fn partition(&self, label: &str) -> Option<&Partition> {
         self.partitions.values().find(|p| p.label == label)
+    }
+
+    /// Whether a declared pool states the directories it is formatted with.
+    /// `MakeDirectories` serializes only when it holds something, so a pool
+    /// stating none reaches the module that mounts it as an absent key — and an
+    /// absent key there splits into one empty directory name, which is a pool
+    /// with neither bind source and a machine that gets as far as stage 1. The
+    /// authoring side above holds the invariant; a layout with no pool at all
+    /// states none and needs none.
+    fn pool_states_directories(&self) -> bool {
+        self.partition(POOL)
+            .is_none_or(|pool| !pool.make_directories.is_empty())
     }
 }
 
@@ -139,6 +156,28 @@ mod tests {
         let rendered = serde_json::to_string(&Layout::declared()).unwrap();
         let read: Layout = serde_json::from_str(&rendered).unwrap();
         assert_eq!(read, Layout::declared());
+    }
+
+    /// A pool that states no directories is a pool whose `MakeDirectories`
+    /// vanishes from the lock rather than emptying — and absence is what the
+    /// mounting module turns into a single empty name. The declared layout
+    /// carries the invariant; this is why it has to.
+    #[test]
+    fn a_declared_pool_states_the_directories_it_is_formatted_with() {
+        assert!(Layout::declared().pool_states_directories());
+
+        let mut empty = Layout::declared();
+        empty
+            .partitions
+            .values_mut()
+            .filter(|p| p.label == POOL)
+            .for_each(|pool| pool.make_directories.clear());
+        assert!(!empty.pool_states_directories());
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["partitions"]["20-pool"]["MakeDirectories"],
+            json!(null),
+            "an empty value is an absent key, not an empty one"
+        );
     }
 
     #[test]

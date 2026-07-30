@@ -1,8 +1,8 @@
 //! Disk assembly: the one way a machine comes into existence. A GPT disk
-//! carrying a generic UKI and the credential that makes it this host's, plus
-//! the closure it converges into when it is born with no log to read. Written
-//! to a device for metal, uploaded as an image for cloud; from the machine's
-//! side there is no difference.
+//! carrying this host's UKI, the credential that gives it its identity, and the
+//! closure the UKI names — which it converges from when it is born with no log
+//! to read. Written to a device for metal, uploaded as an image for cloud; from
+//! the machine's side there is no difference.
 //!
 //! The shape of the disk is [`protocol::Layout`], declared once and read here
 //! and by the module that mounts the pool and grows it on first boot.
@@ -25,15 +25,18 @@ pub use name::Digest;
 
 /// What a disk is assembled from.
 pub struct Parts<'a> {
-    /// The UKI nix built for an architecture — byte-identical for every host
-    /// running it. Nothing is stamped into it; identity sits beside it in the
-    /// ESP.
+    /// The UKI nix built for this host: its cmdline names this host's own
+    /// toplevel, so the kernel, the initrd and the closure to boot into are one
+    /// signed image and the disk carries the host it was built for.
     pub uki: &'a Path,
-    /// This host's identity, the only per-host bytes on the disk.
+    /// This host's identity: the root every key derives from, and the log
+    /// endpoints it is born knowing. The UKI beside it in the ESP is this
+    /// host's too; this is what makes it *this* host rather than a machine
+    /// running its closure.
     pub credential: &'a Credential,
-    /// A pool filesystem, for a host born able to converge before its
-    /// cluster can serve it. It arrives whole from the build that realised
-    /// the closure inside it.
+    /// A pool filesystem holding the closure the UKI names, for a host born
+    /// able to converge before its cluster can serve it. It arrives whole from
+    /// the build that realised that closure.
     pub pool: Option<&'a Path>,
 }
 

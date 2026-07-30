@@ -62,19 +62,20 @@ design lands.
 
 ## How a machine exists
 
-One carrier: `palm build <cluster>/<host> [--with-closure]` assembles a raw disk — a generic UKI,
-the host's credential beside it in the ESP, and optionally its closure in the pool. Written to a
-device or uploaded as a cloud image, the machine boots UEFI, systemd hands the daemon its
-credential, and the daemon derives its keys and converges. First boot is not special. Secrets
-travel inside the closure, age-sealed to the hosts that place them, opened into tmpfs at
-activation.
+One carrier: `palm build <cluster>/<host> --with-closure` assembles a raw disk — the host's UKI,
+whose cmdline names that host's own toplevel; the host's credential beside it in the ESP; and the
+closure the UKI names, in the pool. `--with-closure` is required: a disk without the pool names a
+closure nothing on it holds, and its initrd has no way to fetch one. Written to a device or
+uploaded as a cloud image, the machine boots UEFI, systemd hands the daemon its credential, and the
+daemon derives its keys and converges. First boot is not special. Secrets travel inside the
+closure, age-sealed to the hosts that place them, opened into tmpfs at activation.
 
 ## Commands
 
 ```sh
 palm check   --cluster ~/infra/clusters/dev            # seedless: declaration, tree, lock agree
-palm build   clusters/dev/dev-3 --with-closure --out … # a stamped disk, locally
-palm apply   --cluster … --seed ~/code/seed.key        # lock + cloud; never builds
+palm build   clusters/dev/dev-3 --with-closure --out … # a stamped disk, locally (closure required)
+palm apply   --cluster … --seed … [--images <dir>]     # lock + cloud; never builds
 palm release --cluster … --seed …                      # publish the Build fact
 palm status  --cluster … --seed …                      # readiness, folded from the log
 palm secret  --path … --seed …                         # seal (--reseal after placement changes)
