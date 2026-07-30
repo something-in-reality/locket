@@ -45,6 +45,14 @@ const DETAIL_MAX: usize = 2000;
 /// Every transient switch unit matches this — the sweep's address.
 const UNIT_GLOB: &str = "belmont-switch-*.service";
 
+/// The system profile: the commit point of a converge. [`set_profile`] writes
+/// it and [`crate::genesis`] reads its absence as "this machine has never
+/// owned a generation", so the two must be the same path — a write and a look
+/// that disagree either make genesis due on every boot (a full
+/// `switch-to-configuration boot` before the mesh binds) or never due (store
+/// paths never enter the nix db, and every Deploy publishes Failed forever).
+pub const PROFILE: &str = "/nix/var/nix/profiles/system";
+
 /// The `LoadState` of a name the manager holds no unit under. Every other
 /// answer is a unit in hand, whatever state it is in.
 const NOT_FOUND: &str = "not-found";
@@ -90,7 +98,7 @@ fn realise(toplevel: &Path) -> Result<()> {
 pub fn set_profile(toplevel: &Path) -> Result<()> {
     run(
         Command::new("nix-env")
-            .args(["--profile", "/nix/var/nix/profiles/system", "--set"])
+            .args(["--profile", PROFILE, "--set"])
             .arg(toplevel),
         "setting the system profile",
     )

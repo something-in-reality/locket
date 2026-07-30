@@ -8,10 +8,9 @@
 //! BUILD that carried it.
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use belmont_log::{Fact, Fold, Log};
 use iroh_blobs::Hash;
 use mesh::endpoint::EndpointAddr;
@@ -24,11 +23,14 @@ use crate::{repo, sign, store, verify};
 /// recovery is the replay — so the name only has to be its own.
 const CONSUMER: &str = "builder";
 
-/// What one production run yields: the toplevel the Deploy names, and the
-/// whole closure's publishable facts.
+/// What one production run yields: the toplevel the Deploy names, the whole
+/// closure's publishable facts, and the pins holding the blobs those facts
+/// name until they are published. A chain that roots its own blobs — the
+/// loop's proof — leaves the pins empty.
 pub struct Built {
     pub toplevel: String,
     pub facts: Vec<PathInfo>,
+    pub pins: object::ingest::Pins,
 }
 
 /// The chain behind the loop. [`Machinery`] is the real one; the loop's
@@ -47,21 +49,34 @@ pub trait Produce: Send + Sync {
 }
 
 /// The durability wait's shape: how often to ask, and how long without
-/// progress before the pass fails loudly rather than wedging. Progress —
-/// the missing count falling — resets the clock, so a big closure on a slow
-/// wire is never timed out while it moves; only a stalled one is.
+/// progress before the pass fails loudly rather than wedging. Progress — the
+/// outstanding count falling, blobs still absent plus holders that have not
+/// answered — resets the clock, so a big closure on a slow wire is never
+/// timed out while it moves; only a stalled one is.
 pub struct Wait {
     pub poll: Duration,
     pub stall: Duration,
 }
 
+/// What the stall budget leaves above one holder's own fetch deadline: room
+/// for the poll that discovers the arrival, and for the pull to have started
+/// a tick late.
+const STALL_MARGIN: Duration = Duration::from_secs(2 * 60);
+
 impl Default for Wait {
     fn default() -> Self {
         Wait {
-            // The holders pull on replicate's 30s tick; asking faster than
-            // once past it only heats the wire.
-            poll: Duration::from_secs(10),
-            stall: Duration::from_secs(5 * 60),
+            // The holders pull on replication's own tick, so this is the
+            // rate at which anything can change; asking faster than once
+            // past it only heats the wire, and each ask costs a probe of
+            // every blob against every holder.
+            poll: object::replicate::INTERVAL,
+            // A holder's pull of one blob is bounded by `object::FETCH`, and
+            // progress here is counted in whole blobs: a single legitimately
+            // slow nar shows none for the whole of that fetch. The budget
+            // clears it, so only a transfer that is genuinely not moving
+            // fails the pass.
+            stall: object::FETCH + STALL_MARGIN,
         }
     }
 }
@@ -202,7 +217,14 @@ async fn deploy<P: Produce>(
     for fact in &built.facts {
         deps.publisher.publish(CLOSURE, fact).await?;
     }
-    durable(deps, topology, &built).await?;
+    // The facts are on the log: the blobs they name are rooted refs, and the
+    // ingest's pins hand over to persistent tags here. Before this line
+    // nothing outlives the process, so a build abandoned anywhere in it —
+    // a failed dump, a log that would not take the facts — leaves no bytes
+    // pinned for a GC that can account for neither them nor a fact naming
+    // them.
+    built.pins.root(&deps.store).await?;
+    durable(deps, topology, &built.facts).await?;
     deps.publisher
         .publish(
             DEPLOY,
@@ -223,17 +245,22 @@ async fn deploy<P: Produce>(
 /// Wait until every object host in the topology holds the whole closure —
 /// they pull what the just-published facts name; this only watches. The
 /// builder's own store holds everything it built, so it asks the others.
-/// Bounded by stall, reported every poll; an unreachable holder counts as
-/// lacking everything and is retried, never read as absent.
-async fn durable<P>(deps: &Deps<P>, topology: &Topology, built: &Built) -> Result<()> {
-    let blobs: Vec<Hash> = built
-        .facts
+/// Bounded by stall, reported every poll. A holder that did not answer is a
+/// holder that said nothing: it counts as one thing outstanding and is
+/// re-dialed on the next poll, never scored as lacking the whole closure —
+/// which would pin the count at its maximum and withhold the deploy from
+/// holders that have every byte.
+async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> Result<()> {
+    let blobs: Vec<Hash> = facts
         .iter()
         .map(|fact| {
-            Hash::from_str(&fact.blob_hash)
-                .map_err(|e| anyhow::anyhow!("blob ref of {}: {e}", fact.store_hash))
+            object::index::blob_ref(&fact.blob_hash)
+                .with_context(|| format!("in the fact for {}", fact.store_hash))
         })
         .collect::<Result<_>>()?;
+    // The holders the instruction named, for the whole of this leg. Topology
+    // rides each fact, so the pass is bound to the BUILD it started on —
+    // a promotion arrives as the next BUILD's word, not mid-wait.
     let holders = object::Peers::among(
         topology
             .object_endpoints()?
@@ -248,31 +275,35 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, built: &Built) -> Resul
     let mut moved = Instant::now();
     loop {
         let mut missing = 0;
+        let mut unreachable = 0;
         for holder in holders.others() {
-            missing +=
-                match object::probe::absent(&deps.store, &deps.endpoint, holder, &blobs).await {
-                    Ok(absent) => absent,
-                    Err(e) => {
-                        warn!(holder = %holder.id, error = format!("{e:#}"), "holder unreachable");
-                        blobs.len()
-                    }
-                };
+            match object::probe::absent(&deps.store, &deps.endpoint, holder, &blobs).await {
+                Ok(absent) => missing += absent,
+                Err(e) => {
+                    warn!(holder = %holder.id, error = format!("{e:#}"), "holder unreachable");
+                    unreachable += 1;
+                }
+            }
         }
-        if missing == 0 {
+        if missing == 0 && unreachable == 0 {
             return Ok(());
         }
         info!(
             missing,
+            unreachable,
             holders = holders.others().len(),
             "waiting for the closure to be durable"
         );
-        if missing < fewest {
-            fewest = missing;
+        // What has to fall for the wait to be making progress: blobs still
+        // absent, plus holders that have not answered at all.
+        let outstanding = missing + unreachable;
+        if outstanding < fewest {
+            fewest = outstanding;
             moved = Instant::now();
         } else if moved.elapsed() > deps.wait.stall {
             bail!(
-                "object hosts still lack {missing} blobs after {:?} without progress — \
-                 the deploy is withheld",
+                "object hosts still lack {missing} blobs with {unreachable} unreachable after \
+                 {:?} without progress — the deploy is withheld",
                 deps.wait.stall
             );
         }
@@ -387,10 +418,11 @@ impl Produce for Machinery {
             sign::closure(&self.host_root, &self.cluster, &self.host, &toplevel)?;
             Ok(toplevel)
         })?;
-        let facts = object::ingest::closure(&self.store, &toplevel).await?;
+        let ingested = object::ingest::closure(&self.store, &toplevel).await?;
         Ok(Built {
             toplevel: toplevel.display().to_string(),
-            facts,
+            facts: ingested.facts,
+            pins: ingested.pins,
         })
     }
 }
@@ -429,5 +461,16 @@ mod tests {
         assert!(consistent(&[other.clone(), mine.clone()], &mine).is_ok());
         assert!(consistent(&[other], &mine).is_err());
         assert!(consistent(&[], &mine).is_err());
+    }
+
+    /// The wait's two budgets against the machinery they watch: progress is
+    /// counted in whole blobs, so the stall budget has to clear one holder's
+    /// own fetch deadline or a single slow nar fails every pass forever; and
+    /// the poll rate is the rate at which anything can change.
+    #[test]
+    fn the_stall_budget_clears_one_holders_fetch() {
+        let wait = Wait::default();
+        assert!(wait.stall > object::FETCH);
+        assert_eq!(wait.poll, object::replicate::INTERVAL);
     }
 }

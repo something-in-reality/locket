@@ -18,10 +18,6 @@ use protocol::pool;
 
 use crate::switch;
 
-/// The system profile whose absence marks a machine that has never owned a
-/// generation.
-const PROFILE: &str = "/nix/var/nix/profiles/system";
-
 /// A genesis due: the toplevel the pool names, and the registration that
 /// makes its paths valid to nix.
 #[derive(Debug, PartialEq)]
@@ -32,9 +28,11 @@ pub struct Genesis {
 
 /// The look: a pool carrying a genesis closure, on a machine with no system
 /// generation yet. Anything else — a log-converged host, or a genesis host
-/// on its second boot — owes nothing here.
+/// on its second boot — owes nothing here. The profile read here is the one
+/// [`switch::set_profile`] writes, which is what makes the look and the
+/// commit point the same fact.
 pub fn due() -> Option<Genesis> {
-    due_at(Path::new(pool::MOUNT), Path::new(PROFILE))
+    due_at(Path::new(pool::MOUNT), Path::new(switch::PROFILE))
 }
 
 fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {

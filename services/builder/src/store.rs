@@ -126,6 +126,28 @@ fn belmont_flake() -> String {
     }
 }
 
+/// Where a build's out-link lands. `nix build --no-link` roots nothing, and a
+/// builder host runs nix with `min-free` armed, so nix's own auto-GC may
+/// collect a just-built closure in the window between the build and the
+/// deploy that roots it in the object plane. The link is the standard root:
+/// one per (host, attribute), so the next build of the same one replaces it,
+/// which is how the root is released.
+const OUT_LINKS: &str = "/var/lib/belmont-builder/roots";
+
+/// The out-link for one host's attribute, in a directory that exists. `palm
+/// build` runs as the operator wherever they are, so a home the state
+/// directory refuses falls back to a temporary one — the root still spans the
+/// invocation that needs it.
+fn out_link(host: &str, attr: &str) -> Result<PathBuf> {
+    let mut dir = PathBuf::from(OUT_LINKS);
+    if std::fs::create_dir_all(&dir).is_err() {
+        dir = std::env::temp_dir().join("belmont-builder-roots");
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("making the build roots at {}", dir.display()))?;
+    }
+    Ok(dir.join(format!("{host}.{attr}")))
+}
+
 /// One host's composition: the pinned tree, the lock it reads, and the two
 /// derived arguments that ride beside it. Both invocations meet in this
 /// type — `palm build` fills it from the seed, the duty from its credential
@@ -173,19 +195,22 @@ impl Compose<'_> {
             trusted = serde_json::to_string(self.trusted).context("rendering the trusted keys")?,
             host = self.host,
         );
+        let link = out_link(self.host, attr)?;
         let out = proc::output(
-            Command::new("nix").args([
-                "build",
-                "--no-link",
-                "--print-out-paths",
-                "--impure",
-                "--max-jobs",
-                &self.jobs.to_string(),
-                "--cores",
-                &self.cores.to_string(),
-                "--expr",
-                &expr,
-            ]),
+            Command::new("nix")
+                .args([
+                    "build",
+                    "--out-link",
+                    &link.display().to_string(),
+                    "--print-out-paths",
+                    "--impure",
+                    "--max-jobs",
+                    &self.jobs.to_string(),
+                    "--cores",
+                    &self.cores.to_string(),
+                    "--expr",
+                ])
+                .arg(&expr),
             "nix build",
         )?;
         Ok(PathBuf::from(out.trim()))

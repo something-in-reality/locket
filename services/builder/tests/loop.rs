@@ -80,6 +80,9 @@ impl Produce for Fake {
         let store_hash = store_hash(host, revision);
         Ok(Built {
             toplevel: format!("/nix/store/{store_hash}-toplevel"),
+            // This chain writes its own persistent tag above, so it hands the
+            // duty nothing left to root.
+            pins: object::ingest::Pins::default(),
             facts: vec![PathInfo {
                 store_path: format!("/nix/store/{store_hash}-toplevel"),
                 store_hash,
@@ -182,9 +185,10 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         let (store, ep) = (store_b.clone(), ep_b.clone());
         let peers = Peers::among([ep_a.addr(), ep_b.addr()], ep.id());
         assert!(peers.hosting());
+        let (_peers_tx, peers_rx) = tokio::sync::watch::channel(peers);
         tokio::spawn(async move {
             loop {
-                object::replicate::sync(&store, &ep, &peers).await.ok();
+                object::replicate::sync(&store, &ep, &peers_rx).await.ok();
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         });

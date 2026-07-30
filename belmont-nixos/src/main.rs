@@ -24,16 +24,41 @@ use tracing::{info, warn};
 
 const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel>";
 
-/// The daemon's QUIC socket — fixed so the firewall can name it; the module
-/// in `nix/`, one directory away, opens exactly this and mDNS. Daemon
+/// The daemon's QUIC socket — fixed so the firewall can name it, from the one
+/// copy the module in `nix/` opens (`protocol/machine.json`). Daemon
 /// vocabulary: mesh binds wherever it is told.
-const PORT: u16 = 8012;
+const PORT: u16 = protocol::machine::MESH_PORT;
 
 /// The seam runtime plugs into when apps land: wasm guests arrive as further
 /// entries in this table — `runtime` is a handler source, never the host.
 /// Until it lands, the table passes through unchanged.
 fn guests(handlers: Handlers) -> Handlers {
     handlers
+}
+
+/// One supervised duty task and the name a failure is reported under.
+type Task = (&'static str, tokio::task::JoinHandle<()>);
+
+/// Wait for the first of `tasks` to end, and say what ending means. Every one
+/// of them loops forever by construction — the retry lives inside the loop —
+/// so a handle that completes at all is a task that died, and a panic tokio
+/// caught is the usual way. Failing the process is what makes
+/// `Restart=on-failure` mean anything: a dropped handle leaves the unit green
+/// with replication, the cache, the index or the builder gone for the
+/// process's whole life.
+async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
+    let mut watching = tokio::task::JoinSet::new();
+    for (what, handle) in tasks {
+        watching.spawn(async move { (what, handle.await) });
+    }
+    match watching.join_next().await {
+        Some(Ok((what, Ok(())))) => {
+            anyhow::anyhow!("the {what} task ended, and it was to run forever")
+        }
+        Some(Ok((what, Err(e)))) => anyhow::anyhow!("the {what} task died: {e}"),
+        Some(Err(e)) => anyhow::anyhow!("a duty's own supervisor died: {e}"),
+        None => anyhow::anyhow!("the daemon supervises no duty tasks at all"),
+    }
 }
 
 fn main() -> Result<()> {
@@ -163,12 +188,20 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     }
     let router = guests(handlers).serve(endpoint.clone())?;
 
+    // Every duty that runs beside the foreground one is spawned and
+    // supervised: a task that ends is a subsystem gone, and this process
+    // must die for the unit to restart it.
+    let mut tasks: Vec<Task> = Vec::new();
+
     // Replication runs on every member; each tick reads the watched peers
     // and pulls exactly when this host is among the object hosts.
-    tokio::spawn(object::replicate::run(
-        store.clone(),
-        endpoint.clone(),
-        peers_rx.clone(),
+    tasks.push((
+        "replication",
+        tokio::spawn(object::replicate::run(
+            store.clone(),
+            endpoint.clone(),
+            peers_rx.clone(),
+        )),
     ));
 
     // The binary cache: nix substitutes every member through its own daemon;
@@ -182,7 +215,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
     let cache_store = store.clone();
     let cache_endpoint = endpoint.clone();
-    tokio::spawn(async move {
+    let cache = tokio::spawn(async move {
         let mut backoff = retry::Backoff::new();
         let mut bound = Some(listener);
         loop {
@@ -210,6 +243,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
             tokio::time::sleep(backoff.after(started.elapsed())).await;
         }
     });
+    tasks.push(("binary cache", cache));
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
     let book = converge::Book {
@@ -221,7 +255,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = duties(&reach, &config, &credential, &store, &book) => result?,
+        result = duties(&reach, &config, &credential, &store, &book, tasks) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
@@ -230,20 +264,23 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
 /// The duty loops — every one of them rounds of dial-and-follow with the
 /// backoff between, so a log outage is waited out with a slow knock and
-/// recovery is a fresh replay. The converge duty runs in the foreground;
-/// no committed positions exist anywhere, and a restarted daemon re-derives.
+/// recovery is a fresh replay. The converge duty runs in the foreground and
+/// every other is supervised beside it, `tasks` carrying the ones the caller
+/// already started; no committed positions exist anywhere, and a restarted
+/// daemon re-derives.
 async fn duties(
     reach: &log::Reach,
     config: &Config,
     credential: &Credential,
     store: &object::Store,
     book: &converge::Book,
+    mut tasks: Vec<Task>,
 ) -> Result<()> {
     // The index fold: closure and deploy facts behind the binary cache,
     // forever.
     let index_reach = reach.clone();
     let index_store = store.clone();
-    tokio::spawn(async move {
+    let index = tokio::spawn(async move {
         let mut backoff = retry::Backoff::new();
         loop {
             let started = std::time::Instant::now();
@@ -264,6 +301,7 @@ async fn duties(
             tokio::time::sleep(backoff.after(started.elapsed())).await;
         }
     });
+    tasks.push(("index fold", index));
 
     // The builder duty, gated by its config section — rendered exactly onto
     // the lock's builder hosts. A failed pass (a broken build, a stalled
@@ -276,7 +314,7 @@ async fn duties(
         let duty_reach = reach.clone();
         let store = store.clone();
         let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
-        tokio::spawn(async move {
+        let duty = tokio::spawn(async move {
             let mut backoff = retry::Backoff::new();
             loop {
                 let started = std::time::Instant::now();
@@ -291,9 +329,13 @@ async fn duties(
                 tokio::time::sleep(backoff.after(started.elapsed())).await;
             }
         });
+        tasks.push(("builder duty", duty));
     }
 
-    converge::run(reach, &switch::Systemd, &credential.host, book).await
+    tokio::select! {
+        result = converge::run(reach, &switch::Systemd, &credential.host, book) => result,
+        e = supervise(tasks) => Err(e),
+    }
 }
 
 /// One builder round: two connections of the duty's own, the machinery
