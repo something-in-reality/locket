@@ -1,14 +1,15 @@
 //! GC: mark-and-sweep over the fold, through the blob store's tag machinery.
-//! The mark is a fresh bounded replay; a fold that cannot complete — log
-//! unreachable, a corrupt fact, a deploy awaiting its facts — aborts the
-//! sweep by construction.
+//! The mark is a fresh bounded replay; a replay that cannot complete — the log
+//! unreachable, a read that failed mid-flight — aborts the sweep by
+//! construction, because deleting on a partial state is the one unrecoverable
+//! move. A fact the fold cannot resolve is a different thing: it names no
+//! blob, so it protects none, and [`read`] warns and marks the rest.
 
 use std::collections::{BTreeSet, HashSet};
-use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result};
 use belmont_log::Log;
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
@@ -121,9 +122,8 @@ pub(crate) fn protect(
 /// must survive. The sweep that follows deletes what is neither tagged nor
 /// returned here.
 pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashSet<Hash>> {
-    // A replay of its own, and a strict one: a fact that does not decode
-    // fails it, because deleting on a partial state is the one unrecoverable
-    // move.
+    // A replay of its own: a read that failed mid-flight fails it, because
+    // deleting on a partial state is the one unrecoverable move.
     let index = index::replay(log).await?;
     // Fact-time against fact-time decides rooting and supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
@@ -132,7 +132,7 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
         .duration_since(UNIX_EPOCH)
         .context("the clock predates the epoch")?
         .as_micros() as u64;
-    let marked = read(&index.read().expect("index lock"), grace, now)?;
+    let marked = read(&index.read().expect("index lock"), grace, now);
 
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
     // else the fold can account for. Deleting a superseded ref's tag is its
@@ -166,43 +166,60 @@ struct Marked {
     keep: HashSet<Hash>,
     /// Those of them the deploy plane roots, which carry a persistent tag.
     rooted: BTreeSet<Hash>,
-    /// Every blob some fact names — the only tags this replay may judge.
-    /// Ingest writes its tag before it publishes, so a `root/…` tag on a blob
-    /// no fact names is a build in flight that this replay is simply too old
-    /// to see, and deleting it deletes bytes no member can fetch back. An
-    /// unparsable blob ref names no tag either way.
+    /// Every blob some fact names — the only tags this replay may judge. A
+    /// `root/…` tag on a blob no fact names belongs to work this replay is
+    /// simply too old to see: an ingest whose facts landed after the replay
+    /// was taken, or a replica that just arrived. Deleting it deletes bytes
+    /// no member can fetch back. An unparsable blob ref names no tag either
+    /// way.
     known: HashSet<Hash>,
 }
 
-fn read(state: &index::State, grace: u64, now: u64) -> Result<Marked> {
+/// The fold's verdict, read tolerantly. A deploy still awaiting its facts,
+/// or a fact whose blob ref is not a hash, is warned about and skipped: it
+/// names no blob, so it protects none, and the sweep proceeds on what the log
+/// does say. Failing here instead would abort every sweep on every member for
+/// as long as the fact stood — and the topics never expire and members are
+/// denied purge, so only the seed-holder could ever clear it.
+///
+/// Skipping is safe because it withholds no protection: a store hash with no
+/// fact is a blob this replay knows nothing about, and [`Marked::known`] is
+/// what keeps such a blob's ingest tag alive.
+fn read(state: &index::State, grace: u64, now: u64) -> Marked {
     let live = state.liveness(grace, now);
-    if !live.held.is_empty() {
-        let held: Vec<&str> = live.held.iter().map(|h| h.closure.as_str()).collect();
-        bail!("{} deploys await facts ({})", held.len(), held.join(", "));
+    for held in &live.held {
+        warn!(
+            host = %held.host,
+            closure = %held.closure,
+            missing = held.missing.len(),
+            "a deploy awaits facts — the sweep marks what the log names and no more"
+        );
     }
-    let blob = |store_hash: &str| -> Result<Hash> {
-        let info = state
-            .info(store_hash)
-            .with_context(|| format!("liveness names `{store_hash}` without a fact"))?;
-        Hash::from_str(&info.blob_hash).map_err(|e| anyhow!("blob ref of {store_hash}: {e}"))
+    let blob = |store_hash: &str| -> Option<Hash> {
+        let info = state.info(store_hash)?;
+        match index::blob_ref(&info.blob_hash) {
+            Ok(hash) => Some(hash),
+            Err(e) => {
+                warn!(
+                    store_hash,
+                    error = format!("{e:#}"),
+                    "a fact's blob ref names no blob — nothing of it to keep"
+                );
+                None
+            }
+        }
     };
-    let rooted: BTreeSet<Hash> = live
-        .rooted
-        .iter()
-        .map(|hash| blob(hash))
-        .collect::<Result<_>>()?;
+    let rooted: BTreeSet<Hash> = live.rooted.iter().filter_map(|hash| blob(hash)).collect();
     let mut keep: HashSet<Hash> = rooted.iter().copied().collect();
-    for hash in live.grace.keys() {
-        keep.insert(blob(hash)?);
-    }
-    Ok(Marked {
+    keep.extend(live.grace.keys().filter_map(|hash| blob(hash)));
+    Marked {
         keep,
         rooted,
         known: state
             .blobs()
-            .filter_map(|blob| Hash::from_str(blob).ok())
+            .filter_map(|blob| index::blob_ref(blob).ok())
             .collect(),
-    })
+    }
 }
 
 #[cfg(test)]

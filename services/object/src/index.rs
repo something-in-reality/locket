@@ -5,10 +5,12 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use belmont_log::{Fold, Log};
+use iroh_blobs::Hash;
 use protocol::{CLOSURE, DEPLOY, Deploy, PathInfo};
 
 /// The folded state, shared with the cache and the duty loops.
@@ -212,6 +214,21 @@ pub fn store_hash(name: &str) -> Option<String> {
     }
 }
 
+/// The blob a fact's ref names — the one reading of `blob_hash`, which is a
+/// bare string off the wire. `Hash::from_str` decodes into a fixed 32-byte
+/// buffer and its decoder *panics* rather than erring when the input cannot
+/// fill it, so the two lengths that can are checked first: 64 hex characters,
+/// which is what `Hash` renders itself as, or 52 base32.
+pub fn blob_ref(blob_hash: &str) -> Result<Hash> {
+    if !matches!(blob_hash.len(), 52 | 64) {
+        bail!(
+            "a blob ref is 64 hex or 52 base32 characters, not {} (`{blob_hash}`)",
+            blob_hash.len()
+        );
+    }
+    Hash::from_str(blob_hash).map_err(|e| anyhow!("blob ref `{blob_hash}`: {e}"))
+}
+
 /// The service's one read of the log: the closure facts, and the deploys that
 /// root them.
 fn reduce(index: Index) -> Fold<Index> {
@@ -289,6 +306,22 @@ mod tests {
             .iter()
             .map(|h| u8::from_str_radix(&h[31..], 16).unwrap())
             .collect()
+    }
+
+    /// A blob ref is a bare string a publisher chose, and the decoder behind
+    /// `Hash::from_str` panics on a length it cannot fill: every reading of
+    /// one goes through the guard, which returns an error the caller can
+    /// quarantine.
+    #[test]
+    fn a_blob_ref_of_any_length_is_an_error_and_never_a_panic() {
+        let blob = Hash::new(b"nar bytes");
+        assert_eq!(blob_ref(&blob.to_string()).unwrap(), blob);
+        for wrong in ["", "not a blob ref", &"f".repeat(63), &"f".repeat(65)] {
+            let err = format!("{:#}", blob_ref(wrong).unwrap_err());
+            assert!(err.contains("blob ref"), "{err}");
+        }
+        // The right length and the wrong alphabet is the decoder's own error.
+        assert!(blob_ref(&"z".repeat(64)).is_err());
     }
 
     /// 1 → 2 → 3 with 4 beside them, deployed at 1: the deploy roots the

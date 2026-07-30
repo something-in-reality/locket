@@ -5,10 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use iroh_blobs::Hash;
+use iroh_blobs::api::TempTag;
 use protocol::PathInfo;
 use serde::Deserialize;
 
@@ -28,51 +27,92 @@ struct Info {
     ca: Option<String>,
 }
 
+/// One ingest, whole: the closure's facts and the pins holding the blobs
+/// those facts name. Nothing here is rooted yet — [`Pins::root`] is the
+/// handoff, taken once the facts are on the log.
+pub struct Ingested {
+    pub facts: Vec<PathInfo>,
+    pub pins: Pins,
+}
+
+/// The blobs an ingest wrote or reused, pinned for as long as this value
+/// lives. Dropping it releases them, so an ingest that failed part way — or
+/// whose facts never reached the log — leaves nothing rooted and the sweep
+/// collects the bytes on its own schedule. A persistent tag, by contrast, is
+/// an unconditional GC root with no age and no expiry: written before the
+/// publish it would outlive every abandoned build, invisible to a mark that
+/// can account for neither the blob nor a fact naming it.
+#[derive(Default)]
+pub struct Pins {
+    held: Vec<TempTag>,
+}
+
+impl Pins {
+    /// The facts have landed: every blob they name is a rooted ref now, so
+    /// each takes its persistent tag and the pins are released.
+    pub async fn root(self, store: &Store) -> Result<()> {
+        for pin in &self.held {
+            let blob = pin.hash();
+            store
+                .blobs
+                .tags()
+                .set(gc::root_tag(&blob), blob)
+                .await
+                .with_context(|| format!("rooting the ingested nar {blob}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// Ingest `toplevel`'s closure and return the whole closure's facts — one
-/// per store path, publishable as they are. A path the index already
-/// carries whose blob this store already holds keeps its indexed fact and
-/// is spared the dump alone: re-publication is idempotent by store hash,
-/// and refreshing a still-unrooted path's fact is what keeps it inside the
-/// grace window while a rebuild is in flight.
-pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
+/// per store path, publishable as they are — with every blob they name
+/// pinned until the caller publishes them.
+///
+/// The record is always the fresh `nix path-info` one: it carries the
+/// signatures the sign step just wrote, and republishing an indexed fact
+/// would freeze whoever signed the path first into the index — a builder
+/// since decommissioned and dropped from `trusted-public-keys` makes every
+/// member refuse the path, and no rebuild would fix it. What the index buys
+/// is the dump: a store path's NAR is a function of the path, so a blob this
+/// store already holds under the indexed ref is the same bytes.
+pub async fn closure(store: &Store, toplevel: &Path) -> Result<Ingested> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
+    let mut pins = Pins::default();
     for (path, info) in paths {
         let store_hash =
             index::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
-        let known = store
+        let indexed = store
             .index
             .read()
             .expect("index lock")
             .info(&store_hash)
-            .cloned();
-        if let Some(fact) = known {
-            let blob = Hash::from_str(&fact.blob_hash)
-                .map_err(|e| anyhow::anyhow!("indexed blob ref for {path}: {e}"))?;
-            if store.blobs.blobs().has(blob).await? {
-                facts.push(fact);
-                continue;
+            .and_then(|fact| index::blob_ref(&fact.blob_hash).ok());
+        let blob = match indexed {
+            Some(blob) if store.blobs.blobs().has(blob).await? => {
+                pins.held.push(
+                    store
+                        .blobs
+                        .tags()
+                        .temp_tag(blob)
+                        .await
+                        .with_context(|| format!("pinning the held nar of {path}"))?,
+                );
+                blob
             }
-        }
-        let nar = tokio::task::block_in_place(|| dump(&path))?;
-        // Persistent, not temporary. A sweep reads its roots only after the
-        // protect callback returns, and that callback's replay was taken
-        // before these facts existed — so between here and the publish below
-        // a tag is the only thing that says these bytes are wanted. The temp
-        // tag holds the gap until the persistent one is written.
-        let held = store
-            .blobs
-            .add_bytes(nar)
-            .temp_tag()
-            .await
-            .with_context(|| format!("ingesting the nar of {path}"))?;
-        let blob = held.hash();
-        store
-            .blobs
-            .tags()
-            .set(gc::root_tag(&blob), blob)
-            .await
-            .with_context(|| format!("tagging the nar of {path}"))?;
+            _ => {
+                let nar = tokio::task::block_in_place(|| dump(&path))?;
+                let held = store
+                    .blobs
+                    .add_bytes(nar)
+                    .temp_tag()
+                    .await
+                    .with_context(|| format!("ingesting the nar of {path}"))?;
+                let blob = held.hash();
+                pins.held.push(held);
+                blob
+            }
+        };
         facts.push(PathInfo {
             store_hash,
             nar_hash: info.nar_hash,
@@ -88,7 +128,7 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Vec<PathInfo>> {
             store_path: path,
         });
     }
-    Ok(facts)
+    Ok(Ingested { facts, pins })
 }
 
 /// The whole closure's narinfo fields in one query.

@@ -5,7 +5,6 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
@@ -26,8 +25,9 @@ use tracing::{debug, warn};
 
 use crate::{ALPN, Peers, Store};
 
-/// Where the cache binds — every member's own substituter.
-pub const ADDR: &str = "127.0.0.1:8090";
+/// Where the cache binds — every member's own substituter, from the one copy
+/// the member's nix settings are rendered from (`protocol/machine.json`).
+pub const ADDR: &str = protocol::machine::CACHE;
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
 /// Either cache 404s on the other's paths, so the order decides only who pays
@@ -144,7 +144,9 @@ fn narinfo(fact: &PathInfo) -> String {
 /// Stream a nar from the local blob store, reading through the mesh first
 /// when this member doesn't hold it.
 async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
-    let Ok(hash) = Hash::from_str(hex) else {
+    // The path is whatever nix asked for, so the ref is parsed the same
+    // guarded way a fact's is.
+    let Ok(hash) = crate::index::blob_ref(hex) else {
         return Ok(not_found());
     };
     // A sweep runs on its own schedule, and only what is tagged survives one.

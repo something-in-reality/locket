@@ -6,8 +6,7 @@
 //! fetched only rooted blobs would wait on the builder waiting on it.
 //! Nothing pushes — a host that lacks bytes goes and gets them.
 
-use std::str::FromStr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use iroh_blobs::Hash;
@@ -16,8 +15,17 @@ use tracing::{info, warn};
 
 use crate::{ALPN, Peers, Store, gc};
 
-/// How often an object host reconciles its holdings against the fold.
-const INTERVAL: Duration = Duration::from_secs(30);
+/// How often an object host reconciles its holdings against the fold. Also
+/// what the builder's durability wait paces itself by: holders pull on this
+/// tick, so asking faster than once past it only heats the wire.
+pub const INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long one pass may run before it stops and lets the next tick derive
+/// afresh. Fetches are serial and each may cost [`crate::FETCH`], so a
+/// joining host with ten thousand wanted blobs and two unreachable peers
+/// computes a pass longer than the cluster will live; a pass that ends is a
+/// pass whose peer set, wanted set and role are all read again.
+const PASS: Duration = Duration::from_secs(30 * 60);
 
 /// The duty loop: reconcile forever. Every member runs it; each tick reads
 /// the peers the deploy fold currently derives and pulls exactly when this
@@ -28,8 +36,7 @@ const INTERVAL: Duration = Duration::from_secs(30);
 pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Receiver<Peers>) {
     loop {
         tokio::time::sleep(INTERVAL).await;
-        let peers = peers.borrow().clone();
-        if !peers.hosting() {
+        if !peers.borrow().hosting() {
             continue;
         }
         if let Err(e) = sync(&store, &endpoint, &peers).await {
@@ -40,8 +47,16 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
 
 /// One pass: fetch every live blob this store lacks, tagging each arrival.
 /// Returns how many blobs arrived. Held deploys resolve on later passes as
-/// their facts land — a partial rooted set only defers fetches.
-pub async fn sync(store: &Store, endpoint: &Endpoint, peers: &Peers) -> Result<usize> {
+/// their facts land — a partial rooted set only defers fetches. Bounded by
+/// [`PASS`], and the peers are read from the watch at every blob rather than
+/// snapshotted: a pass long enough to matter is a pass long enough for the
+/// cluster to have moved, and dialing an endpoint that left it — or pulling
+/// after this host's own demotion — is work nothing asked for.
+pub async fn sync(
+    store: &Store,
+    endpoint: &Endpoint,
+    peers: &tokio::sync::watch::Receiver<Peers>,
+) -> Result<usize> {
     // Fact-time decides liveness; the wall clock enters only to ask "has
     // grace elapsed", the same one honest read GC's mark takes.
     let now = SystemTime::now()
@@ -55,14 +70,41 @@ pub async fn sync(store: &Store, endpoint: &Endpoint, peers: &Peers) -> Result<u
             .iter()
             .chain(live.grace.keys())
             .filter_map(|hash| state.info(hash))
-            .map(|info| {
-                Hash::from_str(&info.blob_hash)
-                    .map_err(|e| anyhow!("blob ref of {}: {e}", info.store_hash))
+            // A blob ref that is not a hash names no blob to fetch. It is
+            // warned about and skipped, never propagated: one malformed fact
+            // would otherwise take the whole wanted set with it and no blob
+            // would ever be fetched again — a wedge only the seed-holder
+            // could clear, on a topic nobody may purge.
+            .filter_map(|info| match crate::index::blob_ref(&info.blob_hash) {
+                Ok(hash) => Some(hash),
+                Err(e) => {
+                    warn!(
+                        store_hash = %info.store_hash,
+                        error = format!("{e:#}"),
+                        "a fact's blob ref names no blob — nothing to fetch for it"
+                    );
+                    None
+                }
             })
-            .collect::<Result<_>>()?
+            .collect()
     };
+    let started = Instant::now();
     let mut fetched = 0;
     for blob in wanted {
+        if started.elapsed() > PASS {
+            warn!(
+                fetched,
+                "the replication pass reached {PASS:?} — the next tick continues it"
+            );
+            break;
+        }
+        // The role and the peer set as they are now, not as they were when
+        // the pass began.
+        let peers = peers.borrow().clone();
+        if !peers.hosting() {
+            info!("this host is no longer an object host — the pass ends here");
+            break;
+        }
         if store.blobs.blobs().has(blob).await? {
             continue;
         }

@@ -223,6 +223,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let peers = Peers::among([host, ep_b.addr()], us);
     assert!(peers.hosting(), "B reads its role out of the host list");
     assert_eq!(peers.others().len(), 1, "and never asks itself");
+    let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
 
     assert_eq!(
         object::replicate::sync(&store_b, &ep_b, &peers)
@@ -267,16 +268,43 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let hash = Hash::from_str(&fact.blob_hash).unwrap();
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
-    // A Deploy naming a closure whose facts never arrived HOLDS: the fold
-    // cannot complete, and the sweep aborts by construction.
+    // One fact nobody can resolve is quarantined, never a wedge. A Deploy
+    // naming a closure whose facts never arrive, and a fact whose blob ref is
+    // not a hash, each name no blob — so each is warned about and the mark
+    // goes on marking what the log does say. Aborting instead would stop GC
+    // on every member for as long as the fact stood, and the topics never
+    // expire and no member may purge them.
     log.publish(
         DEPLOY,
         &deploy("c", &format!("/nix/store/{}-ghost", "z".repeat(32))),
     )
     .await
     .unwrap();
-    let err = store_b.mark().await.unwrap_err();
-    assert!(format!("{err:#}").contains("await facts"), "{err:#}");
+    let mangled = "d".repeat(32);
+    log.publish(
+        CLOSURE,
+        &PathInfo {
+            blob_hash: "not a blob ref".into(),
+            store_hash: mangled.clone(),
+            store_path: format!("/nix/store/{mangled}-hello-1.0"),
+            references: vec![],
+            ..fact.clone()
+        },
+    )
+    .await
+    .unwrap();
+    log.publish(
+        DEPLOY,
+        &deploy("d", &format!("/nix/store/{mangled}-hello-1.0")),
+    )
+    .await
+    .unwrap();
+    let keep = store_b
+        .mark()
+        .await
+        .expect("an unresolvable fact aborted every sweep on this member");
+    assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
+    assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
 }
 
 /// Publication is what obliges a holder; the deploy comes after. The
@@ -337,14 +365,30 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
         1
     );
 
-    until("the fact never reached B's fold", async || {
-        store_b.index.read().unwrap().info(&store_hash).is_some()
+    // One malformed fact must not take the pass with it: a blob ref that is
+    // not a hash names nothing to fetch, and every blob that does have one is
+    // still fetched. Propagating it instead would mean no blob is ever
+    // fetched again on this member.
+    let mangled = "c".repeat(32);
+    log.publish(
+        CLOSURE,
+        &PathInfo {
+            blob_hash: "not a blob ref".into(),
+            ..fact(&mangled, tag.hash, 1)
+        },
+    )
+    .await
+    .unwrap();
+    until("the facts never reached B's fold", async || {
+        let index = store_b.index.read().unwrap();
+        index.info(&store_hash).is_some() && index.info(&mangled).is_some()
     })
     .await;
 
     // No Deploy roots the closure, and the holder pulls it anyway — the
     // grace window is what makes a published fact live.
     let peers = Peers::among([host_a, host_b.clone()], ep_b.id());
+    let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
     assert_eq!(
         object::replicate::sync(&store_b, &ep_b, &peers)
             .await

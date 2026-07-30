@@ -14,45 +14,91 @@ use mesh::{Endpoint, endpoint::EndpointAddr};
 
 use crate::{ALPN, Store};
 
-/// How long one whole probe — the dial and every observe — may take. The
-/// answers are single bitfields, so a healthy peer sits far inside this
-/// whatever the closure's size; a wedged one costs the deadline and reads
-/// as unreachable, which the caller retries.
-const PROBE: Duration = Duration::from_secs(60);
+/// How long the dial and the first answer may take — the fixed part of a
+/// probe, before any of the closure is asked about.
+const REACH: Duration = Duration::from_secs(30);
+
+/// What each blob adds to the budget. The work a probe does is round trips,
+/// not bytes, so its cost scales with the closure: a NixOS toplevel is
+/// thousands of paths, and a flat bound would time out on every one of them
+/// against a healthy holder — which the caller reads as a holder that lacks
+/// everything.
+const PER_BLOB: Duration = Duration::from_millis(100);
+
+/// How many observes ride the one connection together. The answers are
+/// single bitfields, so a closure's worth of them is a batch of round trips
+/// rather than a queue of them.
+const CONCURRENCY: usize = 32;
+
+/// How long a probe of `blobs` many may take.
+fn budget(blobs: usize) -> Duration {
+    REACH + PER_BLOB * u32::try_from(blobs).unwrap_or(u32::MAX)
+}
 
 /// How many of `blobs` the peer does not completely hold. One dial, one
-/// observe per blob, [`PROBE`] bounding the lot; a transport failure is the
-/// caller's to retry, never read as absence.
+/// observe per blob, [`CONCURRENCY`] of them in flight and [`budget`]
+/// bounding the lot; a transport failure is the caller's to retry, never read
+/// as absence.
 pub async fn absent(
     store: &Store,
     endpoint: &Endpoint,
     peer: &EndpointAddr,
     blobs: &[Hash],
 ) -> Result<usize> {
+    let budget = budget(blobs.len());
     let ask = async {
         let connection = endpoint
             .connect(peer.clone(), ALPN)
             .await
             .context("dialing the object host")?;
+        // Owned, not borrowed: the duty that calls this hands its whole pass
+        // to a boxed future, and a borrow taken across the concurrency here
+        // is what trips rustc's higher-ranked `Send` inference there.
+        let answers = futures_util::stream::iter(blobs.to_vec())
+            .map(|blob| {
+                let connection = connection.clone();
+                async move {
+                    let stream = store
+                        .blobs
+                        .remote()
+                        .observe(connection, ObserveRequest::new(blob));
+                    futures_util::pin_mut!(stream);
+                    let current = stream
+                        .next()
+                        .await
+                        .transpose()
+                        .with_context(|| format!("observing {blob}"))?;
+                    Result::<bool>::Ok(!current.is_some_and(|bitfield| bitfield.is_complete()))
+                }
+            })
+            .buffer_unordered(CONCURRENCY);
+        futures_util::pin_mut!(answers);
         let mut absent = 0;
-        for blob in blobs {
-            let stream = store
-                .blobs
-                .remote()
-                .observe(connection.clone(), ObserveRequest::new(*blob));
-            futures_util::pin_mut!(stream);
-            let current = stream
-                .next()
-                .await
-                .transpose()
-                .with_context(|| format!("observing {blob}"))?;
-            if !current.is_some_and(|bitfield| bitfield.is_complete()) {
+        while let Some(lacks) = answers.next().await {
+            if lacks? {
                 absent += 1;
             }
         }
         Ok(absent)
     };
-    tokio::time::timeout(PROBE, ask)
+    tokio::time::timeout(budget, ask)
         .await
-        .map_err(|_| anyhow!("no answer from {} within {PROBE:?}", peer.id))?
+        .map_err(|_| anyhow!("no answer from {} within {budget:?}", peer.id))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The budget is the work. A NixOS toplevel is one to five thousand
+    /// paths, and the flat minute a probe used to carry could not answer for
+    /// them at any real round-trip time — which the caller scored as a holder
+    /// lacking the whole closure.
+    #[test]
+    fn the_budget_scales_with_the_closure() {
+        assert_eq!(budget(0), REACH);
+        assert!(budget(1500) > Duration::from_secs(2 * 60));
+        assert!(budget(5000) > Duration::from_secs(8 * 60));
+        assert!(budget(5000) > budget(1500));
+    }
 }

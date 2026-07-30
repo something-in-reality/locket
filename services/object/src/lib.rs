@@ -29,6 +29,8 @@ use iroh_blobs::{BlobsProtocol, Hash};
 
 pub use gc::{Policy, Retention, SWEEP, root_tag};
 pub use index::Index;
+/// The object service's wire: iroh-blobs' own protocol, served and dialed
+/// under the name that crate publishes it as.
 pub use iroh_blobs::ALPN;
 pub use peers::Peers;
 
@@ -55,8 +57,10 @@ where
 /// How long fetching one blob across the mesh may take — replication's pull
 /// and the cache's read-through. A stalled peer costs this much, then the
 /// next peer or the next pass takes over; a healthy transfer of the largest
-/// single nar sits far inside it.
-pub(crate) const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// single nar sits far inside it. Public because the builder's durability
+/// wait must clear it: progress there is counted in whole blobs, so a
+/// legitimately slow nar shows none for the whole of one of these.
+pub const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// One member's holdings: the blobs it has and the index it folded them
 /// against. Cloning shares both.
@@ -71,7 +75,7 @@ pub struct Store {
 
 impl Store {
     /// Open the store at `dir` under `policy`. GC is live from the first
-    /// sweep: the mark folds the policy's log, and a fold that cannot
+    /// sweep: the mark replays the policy's log, and a replay that cannot
     /// complete aborts the sweep rather than deleting on a partial state.
     pub async fn open(dir: &Path, policy: Policy) -> Result<Self> {
         // The protect callback has to exist before the store it protects, so
@@ -122,5 +126,17 @@ impl Store {
             .await
             .context("dialing the log for the mark")?;
         gc::mark(&log, &self.blobs, self.grace).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The ALPN is iroh-blobs' own and this is where it is pinned: an
+    /// iroh-blobs bump that moves it would make members mid-rollout mutually
+    /// unreachable on the object wire, and the symptom — "object hosts still
+    /// lack N blobs" — names durability rather than the protocol.
+    #[test]
+    fn the_object_wire_is_the_alpn_iroh_blobs_publishes() {
+        assert_eq!(super::ALPN, b"/iroh-bytes/4");
     }
 }
