@@ -15,13 +15,21 @@ use iggy_common::{
     IggyErrorDiscriminants, UserClient,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use tokio::sync::Mutex;
 use tracing::error;
 
 /// The request frame prefixes the command code; the length counts it.
 const CODE_LENGTH: usize = 4;
 const RESPONSE_HEADER_LENGTH: usize = 8;
+
+/// The largest response this transport will allocate for. The length is a
+/// `u32` off the wire and the peer is whichever endpoint a Deploy fact named,
+/// so a bare `as usize` zero-fills up to 4 GiB of this member's memory on one
+/// header. The bound clears every real answer by orders of magnitude — a poll
+/// draws a thousand records of protobuf facts — so exceeding it is a peer
+/// claiming something the log does not hold.
+const MAX_RESPONSE: u32 = 64 * 1024 * 1024;
 
 /// How long reaching the broker across the mesh may take — the connect and
 /// the stream open together. An unreachable log host costs this much per
@@ -205,6 +213,7 @@ impl MeshClient {
 
         let stream = self.stream.clone();
         let deadline = self.exchange;
+        let broker = self.broker.id;
         // The exchange runs in its own task: a caller dropped mid-exchange
         // would otherwise abandon the stream half-written and desync every
         // request behind it.
@@ -245,7 +254,7 @@ impl MeshClient {
                 if length <= 1 {
                     return Ok(Bytes::new());
                 }
-                let mut payload = vec![0u8; length as usize];
+                let mut payload = vec![0u8; payload_length(length, &broker)?];
                 stream
                     .recv
                     .read_exact(&mut payload)
@@ -254,6 +263,15 @@ impl MeshClient {
                 Ok(Bytes::from(payload))
             };
             match tokio::time::timeout(deadline, exchange).await {
+                // A response this transport refused to read leaves its bytes
+                // on the stream, so every exchange behind it would misparse:
+                // the connection is failed the way a deadline fails it.
+                Ok(Err(IggyError::InvalidBytesResponse)) => {
+                    if let Some(stream) = guard.take() {
+                        stream.connection.close(0u32.into(), b"response bound");
+                    }
+                    Err(IggyError::InvalidBytesResponse)
+                }
                 Ok(answer) => answer,
                 // A broker that took the request and never answered has
                 // wedged this stream for every exchange behind it: the
@@ -374,6 +392,20 @@ fn request(code: u32, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// The payload length a response header claims, refused past
+/// [`MAX_RESPONSE`]: the peer's claim is named, and nothing is allocated on
+/// a peer's word alone.
+fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> {
+    if length > MAX_RESPONSE {
+        error!(
+            "the log host {broker} claims a {length}-byte response, past the \
+             {MAX_RESPONSE}-byte bound — failing the connection"
+        );
+        return Err(IggyError::InvalidBytesResponse);
+    }
+    Ok(length as usize)
+}
+
 /// The response header: status, then payload length, little-endian.
 fn response_header(header: &[u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
     let status = u32::from_le_bytes(header[..4].try_into().expect("4 bytes"));
@@ -482,6 +514,22 @@ mod tests {
         let frame = request(1, &[]);
         assert_eq!(frame.len(), 8);
         assert_eq!(u32::from_le_bytes(frame[..4].try_into().unwrap()), 4);
+    }
+
+    /// The length is a `u32` a peer chose, and the peer is whichever endpoint
+    /// a Deploy fact named: a claim past the bound is refused before a byte is
+    /// allocated for it, and the claim itself rides the refusal.
+    #[test]
+    fn a_response_past_the_bound_is_refused_rather_than_allocated() {
+        let broker = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
+        assert_eq!(
+            payload_length(MAX_RESPONSE, &broker).unwrap(),
+            MAX_RESPONSE as usize
+        );
+        assert_eq!(
+            payload_length(u32::MAX, &broker).unwrap_err(),
+            IggyError::InvalidBytesResponse
+        );
     }
 
     #[test]

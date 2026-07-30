@@ -11,15 +11,14 @@ use anyhow::{Context, Result, bail};
 use async_stream::stream;
 use futures_util::Stream;
 use iggy::prelude::*;
-use protocol::{Payload, content_type};
+use protocol::{Payload, content_type, message_name};
 use tokio::sync::Mutex;
 
 use crate::mesh;
 
-/// The broker's loopback address. Its other expression is the
-/// `IGGY_TCP_ADDRESS` in `nix/`, one directory away — the whole of the
-/// mechanism that keeps the two from drifting.
-pub const LOCAL: &str = "127.0.0.1:8012";
+/// The broker's loopback address, from the one copy the broker's own unit
+/// renders as `IGGY_TCP_ADDRESS` (`protocol/machine.json`).
+pub const LOCAL: &str = protocol::machine::LOG;
 
 /// The log's mesh protocol: the broker's wire, one bidi stream per client
 /// connection.
@@ -27,7 +26,8 @@ pub const ALPN: &[u8] = b"belmont/log/0";
 
 /// One stream namespaces the cluster; a topic is one ordered sequence on a
 /// single partition. The stream is also the whole of a member's reach —
-/// [`Log::ensure_member`] scopes the grant to it.
+/// [`Log::ensure_member`] scopes the grant to it, and scopes appending
+/// further still, to the topics that member publishes.
 pub const STREAM: &str = "log";
 const PARTITION_COUNT: u32 = 1;
 const PARTITION_ID: u32 = 0;
@@ -87,14 +87,22 @@ pub struct Event {
 }
 
 impl Event {
-    /// Decode the payload as an `M`; the content type must name it.
+    /// Decode the payload as an `M`; the content type must name it. Naming is
+    /// [`protocol::message_name`]'s reading, not string equality — the
+    /// wasi:messaging floor relays a foreign content type verbatim, and a
+    /// trailing media-type parameter still names the same message. This is
+    /// the one contract a [`Fold`](crate::Fold) also dispatches on.
     pub fn decode<M: Payload>(&self) -> Result<M> {
-        let want = content_type::<M>();
-        match self.content_type.as_deref() {
-            Some(ct) if ct == want => {
+        let want = M::full_name();
+        match self.content_type.as_deref().and_then(message_name) {
+            Some(name) if name == want => {
                 M::decode(self.payload.as_slice()).with_context(|| format!("decoding {want}"))
             }
-            other => bail!("event at offset {} is {other:?}, not {want}", self.offset),
+            _ => bail!(
+                "event at offset {} carries {:?}, which does not name {want}",
+                self.offset,
+                self.content_type
+            ),
         }
     }
 }
@@ -200,47 +208,87 @@ impl Log {
     }
 
     /// Provision `username` as a member: on the cluster's one stream —
-    /// [`STREAM`], created here so the grant has an id to name — it reads,
-    /// appends, and creates the topics it publishes to. The grant is
-    /// scoped to that stream and holds nothing globally, so a member
-    /// reaches no other stream at all, deletes and purges none (including
-    /// the durable log itself), creates none, and manages no users — no
-    /// member can mint another principal. `password` replaces any prior,
-    /// which keeps the account tracking the current derivation and makes
-    /// the call idempotent across a seed rotation.
+    /// [`STREAM`], created here so the grant has an id to name — it reads
+    /// every topic and appends to exactly the ones in `publishes`, the
+    /// topics that member's own duties produce. The grant holds nothing
+    /// globally, so a member reaches no other stream at all, deletes and
+    /// purges none (including the durable log itself), creates none,
+    /// manages no topic, and manages no users — no member can mint another
+    /// principal or retire a topic the plane's history lives on.
     ///
     /// Only the seed-holder can make it: the broker and a member share no
     /// root, so nothing on the cluster can derive what a member presents.
-    /// `palm release` is where it runs.
-    pub async fn ensure_member(&self, username: &str, password: &str) -> Result<()> {
+    /// `palm release` is where it runs, and the platform's topics are made
+    /// here because a topic-scoped grant names topic ids.
+    pub async fn ensure_member(
+        &self,
+        username: &str,
+        password: &str,
+        publishes: &[&str],
+    ) -> Result<()> {
         // iggy keys a stream-scoped grant by the broker's numeric id, so
         // the stream exists before a member is told about it. Every global
         // flag reaches every stream — `manage_streams` carries delete and
         // purge — so the global set stays empty and the whole grant hangs
         // off this one id.
         let stream = self.stream().await?;
+        let mut topics = BTreeMap::new();
+        for topic in publishes {
+            topics.insert(
+                self.topic_id(topic).await? as usize,
+                TopicPermissions {
+                    send_messages: true,
+                    ..Default::default()
+                },
+            );
+        }
         let permissions = Permissions {
             global: GlobalPermissions::default(),
             streams: Some(BTreeMap::from([(
                 stream as usize,
                 StreamPermissions {
                     // `get_stream` and `get_topic`, which every publish and
-                    // every replay begins with.
+                    // every replay begins with; and poll, with the consumer
+                    // offsets a resume reads and a commit writes. Every
+                    // member folds the whole plane, so reading is the
+                    // stream's; appending is not.
                     read_stream: true,
-                    // `create_topic`: a member's first publish to a topic
-                    // makes it. iggy scopes topic creation and topic
-                    // deletion to the one flag; both stop at this stream.
-                    manage_topics: true,
-                    // The two the log is: poll (and the consumer offsets a
-                    // resume reads and a commit writes), and append.
                     poll_messages: true,
-                    send_messages: true,
+                    // Append, per topic — the topics this member's duties
+                    // publish and no others. `manage_topics` stays withheld
+                    // beside it: iggy scopes that one flag to topic creation
+                    // *and* topic deletion, so granting it would let any
+                    // member delete the topic every deploy is instructed on.
+                    topics: Some(topics),
                     ..Default::default()
                 },
             )])),
         };
         let id = Identifier::named(username)?;
         if deadline(self.client.get_user(&id)).await?.is_some() {
+            // Create-or-update, never delete-then-create: a create that
+            // timed out after its delete had landed would leave that host
+            // with no account at all — every release, every host, while
+            // status still read converged. The grant is rewritten in place
+            // and the credential re-asserted.
+            deadline(
+                self.client
+                    .update_permissions(&id, Some(permissions.clone())),
+            )
+            .await
+            .context("re-granting the log member")?;
+            match deadline(self.client.change_password(&id, password, password)).await {
+                Ok(()) => return Ok(()),
+                // The account no longer answers to what this seed derives —
+                // a rotation. Replacing it is the only route, and the
+                // account being replaced was already unusable by its host,
+                // so the window the delete opens costs nothing.
+                Err(e) => tracing::warn!(
+                    user = username,
+                    error = %e,
+                    "the log account predates this seed — replacing it"
+                ),
+            }
             deadline(self.client.delete_user(&id))
                 .await
                 .context("replacing the log member")?;
@@ -312,6 +360,19 @@ impl Log {
                 .context("the log stream that just existed"),
             Err(e) => Err(e).context("create the log stream"),
         }
+    }
+
+    /// The broker's numeric id for `topic`, created on first use — the id a
+    /// topic-scoped grant names.
+    async fn topic_id(&self, topic: &str) -> Result<u32> {
+        self.ensure(topic).await?;
+        deadline(
+            self.client
+                .get_topic(&Identifier::named(STREAM)?, &Identifier::named(topic)?),
+        )
+        .await?
+        .map(|topic| topic.id)
+        .with_context(|| format!("the topic `{topic}` that just existed"))
     }
 
     /// Create the stream and `topic` on first use. Losing the creation race
@@ -488,6 +549,17 @@ impl Log {
         Ok(())
     }
 
+    /// Delete one topic — the move `manage_topics` carries beside creation,
+    /// and the reason a member holds neither. Exposed for the proof that the
+    /// topic every deploy is instructed on is not a member's to retire.
+    #[cfg(feature = "fixture")]
+    pub async fn delete_topic(&self, topic: &str) -> Result<()> {
+        self.client
+            .delete_topic(&Identifier::named(STREAM)?, &Identifier::named(topic)?)
+            .await?;
+        Ok(())
+    }
+
     /// Delete a stream and every topic in it — the move a member must not
     /// have, exposed for the proof that it does not.
     #[cfg(feature = "fixture")]
@@ -599,6 +671,23 @@ mod tests {
         assert_eq!(event.decode::<Status>().unwrap(), want);
     }
 
+    /// The floor relays a foreign content type verbatim, so a payload can
+    /// arrive carrying more media-type parameters than this side writes. What
+    /// decides is the message the content type names — the one contract the
+    /// fold dispatches on.
+    #[test]
+    fn a_parameterised_content_type_still_names_its_message() {
+        let want = status("host-a");
+        let event = Event {
+            topic: STATUS.into(),
+            offset: 3,
+            timestamp: 0,
+            payload: want.encode_to_vec(),
+            content_type: Some(format!("{}; charset=utf-8", content_type::<Status>())),
+        };
+        assert_eq!(event.decode::<Status>().unwrap(), want);
+    }
+
     #[test]
     fn decode_refuses_a_mismatched_type() {
         let event = Event {
@@ -607,6 +696,13 @@ mod tests {
             timestamp: 0,
             payload: vec![],
             content_type: Some("application/json".into()),
+        };
+        assert!(event.decode::<Status>().is_err());
+        // A content type naming another belmont message is refused too — the
+        // reading is lenient about parameters, never about the name.
+        let event = Event {
+            content_type: Some(content_type::<protocol::Build>()),
+            ..event
         };
         assert!(event.decode::<Status>().is_err());
     }

@@ -5,11 +5,12 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use futures_util::StreamExt;
 use futures_util::future::poll_immediate;
 use futures_util::stream::select_all;
 use protocol::{Payload, message_name};
+use tracing::warn;
 
 use crate::{Cursor, Event, Log};
 
@@ -33,7 +34,7 @@ pub struct Fact<M> {
     pub timestamp: u64,
 }
 
-type Handler<S> = Box<dyn FnMut(&mut S, &Event) -> Result<()> + Send>;
+type Handler<S> = Box<dyn FnMut(&mut S, &Event) + Send>;
 
 struct Reduction<S> {
     topic: &'static str,
@@ -54,8 +55,11 @@ struct Reduction<S> {
 /// An event whose content type no handler claims is not this fold's business
 /// and is skipped — a topic outlives the messages any one reader knows. An
 /// event whose content type names a claimed message and does not decode as it
-/// is corruption, and fails the fold: a fold that silently drops what it was
-/// built to read hands its caller a state that is quietly not the log's.
+/// is corruption: it is warned about by topic and offset and skipped, so one
+/// malformed payload is quarantined in the log rather than wedging every
+/// reader of the plane. The topics are `NeverExpire` and members are denied
+/// purge, so a fold that failed on it would be a fold only the seed-holder
+/// could ever restart.
 pub struct Fold<S> {
     state: S,
     reductions: Vec<Reduction<S>>,
@@ -79,13 +83,19 @@ impl<S> Fold<S> {
             topic,
             message: M::full_name(),
             handler: Box::new(move |state, event| {
-                let message = M::decode(event.payload.as_slice()).with_context(|| {
-                    format!(
-                        "`{topic}` at offset {} is not the {} it says it is",
-                        event.offset,
-                        M::full_name()
-                    )
-                })?;
+                let message = match M::decode(event.payload.as_slice()) {
+                    Ok(message) => message,
+                    Err(e) => {
+                        warn!(
+                            topic,
+                            offset = event.offset,
+                            message = M::full_name(),
+                            error = %e,
+                            "a fact is not the message it says it is — quarantined, not folded"
+                        );
+                        return;
+                    }
+                };
                 fold(
                     state,
                     Fact {
@@ -94,7 +104,6 @@ impl<S> Fold<S> {
                         timestamp: event.timestamp,
                     },
                 );
-                Ok(())
             }),
         });
         self
@@ -104,9 +113,10 @@ impl<S> Fold<S> {
     /// on, folded in. The bounded read: the state derived from what the log
     /// holds now, and from nothing that lands while it is being read.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
+        self.claimed_once()?;
         for topic in self.topics() {
             let (events, _) = log.drain(topic).await?;
-            self.fold(&events)?;
+            self.fold(&events);
         }
         Ok(self.state)
     }
@@ -131,16 +141,24 @@ impl<S> Fold<S> {
         if self.reductions.is_empty() {
             bail!("a fold with no handlers reads nothing");
         }
+        self.claimed_once()?;
         let mut live = Vec::new();
         for topic in self.topics() {
             // The replay's head is where the live read starts, so the seam
             // holds whatever lands between the two: an absolute offset can
             // neither skip a fact nor repeat one.
             let (events, next) = log.drain(topic).await?;
-            self.fold(&events)?;
+            self.fold(&events);
             live.push(Box::pin(log.consume(consumer, topic, Cursor::At(next))?));
         }
         let mut live = select_all(live);
+        // Every tail this fold reads must still be there on every pass:
+        // `select_all` drops an exhausted stream and carries on with the
+        // rest, so a tail that ended — the log stopped answering it — would
+        // leave the deriver ticking forever on a world that stopped
+        // arriving. Tearing the follow down is what makes the caller's
+        // retry replay the whole of it afresh.
+        let tails = live.len();
         let mut pace = pace.map(|tick| {
             let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
             // A long derive owes no burst of catch-up ticks.
@@ -161,14 +179,34 @@ impl<S> Fold<S> {
                 None => live.next().await,
             };
             let Some(event) = event else {
-                return Ok(());
+                return Err(ended(tails, 0));
             };
-            self.apply(&event)?;
+            self.apply(&event);
             while let Some(Some(event)) = poll_immediate(live.next()).await {
-                self.apply(&event)?;
+                self.apply(&event);
+            }
+            if live.len() < tails {
+                return Err(ended(tails, live.len()));
             }
             wake = Wake::Batch;
         }
+    }
+
+    /// One handler per (topic, message): two claiming the same pair is a
+    /// construction error, refused here rather than resolved by table order —
+    /// the mesh's ALPN table refuses the same way.
+    fn claimed_once(&self) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        for reduction in &self.reductions {
+            if !seen.insert((reduction.topic, reduction.message.as_str())) {
+                bail!(
+                    "two handlers claim `{}` on `{}`",
+                    reduction.message,
+                    reduction.topic
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The registered topics, each once, in registration order.
@@ -181,23 +219,31 @@ impl<S> Fold<S> {
             .collect()
     }
 
-    fn fold(&mut self, events: &[Event]) -> Result<()> {
-        events.iter().try_for_each(|event| self.apply(event))
+    fn fold(&mut self, events: &[Event]) {
+        events.iter().for_each(|event| self.apply(event));
     }
 
-    fn apply(&mut self, event: &Event) -> Result<()> {
+    fn apply(&mut self, event: &Event) {
         let Some(name) = event.content_type.as_deref().and_then(message_name) else {
-            return Ok(());
+            return;
         };
         let Self { state, reductions } = self;
-        match reductions
+        if let Some(reduction) = reductions
             .iter_mut()
             .find(|r| r.topic == event.topic && r.message == name)
         {
-            Some(reduction) => (reduction.handler)(state, event),
-            None => Ok(()),
+            (reduction.handler)(state, event);
         }
     }
+}
+
+/// The error a shrunken tail set is: loud, and naming how much of the world
+/// stopped arriving.
+fn ended(tails: usize, alive: usize) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} of {tails} log tails ended — the fold reads a partial world; the retry replays",
+        tails - alive
+    )
 }
 
 #[cfg(test)]
@@ -252,41 +298,82 @@ mod tests {
             0,
             deploy("a", "rev-1").encode_to_vec(),
             &content_type::<Deploy>(),
-        ))
-        .unwrap();
+        ));
         // Right message, wrong topic.
         fold.apply(&event(
             BUILD,
             1,
             deploy("b", "rev-1").encode_to_vec(),
             &content_type::<Deploy>(),
-        ))
-        .unwrap();
+        ));
         // Right topic, a message this fold does not claim.
         fold.apply(&event(
             DEPLOY,
             2,
             Build::default().encode_to_vec(),
             &content_type::<Build>(),
-        ))
-        .unwrap();
+        ));
         // A payload from outside the plane entirely.
-        fold.apply(&event(DEPLOY, 3, b"{}".to_vec(), "application/json"))
-            .unwrap();
+        fold.apply(&event(DEPLOY, 3, b"{}".to_vec(), "application/json"));
+        // The floor relays foreign content types verbatim: a trailing
+        // media-type parameter still names the message this fold claims.
+        fold.apply(&event(
+            DEPLOY,
+            4,
+            deploy("c", "rev-1").encode_to_vec(),
+            &format!("{}; charset=utf-8", content_type::<Deploy>()),
+        ));
 
-        assert_eq!(fold.state.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(fold.state.keys().collect::<Vec<_>>(), ["a", "c"]);
     }
 
-    /// The bytes under a claimed content type are the fold's business, so
-    /// their corruption is the fold's error — never a quietly shorter state.
+    /// One corrupt payload is quarantined, never a wedge: the topics never
+    /// expire and no member may purge them, so a fold that failed on it would
+    /// stop every reader of the plane until the seed-holder intervened. What
+    /// it must not do is starve the facts behind it — including the topics
+    /// registered after the one carrying it.
     #[test]
-    fn a_claimed_message_that_does_not_decode_fails_the_fold() {
-        let err = newest()
-            .apply(&event(DEPLOY, 7, vec![0xff; 8], &content_type::<Deploy>()))
-            .unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("`deploy` at offset 7"), "{err}");
-        assert!(err.contains("belmont.v1.Deploy"), "{err}");
+    fn a_claimed_message_that_does_not_decode_is_quarantined_not_folded() {
+        let mut fold = Fold::new((Newest::new(), Vec::new()))
+            .on::<Deploy>(DEPLOY, |(seen, _): &mut (Newest, Vec<String>), fact| {
+                let slot = seen.entry(fact.message.host).or_default();
+                if fact.offset >= slot.0 {
+                    *slot = (fact.offset, fact.message.closure);
+                }
+            })
+            .on::<Build>(BUILD, |(_, built): &mut (Newest, Vec<String>), fact| {
+                built.push(fact.message.revision)
+            });
+        fold.fold(&[
+            event(DEPLOY, 7, vec![0xff; 8], &content_type::<Deploy>()),
+            event(
+                DEPLOY,
+                8,
+                deploy("a", "rev-1").encode_to_vec(),
+                &content_type::<Deploy>(),
+            ),
+            event(
+                BUILD,
+                0,
+                Build {
+                    revision: "rev-1".into(),
+                    topology: None,
+                }
+                .encode_to_vec(),
+                &content_type::<Build>(),
+            ),
+        ]);
+        assert_eq!(fold.state.0.keys().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(fold.state.1, ["rev-1"]);
+    }
+
+    /// The shape a shrunken tail set is reported in: how much of the world
+    /// stopped arriving, out of how much was registered.
+    #[test]
+    fn an_ended_tail_names_how_much_of_the_world_it_took() {
+        let err = format!("{:#}", ended(2, 1));
+        assert!(err.contains("1 of 2 log tails ended"), "{err}");
+        assert!(format!("{:#}", ended(2, 0)).contains("2 of 2"));
     }
 
     /// A replay is a fold over a whole topic: redelivery and any order
@@ -307,12 +394,12 @@ mod tests {
             .collect();
 
         let mut ordered = newest();
-        ordered.fold(&events).unwrap();
+        ordered.fold(&events);
 
         let mut shuffled = newest();
         let mut disordered: Vec<Event> = events.iter().rev().cloned().collect();
         disordered.extend(events);
-        shuffled.fold(&disordered).unwrap();
+        shuffled.fold(&disordered);
 
         assert_eq!(ordered.state, shuffled.state);
         assert_eq!(ordered.state["a"].1, "/nix/store/rev-2-toplevel");
@@ -462,6 +549,32 @@ mod tests {
                     assert_eq!((wake, seen), (Wake::Tick, 1));
                 }
             } => {}
+        }
+    }
+
+    /// Two reductions claiming one (topic, message) is a construction error,
+    /// refused rather than resolved by table order — a second reduction added
+    /// to a fold would otherwise never run and never say so.
+    #[tokio::test]
+    async fn two_handlers_claiming_one_topic_and_message_are_refused() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let twice = || {
+            Fold::new(0usize)
+                .on::<Deploy>(DEPLOY, |n: &mut usize, _| *n += 1)
+                .on::<Deploy>(DEPLOY, |n: &mut usize, _| *n += 10)
+        };
+        for err in [
+            twice().replay(&log).await.unwrap_err(),
+            twice()
+                .follow(&log, "doubled", None, async |_: &mut usize, _| Ok(()))
+                .await
+                .unwrap_err(),
+        ] {
+            let err = format!("{err:#}");
+            assert!(err.contains("two handlers claim"), "{err}");
+            assert!(err.contains("belmont.v1.Deploy"), "{err}");
+            assert!(err.contains("`deploy`"), "{err}");
         }
     }
 
