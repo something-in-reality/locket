@@ -1,8 +1,7 @@
-# belmont's lib: the contracts the outside consumes. `composeLock` is the
+# belmont's lib: the contract the outside consumes. `composeLock` is the
 # one interpreter — { lock, topology } → nixosConfigurations (compose.nix),
 # with packagesFor supplying the plane's binaries at each host's
-# architecture. `buildApp` compiles an app repo's component. This module
-# only wires them.
+# architecture. This module only wires it.
 {
   inputs,
   withSystem,
@@ -24,9 +23,6 @@ let
 in
 {
   flake.lib = {
-    # buildApp: an app repo re-exports this to compile its component (nix/build/app.nix).
-    buildApp = import ./build/app.nix { inherit withSystem; };
-
     composeLock =
       {
         lock,

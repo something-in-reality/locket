@@ -1,6 +1,0 @@
-# A payload no message declares: the handler must refuse it, and the host parks after three
-# attempts — never committing past it, never guessing.
-
-[[event]]
-topic = "readings"
-raw = "0a03626164"

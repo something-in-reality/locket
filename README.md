@@ -16,11 +16,8 @@ services/object/ the object service: blob store, nar cache, GC, replication
 services/builder/ the builder service: the store edge (stage, pin, fetch, build) both invocations share
 belmont-nixos/  the NixOS daemon: credential boot, mesh floor, converge, its unit module
 palm/           parser, composer, driver + palm/cli (the palm binary)
-runtime/        the data-plane host library + belmont-replay (apps from fixture tapes)
-template/       the app scaffold palm new stamps
-wit/            vendored wasi/spin packages + belmont:object, gated for drift and resolve
 nix/            compose.nix (lock → nixosConfigurations) + route.nix + hardware/ + build/
-flake.nix       wires everything; exposes lib.composeLock and lib.buildApp
+flake.nix       wires everything; exposes lib.composeLock
 ```
 
 ## The pipeline
@@ -85,11 +82,11 @@ palm secret  --path … --seed …                         # seal (--reseal afte
 
 ```
 nix flake check
-nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,route-merge,credential-envelope,template-replay,wit-resolve,wit-template-drift}
+nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,route-merge,credential-envelope}
 ```
 
-clippy `-D warnings`, nextest, lock-composes, credential-envelope, template-replay, treefmt,
-wit-resolve, wit-template-drift — the host system's column, plus aarch64-linux built explicitly
+clippy `-D warnings`, nextest, lock-composes, route-merge, credential-envelope, treefmt — the
+host system's column, plus aarch64-linux built explicitly
 through the declared linux-builder. The x86_64-linux column runs where a native x86_64-linux
 builder exists (local-server, or CI later): nextest *executes* the workspace's binaries, which
 emulation cannot make native. Run once per landing, before any push.

@@ -44,11 +44,6 @@
           "clippy"
           "rust-analyzer"
         ];
-        # wasip2 is the app guests' target (nix/build/app.nix), here so their
-        # inner loop runs warm.
-        targets = [
-          "wasm32-wasip2"
-        ];
       };
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
@@ -57,10 +52,10 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; seven sets the build
-          # reads must survive it: the WIT bindgen compiles, the `.proto`
-          # schemas protocol's build script compiles, image/tests' ESP
-          # credential `checks.credential-envelope` puts through systemd,
+          # filterCargoSources drops non-Rust files; six sets the build reads
+          # must survive it: the `.proto` schemas protocol's build script
+          # compiles, image/tests' ESP credential
+          # `checks.credential-envelope` puts through systemd,
           # palm/tests' rendered documents its snapshots hold,
           # protocol/pool.json and protocol/machine.json — the two documents
           # nix reads and a pinning test holds the constants to — and the
@@ -68,8 +63,7 @@
           # hash whole, `.nix` fragments and sealed files included.
           filter =
             path: type:
-            (lib.hasSuffix ".wit" path)
-            || (lib.hasSuffix ".proto" path)
+            (lib.hasSuffix ".proto" path)
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasInfix "/palm/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
@@ -84,24 +78,12 @@
         inherit cargoArtifacts;
       };
 
-      # The template app: one derivation feeding both the replay check and the
-      # loop proof's component. `src` is a path literal — buildApp's fileset
-      # demands a path value.
-      templateApp = inputs.self.lib.buildApp {
-        inherit system;
-        src = ../../template/app;
-      };
-
       # What the cross-machine proofs need from outside the workspace: a log
-      # node to spawn and the real component to load. The dev shell and
-      # `checks.nextest` carry the same set, so a bare `cargo nextest run` and
-      # the gate run the same suite — no test is ignored in one and not the
-      # other. Ephemeral postgres comes from PATH, so it rides
-      # `nativeBuildInputs` instead.
+      # node to spawn. The dev shell and `checks.nextest` carry the same set,
+      # so a bare `cargo nextest run` and the gate run the same suite — no
+      # test is ignored in one and not the other.
       crossMachine = {
         IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
-        RUNTIME_TEST_COMPONENT = "${templateApp.component}/lib/app-template.wasm";
-        RUNTIME_TEST_CONTRACT = "${templateApp.contract}";
       };
     in
     {
@@ -117,15 +99,12 @@
           packages = [
             toolchain
             pkgs.cargo-nextest
-            pkgs.wasm-tools
             pkgs.sccache
             # The cloud arm shells out to it, the way it shells out to nix.
             pkgs.opentofu
             # `gcloud auth application-default login` is what puts the ADC
             # credential where the cloud arm's REST calls read it.
             pkgs.google-cloud-sdk
-            # initdb and postgres, for the tests that start an ephemeral one.
-            pkgs.postgresql
           ];
           # One warm compiler cache under every checkout; targets stay per-worktree.
           RUSTC_WRAPPER = "sccache";
@@ -153,16 +132,15 @@
       };
 
       checks = {
-        # The whole suite, the cross-machine proofs included: a scratch broker,
-        # an ephemeral postgres and paired iroh endpoints all live on the
-        # sandbox's loopback. Nothing is `#[ignore]`d, so this check and a bare
-        # `cargo nextest run` in the dev shell are the same run.
+        # The whole suite, the cross-machine proofs included: a scratch broker
+        # and paired iroh endpoints live on the sandbox's loopback. Nothing is
+        # `#[ignore]`d, so this check and a bare `cargo nextest run` in the dev
+        # shell are the same run.
         nextest = craneLib.cargoNextest (
           args
           // crossMachine
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
-            nativeBuildInputs = [ pkgs.postgresql ];
           }
         );
 
@@ -464,25 +442,6 @@
               ] (pkgs.runCommand "lock-composes" { } "touch $out")
             );
 
-        # The template's WIT deps are a copy of the vendored source; this diff
-        # is what holds the two equal.
-        wit-template-drift = pkgs.runCommand "wit-template-drift" { } ''
-          for dep in messaging postgres; do
-            diff -r ${inputs.self}/wit/deps/$dep \
-                    ${inputs.self}/template/app/interface/wit/deps/$dep
-          done
-          touch $out
-        '';
-
-        # Resolve the whole WIT home, so a broken package graph fails the gate
-        # instead of a downstream bindgen.
-        wit-resolve = pkgs.runCommand "wit-resolve" { nativeBuildInputs = [ pkgs.wasm-tools ]; } ''
-          wasm-tools component wit ${inputs.self}/wit > $out
-        '';
-
-        # The template is the contract's proof: replay its committed tapes through the real
-        # host on every landing.
-        template-replay = templateApp.checks.replay;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         # The credential a machine is born knowing itself by, read by the

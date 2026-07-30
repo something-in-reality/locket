@@ -1,4 +1,0 @@
-# Dev ergonomics only; the flake (belmont's buildApp) is authoritative for `nix build`.
-[toolchain]
-channel = "1.96.0"
-targets = ["wasm32-wasip2"]

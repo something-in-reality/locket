@@ -8,25 +8,22 @@ functional transforms.
 
 `palm` is the operator tool. It reads `~/infra` — the cluster-data repo of cluster declarations,
 features and sealed secrets — authors the lock, and converges cloud resources. Every host runs a
-daemon that converges from the log. The log client fronts iggy, the runtime hosts wasmtime
-components, and the nix tree turns a lock into a machine.
+daemon that converges from the log. The log client fronts iggy, and the nix tree turns a lock
+into a machine.
 
 ## Working towards
 
-The restructure settled in `~/docs/transcripts/001/claude/049.md`:
+The restructure settled in `~/docs/transcripts/001/claude/056.md`: dissolve `nix/` across crate
+boundaries, re-cut palm, narrow protocol to the wire, then the generic-image boot redesign, then
+genesis. The app plane (runtime, template, wit) is deleted; it returns greenfield in a later phase.
 
 ```
 protocol/          the wire
 palm/              parser, composer, driver
 image/             disk assembly
-nix/               store, build, activation
 mesh/              identity, endpoint, dispatch
-runtime/           wasmtime
 belmont-nixos/     the NixOS daemon
-belmont-embedded/  the embedded daemon
 services/          log, object, builder
-app-services/      database, sandbox
-template/          app template
 ```
 
 ```
@@ -66,3 +63,7 @@ prefix; crates and WIT packages keep plain names. `012` is the company, not the 
 - Pre-production — refresh the system in place of writing a migration.
 
 Targeted `cargo nextest` while developing; `nix flake check` for the full suite.
+
+- Conventional commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`).
+- One workspace version (semver). Pre-1.0: breaking bumps minor, else patch.
+  A breaking change and its version bump land in the same commit.

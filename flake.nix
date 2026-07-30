@@ -1,7 +1,5 @@
-# belmont: the deploy plane (palm, composeLock) and the data plane (runtime,
-# buildApp, the app template). Coupled to no cluster repo — the CLI applies
-# composeLock to a fresh lock each invocation. One nix module per job:
-# toolchain.nix, host.nix, app.nix, lib.nix.
+# belmont: the deploy plane — palm and composeLock. Coupled to no cluster
+# repo: the CLI applies composeLock to a fresh lock each invocation.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -49,11 +47,6 @@
           ./nix/build/host.nix
           ./nix/lib.nix
         ];
-
-        flake.templates.app = {
-          path = ./template/app;
-          description = "A 012 app: a function from log events to effects, compiled to a wasm component.";
-        };
 
         # The operator's declared linux builder (services/builder/nix/darwin.nix)
         # — imported by the operator's own nix-darwin flake; activation is that

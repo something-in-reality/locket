@@ -63,9 +63,6 @@
 //! recipient set: every host its placement lands it on, and the seed.
 //! Sealing is the one way recipients change; `apply` only ever validates.
 //!
-//! **`new`** — scaffold an app repo from the template. Thin; refined at the
-//! app stage.
-//!
 //! **`rotate`** — move custody to a new seed: reseal every secret, re-author
 //! every lock. Thin; the identity consequences are designed later.
 //!

@@ -1,16 +1,13 @@
 //! palm — the operator's tool over a cluster-data repo. The verb semantics
 //! are the crate doc of `palm`; this binary is their thin front.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail};
-use builder::proc::run;
 use clap::{Parser, Subcommand};
 use palm::Seed;
-use palm::manifest::AppName;
 
 #[derive(Parser)]
 #[command(
@@ -23,7 +20,7 @@ use palm::manifest::AppName;
         Produce:  build <cluster>/<host> — a local stamped image.\n\
         Ship:     apply, release         — author and push the lock; publish the build fact.\n\
         Operate:  status                 — readiness off the log.\n\
-        Author:   new, secret, update    — scaffold an app, seal secrets, refresh the pin.\n\
+        Author:   secret, update         — seal secrets, refresh the pin.\n\
         Maintain: rotate                 — move custody to a new seed.\n\n\
         Every verb but check takes --seed, the 32-byte hex root of trust."
 )]
@@ -111,14 +108,6 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Scaffold an app repo from the belmont app template.
-    New {
-        /// The app's name — lowercase, digits, dashes.
-        name: String,
-        /// Where to create it (default: `./<name>`).
-        #[arg(long)]
-        dir: Option<PathBuf>,
-    },
     /// Reseal every secret and re-author every lock under a new seed.
     Rotate {
         /// Any cluster directory in the repo; rotation acts on the whole repo.
@@ -139,72 +128,6 @@ enum Cmd {
     },
 }
 
-/// The belmont app template and the placeholder name it scaffolds under.
-const APP_TEMPLATE: &str = "github:012-dev/belmont#app";
-const PLACEHOLDER: &str = "app-template";
-
-fn app_name(name: &str) -> Result<AppName> {
-    AppName::try_from(name.to_string()).context("invalid app name")
-}
-
-/// Rewrite the template's placeholder to the app's name. The scaffold plants
-/// one sentinel — the crate name `app-template` — at every name/schema/wasm
-/// site, so a single literal replace lands the name in each shape.
-fn substitute(text: &str, name: &str) -> String {
-    text.replace(PLACEHOLDER, name)
-}
-
-/// Scaffold an app repo: create the dir, apply the template, substitute the
-/// app name, and initialise git with one commit.
-fn new(name: &str, dir: Option<&Path>) -> Result<()> {
-    let name = app_name(name)?;
-    let dir = dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(name.as_str()));
-
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    println!("created {}", dir.display());
-
-    run(
-        Command::new("nix")
-            .current_dir(&dir)
-            .args(["flake", "init", "-t", APP_TEMPLATE]),
-        "nix flake init",
-    )?;
-
-    // Name the app at every site the scaffold carries the placeholder: the
-    // crate (Cargo.toml/lock) and the manifest's name and schema (app.toml).
-    for file in ["Cargo.toml", "Cargo.lock", "app.toml"] {
-        let path = dir.join(file);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let subbed = substitute(&text, name.as_str());
-        if subbed != text {
-            std::fs::write(&path, subbed).with_context(|| format!("writing {}", path.display()))?;
-        }
-    }
-    println!("template applied → {name}");
-
-    run(
-        Command::new("git").arg("-C").arg(&dir).arg("init"),
-        "git init",
-    )?;
-    run(
-        Command::new("git").arg("-C").arg(&dir).args(["add", "-A"]),
-        "git add",
-    )?;
-    run(
-        Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["commit", "-m", "init"]),
-        "git commit",
-    )?;
-    println!("git initialized");
-    Ok(())
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -222,7 +145,6 @@ fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Check { cluster } => palm::check::check(&cluster),
-        Cmd::New { name, dir } => new(&name, dir.as_deref()),
         Cmd::Secret {
             path,
             cluster,
@@ -319,42 +241,5 @@ fn main() -> Result<()> {
             palm::status::run(&seed, &cluster)
         }
         Cmd::Update { cluster } => palm::apply::update(&cluster),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{app_name, substitute};
-
-    #[test]
-    fn app_name_takes_kebab_and_refuses_the_rest() {
-        for ok in ["collector", "data-collector", "app0"] {
-            assert!(app_name(ok).is_ok(), "{ok} should be a valid app name");
-        }
-        for bad in ["Collector", "data_collector", "app name", "", "app/x"] {
-            assert!(app_name(bad).is_err(), "{bad} should be refused");
-        }
-    }
-
-    // The scaffold's placeholder must land the app name in every shape a
-    // template file carries.
-    #[test]
-    fn substitute_lands_the_name_in_every_shape() {
-        let scaffold = "\
-name = \"app-template\"       # crate (Cargo.toml)
-name = \"app-template\"       # manifest (app.toml)
-schema = \"app-template\"
-component = \"lib/app-template.wasm\"
-# A 012 app — prose keeps the bare word.
-";
-        let out = substitute(scaffold, "data-collector");
-        assert!(
-            out.contains("name = \"data-collector\""),
-            "crate/manifest name"
-        );
-        assert!(out.contains("schema = \"data-collector\""), "schema name");
-        assert!(out.contains("lib/data-collector.wasm"), "wasm filename");
-        assert!(out.contains("A 012 app"), "prose untouched");
-        assert!(!out.contains("app-template"), "no placeholder survives");
     }
 }
