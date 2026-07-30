@@ -97,6 +97,10 @@ in
       path = [ config.nix.package ];
       serviceConfig = {
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
+        # The builder duty's out-links live here (`builder::store`), each a gc
+        # root that holds a just-built closure through the window between the
+        # build and its facts landing durable.
+        StateDirectory = "belmont-builder";
         # The credential's name, from the document above — where the initrd
         # import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = machine.credential;

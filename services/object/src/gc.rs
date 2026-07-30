@@ -36,11 +36,14 @@ pub enum Retention {
 
 impl Retention {
     /// The window in μs — fact time, which the mark compares against fact
-    /// time.
+    /// time. Saturating: the manifest bounds the declaration to ten years,
+    /// and saturation keeps the arithmetic total for a lock written by hand —
+    /// a wide window stays wide instead of wrapping to a short one that
+    /// collects bytes no member can fetch back.
     pub(crate) fn window(self) -> u64 {
         match self {
             Retention::Rooted => 0,
-            Retention::GraceDays(days) => u64::from(days) * 24 * 60 * 60 * 1_000_000,
+            Retention::GraceDays(days) => u64::from(days).saturating_mul(24 * 60 * 60 * 1_000_000),
         }
     }
 }
