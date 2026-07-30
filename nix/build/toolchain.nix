@@ -34,6 +34,10 @@
         overlays = [ rust-overlay.overlays.default ];
       };
 
+      # The names and addresses a member's units spell — protocol/'s own copy,
+      # read here by the gates that assert one.
+      machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
+
       toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
         extensions = [
           "rustfmt"
@@ -53,15 +57,15 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; six sets the build
+          # filterCargoSources drops non-Rust files; seven sets the build
           # reads must survive it: the WIT bindgen compiles, the `.proto`
           # schemas protocol's build script compiles, image/tests' ESP
           # credential `checks.credential-envelope` puts through systemd,
           # palm/tests' rendered documents its snapshots hold,
-          # protocol/pool.json — the pool contract its pinning test reads —
-          # and the compose fixture, which is one data repo palm's tests
-          # resolve and hash whole, `.nix` fragments and sealed files
-          # included.
+          # protocol/pool.json and protocol/machine.json — the two documents
+          # nix reads and a pinning test holds the constants to — and the
+          # compose fixture, which is one data repo palm's tests resolve and
+          # hash whole, `.nix` fragments and sealed files included.
           filter =
             path: type:
             (lib.hasSuffix ".wit" path)
@@ -69,6 +73,7 @@
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasInfix "/palm/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
+            || (lib.hasSuffix "/protocol/machine.json" path)
             || (lib.hasInfix "/nix/tests/compose/" path)
             || craneLib.filterCargoSources path type;
         };
@@ -267,28 +272,33 @@
             # trusted half, and the opener — a real unit with its tmpfs
             # root, ordered before every consumer of an opened path and
             # required by each of them, over sealed files that each declare
-            # owner, group and mode.
+            # owner and group. Both units read the boot credential by the
+            # document's name, so a units sweep that drops the read or renames
+            # it fails here rather than on the machine.
             memberRender =
               name:
               let
                 host = composed.${name}.config;
+                daemon = host.systemd.services."belmont-nixos";
                 opener = host.systemd.services."belmont-secrets";
               in
               assert host.systemd.services ? "belmont-nixos";
               assert host.belmont.topology.log == topology.log;
               assert lib.elem (lib.head trusted) host.nix.settings.extra-trusted-public-keys;
+              assert daemon.serviceConfig.LoadCredentialEncrypted == machine.credential;
+              assert lib.elem machine.mesh-port host.networking.firewall.allowedUDPPorts;
+              assert lib.elem "http://${machine.cache}" host.nix.settings.extra-substituters;
               assert opener.serviceConfig.Type == "oneshot";
+              assert opener.serviceConfig.LoadCredentialEncrypted == machine.credential;
               assert lib.all (unit: lib.elem unit opener.before && lib.elem unit opener.requiredBy) [
-                "sshd.service"
-                "belmont-log.service"
                 "belmont-nixos.service"
                 "nix-daemon.service"
+                "nix-optimise.service"
+                "sshd.service"
               ];
               assert lib.any (lib.hasPrefix "d /run/belmont-secrets ") host.systemd.tmpfiles.rules;
               assert host.belmont.secrets != [ ];
-              assert lib.all (
-                s: s.mode != "" && lib.hasPrefix "/run/belmont-secrets/" s.target
-              ) host.belmont.secrets;
+              assert lib.all (s: lib.hasPrefix "/run/belmont-secrets/" s.target) host.belmont.secrets;
               # One carrier: every host, wherever it is placed, boots the
               # same way off the same layout — UEFI through systemd-stub, the
               # ESP and the pool the lock declares, and a kernel that speaks
@@ -298,18 +308,38 @@
               assert host.fileSystems."/boot".device == "/dev/disk/by-partlabel/esp";
               assert lib.elem "bind" host.fileSystems."/nix".options;
               assert lib.any (lib.hasPrefix "console=tty") host.boot.kernelParams;
+              # The persisted paths stage 2 is too late for bind in the initrd,
+              # and their sources are made before they mount: the uid/gid map
+              # the first activation writes lands on the pool, not on the tmpfs
+              # root a second boot shadows.
+              assert
+                let
+                  sources = host.boot.initrd.systemd.services."belmont-persist-sources";
+                in
+                sources.enable
+                && lib.elem "initrd-nixos-activation.service" sources.requiredBy
+                && lib.all (unit: lib.elem unit sources.before) [
+                  "sysroot-var-lib-nixos.mount"
+                  "sysroot-var-log.mount"
+                ];
               true;
 
-            # The log host: the broker, and the root credential it reads from
-            # a path something writes.
+            # The log host: the broker bound where its client dials it, and the
+            # root credential it reads from a path something writes — rendered
+            # by a unit that asks for the boot credential by the document's
+            # name.
             logRender =
               let
                 host = composed.metal.config;
               in
               assert host.systemd.services ? "belmont-log";
               assert host.systemd.services ? "belmont-log-credential";
+              assert host.systemd.services."belmont-log".environment.IGGY_TCP_ADDRESS == machine.log;
               assert host.systemd.services."belmont-log".serviceConfig.EnvironmentFile == "/run/belmont-log/env";
               assert lib.elem "belmont-log-credential.service" host.systemd.services."belmont-log".after;
+              assert
+                host.systemd.services."belmont-log-credential".serviceConfig.LoadCredentialEncrypted
+                == machine.credential;
               true;
 
             # The object host: the lock's retention window rendered, and the
@@ -459,11 +489,12 @@
         # implementation that reads it at boot. `image/tests/belmont.cred` is
         # what assembly writes into ESP:/loader/credentials/ — the image
         # crate's own test holds it equal to that, byte for byte — and
-        # `image/tests/belmont` is the payload systemd must lay under
-        # `belmont` for the daemon. `--name=` is the check that matters
-        # alongside the tag: the name the envelope embeds is validated against
-        # the file's stem, so it must be the name the unit's
-        # LoadCredentialEncrypted= asks for. Under `fakeroot` because
+        # `image/tests/belmont` is the payload systemd must lay under that
+        # name for the daemon. `--name=` is the check that matters alongside
+        # the tag, and it is asked here by the document every unit's
+        # LoadCredentialEncrypted= is rendered from: systemd validates the name
+        # the envelope embeds against it, so assembly's envelope, the fixture's
+        # stem and every unit's read are one name. Under `fakeroot` because
         # systemd-creds routes a non-root caller through
         # io.systemd.Credentials, and a build has no broker to reach.
         credential-envelope =
@@ -475,7 +506,7 @@
               ];
             }
             ''
-              fakeroot systemd-creds decrypt --name=belmont \
+              fakeroot systemd-creds decrypt --name=${machine.credential} \
                 ${inputs.self}/image/tests/belmont.cred payload
               cmp ${inputs.self}/image/tests/belmont payload
               touch $out

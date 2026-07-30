@@ -5,6 +5,11 @@
 # the log has no knobs of its own.
 { pkgs, ... }:
 let
+  # Where the broker binds and the name systemd hands the credential under:
+  # protocol/machine.json is the one copy, and protocol::machine pins the
+  # client's own constants to it, so this unit and the programs on either end
+  # of it cannot drift apart.
+  machine = builtins.fromJSON (builtins.readFile ../../../protocol/machine.json);
   # Where the broker's root account is rendered: tmpfs, root-only, rewritten
   # at every boot from this host's credential. The manager reads it — never
   # the broker's dynamic user — so 0400 root is what it needs to be.
@@ -27,9 +32,9 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = "${pkgs.belmont-log-credential}/bin/belmont-log-credential ${env}";
-      # protocol::CREDENTIAL, from the manager's encrypted credential set —
-      # the same read the daemon and the secrets opener make.
-      LoadCredentialEncrypted = "belmont";
+      # The credential's name, from the document above — the same read the
+      # daemon and the secrets opener make.
+      LoadCredentialEncrypted = machine.credential;
     };
   };
 
@@ -40,9 +45,9 @@ in
     requires = [ "belmont-log-credential.service" ];
     after = [ "belmont-log-credential.service" ];
     environment = {
-      # belmont_log::LOCAL, in its other expression. The two live one
-      # directory apart so drift is a same-directory omission.
-      IGGY_TCP_ADDRESS = "127.0.0.1:8012";
+      # Where the client dials it (`belmont_log::LOCAL`), from the document
+      # above.
+      IGGY_TCP_ADDRESS = machine.log;
       IGGY_TCP_ENABLED = "true";
       IGGY_HTTP_ENABLED = "false";
       IGGY_QUIC_ENABLED = "false";

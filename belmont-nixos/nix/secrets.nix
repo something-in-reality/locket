@@ -16,21 +16,26 @@
 }:
 let
   inherit (config.belmont) secrets;
+  # The credential's name, from the one copy the units and the programs they
+  # start both read (protocol/machine.json, pinned by protocol::machine).
+  machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # What the opener reads, and how the sealed bytes reach the host: each
   # `source` is a store path, so the manifest's own references carry the
   # sealed files into the closure — placement of some other file is not what
   # brings them along.
   manifest = pkgs.writeText "belmont-secrets.json" (builtins.toJSON secrets);
-  # Everything that reads a path this opener lands: sshd's authorized keys,
-  # the broker's environment, the daemon's own reads, and nix — whose
-  # nix.conf may include an opened path (the access-tokens a private data
-  # repo's fetch rides), and an include nix cannot read is an error on every
-  # invocation, the daemon's first build among them.
+  # Everything that reads a path this opener lands. Every nix invocation does:
+  # nix.conf carries a required `include` of an opened path (the access tokens
+  # a private data repo's fetch rides), and an include nix cannot read is an
+  # error on every invocation — the daemon's first build, the daemon's own
+  # builds through the nix daemon, and the optimise timer's store walk alike.
+  # sshd is the fourth because a login session reads the opened files under a
+  # person's home, and the session begins when sshd accepts it.
   consumers = [
-    "sshd.service"
-    "belmont-log.service"
     "belmont-nixos.service"
     "nix-daemon.service"
+    "nix-optimise.service"
+    "sshd.service"
   ];
 in
 {
@@ -42,11 +47,9 @@ in
     systemd.services."belmont-secrets" = {
       description = "belmont secrets: open the closure's sealed files into tmpfs";
       wantedBy = [ "multi-user.target" ];
-      # Ahead of every consumer of an opened path: sshd reading an authorized
-      # key, the broker reading its environment file, the daemon reading a
-      # nix access-tokens include. Ordering against a unit a host does not
-      # run is a no-op, so this names consumers rather than asking which of
-      # them exist here.
+      # Ahead of every consumer named above. Ordering against a unit a host
+      # does not run is a no-op, so this names consumers rather than asking
+      # which of them exist here.
       before = consumers ++ [ "multi-user.target" ];
       # And required by each of them, from this side: `RequiredBy=` lands the
       # `Requires=` in the consumer's own drop-in, so a failed opener fails
@@ -59,9 +62,9 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-secrets ${manifest}";
-        # protocol::CREDENTIAL, from the manager's encrypted credential set —
-        # the same read the daemon's unit makes, one directory away.
-        LoadCredentialEncrypted = "belmont";
+        # The credential's name, from the document above — the same read the
+        # daemon's unit makes, one directory away.
+        LoadCredentialEncrypted = machine.credential;
       };
     };
   };

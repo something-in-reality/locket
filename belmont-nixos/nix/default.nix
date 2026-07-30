@@ -35,6 +35,10 @@
   ...
 }:
 let
+  # The names and addresses this host's units spell: protocol/machine.json is
+  # the one copy, and protocol::machine pins the daemon's own constants to it,
+  # so a unit here and the program it starts cannot drift apart.
+  machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob rides into the daemon's config exactly
   # where the composer selected the object module (services/object/nix),
   # and the builder's declared remote exactly where the builder module
@@ -66,20 +70,20 @@ in
   imports = [ ./secrets.nix ];
 
   config = {
-    # The mesh's two UDP ports: the daemon's fixed QUIC socket (PORT in
-    # src/main.rs, one directory away) and mDNS discovery. Every protocol
-    # rides these; everything else stays closed.
+    # The mesh's two UDP ports: the daemon's fixed QUIC socket, and mDNS
+    # discovery on the number IANA gives it. Every protocol rides these;
+    # everything else stays closed.
     networking.firewall.allowedUDPPorts = [
       5353
-      8012
+      machine.mesh-port
     ];
 
     # Every member substitutes through its own daemon's loopback cache —
-    # closures cross the mesh as blobs, never HTTP. `object::cache::ADDR` in
-    # its other expression; the cache's own priority (30, under
-    # cache.nixos.org's 40) decides that public paths cost it a 404 and
-    # cluster closures never leave the mesh.
-    nix.settings.extra-substituters = [ "http://127.0.0.1:8090" ];
+    # closures cross the mesh as blobs, never HTTP. The address is where
+    # `object::cache` binds; http is how nix dials a substituter. The cache's
+    # own priority (30, under cache.nixos.org's 40) decides that public paths
+    # cost it a 404 and cluster closures never leave the mesh.
+    nix.settings.extra-substituters = [ "http://${machine.cache}" ];
 
     # Root, no sandbox: converging is switching the system. No ordering on
     # the broker — the daemon waits out a log that is not up yet.
@@ -88,15 +92,14 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      path = [
-        pkgs.nix
-        config.nix.package
-      ];
+      # The nix this cluster declared, and no other: the daemon builds and
+      # switches with the same package the system it converges to carries.
+      path = [ config.nix.package ];
       serviceConfig = {
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
-        # protocol::CREDENTIAL, from the manager's encrypted credential set —
-        # where the initrd import leaves the ESP credential (step 4 above).
-        LoadCredentialEncrypted = "belmont";
+        # The credential's name, from the document above — where the initrd
+        # import leaves the ESP credential (step 4 above).
+        LoadCredentialEncrypted = machine.credential;
         # The signing secret transits a 0600 tempfile; a private /tmp keeps a
         # SIGKILL mid-sign from leaving it in the shared namespace, and
         # systemd collects the private one with the unit.

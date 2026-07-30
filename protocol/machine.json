@@ -1,0 +1,6 @@
+{
+  "cache": "127.0.0.1:8090",
+  "credential": "belmont",
+  "log": "127.0.0.1:8012",
+  "mesh-port": 8012
+}
