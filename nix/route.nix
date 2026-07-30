@@ -67,28 +67,22 @@ rec {
     }:
     let
       entries = builtins.readDir dir;
-      # `readDir` reports a symlink as its own kind, and palm's tree copy
-      # preserves links, so a linked entry reads as the thing it points at.
-      # The `.nix` suffix is what separates a fragment from a subtree.
+      # `readDir` names each entry's own kind, and a link's own kind is
+      # `"symlink"`: nix reads the link and offers no reading of what it points
+      # at. So a link is a fragment when it is named one — `import` resolves it
+      # — and refused by name otherwise, rather than walked as a subtree that
+      # may turn out to be a file.
       named = kinds: lib.attrNames (lib.filterAttrs (_: kind: lib.elem kind kinds) entries);
+      placement = [
+        "home"
+        "root"
+      ];
       nixFiles = lib.filter (lib.hasSuffix ".nix") (named [
         "regular"
         "symlink"
       ]);
-      subdirs =
-        lib.filter
-          (
-            d:
-            !(lib.hasSuffix ".nix" d)
-            && !(lib.elem d [
-              "home"
-              "root"
-            ])
-          )
-          (named [
-            "directory"
-            "symlink"
-          ]);
+      links = lib.filter (l: !(lib.hasSuffix ".nix" l) && !(lib.elem l placement)) (named [ "symlink" ]);
+      subdirs = lib.filter (d: !(lib.elem d placement)) (named [ "directory" ]);
       isLeaf = nixFiles == [ ] || nixFiles == [ "default.nix" ];
       packageModule =
         { pkgs, ... }:
@@ -100,7 +94,9 @@ rec {
           ];
         };
     in
-    if isLeaf then
+    if links != [ ] then
+      throw "${dir}: `${lib.head links}` is a link — a fragment is named `.nix` and a subtree is a directory, and nix reads neither through a link"
+    else if isLeaf then
       lib.optional (nixFiles != [ ]) (classed (import (dir + "/default.nix")))
       ++ lib.optional convention packageModule
     else

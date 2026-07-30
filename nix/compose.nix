@@ -91,11 +91,6 @@ let
                 target = lib.mkOption { type = str; };
                 owner = lib.mkOption { type = str; };
                 group = lib.mkOption { type = str; };
-                mode = lib.mkOption {
-                  type = str;
-                  default = "0400";
-                  description = "The opened file's mode, octal — the owner's read by default. A mode granting the group a read opens the directories leading to the file to that group too, so the grant reaches it (belmont-nixos/src/bin/belmont-secrets.rs).";
-                };
               };
             });
           default = [ ];
@@ -127,8 +122,8 @@ let
       # What the opener acts on: the sealed bytes named by store path, so
       # they ride the closure by this declaration and not by some other
       # file's placement, and the destination the consumer's symlink points
-      # at. The mode is the option's own — owner-only — since the lock
-      # records placement and a secret's readership is a rule, not a knob.
+      # at. The lock records placement and the opener's own rule decides
+      # readership — the owner reads what was sealed to its principal.
       belmont.secrets = map (f: {
         source = "${tree}/${f.src}";
         target = "/run/belmont-secrets" + f.dst;
@@ -188,15 +183,13 @@ let
     else
       throw "cloud hardware: `${host.placement.cloud}` is not a provider belmont composes for";
 
-  hardware =
-    host:
-    [
-      (boot host)
-      (import ./hardware/pool.nix {
-        inherit impermanence contract;
-        inherit (lock) layout;
-      })
-    ];
+  hardware = host: [
+    (boot host)
+    (import ./hardware/pool.nix {
+      inherit impermanence contract;
+      inherit (lock) layout;
+    })
+  ];
 
   mkHost =
     name: host:

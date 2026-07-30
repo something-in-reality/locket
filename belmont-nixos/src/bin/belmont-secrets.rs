@@ -36,16 +36,14 @@ const ROOT: &str = "/run/belmont-secrets";
 /// owner that reads what it leads to, and by nobody else.
 const DIR_MODE: u32 = 0o500;
 
-/// The same directory where a secret under it grants its group a read: the
-/// group traverses too, which is what makes that grant reach the file.
-const GROUP_DIR_MODE: u32 = 0o710;
-
 /// A directory two principals share leads to both of their secrets, so it
 /// belongs to neither: root owns it, and it is traversal only.
 const SHARED_DIR_MODE: u32 = 0o711;
 
-/// The bit in a declared mode that names the group a reader.
-const GROUP_READ: u32 = 0o040;
+/// Every opened file's mode: the owner's read, and nobody else's. A secret is
+/// sealed to one principal and read by that principal, so readership is this
+/// rule rather than a knob on a placement.
+const MODE: u32 = 0o400;
 
 /// One sealed file and where it opens — the composer's `belmont.secrets`
 /// entry, rendered to JSON in the closure beside the sealed bytes it names.
@@ -59,38 +57,18 @@ struct Secret {
     target: PathBuf,
     owner: String,
     group: String,
-    /// The destination's mode, as the declaration spells it (`0400`).
-    mode: String,
-}
-
-impl Secret {
-    /// The declared mode, as a number — the file's own, and the source of
-    /// the group bit the directories leading to it follow.
-    fn mode(&self) -> Result<u32> {
-        u32::from_str_radix(&self.mode, 8)
-            .with_context(|| format!("`{}` is not an octal mode", self.mode))
-    }
 }
 
 /// Who reaches a directory on the way to a secret: the principal that owns
-/// what lies under it, and whether that principal's group reaches it too —
-/// which is exactly whether a secret under it was granted to the group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Reach {
-    owner: (u32, u32),
-    group: bool,
-}
+/// what lies under it, as numbers.
+type Owner = (u32, u32);
 
-impl Reach {
-    /// A directory's mode: the owner alone, the owner and its group where a
-    /// secret under it grants one, and traversal alone where two principals
-    /// share the way through.
-    fn mode(reach: Option<Reach>) -> u32 {
-        match reach {
-            Some(Reach { group: true, .. }) => GROUP_DIR_MODE,
-            Some(_) => DIR_MODE,
-            None => SHARED_DIR_MODE,
-        }
+/// A directory's mode: the owner alone where one principal's secrets lie under
+/// it, and traversal alone where two principals share the way through.
+fn dir_mode(owner: Option<Owner>) -> u32 {
+    match owner {
+        Some(_) => DIR_MODE,
+        None => SHARED_DIR_MODE,
     }
 }
 
@@ -130,66 +108,58 @@ fn open_all(secrets: &[Secret], identity: &age::x25519::Identity, root: &Path) -
     std::fs::set_permissions(root, Permissions::from_mode(SHARED_DIR_MODE))
         .with_context(|| format!("setting the mode of {}", root.display()))?;
 
-    let placed: Vec<(PathBuf, Reach)> = secrets
+    let placed: Vec<(PathBuf, Owner)> = secrets
         .iter()
-        .map(|secret| Ok((under(root, &secret.target)?, reach(secret)?)))
+        .map(|secret| Ok((under(root, &secret.target)?, owner(secret)?)))
         .collect::<Result<_>>()?;
 
-    for (dir, reach) in directories(&placed, root) {
+    for (dir, owner) in directories(&placed, root) {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        if let Some(Reach {
-            owner: (uid, gid), ..
-        }) = reach
-        {
+        if let Some((uid, gid)) = owner {
             chown(&dir, Some(uid), Some(gid))
                 .with_context(|| format!("owning {}", dir.display()))?;
         }
-        std::fs::set_permissions(&dir, Permissions::from_mode(Reach::mode(reach)))
+        std::fs::set_permissions(&dir, Permissions::from_mode(dir_mode(owner)))
             .with_context(|| format!("setting the mode of {}", dir.display()))?;
     }
 
-    for (secret, (target, reach)) in secrets.iter().zip(placed) {
-        open(secret, identity, &target, reach.owner)
+    for (secret, (target, owner)) in secrets.iter().zip(placed) {
+        open(secret, identity, &target, owner)
             .with_context(|| format!("opening {}", secret.target.display()))?;
     }
     Ok(())
 }
 
-/// Every directory on the way to a destination, shallowest first, with what
-/// reaches it — `None` where two principals' secrets share it, which makes
-/// it a way through and nobody's to read. A directory leading to several of
-/// one principal's secrets opens as far as the widest of them: one
-/// group-readable secret under it is what its group has to walk to.
-fn directories(placed: &[(PathBuf, Reach)], root: &Path) -> Vec<(PathBuf, Option<Reach>)> {
-    let mut claimed: BTreeMap<PathBuf, Option<Reach>> = BTreeMap::new();
-    for (target, reach) in placed {
+/// Every directory on the way to a destination, shallowest first, with the
+/// principal that reaches it — `None` where two principals' secrets share it,
+/// which makes it a way through and nobody's to read.
+fn directories(placed: &[(PathBuf, Owner)], root: &Path) -> Vec<(PathBuf, Option<Owner>)> {
+    let mut claimed: BTreeMap<PathBuf, Option<Owner>> = BTreeMap::new();
+    for (target, owner) in placed {
         let mut dir = target.clone();
         while dir.pop() && dir != root {
             claimed
                 .entry(dir.clone())
                 .and_modify(|held| {
                     *held = match *held {
-                        Some(held) if held.owner == reach.owner => Some(Reach {
-                            owner: held.owner,
-                            group: held.group || reach.group,
-                        }),
+                        Some(held) if held == *owner => Some(held),
                         _ => None,
                     };
                 })
-                .or_insert(Some(*reach));
+                .or_insert(Some(*owner));
         }
     }
     claimed.into_iter().collect()
 }
 
-/// Decrypt one sealed file to its destination, owned and moded as declared.
-/// The file is created before it carries any bytes, so no window exists
-/// where plaintext sits under a wider mode than the declaration.
+/// Decrypt one sealed file to its destination, owned by the principal it was
+/// sealed to. The file is created before it carries any bytes, so no window
+/// exists where plaintext sits under a wider mode than [`MODE`].
 fn open(
     secret: &Secret,
     identity: &age::x25519::Identity,
     target: &Path,
-    (uid, gid): (u32, u32),
+    (uid, gid): Owner,
 ) -> Result<()> {
     let sealed = std::fs::read(&secret.source)
         .with_context(|| format!("reading the sealed {}", secret.source.display()))?;
@@ -206,9 +176,8 @@ fn open(
         .read_to_end(&mut plain)
         .context("reading the decrypted stream")?;
 
-    let mode = secret.mode()?;
     File::create(target).with_context(|| format!("creating {}", target.display()))?;
-    std::fs::set_permissions(target, Permissions::from_mode(mode))
+    std::fs::set_permissions(target, Permissions::from_mode(MODE))
         .with_context(|| format!("setting the mode of {}", target.display()))?;
     chown(target, Some(uid), Some(gid)).with_context(|| format!("owning {}", target.display()))?;
     std::fs::write(target, plain.as_slice())
@@ -231,15 +200,11 @@ fn under(root: &Path, target: &Path) -> Result<PathBuf> {
         })
 }
 
-/// What reaches a declared secret: its owner and group as numbers, and
-/// whether the mode grants that group a read. A name the host does not know
-/// is a placement naming a principal no module creates, refused here rather
-/// than left as a root-owned file the consumer cannot read.
-fn reach(secret: &Secret) -> Result<Reach> {
-    Ok(Reach {
-        owner: (uid(&secret.owner)?, gid(&secret.group)?),
-        group: secret.mode()? & GROUP_READ != 0,
-    })
+/// The principal a declared secret is opened for, as numbers. A name the host
+/// does not know is a placement naming a principal no module creates, refused
+/// here rather than left as a root-owned file the consumer cannot read.
+fn owner(secret: &Secret) -> Result<Owner> {
+    Ok((uid(&secret.owner)?, gid(&secret.group)?))
 }
 
 fn uid(name: &str) -> Result<u32> {
@@ -268,22 +233,14 @@ mod tests {
 
     const ROOT_DIR: &str = "/run/belmont-secrets";
 
-    fn placed(paths: &[(&str, (u32, u32))]) -> Vec<(PathBuf, Reach)> {
+    fn placed(paths: &[(&str, Owner)]) -> Vec<(PathBuf, Owner)> {
         paths
             .iter()
-            .map(|(p, owner)| {
-                (
-                    PathBuf::from(p),
-                    Reach {
-                        owner: *owner,
-                        group: false,
-                    },
-                )
-            })
+            .map(|(p, owner)| (PathBuf::from(p), *owner))
             .collect()
     }
 
-    fn owned(dirs: &[(PathBuf, Option<Reach>)], path: &str) -> Option<Reach> {
+    fn owned(dirs: &[(PathBuf, Option<Owner>)], path: &str) -> Option<Owner> {
         dirs.iter()
             .find(|(p, _)| p == Path::new(path))
             .unwrap_or_else(|| panic!("{path} is on the way to a secret"))
@@ -318,10 +275,7 @@ mod tests {
             ]),
             Path::new(ROOT_DIR),
         );
-        let dyl = Reach {
-            owner: (1000, 100),
-            group: false,
-        };
+        let dyl = (1000, 100);
         assert_eq!(
             dirs,
             [
@@ -333,32 +287,24 @@ mod tests {
             ]
             .map(|p| (PathBuf::from(p), Some(dyl)))
         );
-        assert_eq!(Reach::mode(Some(dyl)), 0o500);
+        assert_eq!(dir_mode(Some(dyl)), 0o500);
     }
 
-    /// The fixture lock's two placements, one of them granted to a group:
-    /// the directories leading to an owner-only secret stay owner-only, and
-    /// the ones leading to a group-readable secret let that group walk to
-    /// it. A directory the two share is still nobody's, traversal alone.
+    /// The fixture lock's two placements: each principal's own way through is
+    /// theirs alone, and the root the two share is nobody's, traversal only.
     #[test]
-    fn a_directory_opens_as_far_as_the_secret_under_it() {
+    fn each_principal_walks_its_own_way_to_its_secrets() {
         let dirs = directories(
-            &[
+            &placed(&[
                 (
-                    PathBuf::from("/run/belmont-secrets/var/lib/secrets/nix-access-tokens"),
-                    Reach {
-                        owner: (0, 0),
-                        group: false,
-                    },
+                    "/run/belmont-secrets/var/lib/secrets/nix-access-tokens",
+                    (0, 0),
                 ),
                 (
-                    PathBuf::from("/run/belmont-secrets/home/dyl/.config/git/token"),
-                    Reach {
-                        owner: (1000, 100),
-                        group: true,
-                    },
+                    "/run/belmont-secrets/home/dyl/.config/git/token",
+                    (1000, 100),
                 ),
-            ],
+            ]),
             Path::new(ROOT_DIR),
         );
 
@@ -366,49 +312,13 @@ mod tests {
             "/run/belmont-secrets/var",
             "/run/belmont-secrets/var/lib",
             "/run/belmont-secrets/var/lib/secrets",
-        ] {
-            assert_eq!(Reach::mode(owned(&dirs, dir)), 0o500, "{dir}");
-        }
-        for dir in [
             "/run/belmont-secrets/home",
             "/run/belmont-secrets/home/dyl",
             "/run/belmont-secrets/home/dyl/.config",
             "/run/belmont-secrets/home/dyl/.config/git",
         ] {
-            assert_eq!(Reach::mode(owned(&dirs, dir)), 0o710, "{dir}");
+            assert_eq!(dir_mode(owned(&dirs, dir)), 0o500, "{dir}");
         }
-    }
-
-    /// One principal's group-readable secret and owner-only secret under one
-    /// directory: the group still has to walk through it to reach the one it
-    /// was granted.
-    #[test]
-    fn a_directory_over_two_secrets_opens_as_far_as_the_wider() {
-        let owner = (1000, 100);
-        let dirs = directories(
-            &[
-                (
-                    PathBuf::from("/run/belmont-secrets/home/dyl/.config/git/token"),
-                    Reach { owner, group: true },
-                ),
-                (
-                    PathBuf::from("/run/belmont-secrets/home/dyl/.ssh/key"),
-                    Reach {
-                        owner,
-                        group: false,
-                    },
-                ),
-            ],
-            Path::new(ROOT_DIR),
-        );
-        assert_eq!(
-            Reach::mode(owned(&dirs, "/run/belmont-secrets/home/dyl")),
-            0o710
-        );
-        assert_eq!(
-            Reach::mode(owned(&dirs, "/run/belmont-secrets/home/dyl/.ssh")),
-            0o500
-        );
     }
 
     /// A directory two principals' secrets share is a way through and
@@ -423,30 +333,10 @@ mod tests {
             Path::new(ROOT_DIR),
         );
         assert_eq!(owned(&dirs, "/run/belmont-secrets/srv"), None);
-        assert_eq!(Reach::mode(None), 0o711);
+        assert_eq!(dir_mode(None), 0o711);
         assert_eq!(
             owned(&dirs, "/run/belmont-secrets/srv/a"),
-            Some(Reach {
-                owner: (1000, 100),
-                group: false
-            })
+            Some((1000, 100))
         );
-    }
-
-    /// A mode is what the declaration spells, and the group bit in it is
-    /// what a declaration grants a group.
-    #[test]
-    fn the_declared_mode_is_octal() {
-        let secret = |mode: &str| Secret {
-            source: PathBuf::from("/nix/store/0-sealed"),
-            target: PathBuf::from("/run/belmont-secrets/etc/k"),
-            owner: "root".into(),
-            group: "root".into(),
-            mode: mode.into(),
-        };
-        assert_eq!(secret("0400").mode().unwrap(), 0o400);
-        assert_eq!(secret("0400").mode().unwrap() & GROUP_READ, 0);
-        assert_eq!(secret("0440").mode().unwrap() & GROUP_READ, GROUP_READ);
-        assert!(secret("rw-------").mode().is_err());
     }
 }

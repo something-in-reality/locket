@@ -20,12 +20,25 @@ let
   ) (throw "the lock's layout carries no `pool` partition") (lib.attrValues layout.partitions);
   # What repart would create on an empty disk, created here instead: a pool
   # shipped whole is one repart only grows, so its directories ride along.
-  directories = lib.splitString " " (pool.MakeDirectories or "");
+  # A pool with none of them carries no store and no persist root, so both
+  # binds this system boots through fail (nix/hardware/pool.nix) — the lock
+  # naming none is refused here, where a person is still reading, rather than
+  # at the first boot of a disk that cannot mount.
+  directories =
+    let
+      declared = pool.MakeDirectories or "";
+    in
+    if declared == "" then
+      throw "the lock's `pool` partition declares no MakeDirectories — a pool with no directories to make carries neither the store nor the persist root this system binds"
+    else
+      lib.splitString " " declared;
+  # The load-db manifest for the shipped closure, placed under the contract's
+  # own name — the name the daemon reads it back by. It is placed writable
+  # because make-ext4-fs writes the same manifest under a name of its own and
+  # lands identical bytes over this one wherever the two names agree; where a
+  # nixpkgs release renames it, the pool still carries the contract's.
+  closure = pkgs.buildPackages.closureInfo { rootPaths = [ config.system.build.toplevel ]; };
 in
-# The registration's name is make-ext4-fs's own; the contract records it
-# rather than renaming it. This assert is where a change to either side of
-# that agreement surfaces.
-assert contract.registration == "nix-path-registration";
 {
   # The path stays a path value: interpolating it would drag the whole
   # nixpkgs tree through the string's context.
@@ -34,6 +47,7 @@ assert contract.registration == "nix-path-registration";
     volumeLabel = pool.Label;
     populateImageCommands = ''
       mkdir -p ${lib.concatMapStringsSep " " (d: "./files${d}") directories}
+      install -m 0644 ${closure}/registration ./files/${contract.registration}
       ln -s ${config.system.build.toplevel} ./files/${contract.toplevel}
     '';
   };

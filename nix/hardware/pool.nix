@@ -38,6 +38,10 @@ let
   # daemon's genesis converge reads paths under.
   mount = contract.mount;
 
+  # Where what survives a reboot lives, bound out of the pool: one name for
+  # the mount, the persistence declaration and the initrd's own reads of it.
+  persist = "/persist";
+
   # The disk repart operates on is the one the firmware loaded the UKI from:
   # systemd-stub publishes that partition in LoaderDevicePartUUID, and its
   # parent is the disk. repart's own discovery walks up from the root
@@ -85,6 +89,25 @@ let
       mode
       ;
   }) config.belmont.persist;
+
+  # The binds impermanence lays in the initrd, for the persisted paths stage 2
+  # is too late for (/var/lib/nixos among them — the uid/gid map the first
+  # activation writes). Read back out of its own output, so this list is the
+  # mounts themselves and not a second reading of which paths are needed for
+  # boot.
+  initrdBinds = lib.filter (
+    m: lib.hasPrefix "/sysroot${persist}/" m.what
+  ) config.boot.initrd.systemd.mounts;
+
+  # Their sources, created before they mount: impermanence creates a bind's
+  # source only where the systemd initrd is off, and this substrate runs it on,
+  # so a fresh pool would meet every one of those mounts with nothing to bind
+  # and lose the state to the tmpfs root, shadowed on the next boot.
+  persistSources = pkgs.writeShellScript "belmont-persist-sources" ''
+    set -eu
+    PATH=/bin:/sbin
+    mkdir -p ${lib.escapeShellArgs (map (m: m.what) initrdBinds)}
+  '';
 in
 {
   imports = [ impermanence.nixosModules.impermanence ];
@@ -121,8 +144,8 @@ in
     options = [ "bind" ];
     neededForBoot = true;
   };
-  fileSystems."/persist" = {
-    device = "${mount}/persist";
+  fileSystems.${persist} = {
+    device = "${mount}${persist}";
     fsType = "none";
     options = [ "bind" ];
     neededForBoot = true;
@@ -142,11 +165,33 @@ in
     ];
   };
   # The initrd ships only the binaries named here: the boot-disk resolution
-  # above, and growfs for the mount it makes room for.
+  # above, growfs for the mount it makes room for, and the sources the persist
+  # binds need to exist.
   boot.initrd.systemd.storePaths = [
     repartBootDisk
+    persistSources
     "${config.boot.initrd.systemd.package}/lib/systemd/systemd-growfs"
   ];
+
+  # The persist binds' sources, made on the pool itself: after the pool's own
+  # bind carries /sysroot/persist, before each mount that reads a directory
+  # under it, and required by the activation those mounts serve — so a pool
+  # that cannot carry them refuses the boot instead of losing the state.
+  boot.initrd.systemd.services."belmont-persist-sources" = {
+    description = "belmont: make the persist binds' sources on the pool";
+    enable = initrdBinds != [ ];
+    unitConfig.DefaultDependencies = false;
+    wantedBy = [ "initrd.target" ];
+    requiredBy = [ "initrd-nixos-activation.service" ];
+    requires = [ "${utils.escapeSystemdPath "/sysroot${persist}"}.mount" ];
+    after = [ "${utils.escapeSystemdPath "/sysroot${persist}"}.mount" ];
+    before = map (m: "${utils.escapeSystemdPath m.where}.mount") initrdBinds;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${persistSources}";
+    };
+  };
 
   # On this layout the store reaches /sysroot through the pool's binds,
   # well after the tmpfs root itself is up. initrd-parse-etc is the
@@ -159,11 +204,16 @@ in
     after = [ "initrd-find-nixos-closure.service" ];
   };
 
-  environment.persistence."/persist" = {
+  # The machine's own identity, and the host keys of an sshd that runs here:
+  # a member without one is persisted no keys, so a later `ssh` selection
+  # generates them instead of meeting four empty files that already exist.
+  environment.persistence.${persist} = {
     hideMounts = true;
     inherit directories;
     files = [
       "/etc/machine-id"
+    ]
+    ++ lib.optionals config.services.openssh.enable [
       "/etc/ssh/ssh_host_ed25519_key"
       "/etc/ssh/ssh_host_ed25519_key.pub"
       "/etc/ssh/ssh_host_rsa_key"
