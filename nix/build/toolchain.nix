@@ -141,6 +141,9 @@
           // crossMachine
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
+            # builder's verify tests and palm's check test shell out to
+            # `nix hash path`; the sandbox carries the binary they call.
+            nativeBuildInputs = [ pkgs.nix ];
           }
         );
 
