@@ -46,12 +46,12 @@ let
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
   # The builder hosts' public signing halves, derived from the seed at
-  # compose (nix/compose.nix) and carried to the duty here: a builder
+  # compose (palm/nix/compose.nix) and carried to the duty here: a builder
   # derives its own secret and no other host's public half, so the set every
   # closure it builds must trust travels the closure that told it to build.
   trusted = config.belmont.builder.trusted or [ ];
   # Where the cluster's services are, from the one option composition writes
-  # (`belmont.topology`, nix/compose.nix). The config file says where the log
+  # (`belmont.topology`, palm/nix/compose.nix). The config file says where the log
   # is — the closure's word, superseding the credential's birth values, so a
   # relocated log reaches this host as an ordinary deploy. Object placement
   # rides each Deploy fact instead, which is where the daemon reads it.

@@ -175,7 +175,7 @@ mod tests {
 
     /// The lock the compose gate interprets, so this derivation is held
     /// against the same artifact both expressions of the interface read.
-    const FIXTURE: &str = include_str!("../../nix/tests/compose/clusters/fixture/cluster.lock");
+    const FIXTURE: &str = include_str!("../tests/fixtures/compose/clusters/fixture/cluster.lock");
 
     #[test]
     fn cluster_roles_are_leaves_of_their_cluster() {

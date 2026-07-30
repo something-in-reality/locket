@@ -1,5 +1,5 @@
 //! The pool's contents, by name — the agreement between the Nix that builds
-//! a genesis pool (`nix/genesis.nix`) and the daemon that converges from it
+//! a genesis pool (`palm/nix/genesis.nix`) and the daemon that converges from it
 //! (`belmont-nixos`). The one copy both sides read is `protocol/pool.json`:
 //! compose imports it, and the pinning test below holds these constants to
 //! it, so drift is a failing test rather than a machine that never switches.

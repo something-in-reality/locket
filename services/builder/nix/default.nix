@@ -2,7 +2,7 @@
 # every system the lock names except this host's own, and the daemon's duty
 # environment — the declared remote rides the daemon's config
 # (belmont-nixos/nix), the belmont source rides the unit's environment
-# here. Placement is the composer's (nix/compose.nix): the module is
+# here. Placement is the composer's (palm/nix/compose.nix): the module is
 # selected exactly for hosts in the lock's builder service, so it carries
 # no am-I-this-host guard, and every option is required — the lock always
 # carries a value, so a default would only launder a missing render.

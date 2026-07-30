@@ -1,7 +1,7 @@
 //! The three roots on disk, read for the lock: selections checked against
 //! the vocabulary, and `home/`/`root/` trees turned into file placements.
 //! Module resolution is not here — Nix walks the pinned tree itself
-//! (`nix/route.nix`), because only Nix can resolve `pkgs.<name>`.
+//! (`palm/nix/route.nix`), because only Nix can resolve `pkgs.<name>`.
 
 use std::path::{Path, PathBuf};
 

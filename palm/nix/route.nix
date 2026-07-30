@@ -67,11 +67,8 @@ rec {
     }:
     let
       entries = builtins.readDir dir;
-      # `readDir` names each entry's own kind, and a link's own kind is
-      # `"symlink"`: nix reads the link and offers no reading of what it points
-      # at. So a link is a fragment when it is named one — `import` resolves it
-      # — and refused by name otherwise, rather than walked as a subtree that
-      # may turn out to be a file.
+      # A link is a fragment exactly when it is named `.nix` — `import`
+      # resolves it — and refused by name otherwise.
       named = kinds: lib.attrNames (lib.filterAttrs (_: kind: lib.elem kind kinds) entries);
       placement = [
         "home"

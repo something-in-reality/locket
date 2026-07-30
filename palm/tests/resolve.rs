@@ -186,7 +186,7 @@ fn an_embedded_host_composes_nothing() {
 /// intentional change to either side.
 #[test]
 fn the_compose_fixture_is_the_lock_resolve_authors() {
-    let fixture: PathBuf = [env!("CARGO_MANIFEST_DIR"), "..", "nix", "tests", "compose"]
+    let fixture: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures", "compose"]
         .iter()
         .collect();
     let resolved = palm::resolve::resolve(
@@ -207,7 +207,7 @@ fn the_compose_fixture_is_the_lock_resolve_authors() {
     Lock::parse(&committed).expect("fixture lock parses");
     assert_eq!(
         resolved.rendered, committed,
-        "nix/tests/compose/clusters/fixture/cluster.lock is not the lock resolve \
+        "palm/tests/fixtures/compose/clusters/fixture/cluster.lock is not the lock resolve \
          authors — BLESS=1 re-authors it after an intentional change"
     );
 }

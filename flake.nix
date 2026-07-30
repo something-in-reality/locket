@@ -1,5 +1,5 @@
-# belmont: the deploy plane — palm and composeLock. Coupled to no cluster
-# repo: the CLI applies composeLock to a fresh lock each invocation.
+# The aggregator: every crate's nix/ contributes its own module, and this
+# file only names them.
 {
   description = "palm — reads cluster data, produces machines (012 host plane)";
 
@@ -18,6 +18,7 @@
 
     crane.url = "github:ipetkov/crane";
 
+    # A pass-through: pool.nix consumes it, handed down through composeLock.
     impermanence.url = "github:nix-community/impermanence";
 
     treefmt-nix = {
@@ -31,7 +32,7 @@
     flake-parts.lib.mkFlake { inherit inputs; } (
       { ... }:
       let
-        toolchainModule = import ./nix/build/toolchain.nix {
+        toolchainModule = import ./toolchain.nix {
           inherit (inputs) rust-overlay crane treefmt-nix;
         };
       in
@@ -44,7 +45,6 @@
 
         imports = [
           toolchainModule
-          ./nix/lib.nix
           ./palm/nix/flake-module.nix
           ./belmont-nixos/nix/flake-module.nix
           ./services/log/nix/flake-module.nix

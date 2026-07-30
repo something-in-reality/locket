@@ -63,7 +63,7 @@ pub const UEFI_COMPATIBLE: &str = "UEFI_COMPATIBLE";
 
 /// The serial console, enabled and logged on every instance. It is what an
 /// operator has when the mesh is what is broken, and the guest is built to
-/// speak on it (`nix/hardware/gcp.nix` puts the kernel on ttyS0).
+/// speak on it (`belmont-nixos/nix/boot.nix` puts the kernel on ttyS0).
 pub const SERIAL_ENABLE: &str = "serial-port-enable";
 pub const SERIAL_LOGGING: &str = "serial-port-logging-enable";
 

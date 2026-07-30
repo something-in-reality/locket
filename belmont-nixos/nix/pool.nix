@@ -7,11 +7,11 @@
 # stood up from an image palm uploaded mount the same layout the same way,
 # and the boot module beside this one carries the whole of what differs.
 #
-# repart runs in the initrd on every boot with the same layout: it grows the
-# pool into whatever disk the machine turns out to have, and on a disk whose
-# image carried no pool at all — a host that converges from the log — it
-# creates and formats one. The filesystem then grows to match at mount time
-# (autoResize renders as x-systemd.growfs).
+# repart runs in the initrd on every boot with the same layout: it grows
+# the pool into the machine's disk, and on a disk whose image carried no
+# pool — a host that converges from the log — it creates and formats one.
+# The filesystem grows to match at mount time (autoResize renders as
+# x-systemd.growfs).
 {
   impermanence,
   contract,
@@ -44,9 +44,8 @@ let
 
   # The disk repart operates on is the one the firmware loaded the UKI from:
   # systemd-stub publishes that partition in LoaderDevicePartUUID, and its
-  # parent is the disk. repart's own discovery walks up from the root
-  # filesystem instead, and this root is tmpfs — so the resolution is spelled
-  # here, and a boot that cannot name its disk refuses rather than guesses.
+  # parent is the disk. The resolution is spelled whole so a boot that
+  # cannot name its disk refuses rather than guesses.
   repartBootDisk = pkgs.writeShellScript "repart-the-boot-disk" ''
     set -eu
     PATH=/bin:/sbin
@@ -75,7 +74,9 @@ let
     exec udevadm settle
   '';
 
-  # What survives on any member, then what this system's modules declare.
+  # What survives on any member, then what this system's modules declare
+  # (belmont.persist, the vocabulary options.nix defines).
+  declared = kind: lib.filter (p: p.${kind} != null) config.belmont.persist;
   directories = [
     { directory = "/var/lib/nixos"; }
     { directory = "/var/lib/systemd"; }
@@ -88,7 +89,8 @@ let
       group
       mode
       ;
-  }) config.belmont.persist;
+  }) (declared "directory");
+  files = [ "/etc/machine-id" ] ++ map (p: p.file) (declared "file");
 
   # The binds impermanence lays in the initrd, for the persisted paths stage 2
   # is too late for (/var/lib/nixos among them — the uid/gid map the first
@@ -204,20 +206,11 @@ in
     after = [ "initrd-find-nixos-closure.service" ];
   };
 
-  # The machine's own identity, and the host keys of an sshd that runs here:
-  # a member without one is persisted no keys, so a later `ssh` selection
-  # generates them instead of meeting four empty files that already exist.
+  # The machine's own identity, and every path a composed module declared:
+  # the pool renders what belmont.persist carries, and each feature owns its
+  # own entries — the ssh host keys are the ssh feature's declaration.
   environment.persistence.${persist} = {
     hideMounts = true;
-    inherit directories;
-    files = [
-      "/etc/machine-id"
-    ]
-    ++ lib.optionals config.services.openssh.enable [
-      "/etc/ssh/ssh_host_ed25519_key"
-      "/etc/ssh/ssh_host_ed25519_key.pub"
-      "/etc/ssh/ssh_host_rsa_key"
-      "/etc/ssh/ssh_host_rsa_key.pub"
-    ];
+    inherit directories files;
   };
 }

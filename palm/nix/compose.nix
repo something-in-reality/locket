@@ -35,69 +35,7 @@ let
   # What the pool carries, by name — the genesis agreement between the pool
   # this file builds and the daemon that converges from it. protocol/ owns
   # the copy; protocol::pool pins the daemon's constants to it.
-  contract = builtins.fromJSON (builtins.readFile ../protocol/pool.json);
-
-  # The typed surface plane modules write into and palm's machinery reads.
-  optionsModule =
-    { lib, ... }:
-    {
-      options.belmont = {
-        persist = lib.mkOption {
-          type =
-            with lib.types;
-            listOf (
-              coercedTo str (d: { directory = d; }) (submodule {
-                options = {
-                  directory = lib.mkOption { type = str; };
-                  user = lib.mkOption {
-                    type = str;
-                    default = "root";
-                  };
-                  group = lib.mkOption {
-                    type = str;
-                    default = "root";
-                  };
-                  mode = lib.mkOption {
-                    type = str;
-                    default = "0755";
-                  };
-                };
-              })
-            );
-          default = [ ];
-          description = "What survives a reboot — declared by the module that owns each path, merged by composition, consumed by the pool.";
-        };
-        topology = lib.mkOption {
-          type =
-            with lib.types;
-            nullOr (submodule {
-              options = {
-                log = lib.mkOption { type = listOf str; };
-                object = lib.mkOption {
-                  type = listOf str;
-                  default = [ ];
-                };
-              };
-            });
-          default = null;
-          description = "Where the cluster's services are: endpoint ids, derived at release and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
-        };
-        secrets = lib.mkOption {
-          type =
-            with lib.types;
-            listOf (submodule {
-              options = {
-                source = lib.mkOption { type = path; };
-                target = lib.mkOption { type = str; };
-                owner = lib.mkOption { type = str; };
-                group = lib.mkOption { type = str; };
-              };
-            });
-          default = [ ];
-          description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/belmont-secrets) — the declarations `belmont-secrets` acts on.";
-        };
-      };
-    };
+  contract = builtins.fromJSON (builtins.readFile ../../protocol/pool.json);
 
   # Symlink each placed file to its destination, creating the ancestor dirs
   # owned by the file's principal. A plain file links into the pinned tree;
@@ -131,14 +69,6 @@ let
       }) secrets;
     };
 
-  # `[cluster.app-services]` is a reserved surface, exactly as
-  # `[embedded.hosts]` is: protocol/ parses and validates it, and
-  # composition acts on it with nothing. A database exists only because an
-  # app asked for a projection, and apps are refused until the runtime
-  # redesign — the wave that brings an app-service module is the wave that
-  # would demand one. The slot holds its place in the grammar meanwhile, and
-  # a host composes whole without it.
-
   # The plane modules a host runs: palm selects per host from the lock's
   # service tables, so the modules themselves carry no am-I-this-host
   # guards.
@@ -148,13 +78,13 @@ let
       holds = svc: svc != null && lib.elem name svc.hosts;
       services = lock.services or { };
     in
-    lib.optional (holds (services.log or null)) (import ../services/log/nix)
+    lib.optional (holds (services.log or null)) (import ../../services/log/nix)
     ++ lib.optionals (holds (services.object or null)) [
-      (import ../services/object/nix)
+      (import ../../services/object/nix)
       { belmont.object.grace-days = services.object.grace-days; }
     ]
     ++ lib.optionals (holds (services.builder or null)) [
-      (import ../services/builder/nix)
+      (import ../../services/builder/nix)
       {
         belmont.builder = {
           inherit (services.builder) jobs cores;
@@ -173,19 +103,12 @@ let
 
   # A host's machine story rides its placement, and one carrier means almost
   # all of it is shared: every host mounts the same layout from the lock, and
-  # the boot module is the whole of what a placement decides.
-  boot =
-    host:
-    if host.placement == "metal" then
-      ./hardware/metal.nix
-    else if host.placement.cloud == "gcp" then
-      ./hardware/gcp.nix
-    else
-      throw "cloud hardware: `${host.placement.cloud}` is not a provider belmont composes for";
-
+  # the boot module is the whole of what a placement decides. The placement
+  # itself arrives parsed — protocol's lock types refuse a provider palm
+  # does not implement, so boot.nix dispatches on structure.
   hardware = host: [
-    (boot host)
-    (import ./hardware/pool.nix {
+    (import ../../belmont-nixos/nix/boot.nix { inherit (host) placement; })
+    (import ../../belmont-nixos/nix/pool.nix {
       inherit impermanence contract;
       inherit (lock) layout;
     })
@@ -198,9 +121,11 @@ let
       modules =
         hardware host
         ++ [
-          optionsModule
+          # The member's vocabulary (belmont.persist/topology/secrets),
+          # defined beside the daemon that consumes it.
+          (import ../../belmont-nixos/nix/options.nix)
           # The daemon: every member is one, so its module rides every host.
-          (import ../belmont-nixos/nix)
+          (import ../../belmont-nixos/nix)
           # The genesis pool — `palm build --with-closure`'s attr; a host
           # deployed over the mesh simply never has it built.
           (import ./genesis.nix {
