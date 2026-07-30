@@ -44,8 +44,12 @@
 
         imports = [
           toolchainModule
-          ./nix/build/host.nix
           ./nix/lib.nix
+          ./palm/nix/flake-module.nix
+          ./belmont-nixos/nix/flake-module.nix
+          ./services/log/nix/flake-module.nix
+          ./services/builder/nix/flake-module.nix
+          ./image/nix/flake-module.nix
         ];
 
         # The operator's declared linux builder (services/builder/nix/darwin.nix)

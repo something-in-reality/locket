@@ -1,25 +1,16 @@
 # belmont's lib: the contract the outside consumes. `composeLock` is the
 # one interpreter — { lock, topology } → nixosConfigurations (compose.nix),
 # with packagesFor supplying the plane's binaries at each host's
-# architecture. This module only wires it.
+# architecture: the union of what the crates contribute through
+# `workspace.member`, each beside the module that launches it. This module
+# only wires it.
 {
   inputs,
   withSystem,
   ...
 }:
 let
-  packagesFor =
-    system:
-    withSystem system (
-      { config, ... }:
-      {
-        inherit (config.packages)
-          iggy-server
-          belmont-nixos
-          belmont-log-credential
-          ;
-      }
-    );
+  packagesFor = system: withSystem system ({ config, ... }: config.workspace.member);
 in
 {
   flake.lib = {

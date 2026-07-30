@@ -92,9 +92,14 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # The nix this cluster declared, and no other: the daemon builds and
-      # switches with the same package the system it converges to carries.
-      path = [ config.nix.package ];
+      # The daemon's whole PATH, spelled: the nix this cluster declared —
+      # the daemon builds and switches with the same package the system it
+      # converges to carries — and the systemd whose systemctl/journalctl a
+      # switch drives, named from the same authority.
+      path = [
+        config.nix.package
+        config.systemd.package
+      ];
       serviceConfig = {
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
         # The builder duty's out-links live here (`builder::store`), each a gc

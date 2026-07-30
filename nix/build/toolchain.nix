@@ -1,6 +1,9 @@
-# palm's native build foundation: toolchain, crane, dev shell, and the flake's
-# checks. host.nix consumes `config.palmBuild`. The outer function captures
-# palm's inputs; the inner is the flake-parts module.
+# The workspace's native build foundation: toolchain, crane, dev shell, and
+# the flake's checks. `config.workspace` is the seam the crates write into —
+# each declares its packages and test needs in its own nix/, and this module
+# folds the union into the one nextest check and the dev shell, so the two
+# runs carry the same binaries and environment and cannot desync. The outer
+# function captures the flake's inputs; the inner is the flake-parts module.
 {
   rust-overlay,
   crane,
@@ -18,10 +21,41 @@
   options.perSystem = flake-parts-lib.mkPerSystemOption (
     { ... }:
     {
-      options.palmBuild = lib.mkOption {
-        type = lib.types.attrsOf lib.types.raw;
-        internal = true;
-        description = "The native toolchain internals (craneLib, args) the host plane builds through.";
+      options.workspace = lib.mkOption {
+        default = { };
+        description = "The workspace seam: the crane internals crates build through, and what each crate contributes to the shared test runs and to a member host's package set.";
+        type = lib.types.submodule {
+          options = {
+            craneLib = lib.mkOption {
+              type = lib.types.raw;
+              internal = true;
+            };
+            args = lib.mkOption {
+              type = lib.types.raw;
+              internal = true;
+            };
+            bin = lib.mkOption {
+              type = lib.types.raw;
+              internal = true;
+              description = "One workspace binary, named by its cargo scope: pname: cargoExtraArgs: package. The checks own the tests.";
+            };
+            tools = lib.mkOption {
+              type = lib.types.listOf lib.types.package;
+              default = [ ];
+              description = "Test-time binaries, declared by the crate whose tests shell out to each; folded into the nextest check's sandbox and the dev shell both.";
+            };
+            env = lib.mkOption {
+              type = lib.types.attrsOf lib.types.str;
+              default = { };
+              description = "Test-time environment, declared by the crate whose tests read each variable; folded into the nextest check and the dev shell both.";
+            };
+            member = lib.mkOption {
+              type = lib.types.attrsOf lib.types.package;
+              default = { };
+              description = "The plane's binaries composed into every member host's pkgs — each crate contributes the packages its NixOS module launches.";
+            };
+          };
+        };
       };
     }
   );
@@ -77,24 +111,27 @@
       args = commonArgs // {
         inherit cargoArtifacts;
       };
-
-      # What the cross-machine proofs need from outside the workspace: a log
-      # node to spawn. The dev shell and `checks.nextest` carry the same set,
-      # so a bare `cargo nextest run` and the gate run the same suite — no
-      # test is ignored in one and not the other.
-      crossMachine = {
-        IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
-      };
     in
     {
       _module.args.pkgs = pkgs;
 
-      palmBuild = {
+      workspace = {
         inherit craneLib args;
+        # A workspace binary, named by its cargo scope; the checks own the
+        # tests.
+        bin =
+          pname: cargoExtraArgs:
+          craneLib.buildPackage (
+            args
+            // {
+              inherit pname cargoExtraArgs;
+              doCheck = false;
+            }
+          );
       };
 
       devShells.default = pkgs.mkShell (
-        crossMachine
+        config.workspace.env
         // {
           packages = [
             toolchain
@@ -105,7 +142,8 @@
             # `gcloud auth application-default login` is what puts the ADC
             # credential where the cloud arm's REST calls read it.
             pkgs.google-cloud-sdk
-          ];
+          ]
+          ++ config.workspace.tools;
           # One warm compiler cache under every checkout; targets stay per-worktree.
           RUSTC_WRAPPER = "sccache";
         }
@@ -134,16 +172,15 @@
       checks = {
         # The whole suite, the cross-machine proofs included: a scratch broker
         # and paired iroh endpoints live on the sandbox's loopback. Nothing is
-        # `#[ignore]`d, so this check and a bare `cargo nextest run` in the dev
-        # shell are the same run.
+        # `#[ignore]`d, and the sandbox carries every crate-declared binary
+        # and variable the dev shell does, so this check and a bare
+        # `cargo nextest run` in the dev shell are the same run.
         nextest = craneLib.cargoNextest (
           args
-          // crossMachine
+          // config.workspace.env
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
-            # builder's verify tests and palm's check test shell out to
-            # `nix hash path`; the sandbox carries the binary they call.
-            nativeBuildInputs = [ pkgs.nix ];
+            nativeBuildInputs = config.workspace.tools;
           }
         );
 
@@ -445,34 +482,6 @@
               ] (pkgs.runCommand "lock-composes" { } "touch $out")
             );
 
-      }
-      // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        # The credential a machine is born knowing itself by, read by the
-        # implementation that reads it at boot. `image/tests/belmont.cred` is
-        # what assembly writes into ESP:/loader/credentials/ — the image
-        # crate's own test holds it equal to that, byte for byte — and
-        # `image/tests/belmont` is the payload systemd must lay under that
-        # name for the daemon. `--name=` is the check that matters alongside
-        # the tag, and it is asked here by the document every unit's
-        # LoadCredentialEncrypted= is rendered from: systemd validates the name
-        # the envelope embeds against it, so assembly's envelope, the fixture's
-        # stem and every unit's read are one name. Under `fakeroot` because
-        # systemd-creds routes a non-root caller through
-        # io.systemd.Credentials, and a build has no broker to reach.
-        credential-envelope =
-          pkgs.runCommand "credential-envelope"
-            {
-              nativeBuildInputs = [
-                pkgs.systemd
-                pkgs.fakeroot
-              ];
-            }
-            ''
-              fakeroot systemd-creds decrypt --name=${machine.credential} \
-                ${inputs.self}/image/tests/belmont.cred payload
-              cmp ${inputs.self}/image/tests/belmont payload
-              touch $out
-            '';
       };
 
       treefmt = {
