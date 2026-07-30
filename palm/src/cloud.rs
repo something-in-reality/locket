@@ -25,6 +25,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use protocol::Lock;
+use protocol::lock::Provider as Cloud;
 use protocol::lock::{Host, Image, Placement};
 
 use crate::manifest::{Architecture, Manifest};
@@ -157,21 +158,13 @@ pub struct CloudHost<'a> {
 /// of what the lock now declares and `prior` — the providers the lock this
 /// apply authored over declared — so dropping the last cloud host still
 /// collects what it left behind.
-pub fn converge(
-    resolved: &Resolved,
-    prior: &BTreeSet<String>,
-    images: Option<&Path>,
-) -> Result<()> {
+pub fn converge(resolved: &Resolved, prior: &BTreeSet<Cloud>, images: Option<&Path>) -> Result<()> {
     let mut providers = declared(&resolved.lock);
-    providers.extend(prior.iter().cloned());
+    providers.extend(prior.iter().copied());
 
     for provider in providers {
-        match provider.as_str() {
-            gcp::PROVIDER => gcp::converge(resolved, images)?,
-            other => bail!(
-                "placement names cloud `{other}` — `{}` is the provider palm implements",
-                gcp::PROVIDER
-            ),
+        match provider {
+            Cloud::Gcp => gcp::converge(resolved, images)?,
         }
     }
     Ok(())
@@ -231,24 +224,19 @@ pub fn validate(lock: &Lock) -> Result<()> {
         let Placement::Cloud { provider, fields } = &host.placement else {
             continue;
         };
-        match provider.as_str() {
-            gcp::PROVIDER => gcp::placement(name, fields).map(drop)?,
-            other => bail!(
-                "host `{name}`: placement names cloud `{other}` — `{}` is the provider palm \
-                 implements",
-                gcp::PROVIDER
-            ),
+        match provider {
+            Cloud::Gcp => gcp::placement(name, fields).map(drop)?,
         }
     }
     Ok(())
 }
 
 /// The providers a lock's hosts name.
-fn declared(lock: &Lock) -> BTreeSet<String> {
+fn declared(lock: &Lock) -> BTreeSet<Cloud> {
     lock.hosts
         .values()
         .filter_map(|host| match &host.placement {
-            Placement::Cloud { provider, .. } => Some(provider.clone()),
+            Placement::Cloud { provider, .. } => Some(*provider),
             Placement::Metal => None,
         })
         .collect()
@@ -261,7 +249,7 @@ fn declared(lock: &Lock) -> BTreeSet<String> {
 /// `palm build` that makes the next apply whole.
 pub fn hosts<'a>(
     resolved: &'a Resolved,
-    provider: &str,
+    provider: Cloud,
     images: Option<&Path>,
 ) -> Result<Vec<CloudHost<'a>>> {
     let mut cloud = Vec::new();
@@ -273,7 +261,7 @@ pub fn hosts<'a>(
         else {
             continue;
         };
-        if declared != provider {
+        if *declared != provider {
             continue;
         }
         let image = host.image.as_ref().with_context(|| {

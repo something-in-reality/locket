@@ -494,7 +494,7 @@ mod tests {
         .unwrap();
         match &m.nixos.hosts["cloud-1"].placement {
             Placement::Cloud { provider, fields } => {
-                assert_eq!(provider, "gcp");
+                assert_eq!(*provider, protocol::lock::Provider::Gcp);
                 assert_eq!(fields["machine-type"], "e2-small");
                 assert_eq!(fields["zone"], "us-central1-a");
                 assert!(!fields.contains_key("disk-gb"), "the floor is optional");

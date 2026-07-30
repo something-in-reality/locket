@@ -26,7 +26,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use builder::proc;
-use protocol::lock::{Image, NixpkgsPin};
+use protocol::lock::{Image, NixpkgsPin, Provider};
 
 use crate::resolve::{Pins, Resolved};
 use crate::seed::Seed;
@@ -159,10 +159,10 @@ fn committed_images(committed: Option<&str>) -> BTreeMap<String, Image> {
 /// consequence still: a prior read as nothing declares an empty provider set,
 /// and what the lock stopped naming stays live and billed with no verb that
 /// will ever collect it.
-fn committed_providers(committed: Option<&str>) -> BTreeSet<String> {
+fn committed_providers(committed: Option<&str>) -> BTreeSet<Provider> {
     committed_hosts(committed)
         .values()
-        .filter_map(|entry| entry["placement"]["cloud"].as_str().map(str::to_owned))
+        .filter_map(|entry| serde_json::from_value(entry["placement"]["cloud"].clone()).ok())
         .collect()
 }
 
@@ -275,7 +275,7 @@ mod tests {
         );
         assert_eq!(
             committed_providers(Some(LOCK)),
-            BTreeSet::from(["gcp".to_string()]),
+            BTreeSet::from([Provider::Gcp]),
             "a metal host names no provider"
         );
         assert!(committed_providers(None).is_empty());

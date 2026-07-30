@@ -261,9 +261,66 @@ pub struct Image {
 pub enum Placement {
     Metal,
     Cloud {
-        provider: String,
+        provider: Provider,
         fields: BTreeMap<String, String>,
     },
+}
+
+/// The cloud providers palm composes and converges for, parsed where the
+/// lock is: a placement naming any other word is refused at the parse, so
+/// every consumer downstream — the compose modules included — receives a
+/// provider it implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Provider {
+    Gcp,
+}
+
+/// The word each provider's `cloud` key carries — the wire spelling.
+const GCP: &str = "gcp";
+
+impl Provider {
+    fn parse<E: serde::de::Error>(word: &str) -> Result<Self, E> {
+        match word {
+            GCP => Ok(Provider::Gcp),
+            other => Err(E::custom(format!(
+                "placement names cloud `{other}` — `{GCP}` is the provider palm implements"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Provider::Gcp => f.write_str(GCP),
+        }
+    }
+}
+
+impl Serialize for Provider {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Provider {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Name;
+
+        impl serde::de::Visitor<'_> for Name {
+            type Value = Provider;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "a provider name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Provider, E> {
+                Provider::parse(word)
+            }
+        }
+
+        d.deserialize_str(Name)
+    }
 }
 
 const METAL: &str = "metal";
@@ -277,7 +334,7 @@ impl Serialize for Placement {
             Placement::Cloud { provider, fields } => {
                 use serde::ser::SerializeMap;
                 let mut map = s.serialize_map(Some(fields.len() + 1))?;
-                map.serialize_entry(CLOUD, provider)?;
+                map.serialize_entry(CLOUD, &provider.to_string())?;
                 for (k, v) in fields {
                     map.serialize_entry(k, v)?;
                 }
@@ -351,7 +408,7 @@ impl<'de> Deserialize<'de> for Placement {
                 let mut fields = BTreeMap::new();
                 while let Some((key, Word(value))) = map.next_entry::<String, Word>()? {
                     if key == CLOUD {
-                        provider = Some(value);
+                        provider = Some(Provider::parse(&value)?);
                     } else {
                         fields.insert(key, value);
                     }
@@ -522,7 +579,7 @@ mod tests {
     #[test]
     fn a_cloud_placement_is_a_tagged_table() {
         let placement = Placement::Cloud {
-            provider: "gcp".into(),
+            provider: Provider::Gcp,
             fields: BTreeMap::from([
                 ("machine-type".into(), "e2-small".into()),
                 ("zone".into(), "us-central1-a".into()),
@@ -548,7 +605,7 @@ mod tests {
             Host {
                 system: "x86_64-linux".into(),
                 placement: Placement::Cloud {
-                    provider: "gcp".into(),
+                    provider: Provider::Gcp,
                     fields: BTreeMap::from([
                         ("machine-type".into(), "e2-small".into()),
                         ("zone".into(), "us-central1-a".into()),
@@ -577,6 +634,16 @@ mod tests {
     fn a_placement_word_that_is_not_metal_is_refused() {
         let err = serde_json::from_value::<Placement>(json!("embedded")).unwrap_err();
         assert!(err.to_string().contains("metal"), "{err}");
+    }
+
+    /// The provider is parsed where the lock is: a placement naming a cloud
+    /// palm does not implement dies at the parse, so compose and the
+    /// ceremonies downstream receive a provider, never a word to validate.
+    #[test]
+    fn a_placement_naming_an_unknown_cloud_is_refused() {
+        let err = serde_json::from_value::<Placement>(json!({ "cloud": "aws", "zone": "z" }))
+            .unwrap_err();
+        assert!(err.to_string().contains("gcp"), "{err}");
     }
 
     /// A placement field is the provider's own word, and a declaration may

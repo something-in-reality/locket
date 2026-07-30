@@ -29,8 +29,8 @@ use crate::cloud::{
 use crate::manifest::Architecture;
 use crate::resolve::Resolved;
 
-/// The word a placement's `cloud` key carries for this provider.
-pub const PROVIDER: &str = "gcp";
+/// This provider, as the lock's parsed placement names it.
+pub const PROVIDER: protocol::lock::Provider = protocol::lock::Provider::Gcp;
 
 const COMPUTE: &str = "https://compute.googleapis.com/compute/v1";
 const STORAGE: &str = "https://storage.googleapis.com/storage/v1";
