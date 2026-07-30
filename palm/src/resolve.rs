@@ -131,6 +131,11 @@ pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
         hosts,
     };
 
+    // The cloud placements, read by the provider whose vocabulary they are
+    // written in. Resolution is where both entry points meet, so the reading
+    // `apply` plans a machine from is the reading `check` refuses a typo by.
+    crate::cloud::validate(&lock)?;
+
     let rendered = lock.to_json()?;
     let path = root.join("clusters").join(&name).join("cluster.lock");
     let changed = fs::read_to_string(&path)

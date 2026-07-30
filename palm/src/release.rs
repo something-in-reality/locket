@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use builder::repo::github_slug;
 use protocol::BUILD;
 
 use crate::seed::{Seed, topology};
@@ -30,7 +31,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         bail!("cluster `{name}` names no log host — nothing to publish to");
     }
     let url = repo::remote_url(&root)?;
-    if url != resolved.lock.repo {
+    if !same_repo(&url, &resolved.lock.repo)? {
         bail!(
             "the checkout's remote is `{url}` but the lock declares `{}` — \
              the builder fetches the declared repo, so a fact from here would \
@@ -63,4 +64,40 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         repo::short(&rev)
     );
     Ok(())
+}
+
+/// Whether the checkout's remote and the lock's declared repo are one repo.
+/// Both sides go through the slug palm's push and the builder's fetch
+/// normalise to, so the transport and a trailing `.git` decide nothing and a
+/// genuinely different repo is still refused.
+fn same_repo(remote: &str, declared: &str) -> Result<bool> {
+    let remote =
+        github_slug(remote).with_context(|| format!("the checkout's remote is `{remote}`"))?;
+    let declared =
+        github_slug(declared).with_context(|| format!("the lock declares `{declared}`"))?;
+    Ok(remote == declared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_repo;
+
+    const DECLARED: &str = "https://github.com/012-dev/infra.git";
+
+    /// The builder fetches through the slug and the push writes through it, so
+    /// an ssh remote for the declared repo is the declared repo — and another
+    /// repo is still another repo.
+    #[test]
+    fn any_transport_for_the_declared_repo_is_the_declared_repo() {
+        for remote in [
+            "git@github.com:012-dev/infra.git",
+            "git@github.com:012-dev/infra",
+            "https://github.com/012-dev/infra",
+            DECLARED,
+        ] {
+            assert!(same_repo(remote, DECLARED).unwrap(), "{remote}");
+        }
+        assert!(!same_repo("git@github.com:012-dev/other.git", DECLARED).unwrap());
+        assert!(same_repo("/srv/git/infra.git", DECLARED).is_err());
+    }
 }

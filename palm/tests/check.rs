@@ -32,6 +32,22 @@ fn fixture(root: &Path) {
     write(root, "users/dyl/default.nix", "{ }\n");
 }
 
+/// The same cluster with one cloud host, whose placement is the provider's own
+/// vocabulary — `placement` is what varies between the two spellings below.
+fn cloud(placement: &str) -> String {
+    format!(
+        r#"
+        [cluster]
+        nixpkgs = "nixos-unstable"
+        repo = "https://github.com/012-dev/fixture.git"
+        [nixos.hosts.a]
+        placement = {placement}
+        architecture = "x86_64"
+        users = ["dyl"]
+        "#
+    )
+}
+
 /// Author the lock the way apply does: resolve under the re-derived tree
 /// pin, write it out.
 fn author(root: &Path) {
@@ -105,6 +121,37 @@ fn check_holds_the_pin_to_the_declared_branch() {
     let err = format!("{err:#}");
     assert!(err.contains("nixos-25.11"), "{err}");
     assert!(err.contains("re-resolves"), "{err}");
+}
+
+/// A cloud placement is read by the provider whose vocabulary it is, and that
+/// reading is the one the ceremony plans a machine from — so a key spelled
+/// wrong is refused where CI runs rather than at the apply that creates the
+/// instance.
+#[test]
+fn check_refuses_a_placement_the_ceremony_could_not_plan() {
+    let repo = tempfile::tempdir().expect("tempdir");
+    fixture(repo.path());
+    let placed = r#"{ cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a" }"#;
+    write(repo.path(), "clusters/dev/cluster.toml", &cloud(placed));
+    author(repo.path());
+    palm::check::check(&repo.path().join("clusters/dev")).expect("a placed cloud host");
+
+    for (typo, named) in [
+        (
+            r#"{ cloud = "gcp", machine-typ = "e2-small", zone = "us-central1-a" }"#,
+            "a gcp placement declares `machine-type`",
+        ),
+        (
+            r#"{ cloud = "gcp", machine-type = "e2-small", zone = "us-central1" }"#,
+            "is not a zone",
+        ),
+    ] {
+        write(repo.path(), "clusters/dev/cluster.toml", &cloud(typo));
+        let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("refuses");
+        let err = format!("{err:#}");
+        assert!(err.contains(named), "{err}");
+        assert!(err.contains("host `a`"), "{err}");
+    }
 }
 
 #[test]

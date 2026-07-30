@@ -65,11 +65,24 @@ macro_rules! name_type {
     };
 }
 
+/// The widest a host name may be. The name is carried by every name derived
+/// from it, and the tightest of those is the broker's: iggy caps a username at
+/// 50 characters and the member's is `belmont-<host>`. An image name carries it
+/// too, beside the cluster and the content hash.
+const HOST_NAME_WIDEST: usize = 42;
+
 name_type!(
     /// A host's name in the cluster.
     HostName,
-    lower_kebab,
-    |_: &str| "lowercase letters, digits and dashes"
+    |s: &str| lower_kebab(s) && s.len() <= HOST_NAME_WIDEST,
+    |s: &str| if s.len() > HOST_NAME_WIDEST {
+        format!(
+            "at most {HOST_NAME_WIDEST} characters — the broker caps `belmont-<host>` at 50, \
+             and the image name carries the host beside the cluster and the content hash"
+        )
+    } else {
+        "lowercase letters, digits and dashes".to_string()
+    }
 );
 
 name_type!(
@@ -160,6 +173,12 @@ pub struct Cluster {
     /// `[cluster.app-services]` — what apps consume.
     #[serde(default, rename = "app-services")]
     pub app_services: AppServices,
+    /// The cluster's own relay, reserved: parsed, and refused until the
+    /// owned-relay design lands. The key holds its place in the grammar so that
+    /// naming a relay is answered by what the platform does not do yet, rather
+    /// than by the unknown-key refusal a typo gets.
+    #[serde(default)]
+    pub relay: Option<String>,
 }
 
 /// `[cluster.services]` — every service names its hosts in the one shape;
@@ -185,6 +204,11 @@ pub struct AppServices {
 pub struct ServiceDecl {
     pub hosts: Vec<HostName>,
 }
+
+/// The widest retention window a cluster may state, in days — ten years. The
+/// collector holds the window as microseconds in a `u64`, which a window past
+/// 213,503 days overflows into an arbitrarily short one.
+const GRACE_DAYS_WIDEST: u32 = 3650;
 
 /// `object = { hosts, grace-days }` — the durable holders and the days a
 /// tombstoned object lingers before collection. The window is a policy the
@@ -315,6 +339,12 @@ impl Manifest {
         if !self.apps.is_empty() {
             bail!("apps: not implemented — parsed, and refused until the runtime redesign");
         }
+        if self.cluster.relay.is_some() {
+            bail!(
+                "relay: not implemented — parsed, and refused until the owned-relay design \
+                 lands; the mesh rides n0's default relays"
+            );
+        }
         if self.cluster.nixpkgs.trim().is_empty() {
             bail!("[cluster] nixpkgs is empty — name the branch the hosts build from");
         }
@@ -332,13 +362,20 @@ impl Manifest {
         }) {
             bail!("`{name}` is declared in both [nixos.hosts] and [embedded.hosts]");
         }
-        if let Some(object) = &self.cluster.services.object
-            && object.grace_days == 0
-        {
-            bail!(
-                "object: grace-days is at least 1 — the builder's durability \
-                 wait rides the grace window, and a zero window deadlocks it"
-            );
+        if let Some(object) = &self.cluster.services.object {
+            if object.grace_days == 0 {
+                bail!(
+                    "object: grace-days is at least 1 — the builder's durability \
+                     wait rides the grace window, and a zero window deadlocks it"
+                );
+            }
+            if object.grace_days > GRACE_DAYS_WIDEST {
+                bail!(
+                    "object: grace-days is at most {GRACE_DAYS_WIDEST} — the collector holds the \
+                     window in microseconds, and a wider one wraps to a window shorter than the \
+                     one declared"
+                );
+            }
         }
         for (service, hosts, plural) in self.declared_services() {
             if hosts.is_empty() {
@@ -529,9 +566,11 @@ mod tests {
         assert!(format!("{err:#}").contains("persist"), "{err:#}");
     }
 
-    /// The relay retired with its vocabulary; the key has no home.
+    /// The relay key holds its place in the grammar: a cluster that names one
+    /// is answered by what the platform does not do yet, which is a different
+    /// answer from the one a typo gets.
     #[test]
-    fn the_relay_key_is_gone() {
+    fn the_relay_key_parses_and_refuses() {
         let err = Manifest::parse(
             r#"
             [cluster]
@@ -544,7 +583,9 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("relay"), "{err:#}");
+        let err = format!("{err:#}");
+        assert!(err.contains("relay: not implemented"), "{err}");
+        assert!(!err.contains("unknown field"), "{err}");
     }
 
     /// The builder fetches revisions from the declared remote, so a cluster
@@ -758,6 +799,66 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("at least 1"), "{err:#}");
+    }
+
+    /// The collector holds the window in microseconds, so a window wide enough
+    /// to wrap that arithmetic is refused where it is written — a wrapped
+    /// window collects bytes no member can fetch back.
+    #[test]
+    fn a_grace_window_past_ten_years_is_refused() {
+        let cluster = |days: u32| {
+            format!(
+                r#"
+                [cluster]
+                nixpkgs = "nixos-25.11"
+                repo = "https://github.com/012-dev/fixture.git"
+                [cluster.services]
+                object = {{ hosts = ["a"], grace-days = {days} }}
+                [nixos.hosts.a]
+                placement = "metal"
+                architecture = "aarch64"
+                "#
+            )
+        };
+        assert_eq!(
+            Manifest::parse(&cluster(GRACE_DAYS_WIDEST))
+                .unwrap()
+                .cluster
+                .services
+                .object
+                .unwrap()
+                .grace_days,
+            GRACE_DAYS_WIDEST
+        );
+        for days in [GRACE_DAYS_WIDEST + 1, 213_504, u32::MAX] {
+            let err = Manifest::parse(&cluster(days)).unwrap_err();
+            assert!(format!("{err:#}").contains("at most 3650"), "{err:#}");
+        }
+    }
+
+    /// Every name derived from a host's carries it, and the tightest of them is
+    /// the broker's `belmont-<host>` — a name past the bound fails to join the
+    /// log before a build is ever published, so the declaration refuses it.
+    #[test]
+    fn a_host_name_wider_than_its_derived_names_is_refused() {
+        let name = |width: usize| {
+            Manifest::parse(&format!(
+                r#"
+                [cluster]
+                nixpkgs = "nixos-unstable"
+                repo = "https://github.com/012-dev/fixture.git"
+                [nixos.hosts.{}]
+                placement = "metal"
+                architecture = "aarch64"
+                "#,
+                "a".repeat(width)
+            ))
+        };
+        assert!(name(HOST_NAME_WIDEST).is_ok());
+        let err = name(HOST_NAME_WIDEST + 1).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("at most 42 characters"), "{err}");
+        assert!(err.contains("belmont-<host>"), "{err}");
     }
 
     // The double is derived; the manifest never writes one down.
