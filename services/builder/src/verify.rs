@@ -19,11 +19,12 @@ use crate::store;
 pub fn verify(repo: &Path, cluster: &str) -> Result<Lock> {
     let path = repo.join("clusters").join(cluster).join("cluster.lock");
     let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {} — has apply ever authored it?", path.display()))?;
+        .with_context(|| format!("reading {}; palm apply authors it", path.display()))?;
     let lock = Lock::parse(&text).with_context(|| path.display().to_string())?;
     if lock.cluster != cluster {
         bail!(
-            "the lock at {} names cluster `{}`, not `{cluster}`",
+            "the lock at {} names cluster `{}`, not `{cluster}` — fetch a rev whose \
+             lock palm apply authored for `{cluster}`",
             path.display(),
             lock.cluster
         );
@@ -31,8 +32,8 @@ pub fn verify(repo: &Path, cluster: &str) -> Result<Lock> {
     let pin = store::pin_tree(repo)?;
     if pin.nar_hash != lock.tree.nar_hash {
         bail!(
-            "the fetched tree hashes to {} but its lock pins {} — \
-             the rev is not one palm apply authored",
+            "the fetched tree hashes to {}; its lock pins {} — the rev is not one \
+             palm apply authored, so push a rev it did",
             pin.nar_hash,
             lock.tree.nar_hash
         );

@@ -1,7 +1,7 @@
 //! The rendered document is the interface between palm and tofu, so it is
 //! held whole against a committed fixture rather than probed for substrings:
 //! every field in it is a rule the provider or the import round trip imposes,
-//! and a change to any of them is a change to the ceremony.
+//! and a change to any of them is a change to what the apply creates.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,8 +62,8 @@ fn the_render_is_the_document_tofu_reads() {
     assert!(!rendered.contains("\"import\""));
 }
 
-/// Discovery finds the network plane by name, because none of it can carry a
-/// label. What it found is imported and nothing else is: an existing resource
+/// Discovery finds the network resources by name, because none of them can
+/// carry a label. What it found is imported and nothing else is: a resource
 /// left out of the import is one the apply tries to create a second time.
 #[test]
 fn every_name_discovery_found_is_imported() {
@@ -106,7 +106,7 @@ fn every_name_discovery_found_is_imported() {
     );
 }
 
-/// A partial world imports exactly its part: the names are the reconciliation,
+/// A partial read imports exactly its part: the names are the reconciliation,
 /// and a name that is not there is a resource to create.
 #[test]
 fn a_name_that_is_not_held_is_created_not_imported() {
@@ -181,7 +181,7 @@ fn the_boot_disk_is_the_floor_the_image_raises() {
     assert_eq!(sized(20)["image"], "belmont-dev-cloud-1-9f86d081884c7d65");
 }
 
-/// A cluster whose lock names no cloud host renders no plane at all: what the
+/// A cluster whose lock names no cloud host renders no network at all: what the
 /// document does not declare is what the collection that follows takes away.
 #[test]
 fn an_empty_lock_renders_no_instance() {
@@ -299,7 +299,7 @@ fn only_a_ready_image_counts_as_stored() {
     }
 
     // And an image that must be stored with no disk to store is refused by
-    // name rather than by a failure deep in the upload — whether the ceremony
+    // name rather than by a failure deep in the upload — whether the apply
     // named a directory that does not hold it, or named none at all.
     let err = stored(None, Some(std::path::Path::new("absent.img")))
         .expect_err("no disk")

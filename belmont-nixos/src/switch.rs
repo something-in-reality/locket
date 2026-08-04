@@ -1,27 +1,8 @@
-//! The machine edge, in two halves. The blocking half — realise a closure
-//! into /nix/store and switch the system to it — runs in its own process:
-//! genesis calls it before the runtime exists, and every later switch is the
-//! `belmont-nixos switch` subcommand inside a transient systemd unit. The
-//! async half is [`Units`]: how the daemon launches that unit and reads its
-//! outcome back, all by observation.
-//!
-//! The transient unit is the deploy plane's load-bearing move: PID 1 owns it,
-//! so switch-to-configuration stopping this daemon mid-activation — what
-//! deploying the daemon means — leaves the switch running to completion. The
-//! systemd contract this file leans on, verified against v258 on the pinned
-//! nixpkgs: a transient service without `--collect` stays loaded in `failed`
-//! state, its `Result`/`ExecMainStatus` and journal readable until
-//! `reset-failed` unloads it; a unit that succeeds unloads itself, so success
-//! is read from the disk (`current == deployed`), never from the unit; a
-//! loaded name refuses `systemd-run` reuse, so every start sweeps first;
-//! `RuntimeMaxSec` fails a wedged switch as `timeout` (and needs `Type=exec`
-//! — oneshot ignores it); a name's `LoadState` is the manager's own word on
-//! whether it holds a unit, so the refusal is read from the name rather than
-//! from `systemd-run`'s message; switch-to-configuration only touches units whose
-//! fragments live under /etc/systemd/system, so the transient unit rides
-//! through the activation it performs; and a lingering failed unit turns
-//! every later activation's exit code to 4, which is why the converged pass
-//! sweeps corpses too.
+//! The machine edge, in two halves: the blocking half — realise a closure into
+//! /nix/store and switch the system to it — runs in its own process, called by
+//! genesis before the runtime exists and by the `belmont-nixos switch`
+//! subcommand otherwise; the async half ([`Switch`]) launches that subcommand
+//! as a transient systemd unit and reads its outcome back by observation.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -141,17 +122,17 @@ pub struct Look {
     /// The asked closure's attempt failed: the unit result and journal
     /// tail, ready to ride a Failed.
     pub failed: Option<String>,
-    /// Any switch unit is loaded at all — failed corpses included, whoever
+    /// Any switch unit is loaded at all — failed instances included, whoever
     /// they belonged to. A converged pass sweeps these, because a lingering
     /// failed unit poisons every later activation's exit code.
     pub loaded: bool,
 }
 
-/// The machine as the pass observes and drives it: the generation on the
-/// disk, one look at the switch attempt for a closure, the sweep of dead
-/// attempts, the start of one. [`Systemd`] is the real machine; a pass
-/// proof substitutes its own.
-pub trait Machine: Send + Sync {
+/// The machine as a pass observes and drives it: the generation on the disk,
+/// one look at the switch attempt for a closure, the sweep of dead attempts,
+/// the start of one. [`Systemd`] is the real one; a pass proof substitutes its
+/// own.
+pub trait Switch: Send + Sync {
     fn current(&self) -> Option<PathBuf>;
     fn look(&self, closure: &Path) -> impl Future<Output = Result<Look>> + Send;
     fn sweep(&self) -> impl Future<Output = Result<()>> + Send;
@@ -161,9 +142,26 @@ pub trait Machine: Send + Sync {
 /// The real machine: the /run symlink, and systemctl, systemd-run and
 /// journalctl spoken asynchronously so no pass blocks the runtime on a
 /// subprocess.
+///
+/// PID 1 owns the transient unit, so switch-to-configuration stopping this
+/// daemon mid-activation — what deploying the daemon means — leaves the switch
+/// running to completion. The systemd contract underneath, verified against
+/// v258 on the pinned nixpkgs: a transient service without `--collect` stays
+/// loaded in `failed` state, its `Result`/`ExecMainStatus` and journal
+/// readable until `reset-failed` unloads it; a unit that succeeds unloads
+/// itself, so success is read from the disk (`current == deployed`), never
+/// from the unit; a loaded name refuses `systemd-run` reuse, so every start
+/// sweeps first; `RuntimeMaxSec` fails a wedged switch as `timeout`, and needs
+/// `Type=exec` because oneshot ignores it; a name's `LoadState` is the
+/// manager's own word on whether it holds a unit, so a refusal is read from
+/// the name rather than from `systemd-run`'s message; switch-to-configuration
+/// touches only units whose fragments live under /etc/systemd/system, so the
+/// transient unit rides through the activation it performs; and a lingering
+/// failed unit turns every later activation's exit code to 4, which is why a
+/// converged pass sweeps failed instances too.
 pub struct Systemd;
 
-impl Machine for Systemd {
+impl Switch for Systemd {
     /// The generation the machine is running, by observation — `None` when
     /// the question cannot be answered.
     fn current(&self) -> Option<PathBuf> {

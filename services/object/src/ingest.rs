@@ -72,7 +72,7 @@ impl Pins {
 /// signatures the sign step just wrote, and republishing an indexed fact
 /// would freeze whoever signed the path first into the index — a builder
 /// since decommissioned and dropped from `trusted-public-keys` makes every
-/// member refuse the path, and no rebuild would fix it. What the index buys
+/// host refuse the path, and no rebuild would fix it. What the index buys
 /// is the dump: a store path's NAR is a function of the path, so a blob this
 /// store already holds under the indexed ref is the same bytes.
 pub async fn closure(store: &Store, toplevel: &Path) -> Result<Ingested> {

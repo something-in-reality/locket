@@ -1,7 +1,7 @@
 # The aggregator: every crate's nix/ contributes its own module, and this
 # file only names them.
 {
-  description = "palm — reads cluster data, produces machines (012 host plane)";
+  description = "palm — reads cluster data, produces machines";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";

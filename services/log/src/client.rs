@@ -18,16 +18,16 @@ use crate::mesh;
 
 /// The broker's loopback address, from the one copy the broker's own unit
 /// renders as `IGGY_TCP_ADDRESS` (`protocol/machine.json`).
-pub const LOCAL: &str = protocol::machine::LOG;
+pub const LOCAL: &str = protocol::sockets::LOG;
 
 /// The log's mesh protocol: the broker's wire, one bidi stream per client
 /// connection.
 pub const ALPN: &[u8] = b"belmont/log/0";
 
 /// One stream namespaces the cluster; a topic is one ordered sequence on a
-/// single partition. The stream is also the whole of a member's reach —
-/// [`Log::ensure_member`] scopes the grant to it, and scopes appending
-/// further still, to the topics that member publishes.
+/// single partition. The stream is also the whole of a host's reach —
+/// [`Log::ensure_host`] scopes the grant to it, and scopes appending further
+/// still, to the topics that host publishes.
 pub const STREAM: &str = "log";
 const PARTITION_COUNT: u32 = 1;
 const PARTITION_ID: u32 = 0;
@@ -57,7 +57,7 @@ const HEAL_MARGIN: Duration = Duration::from_secs(30);
 /// 100s in all) plus [`HEAL_MARGIN`], so on the mesh the inner deadlines
 /// fire and heal first and this one catches the transport with no deadline
 /// of its own: the loopback broker, whose wedge would otherwise hold a
-/// duty's publish or replay forever.
+/// publish or a replay forever.
 const EXCHANGE: Duration = Duration::from_secs(mesh::HEAL.as_secs() + HEAL_MARGIN.as_secs());
 
 /// Bound one exchange by [`EXCHANGE`], keeping the broker's error type so a
@@ -99,7 +99,7 @@ impl Event {
                 M::decode(self.payload.as_slice()).with_context(|| format!("decoding {want}"))
             }
             _ => bail!(
-                "event at offset {} carries {:?}, which does not name {want}",
+                "the event at offset {} carries content type {:?}; {want} was expected",
                 self.offset,
                 self.content_type
             ),
@@ -122,9 +122,10 @@ pub enum Cursor {
 /// beside a publish — each need a handle opened of their own, never a clone.
 ///
 /// The last handle's drop shuts the client down. Connections are dialed at
-/// the moment of use — a sweep's mark, a duty's round — and the loopback
-/// client parks a heartbeat task that only a shutdown ends, so a handle
-/// that merely fell out of scope must still release its socket and task.
+/// the moment of use — a sweep's mark, a follow loop's round — and the
+/// loopback client parks a heartbeat task that only a shutdown ends, so a
+/// handle that merely fell out of scope must still release its socket and
+/// task.
 #[derive(Clone)]
 pub struct Log {
     client: Arc<dyn Client>,
@@ -135,8 +136,8 @@ pub struct Log {
 }
 
 /// The shutdown a dropped connection owes, spawned because drop sites sit
-/// inside the runtime whose duty just ended. Outside any runtime — a
-/// process already exiting — the operating system collects the socket.
+/// inside the runtime whose task just ended. Outside any runtime — a process
+/// already exiting — the operating system collects the socket.
 struct Tether {
     client: Arc<dyn Client>,
 }
@@ -154,7 +155,7 @@ impl Drop for Tether {
 
 /// Which transport reaches the broker. At the log's home that is the socket
 /// it binds ([`LOCAL`]); anywhere else it is the same wire on [`ALPN`], one
-/// bidi stream from this member's endpoint to the log host's address.
+/// bidi stream from this host's endpoint to the log host's address.
 pub enum At {
     Local(String),
     Mesh(iroh::Endpoint, iroh::EndpointAddr),
@@ -163,9 +164,9 @@ pub enum At {
 impl Log {
     /// Connect as `user` with `credential` — the one way in. Every caller
     /// derives what it presents at the moment it dials
-    /// ([`crate::credential`]): the log host as the broker's root, a member
-    /// as itself, the seed-holder as either. No credential is ever read from
-    /// a file, so none has to be delivered to one.
+    /// ([`crate::credential`]): the log host as the broker's root, a host as
+    /// itself, the seed-holder as either. No credential is ever read from a
+    /// file, so none has to be delivered to one.
     pub async fn open(at: At, user: &str, credential: &str) -> Result<Self> {
         let client: Arc<dyn Client> = match at {
             At::Local(addr) => {
@@ -207,30 +208,30 @@ impl Log {
         }
     }
 
-    /// Provision `username` as a member: on the cluster's one stream —
+    /// Provision `username` as a host account: on the cluster's one stream —
     /// [`STREAM`], created here so the grant has an id to name — it reads
-    /// every topic and appends to exactly the ones in `publishes`, the
-    /// topics that member's own duties produce. The grant holds nothing
-    /// globally, so a member reaches no other stream at all, deletes and
-    /// purges none (including the durable log itself), creates none,
-    /// manages no topic, and manages no users — no member can mint another
-    /// principal or retire a topic the plane's history lives on.
+    /// every topic and appends to exactly the ones in `publishes`, the topics
+    /// that host's own loops produce. The grant holds nothing globally, so
+    /// the account reaches no other stream at all, deletes and purges none
+    /// (including the durable log itself), creates none, manages no topic,
+    /// and manages no users — no host can mint another principal or retire a
+    /// topic the log's history lives on.
     ///
-    /// Only the seed-holder can make it: the broker and a member share no
-    /// root, so nothing on the cluster can derive what a member presents.
-    /// `palm release` is where it runs, and the platform's topics are made
-    /// here because a topic-scoped grant names topic ids.
-    pub async fn ensure_member(
+    /// Only the seed-holder can make it: the broker and a host share no root,
+    /// so nothing on the cluster can derive what a host presents. `palm
+    /// release` is where it runs, and the platform's topics are made here
+    /// because a topic-scoped grant names topic ids.
+    pub async fn ensure_host(
         &self,
         username: &str,
         password: &str,
         publishes: &[&str],
     ) -> Result<()> {
-        // iggy keys a stream-scoped grant by the broker's numeric id, so
-        // the stream exists before a member is told about it. Every global
-        // flag reaches every stream — `manage_streams` carries delete and
-        // purge — so the global set stays empty and the whole grant hangs
-        // off this one id.
+        // iggy keys a stream-scoped grant by the broker's numeric id, so the
+        // stream exists before a host is told about it. Every global flag
+        // reaches every stream — `manage_streams` carries delete and purge —
+        // so the global set stays empty and the whole grant hangs off this
+        // one id.
         let stream = self.stream().await?;
         let mut topics = BTreeMap::new();
         for topic in publishes {
@@ -249,16 +250,16 @@ impl Log {
                 StreamPermissions {
                     // `get_stream` and `get_topic`, which every publish and
                     // every replay begins with; and poll, with the consumer
-                    // offsets a resume reads and a commit writes. Every
-                    // member folds the whole plane, so reading is the
-                    // stream's; appending is not.
+                    // offsets a resume reads and a commit writes. Every host
+                    // folds the whole log, so reading is the stream's;
+                    // appending is not.
                     read_stream: true,
                     poll_messages: true,
-                    // Append, per topic — the topics this member's duties
+                    // Append, per topic — the topics this host's loops
                     // publish and no others. `manage_topics` stays withheld
                     // beside it: iggy scopes that one flag to topic creation
-                    // *and* topic deletion, so granting it would let any
-                    // member delete the topic every deploy is instructed on.
+                    // *and* topic deletion, so granting it would let any host
+                    // delete the topic every deploy is instructed on.
                     topics: Some(topics),
                     ..Default::default()
                 },
@@ -276,7 +277,7 @@ impl Log {
                     .update_permissions(&id, Some(permissions.clone())),
             )
             .await
-            .context("re-granting the log member")?;
+            .context("re-granting the log account")?;
             match deadline(self.client.change_password(&id, password, password)).await {
                 Ok(()) => return Ok(()),
                 // The account no longer answers to what this seed derives —
@@ -291,7 +292,7 @@ impl Log {
             }
             deadline(self.client.delete_user(&id))
                 .await
-                .context("replacing the log member")?;
+                .context("replacing the log account")?;
         }
         deadline(self.client.create_user(
             username,
@@ -300,7 +301,7 @@ impl Log {
             Some(permissions),
         ))
         .await
-        .context("creating the log member")?;
+        .context("creating the log account")?;
         Ok(())
     }
 
@@ -540,9 +541,9 @@ impl Log {
     }
 
     /// Make a stream by name — the broker's own surface, exposed for the
-    /// proof that stands a member's credential against the moves
-    /// [`ensure_member`](Log::ensure_member) withholds. The cluster's one
-    /// stream is made on first use, so nothing in production calls this.
+    /// proof that stands a host's credential against the moves
+    /// [`ensure_host`](Log::ensure_host) withholds. The cluster's one stream
+    /// is made on first use, so nothing in production calls this.
     #[cfg(feature = "fixture")]
     pub async fn create_stream(&self, stream: &str) -> Result<()> {
         self.client.create_stream(stream).await?;
@@ -550,8 +551,8 @@ impl Log {
     }
 
     /// Delete one topic — the move `manage_topics` carries beside creation,
-    /// and the reason a member holds neither. Exposed for the proof that the
-    /// topic every deploy is instructed on is not a member's to retire.
+    /// and the reason a host holds neither. Exposed for the proof that the
+    /// topic every deploy is instructed on is no host's to retire.
     #[cfg(feature = "fixture")]
     pub async fn delete_topic(&self, topic: &str) -> Result<()> {
         self.client
@@ -560,8 +561,8 @@ impl Log {
         Ok(())
     }
 
-    /// Delete a stream and every topic in it — the move a member must not
-    /// have, exposed for the proof that it does not.
+    /// Delete a stream and every topic in it — the move no host account
+    /// holds, exposed for the proof that none does.
     #[cfg(feature = "fixture")]
     pub async fn delete_stream(&self, stream: &str) -> Result<()> {
         self.client
@@ -592,7 +593,10 @@ impl Log {
 /// would address a different topic than its name.
 fn named(topic: &str) -> Result<()> {
     if topic.parse::<u64>().is_ok() {
-        bail!("topic `{topic}` is all-digit; the log addresses topics by name");
+        bail!(
+            "topic `{topic}` is all-digit; the broker reads such a name as a numeric id — \
+             name the topic with at least one non-digit"
+        );
     }
     Ok(())
 }

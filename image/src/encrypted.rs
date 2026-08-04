@@ -1,39 +1,9 @@
-//! The envelope systemd opens a boot credential out of. Everything that
-//! reaches the initrd from `/loader/credentials/` is imported into the
-//! *encrypted* credential store — the ESP is untrusted, so systemd will not
-//! hand its files over as plain credentials — and a file there that is not an
-//! envelope is dropped without a word. This module writes the one envelope a
-//! host with no TPM2 can carry: systemd's null-key mode, integrity and no
-//! confidentiality, which is the design's choice (claude/050 §2.1). The ESP
-//! holds the identity in the clear; sealing it is what a TPM2 would add.
-//!
-//! The format is systemd v257's `src/shared/creds-util.c` —
-//! `encrypt_credential_and_warn`, `struct encrypted_credential_header`,
-//! `struct metadata_credential_header`, and the `CRED_AES256_GCM_BY_NULL`
-//! key id from `creds-util.h`. It is unchanged through v261, the systemd a
-//! member's closure carries.
-//!
-//! ```text
-//!   0  16  key id      CRED_AES256_GCM_BY_NULL
-//!  16   4  key size    le32 32
-//!  20   4  block size  le32 1 — GCM is a stream mode, and systemd checks it
-//!  24   4  iv size     le32 12
-//!  28   4  tag size    le32 16
-//!  32  12  iv
-//!  44   4  NUL to the next eight-byte boundary
-//!          ── the header above is the AEAD's additional data, in full ──
-//!  48   8  timestamp   le64
-//!  56   8  not-after   le64
-//!  64   4  name size   le32
-//!  68   n  name, then NUL to the next eight-byte boundary
-//!          the payload
-//!          the AES-256-GCM tag over all of it
-//! ```
-//!
-//! Everything from the timestamp down is ciphertext. The file itself is
-//! base64: `LoadCredentialEncrypted=` reads it with `READ_FULL_FILE_UNBASE64`
-//! and refuses what does not decode, so raw envelope bytes are as unreadable
-//! to systemd as raw protobuf.
+//! systemd's encrypted credential file, as the ESP carries it. The ESP is
+//! untrusted, so systemd imports its credentials into the encrypted store
+//! alone and drops anything there it cannot decrypt; this module writes what
+//! a host with no TPM2 can carry — null-key AES-256-GCM, integrity without
+//! confidentiality, the identity in the clear that sealing to a TPM2 would
+//! cover.
 
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
@@ -58,8 +28,8 @@ const TAG: usize = 16;
 
 /// `USEC_INFINITY` in both timestamp fields: the credential is as old and as
 /// current as the image it rides in. Assembly has no clock a first boot could
-/// meaningfully compare against, and a stamp would make one host assemble to
-/// two disks.
+/// meaningfully compare against, and a real reading would make one host
+/// assemble to two disks.
 const ALWAYS: u64 = u64::MAX;
 
 /// The column `systemd-creds encrypt` wraps its base64 at.
@@ -68,10 +38,37 @@ const COLUMNS: usize = 79;
 /// A credential file: `payload` under `name`, as `/loader/credentials/` has
 /// to carry it. `name` is what systemd validates against the file's stem, so
 /// it is what the unit's `LoadCredentialEncrypted=` asks for.
-pub fn wrap(name: &str, payload: &[u8]) -> String {
+///
+/// The format is systemd v257's `src/shared/creds-util.c` —
+/// `encrypt_credential_and_warn`, `struct encrypted_credential_header`,
+/// `struct metadata_credential_header`, and the `CRED_AES256_GCM_BY_NULL` key
+/// id from `creds-util.h` — unchanged through v261, the systemd a host's
+/// closure carries:
+///
+/// ```text
+///   0  16  key id      CRED_AES256_GCM_BY_NULL
+///  16   4  key size    le32 32
+///  20   4  block size  le32 1 — GCM is a stream mode, and systemd checks it
+///  24   4  iv size     le32 12
+///  28   4  tag size    le32 16
+///  32  12  iv
+///  44   4  NUL to the next eight-byte boundary
+///          ── the header above is the AEAD's additional data, in full ──
+///  48   8  timestamp   le64
+///  56   8  not-after   le64
+///  64   4  name size   le32
+///  68   n  name, then NUL to the next eight-byte boundary
+///          the payload
+///          the AES-256-GCM tag over all of it
+/// ```
+///
+/// Everything from the timestamp down is ciphertext, and the file itself is
+/// base64: `LoadCredentialEncrypted=` reads it with `READ_FULL_FILE_UNBASE64`
+/// and refuses what does not decode.
+pub fn encrypt(name: &str, payload: &[u8]) -> String {
     assert!(
         !name.is_empty() && name.len() <= 255,
-        "`{name}` is no credential name — systemd allows one to 255 bytes"
+        "`{name}` is no credential name; systemd allows 1 to 255 bytes"
     );
 
     let iv = iv(name, payload);
@@ -111,7 +108,7 @@ fn key() -> [u8; 32] {
 /// The IV, derived from what it covers rather than drawn at random: an image
 /// is named by its bytes, and one host must assemble to one disk. Under a key
 /// systemd publishes the IV hides nothing; its whole job is to be a function
-/// of the credential it wraps.
+/// of the credential it covers.
 fn iv(name: &str, payload: &[u8]) -> [u8; IV] {
     let mut hash = Sha256::new();
     hash.update(name.as_bytes());
@@ -147,7 +144,7 @@ fn text(bytes: &[u8]) -> String {
 /// payload under it — checking every header field and the tag on the way. The
 /// proof that what assembly writes is what a boot opens.
 #[cfg(test)]
-pub(crate) fn open(cred: &str) -> (String, Vec<u8>) {
+pub(crate) fn decrypt(cred: &str) -> (String, Vec<u8>) {
     use aes_gcm::Tag;
 
     let bytes = STANDARD
@@ -200,9 +197,9 @@ pub(crate) fn open(cred: &str) -> (String, Vec<u8>) {
 mod tests {
     use super::*;
 
-    /// An envelope systemd itself wrote, so the key, the additional data and
-    /// every offset below are checked against the implementation that has to
-    /// read ours, not against this file's reading of the source:
+    /// A credential systemd itself encrypted, so the key, the additional data
+    /// and every offset below are checked against the implementation that has
+    /// to read ours, not against this file's reading of the source:
     ///
     /// ```text
     /// printf 'belmont-payload-0123456789' > plain
@@ -210,7 +207,7 @@ mod tests {
     /// ```
     ///
     /// under systemd 261. Its IV and timestamps are its own; everything else
-    /// is what `wrap` produces.
+    /// is what `encrypt` produces.
     const SYSTEMDS_OWN: &str = concat!(
         "BYRp2vb1QySABUnaD46i+yAAAAABAAAADAAAABAAAADbYghENPB/ioUVnV8AAAAAcpL9CKoh0SuX0OE\n",
         "keT0mcHgNgdptu9ata4Q8n6cUP+Om7RyqOeQ/u4nYk5vyyElX1MB3k+hhJMs+8phCpRR2TkoT0mJltc\n",
@@ -218,8 +215,8 @@ mod tests {
     );
 
     #[test]
-    fn systemds_own_envelope_opens_under_the_null_key() {
-        let (name, payload) = open(SYSTEMDS_OWN);
+    fn systemds_own_credential_decrypts_under_the_null_key() {
+        let (name, payload) = decrypt(SYSTEMDS_OWN);
         assert_eq!(name, "belmont");
         assert_eq!(payload, b"belmont-payload-0123456789");
     }
@@ -238,9 +235,9 @@ mod tests {
     /// a credential sits in an ESP for the life of the machine, and the boot
     /// that opens it can be any number of releases later.
     #[test]
-    fn the_envelope_is_the_header_systemd_indexes() {
+    fn the_file_is_the_header_systemd_indexes() {
         let bytes = STANDARD
-            .decode(wrap("belmont", &[0xab; 80]).replace('\n', ""))
+            .decode(encrypt("belmont", &[0xab; 80]).replace('\n', ""))
             .unwrap();
 
         assert_eq!(bytes[..16], NULL);
@@ -257,8 +254,8 @@ mod tests {
     /// The timestamps assembly writes: a credential that is current whenever
     /// the host it belongs to boots.
     #[test]
-    fn a_wrapped_credential_never_expires() {
-        let cred = wrap("belmont", b"payload");
+    fn an_encrypted_credential_never_expires() {
+        let cred = encrypt("belmont", b"payload");
         let bytes = STANDARD.decode(cred.replace('\n', "")).unwrap();
         let mut plain = bytes[48..bytes.len() - 16].to_vec();
         Aes256Gcm::new_from_slice(&key())
@@ -277,24 +274,33 @@ mod tests {
     /// The round trip the daemon's first boot makes: the name systemd
     /// validates against the file's stem, and the payload underneath it.
     #[test]
-    fn a_wrapped_credential_opens_to_what_it_wrapped() {
+    fn an_encrypted_credential_decrypts_to_what_it_carried() {
         let payload: Vec<u8> = (0..=255u8).collect();
-        let (name, opened) = open(&wrap("belmont", &payload));
+        let (name, opened) = decrypt(&encrypt("belmont", &payload));
         assert_eq!(name, "belmont");
         assert_eq!(opened, payload);
 
-        let (name, opened) = open(&wrap("other", b""));
+        let (name, opened) = decrypt(&encrypt("other", b""));
         assert_eq!(name, "other");
         assert!(opened.is_empty());
     }
 
-    /// The property a content-addressed image rests on: nothing about an
-    /// envelope varies but what it wraps.
+    /// The property a content-addressed image rests on: nothing about the
+    /// file varies but the credential it carries.
     #[test]
-    fn one_credential_wraps_to_one_envelope() {
-        assert_eq!(wrap("belmont", b"payload"), wrap("belmont", b"payload"));
-        assert_ne!(wrap("belmont", b"payload"), wrap("belmont", b"payloae"));
-        assert_ne!(wrap("belmont", b"payload"), wrap("belmonu", b"payload"));
+    fn one_credential_encrypts_to_one_file() {
+        assert_eq!(
+            encrypt("belmont", b"payload"),
+            encrypt("belmont", b"payload")
+        );
+        assert_ne!(
+            encrypt("belmont", b"payload"),
+            encrypt("belmont", b"payloae")
+        );
+        assert_ne!(
+            encrypt("belmont", b"payload"),
+            encrypt("belmonu", b"payload")
+        );
     }
 
     /// The file is base64 wrapped the way `systemd-creds encrypt` wraps it,
@@ -302,7 +308,7 @@ mod tests {
     /// refuses.
     #[test]
     fn a_credential_file_is_wrapped_base64() {
-        let cred = wrap("belmont", &[0xab; 512]);
+        let cred = encrypt("belmont", &[0xab; 512]);
         assert!(cred.ends_with('\n'));
         let lines: Vec<_> = cred.lines().collect();
         for line in &lines[..lines.len() - 1] {

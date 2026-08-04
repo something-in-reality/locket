@@ -1,24 +1,8 @@
-//! `palm apply` — author the lock, validate it, commit exactly what was
-//! authored, converge the cloud, and push: remote main is truth. `update`
-//! lives here too — the same authoring under a deliberately moved pin.
-//!
-//! # The order, and why it is that order
-//!
-//! 1. **Refuse before mutate.** The branch, the tree and everything the push
-//!    will need are checked first, because an apply that cannot push is one
-//!    that must not converge — and a dirty tree would let the ceremony commit
-//!    bytes nobody reviewed.
-//! 2. **Author, then validate.** Resolutions only: the pins, and each cloud
-//!    host's image resolved off the disk `palm build` wrote.
-//! 3. **Commit, then converge.** The lock reaches disk and git *before* the
-//!    cloud leg, and that ordering is what breaks the first-apply circle: a
-//!    cloud host is stood up from an image, `palm build` writes that image
-//!    and validates against the committed lock, so the lock has to be truth
-//!    on disk before an image can exist at all. The first apply of a new
-//!    cloud host therefore commits its lock and then refuses the cloud leg
-//!    by naming the `palm build` to run; the apply after it converges. Apply
-//!    never builds, and it commits exactly what it authored — both hold.
-//! 4. **Push last.** The push is what makes this apply the cluster's.
+//! `palm apply` — refuse before mutating, author the lock, validate it,
+//! commit exactly what was authored, converge the cloud, and push: remote
+//! main is truth. The commit precedes the cloud leg, so the lock is truth on
+//! disk before any image built against it can exist. `update` lives here
+//! too — the same authoring under a deliberately moved pin.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -35,22 +19,23 @@ use crate::{cloud, repo, resolve, secrets};
 pub fn run(seed: &Seed, cluster: &Path, images: Option<&Path>) -> Result<()> {
     let (root, name) = resolve::locate(cluster)?;
 
-    // Remote main is truth, so an apply that could not push is one that must
-    // not converge: the refusal comes before anything irreversible.
+    // Remote main is truth, so the refusals come before anything
+    // irreversible: apply converges only where it can also push.
     let branch = repo::current_branch(&root)?;
     if branch != "main" {
         bail!(
-            "cluster `{name}` sits on `{branch}` — apply authors, converges and pushes \
-             remote main; merge, then run apply from main"
+            "cluster `{name}` sits on branch `{branch}`; apply authors, converges and pushes \
+             remote main — merge to main, then run palm apply"
         );
     }
 
-    // A dirty tree would let this ceremony commit bytes nobody reviewed;
-    // everything below must be palm's own writes.
+    // Apply commits exactly what it authored, so every change in the tree
+    // below must be palm's own write.
     let dirty = repo::changed_paths(&root)?;
     if !dirty.is_empty() {
         bail!(
-            "the data repo has uncommitted changes ({}) — commit before apply",
+            "the data repo has uncommitted changes ({}) — apply commits only what it authors; \
+             commit or discard them, then run palm apply",
             dirty.join(", ")
         );
     }
@@ -60,9 +45,9 @@ pub fn run(seed: &Seed, cluster: &Path, images: Option<&Path>) -> Result<()> {
     // instance on a lock revision nobody else has.
     repo::preflight(seed, &root)?;
 
-    // The cloud world the lock declared before this apply authored over it:
-    // dropping the last cloud host still has to collect what that host left
-    // behind, and the commit below is what stops the file saying so.
+    // The cloud providers the lock declared before this apply authored over
+    // it: dropping the last cloud host still has to collect what that host
+    // left behind, and the commit below rewrites the file that names them.
     let prior = committed_providers(committed(cluster).as_deref());
 
     let resolved = author(cluster, images)?;
@@ -78,7 +63,7 @@ pub fn run(seed: &Seed, cluster: &Path, images: Option<&Path>) -> Result<()> {
 }
 
 /// Author the lock from the working tree: pins resolved, each cloud host's
-/// image resolved off the disk `palm build` wrote, projection rendered.
+/// image resolved off the disk `palm build` wrote, the lock rendered.
 /// Seedless — the seed enters only for what apply validates.
 pub fn author(cluster: &Path, images: Option<&Path>) -> Result<Resolved> {
     let (root, name) = resolve::locate(cluster)?;
@@ -153,12 +138,11 @@ fn committed_images(committed: Option<&str>) -> BTreeMap<String, Image> {
 }
 
 /// The cloud providers the lock this apply authored over declared — the prior
-/// world the collection pass reconciles against, so a host dropped from the
-/// declaration is a host whose instance, plane and image are taken away. Read
-/// as the nodes it is for the same reason as the two above, and a louder
-/// consequence still: a prior read as nothing declares an empty provider set,
-/// and what the lock stopped naming stays live and billed with no verb that
-/// will ever collect it.
+/// cloud state the collection pass reconciles against, so a host dropped from
+/// the declaration is a host whose instance, network and image are taken away.
+/// Read as the nodes it is for the same reason as the two above: a prior read
+/// as nothing declares an empty provider set, and what the lock stopped naming
+/// stays live and billed with no verb that will ever collect it.
 fn committed_providers(committed: Option<&str>) -> BTreeSet<Provider> {
     committed_hosts(committed)
         .values()
@@ -263,10 +247,10 @@ mod tests {
         assert!(committed_images(None).is_empty());
     }
 
-    /// And so does the prior lock's cloud world, whose loss costs money: the
+    /// And so do the prior lock's cloud providers, whose loss costs money: the
     /// collection pass reconciles what the lock stopped naming against the
     /// providers it named before, and a prior read as nothing leaves the
-    /// instance, the plane and the image live with nothing to collect them.
+    /// instance, the network and the image live with nothing to collect them.
     #[test]
     fn a_stale_prior_lock_still_names_its_cloud_providers() {
         assert!(

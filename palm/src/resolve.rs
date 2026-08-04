@@ -1,4 +1,4 @@
-//! The one reader: walk the repo, validate the declaration, project it into
+//! The one reader: walk the repo, validate the declaration, render it into
 //! the lock. Pure but for `Resolved::commit`, the one write it owns. The
 //! pins are the caller's — `apply` resolves them, `check` re-derives what it
 //! can — so resolution itself is seedless and networkless.
@@ -71,7 +71,7 @@ impl Resolved {
     }
 }
 
-/// Project the cluster at `cluster` into its lock, under the given pins.
+/// Render the cluster at `cluster` into its lock, under the given pins.
 pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
     let (root, name) = locate(cluster)?;
     let manifest_path = root.join("clusters").join(&name).join("cluster.toml");
@@ -131,7 +131,7 @@ pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
         hosts,
     };
 
-    // The cloud placements, read by the provider whose vocabulary they are
+    // The cloud placements, read by the provider whose fields they are
     // written in. Resolution is where both entry points meet, so the reading
     // `apply` plans a machine from is the reading `check` refuses a typo by.
     crate::cloud::validate(&lock)?;
@@ -176,7 +176,8 @@ fn resolve_host(root: &Path, host: &str, decl: &NixosHost, image: Option<Image>)
     for file in &files {
         if let Some(other) = seen.insert(file.dst.as_str(), file.src.as_str()) {
             bail!(
-                "host `{host}`: `{}` is placed twice — by {other} and {}",
+                "host `{host}`: `{}` is placed twice, by {other} and {}; a destination takes \
+                 one source — drop one of the two selections in cluster.toml",
                 file.dst,
                 file.src
             );
@@ -201,20 +202,31 @@ pub fn locate(cluster: &Path) -> Result<(PathBuf, String)> {
         .canonicalize()
         .with_context(|| format!("resolving {}", cluster.display()))?;
     if !dir.join("cluster.toml").is_file() {
-        bail!("{} holds no cluster.toml", dir.display());
+        bail!(
+            "{} holds no cluster.toml; every verb takes a cluster directory — pass \
+             --cluster <repo>/clusters/<name>",
+            dir.display()
+        );
     }
     let name = dir
         .file_name()
         .and_then(|s| s.to_str())
         .map(str::to_owned)
-        .ok_or_else(|| anyhow!("{} has no name", dir.display()))?;
+        .ok_or_else(|| {
+            anyhow!(
+                "{} has no final path component to name the cluster — pass \
+                 --cluster <repo>/clusters/<name>",
+                dir.display()
+            )
+        })?;
     let root = match (
         dir.parent().and_then(Path::file_name),
         dir.parent().and_then(Path::parent),
     ) {
         (Some(c), Some(root)) if c == "clusters" => root.to_path_buf(),
         _ => bail!(
-            "{} is not clusters/<name> inside a data repo",
+            "{} does not sit under clusters/; a cluster is <repo>/clusters/<name> — pass a \
+             directory inside the data repo",
             dir.display()
         ),
     };

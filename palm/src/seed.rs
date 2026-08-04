@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 /// Domain-separation salt for every derivation in this scheme.
 /// Changing it rotates every identity in every cluster.
-const SALT: &[u8] = b"012/identity/v0";
+const SALT: &[u8] = b"belmont/identity/v0";
 
 // Key material zeroes on drop, here and below — freed memory carries
 // nothing an attacker could dump.
@@ -32,7 +32,8 @@ impl Seed {
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             bail!(
-                "no seed at {p} — mint the root of trust once:\n  \
+                "no seed at {p}; every verb but check takes the 32-byte hex root of trust — \
+                 mint it once:\n  \
                  (umask 077; head -c 32 /dev/urandom | od -An -tx1 \
                  | tr -d ' \\n' > {p})",
                 p = path.display()
@@ -42,9 +43,20 @@ impl Seed {
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
         );
         let bytes: [u8; 32] = hex::decode(text.trim())
-            .with_context(|| format!("{} is not valid hex", path.display()))?
+            .with_context(|| {
+                format!(
+                    "{} is not hex; the seed is 64 hex characters — mint a new one",
+                    path.display()
+                )
+            })?
             .try_into()
-            .map_err(|b: Vec<u8>| anyhow!("{} is {} bytes, want 32", path.display(), b.len()))?;
+            .map_err(|b: Vec<u8>| {
+                anyhow!(
+                    "{} decodes to {} bytes; the seed is 32 — mint a new one",
+                    path.display(),
+                    b.len()
+                )
+            })?;
         Ok(Seed(Zeroizing::new(bytes)))
     }
 }
@@ -82,20 +94,20 @@ fn role_key(seed: &Seed, cluster: &str, role: &str) -> Zeroizing<[u8; 32]> {
     derive(seed.0.as_slice(), &format!("cluster/{cluster}/role/{role}"))
 }
 
-/// The operator's per-invocation endpoint identity: palm is not a member —
-/// it has no closure and publishes no facts about itself — but its dial
-/// still authenticates as a derived leaf rather than an anonymous socket.
+/// The operator's per-invocation endpoint identity: palm is not a host — it
+/// has no closure and publishes no facts about itself — but its dial still
+/// authenticates as a derived leaf rather than an anonymous socket.
 pub fn operator_endpoint_key(seed: &Seed, cluster: &str) -> iroh_base::SecretKey {
     iroh_base::SecretKey::from_bytes(&role_key(seed, cluster, "operator/endpoint"))
 }
 
-/// What every member trusts to realise a closure: the builder hosts' public
+/// What every host trusts to realise a closure: the builder hosts' public
 /// signing halves, in nix's `trusted-public-keys` form. The seed reaches
 /// every host's root, so this is the one place the whole set exists;
-/// composition renders it into each member and into the builder duty's
-/// config, and it is stored nowhere else. A builder derives its own half
-/// from its own credential under the same `host_root` and finds it here,
-/// which is what holds the two derivations to the same bytes.
+/// composition renders it into each host and into the builder's config, and
+/// it is stored nowhere else. A builder derives its own half from its own
+/// credential under the same `host_root` and finds it here, which is what
+/// holds the two derivations to the same bytes.
 pub fn trusted_keys(seed: &Seed, lock: &protocol::Lock) -> Vec<String> {
     lock.builder_hosts()
         .iter()
@@ -152,7 +164,7 @@ mod tests {
         assert_eq!(id, mesh::identity::endpoint_key(&root).public());
     }
 
-    /// The trust channel's joint: what palm renders into every member is
+    /// The trust channel's joint: what palm renders into every host is
     /// exactly what the builder derives from its own credential, and a
     /// cluster naming no builder renders no trust at all.
     #[test]

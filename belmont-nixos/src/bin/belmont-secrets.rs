@@ -1,16 +1,10 @@
-//! belmont-secrets — the opener: the sealed files a closure carries, opened
-//! into tmpfs as the host they were sealed to. One shot per activation,
-//! before anything that reads an opened path.
-//!
-//! The whole of it is derivation: the credential systemd hands over carries
+//! belmont-secrets — open the sealed files a closure carries into tmpfs as the
+//! host they were sealed to, once per activation and before anything that
+//! reads an opened path. The credential systemd hands over carries
 //! `host_root`, `mesh::secret_identity` turns that into the age identity the
 //! `.secret` files were sealed to, and every entry the closure declares is
-//! decrypted to its destination under `/run/belmont-secrets`. Consumers see
-//! their own known path — composition symlinks it here — so nothing but this
-//! program knows where the plaintext lives, and a reboot removes all of it.
-//!
-//! The tree is rebuilt from nothing on every run: what a previous generation
-//! opened is state, and state here is derived.
+//! decrypted to its destination under `/run/belmont-secrets`. The tree is
+//! rebuilt from nothing on every run, and a reboot removes all of it.
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -29,7 +23,7 @@ const USAGE: &str = "usage: belmont-secrets <secrets.json>";
 
 /// Where every opened file lands. Its other expression is `belmont.secrets`'
 /// target prefix in `nix/compose.nix`; the two live one crate apart, and the
-/// manifest below is what carries the agreement between them.
+/// manifest below carries the agreement between them.
 const ROOT: &str = "/run/belmont-secrets";
 
 /// A directory on the way to one principal's secrets: traversable by the
@@ -169,8 +163,8 @@ fn open(
         .decrypt(std::iter::once(identity as &dyn age::Identity))
         .map_err(|e| {
             anyhow::anyhow!(
-                "{e} — this host is not among the recipients; \
-                 palm secret --reseal names the placement it was sealed to",
+                "{e} — this host is not among the recipients of the sealed file; \
+                 run palm secret --reseal after a placement change",
             )
         })?
         .read_to_end(&mut plain)
@@ -210,10 +204,10 @@ fn owner(secret: &Secret) -> Result<Owner> {
 fn uid(name: &str) -> Result<u32> {
     let c = CString::new(name).context("a user name holds a nul byte")?;
     // getpwnam returns a pointer into a static buffer this program reads
-    // immediately and never keeps; the opener is single-threaded.
+    // immediately and never keeps; this program is single-threaded.
     let entry = unsafe { libc::getpwnam(c.as_ptr()) };
     if entry.is_null() {
-        bail!("this host knows no user `{name}`");
+        bail!("this host knows no user `{name}`; the module that places the secret must create it");
     }
     Ok(unsafe { (*entry).pw_uid })
 }
@@ -222,7 +216,9 @@ fn gid(name: &str) -> Result<u32> {
     let c = CString::new(name).context("a group name holds a nul byte")?;
     let entry = unsafe { libc::getgrnam(c.as_ptr()) };
     if entry.is_null() {
-        bail!("this host knows no group `{name}`");
+        bail!(
+            "this host knows no group `{name}`; the module that places the secret must create it"
+        );
     }
     Ok(unsafe { (*entry).gr_gid })
 }

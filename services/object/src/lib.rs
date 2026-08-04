@@ -1,4 +1,4 @@
-//! The object service — closures by hash: a blob store every member serves on
+//! The object service — closures by hash: a blob store every host serves on
 //! the mesh, an index folded from the closure and deploy topics, the binary
 //! cache nix substitutes through, the pull an object host owes, and GC over
 //! the fold.
@@ -35,8 +35,7 @@ pub use iroh_blobs::ALPN;
 pub use peers::Peers;
 
 /// The blob store's home. Its other expression is the `belmont.persist` entry
-/// in `nix/`, one directory away — the whole of the mechanism that keeps the
-/// two from drifting.
+/// in `nix/`, one directory away.
 pub const STATE: &str = "/var/lib/belmont-object";
 
 /// How the store reaches the log at the moment of use: a connection asked
@@ -62,7 +61,7 @@ where
 /// legitimately slow nar shows none for the whole of one of these.
 pub const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// One member's holdings: the blobs it has and the index it folded them
+/// One host's holdings: the blobs it has and the index it folded them
 /// against. Cloning shares both.
 #[derive(Clone)]
 pub struct Store {
@@ -105,7 +104,7 @@ impl Store {
         })
     }
 
-    /// The provider half, for the daemon's handler table: a member serves
+    /// The provider half, for the daemon's handler table: a host serves
     /// whatever blobs it holds, to anyone who asks.
     pub fn protocol(&self) -> BlobsProtocol {
         BlobsProtocol::new(&self.blobs, None)
@@ -132,7 +131,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     /// The ALPN is iroh-blobs' own and this is where it is pinned: an
-    /// iroh-blobs bump that moves it would make members mid-rollout mutually
+    /// iroh-blobs bump that moves it would make hosts mid-rollout mutually
     /// unreachable on the object wire, and the symptom — "object hosts still
     /// lack N blobs" — names durability rather than the protocol.
     #[test]

@@ -1,12 +1,10 @@
 //! The one provider: GCP over its REST API, authenticated with the
 //! application default credentials. Content — the bucket, the tarball, the
-//! image — is palm's and is created and deleted here; the network plane and
-//! the instances are tofu's, rendered by [`render`] and applied against a
-//! state that lives for one ceremony.
-//!
-//! The image resource is inserted directly rather than declared, because the
-//! provider's `google_compute_image` cannot state an architecture — and an
-//! image that does not say what it runs on is one no instance will boot.
+//! image — is palm's and is created and deleted here; the network resources
+//! and the instances are tofu's, rendered by [`render`] and applied against
+//! state that lives for one apply. The image is inserted through the API
+//! rather than declared, because `google_compute_image` states no
+//! architecture and an instance boots only an image that names one.
 
 pub mod policy;
 pub mod render;
@@ -72,16 +70,16 @@ const REQUEST: Duration = Duration::from_secs(3 * 60);
 /// whatever line the operator has.
 const TRANSFER: Duration = Duration::from_secs(4 * 60 * 60);
 
-/// How long a minted access token is used before another is minted. The
-/// ceremony outlives its own credential — two thirty-minute operation waits and
-/// an upload of gigabytes — so every request takes the token from one place and
+/// How long a minted access token is used before another is minted. An apply
+/// outlives its own credential — two thirty-minute operation waits and an
+/// upload of gigabytes — so every request takes the token from one place and
 /// that place re-mints on the way past. With `REQUEST` above, a token is at
 /// most this old when a call starts and this plus `REQUEST` when it ends, both
 /// well inside the hour the api gives one.
 const TOKEN: Duration = Duration::from_secs(20 * 60);
 
 /// Converge the cluster's gcp hosts: their images stored, their instances and
-/// network plane reconciled, and whatever the lock no longer names deleted.
+/// network reconciled, and whatever the lock no longer names deleted.
 ///
 /// The plan is the lock's: every rendered field — the image, the disk, the
 /// zone — is a committed resolution, so tofu plans a replacement exactly when
@@ -115,10 +113,10 @@ pub fn converge(resolved: &Resolved, images: Option<&Path>) -> Result<()> {
     // deletion is computed from.
     let actual = gcp.discover()?;
 
-    // The images first, then the plane and the instances together in one
+    // The images first, then the network and the instances together in one
     // render and one apply. A cluster whose lock names no cloud host stores
     // nothing and renders nothing; the collection below is what takes its
-    // plane away.
+    // network away.
     if let Some(region) = &region {
         for host in &hosts {
             cloud::store(&gcp, host, region, &actual)?;
@@ -144,7 +142,7 @@ pub fn converge(resolved: &Resolved, images: Option<&Path>) -> Result<()> {
         println!("deleting instance {}", orphan.name);
         gcp.delete_instance(orphan)?;
     }
-    collect_plane(&gcp, cluster, region.as_deref(), &actual)?;
+    collect_network(&gcp, cluster, region.as_deref(), &actual)?;
 
     let referenced: BTreeSet<String> = hosts.iter().map(|host| host.image.name.clone()).collect();
     let held: Vec<String> = actual.images.keys().cloned().collect();
@@ -155,13 +153,13 @@ pub fn converge(resolved: &Resolved, images: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Take away every piece of the network plane the lock no longer names: all
-/// of it when the last cloud host is dropped, and the subnetwork of a region
-/// the cluster has moved out of. The order is the provider's dependency
-/// order — the firewall and the subnetwork hold the network, and the
-/// instances above hold the subnetwork.
-fn collect_plane(gcp: &Gcp, cluster: &str, region: Option<&str>, actual: &Actual) -> Result<()> {
-    // The plane is three names, so the delta over it is membership rather
+/// Take away every network resource the lock no longer names: all of them
+/// when the last cloud host is dropped, and the subnetwork of a region the
+/// cluster has moved out of. The order is the provider's dependency order —
+/// the firewall and the subnetwork hold the network, and the instances above
+/// hold the subnetwork.
+fn collect_network(gcp: &Gcp, cluster: &str, region: Option<&str>, actual: &Actual) -> Result<()> {
+    // The network is three names, so the delta over it is membership rather
     // than a set difference: a name is wanted when the lock places a region
     // and the name is the one this cluster's render gives that region.
     let wanted = |name: &str| {
@@ -197,7 +195,7 @@ fn collect_plane(gcp: &Gcp, cluster: &str, region: Option<&str>, actual: &Actual
 
 /// The one region the cluster's cloud hosts sit in — where the store, the
 /// images and the subnetwork all live. `None` when the lock names no cloud
-/// host, which is the cluster whose plane is being taken away.
+/// host, which is the cluster whose network is being taken away.
 fn region(instances: &[render::Instance]) -> Result<Option<String>> {
     let mut regions = BTreeSet::new();
     for instance in instances {
@@ -206,7 +204,11 @@ fn region(instances: &[render::Instance]) -> Result<Option<String>> {
     match regions.into_iter().collect::<Vec<_>>()[..] {
         [] => Ok(None),
         [region] => Ok(Some(region.to_string())),
-        _ => bail!("cloud hosts across more than one region: not implemented"),
+        _ => bail!(
+            "the lock zones this cluster's gcp hosts across several regions; multiple regions: \
+             not implemented — declare every `zone` in one region in cluster.toml, then run \
+             palm apply"
+        ),
     }
 }
 
@@ -221,10 +223,10 @@ pub(crate) struct Placed {
     disk_gb: u64,
 }
 
-/// A gcp placement, read whole: every key this provider takes, every word it
-/// takes them as, and nothing else. Pure, and the one reading there is — the
+/// A gcp placement, read whole: every key this provider takes, the type it
+/// takes each as, and nothing else. Pure, and the one reading there is — the
 /// converge below plans from it and `check` validates through it, so a typo is
-/// refused in CI rather than at the ceremony.
+/// refused in CI rather than part-way through an apply.
 pub(crate) fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> {
     let mut fields = declared.clone();
     let mut take = |key: &str| -> Result<String> {
@@ -240,16 +242,17 @@ pub(crate) fn placement(host: &str, declared: &BTreeMap<String, String>) -> Resu
     let disk_gb = match fields.remove(DISK_GB) {
         Some(declared) => declared.parse().with_context(|| {
             format!(
-                "host `{host}`: `{DISK_GB} = \"{declared}\"` — the boot disk's floor is a whole \
-                 number of gigabytes"
+                "host `{host}`: `{DISK_GB} = \"{declared}\"`; the boot disk's floor is a whole \
+                 number of gigabytes — write it as one, then run palm check"
             )
         })?,
         None => policy::DISK_GB,
     };
     if let Some(unknown) = fields.keys().next() {
         bail!(
-            "host `{host}`: a gcp placement declares `{MACHINE_TYPE}`, `{ZONE}` and optionally \
-             `{DISK_GB}`, not `{unknown}`"
+            "host `{host}`: the gcp placement declares `{unknown}`; a gcp placement takes \
+             `{MACHINE_TYPE}`, `{ZONE}` and optionally `{DISK_GB}` — drop the key, then run \
+             palm check"
         );
     }
     // The region the store, the image and the subnetwork all derive from.
@@ -350,12 +353,15 @@ impl Gcp {
                 None => return Ok(()),
             }
         }
-        bail!("{url} did not terminate in {PAGES} pages")
+        bail!(
+            "{url} returned more than {PAGES} pages; a listing terminates or discovery is \
+             incomplete — retry palm apply"
+        )
     }
 
     /// The one name in a flat listing that is exactly `wanted`, if it is
-    /// there. The network plane carries no labels, so a name is all there is
-    /// to go on — and it has to be the whole name: cluster names nest, so
+    /// there. The network resources carry no labels, so a name is all there
+    /// is to go on — and it has to be the whole name: cluster names nest, so
     /// cluster `dev`'s prefix also reads cluster `dev-2`'s resources, and a
     /// prefix that licenses a delete is a cross-cluster delete waiting for a
     /// second cluster.
@@ -385,7 +391,10 @@ impl Gcp {
         let mut state = operation.clone();
         while !finished(&state, what)? {
             if std::time::Instant::now() > deadline {
-                bail!("{what}: operation {name} is still running after {OPERATION:?}");
+                bail!(
+                    "{what}: operation {name} is still running after {OPERATION:?}; the api \
+                     gives no outcome — check it in the cloud console, then run palm apply again"
+                );
             }
             let asked = std::time::Instant::now();
             state = self.post(&url, &json!({}))?;
@@ -441,7 +450,10 @@ impl Gcp {
                 terminal => return Ok(terminal),
             }
             if std::time::Instant::now() > deadline {
-                bail!("image {name} is still importing after {OPERATION:?}");
+                bail!(
+                    "image {name} is still importing after {OPERATION:?}; an instance boots \
+                     only a ready image — run palm apply again once the import lands"
+                );
             }
             std::thread::sleep(POLL);
         }
@@ -493,9 +505,9 @@ impl Provider for Gcp {
                 return Ok(());
             }
             // A store in a region the cluster has left would send every
-            // artifact through it — and there is nothing to preserve: the
+            // artifact through it, and it holds nothing to preserve: the
             // object's whole life is one call, so the store is empty between
-            // ceremonies by design.
+            // applies by design.
             println!("the artifact store is in {location} and the cluster is in {region} — remade");
             self.delete(&url)?;
             vacated = Some(location);
@@ -516,8 +528,8 @@ impl Provider for Gcp {
             if let Some(location) = vacated {
                 bail!(
                     "the artifact store {} was deleted for being in {location} and the name is \
-                     still held — a bucket name is reserved for a short while after deletion; \
-                     run apply again",
+                     still held; a bucket name stays reserved for a short while after deletion \
+                     — run palm apply again",
                     self.bucket
                 );
             }
@@ -548,8 +560,8 @@ impl Provider for Gcp {
 
     fn ensure_image(&self, spec: &ImageSpec<'_>) -> Result<()> {
         // The name is the content, so a name already taken is either the
-        // image this call would have made or the wreck of an import that
-        // failed. Which one it is has to be waited for: the object below is
+        // image this call would have made or a name a failed import left
+        // behind. Which one it is has to be waited for: the object below is
         // that import's only source, and dropping it out from under a
         // concurrent import would leave a name that can never become ready.
         if self.insert_image(spec)? == Insert::Taken
@@ -559,8 +571,8 @@ impl Provider for Gcp {
             self.delete_image(spec.name)?;
             if self.insert_image(spec)? == Insert::Taken {
                 bail!(
-                    "image {} was taken again while it was being re-imported — \
-                     another apply holds this name",
+                    "image {} was taken again while it was being re-imported; another apply \
+                     holds this name — wait for it to finish, then run palm apply again",
                     spec.name
                 );
             }
@@ -622,7 +634,10 @@ impl Provider for Gcp {
                         row.get("name").and_then(Value::as_str),
                         row.get("zone").and_then(Value::as_str),
                     ) else {
-                        bail!("an instance came back without a name or a zone");
+                        bail!(
+                            "an instance row carries no name or no zone; discovery needs both \
+                             to reconcile — run palm apply again"
+                        );
                     };
                     instances.push(Instance {
                         name: name.to_string(),
@@ -812,11 +827,16 @@ fn rows(page: &Value) -> &[Value] {
 }
 
 /// A scope the api could not reach makes the answer incomplete, and the
-/// answer drives deletion — so it is an error, never an emptier world.
+/// answer drives deletion — so it is an error, never a smaller reading of
+/// what the cluster holds.
 fn readable(page: &Value, what: &str) -> Result<()> {
     match page.get("unreachables").and_then(Value::as_array) {
         Some(unreachable) if !unreachable.is_empty() => {
-            bail!("{what}: {} scopes could not be reached", unreachable.len())
+            bail!(
+                "{what}: {} scopes could not be reached; deletion is computed from a complete \
+                 read — run palm apply again",
+                unreachable.len()
+            )
         }
         _ => Ok(()),
     }
@@ -878,7 +898,7 @@ fn read(response: Response, what: &str) -> Result<Value> {
 }
 
 /// The credential every request is signed with. An access token lives about an
-/// hour and this ceremony's own bounds are longer than that — two thirty-minute
+/// hour and an apply's own bounds are longer than that — two thirty-minute
 /// operation waits and an upload of gigabytes — so the token is held here and
 /// minted again once it is old. One place holds the refresh credential, and no
 /// request rides a token past its life.
@@ -1061,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_scope_is_never_an_empty_world() {
+    fn an_unreachable_scope_is_never_an_empty_reading() {
         assert!(readable(&json!({ "items": {} }), "instances").is_ok());
         assert!(readable(&json!({ "unreachables": [] }), "instances").is_ok());
         assert!(
@@ -1191,7 +1211,7 @@ mod tests {
     }
 
     /// One region, derived from the hosts' zones — and a cluster with no
-    /// cloud host has none, which is the render that collects the plane.
+    /// cloud host has none, which is the render that collects the network.
     #[test]
     fn the_region_is_the_one_the_hosts_place() {
         let instance = |zone: &str| render::Instance {

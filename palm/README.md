@@ -1,7 +1,7 @@
 # palm
 
 The release pipeline, one direction: manifest → resolve → lock → push. One library; `cli/` (the `palm`
-binary) is its thin binary, and the member daemon links it for the converge-plane semantics.
+binary) is its thin binary, and the host daemon links it for the converge semantics.
 
 ## The map
 
@@ -19,22 +19,22 @@ Groups in dependency order — each uses only groups above it.
 | `seed::rotate` | reseal every secret and re-lock every cluster under a new seed |
 | **`repo/`** | **remote main is truth** |
 | `repo::remote` | the local clone is a pointer, never a source of bytes |
-| `repo::push` | the release ceremony: re-author, commit, push, publish the Build fact, deliver secrets |
+| `repo::push` | the release sequence: re-author, commit, push, publish the Build fact, deliver secrets |
 | **`converge/`** | **build, deliver, switch** |
 | `converge::nix` | the store edge: build closures, pin the feature tree |
 | `converge::build` | remote main into a resolved cluster: the rev is the only source |
-| `converge::image` | `palm image`: the disk a machine boots, generic or stamped |
+| `converge::image` | `palm image`: the disk a machine boots, generic or content-addressed |
 | `converge::activate` | the machine edge: switch to a built closure |
 | `converge::stamp` | one host's medium into the image's cmdline region |
 | `converge::cloud` | cloud resources rendered to OpenTofu and applied |
-| `converge::protocol` | the deploy-plane wire: Build / Deploy / Status / PathInfo |
+| `converge::protocol` | the deploy wire: Build / Deploy / Status / PathInfo |
 | `converge::deliver` | secrets resealed per host and pushed over the deliver protocol |
 | `converge::operator` | the operator principal: a least-privilege broker reader, provisioned at push |
 | `converge::roles` | which host holds each role, its state paths and its derived credential |
 | `converge::status` | fold the status topic into the latest outcome per host |
 | **`mesh/`** | **dial, bridge, the medium** |
 | `mesh` (root) | palm's iroh edge: bind an endpoint, dial a peer |
-| `mesh::enroll` | the medium: what a host enrols holding, as a stamped blob |
+| `mesh::enroll` | the medium: what a host enrols holding, as a content-addressed blob |
 | `mesh::ssh` | the stdio bridge behind `ssh -o ProxyCommand` |
 | `proc` | subprocess plumbing: run to completion, bail on nonzero |
 

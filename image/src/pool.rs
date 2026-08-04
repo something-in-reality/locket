@@ -1,14 +1,9 @@
 //! The pool: the partition that holds everything a reboot keeps, and — for a
-//! host born before its cluster can serve it — the closure it converges into.
-//!
-//! The machine looks for the closure's store paths under `/nix/store` and the
-//! directories the layout has repart make. What arrives here is exactly that,
-//! as a finished filesystem: a closure is realised by nix and its store paths
-//! are root-owned, so the filesystem carrying them is made where they are.
-//! Assembly places those bytes and authors none of them.
-//!
-//! With no closure to ship there is no partition at all — first boot
-//! instantiates one from the same layout, which is repart's whole job.
+//! host that bootstraps before its cluster can serve it — the closure it
+//! converges into. The filesystem arrives finished, because a closure is
+//! realised by nix and its store paths are root-owned; assembly places those
+//! bytes and authors none of them. With no closure to ship there is no
+//! partition at all, and first boot instantiates one from the same layout.
 
 use std::fs::File;
 use std::io;
@@ -27,7 +22,7 @@ const MAGIC: (u64, [u8; 2]) = (0x438, [0x53, 0xef]);
 /// machine that mounts nothing, discovered at first boot.
 pub fn size(path: &Path, format: &str) -> Result<u64> {
     if format != "ext4" {
-        bail!("the layout formats the pool `{format}`, and assembly places ext4");
+        bail!("the layout formats the pool `{format}`; assembly places ext4 — declare `ext4`");
     }
     let file = File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
     let mut magic = [0u8; 2];
@@ -35,8 +30,8 @@ pub fn size(path: &Path, format: &str) -> Result<u64> {
         .with_context(|| format!("reading the pool {}", path.display()))?;
     if magic != MAGIC.1 {
         bail!(
-            "{} is no ext4 filesystem — the pool arrives whole from the build that \
-             realised the closure",
+            "{} is no ext4 filesystem; the pool arrives whole from the build that realised the \
+             closure — hand over that filesystem",
             path.display()
         );
     }

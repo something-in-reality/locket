@@ -1,5 +1,5 @@
 # The builder host: nix tuned to the lock's declared knobs, binfmt for
-# every system the lock names except this host's own, and the daemon's duty
+# every system the lock names except this host's own, and the daemon's build
 # environment — the declared remote rides the daemon's config
 # (belmont-nixos/nix), the belmont source rides the unit's environment
 # here. Placement is the composer's (palm/nix/compose.nix): the module is
@@ -17,7 +17,7 @@
     jobs = lib.mkOption {
       type = lib.types.ints.unsigned;
       example = 2;
-      description = "Concurrent derivations (nix.settings.max-jobs) — the lock's word, also handed to each duty build as --max-jobs.";
+      description = "Concurrent derivations (nix.settings.max-jobs) — the lock's word, also handed to each build as --max-jobs.";
     };
     cores = lib.mkOption {
       type = lib.types.ints.unsigned;
@@ -27,7 +27,7 @@
     repo = lib.mkOption {
       type = lib.types.str;
       example = "https://github.com/012-dev/infra.git";
-      description = "The data repo's declared git url — where the duty fetches BUILD revisions.";
+      description = "The data repo's declared git url — where the builder fetches BUILD revisions.";
     };
     systems = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -39,12 +39,12 @@
     };
     flake = lib.mkOption {
       type = lib.types.str;
-      description = "The belmont source the duty evaluates composeLock from — the revision that built this daemon, riding the closure.";
+      description = "The belmont source the builder evaluates composeLock from — the revision that built this daemon, riding the closure.";
     };
     trusted = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       example = [ "belmont-dev-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU=" ];
-      description = "Every builder host's public signing half, in nix's trusted-public-keys form — derived from the seed at compose (palm/src/seed.rs) and handed on so the duty renders the same set into every closure it builds.";
+      description = "Every builder host's public signing half, in nix's trusted-public-keys form — derived from the seed at compose (palm/src/seed.rs) and handed on so the builder renders the same set into every closure it builds.";
     };
   };
 
@@ -56,12 +56,12 @@
       nix.settings = {
         max-jobs = cfg.jobs;
         cores = cfg.cores;
-        # The duty's every nix invocation — flake prefetch, build --expr,
-        # store sign — is flakes-shaped; the builder host grants that
-        # itself rather than leaning on a settings selection. The fetch of
-        # a private data repo rides nix's own `access-tokens`, which the
-        # cluster declares as a sealed file the opener lands and nix.conf
-        # includes; a public repo declares none and the fetch is anonymous.
+        # The builder's every nix invocation — flake prefetch, build --expr,
+        # store sign — is flakes-shaped; the builder host grants that itself
+        # rather than leaning on a settings selection. The fetch of a private
+        # data repo rides nix's own `access-tokens`, which the cluster
+        # declares as a sealed file activation lands and nix.conf includes; a
+        # public repo declares none and the fetch is anonymous.
         experimental-features = [
           "nix-command"
           "flakes"

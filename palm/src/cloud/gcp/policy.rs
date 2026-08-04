@@ -1,20 +1,8 @@
 //! Every gcp value palm decides rather than derives, in one place, each with
-//! the sentence that says why it is that value.
-//!
-//! There is no `[cluster.cloud.gcp]` table, and the absence is the design.
-//! Each knob below was held to one test — *what would a second cluster set
-//! this to, and why* — and none survives it: every one is either a fact the
-//! design depends on, or a fact derivable from something already declared.
-//! The grammar's one provider-specific slot is the placement table, which
-//! carries the facts that genuinely differ per host (`machine-type`, `zone`,
-//! `disk-gb`); everything else is here, where a decision sits beside its
-//! reason instead of becoming a surface that invites the invariants to look
-//! negotiable.
-//!
-//! Two values a reader will look for and not find, because they are derived:
-//! the **region**, which comes from the hosts' zones, and the **project**,
-//! which comes from the environment — a project is an account boundary, not
-//! a fact about the cluster.
+//! the sentence that says why it is that value. The facts that differ per
+//! host are the placement table's (`machine-type`, `zone`, `disk-gb`); the
+//! region derives from the hosts' zones and the project from the environment,
+//! so neither appears here.
 
 /// The boot disk's floor, in gigabytes, when a placement declares no
 /// `disk-gb`. The pool is the last partition and grows into whatever disk the
@@ -35,10 +23,9 @@ pub const DISK_TYPE: &str = "pd-balanced";
 pub const CIDR: &str = "10.0.0.0/20";
 
 /// The firewall is the mesh, stated: ingress from anywhere, QUIC's protocol
-/// and no port, because a member's port is ephemeral. No tags and no ssh —
-/// the serial console is the out-of-band door, deliberately the only one. A
-/// cluster that narrowed this would not run, which is why it is not offered
-/// as something to narrow.
+/// and no port, because a host's port is ephemeral. No tags and no ssh — the
+/// serial console is the one out-of-band route. A cluster that narrowed this
+/// would not run, so it is not a knob.
 pub const MESH_DIRECTION: &str = "INGRESS";
 pub const MESH_SOURCE: &str = "0.0.0.0/0";
 pub const MESH_PROTOCOL: &str = "udp";
@@ -68,15 +55,14 @@ pub const SERIAL_ENABLE: &str = "serial-port-enable";
 pub const SERIAL_LOGGING: &str = "serial-port-logging-enable";
 
 /// Left on, the provider writes an attribution label of its own into every
-/// resource — and then the import round trip is never clean, which is the one
-/// property the stateless ceremony rests on.
+/// resource, and the import round trip stops being clean — which is the one
+/// property a stateless apply rests on.
 pub const ATTRIBUTION_LABEL: bool = false;
 
-/// The provider the render is written against, pinned. The ceremony throws
-/// its state away every run, so the render and the provider reading it are
-/// the whole of what makes an apply reproducible; a floating version would
-/// break exactly that. This is a lockfile entry in spirit — bump it
-/// deliberately, at a stage boundary.
+/// The provider the render is written against, pinned. Every apply throws its
+/// state away, so the render and the provider reading it are the whole of what
+/// makes an apply reproducible; a floating version would break exactly that.
+/// This is a lockfile entry in spirit — bump it deliberately.
 pub const PROVIDER_SOURCE: &str = "hashicorp/google";
 pub const PROVIDER_VERSION: &str = "7.41.0";
 
@@ -86,7 +72,7 @@ pub const PROVIDER_VERSION: &str = "7.41.0";
 pub const STORAGE_CLASS: &str = "STANDARD";
 
 /// The store's backstop: an artifact outlives the image it becomes only when
-/// a ceremony dies between the two, and this collects that one.
+/// an apply fails between the two, and this collects that one.
 pub const LIFECYCLE_AGE_DAYS: u64 = 1;
 
 /// Soft delete, declared off. Buckets have inherited seven days of it since
@@ -106,8 +92,10 @@ pub fn bucket(prefix: &str, cluster: &str, project: &str) -> anyhow::Result<Stri
     let name = format!("{prefix}-{cluster}-{project}");
     if name.len() > WIDEST_BUCKET {
         anyhow::bail!(
-            "the artifact store would be named `{name}`, past the {WIDEST_BUCKET} characters a \
-             bucket has"
+            "the artifact store would be named `{name}`, {} characters; a bucket name takes \
+             at most {WIDEST_BUCKET} — shorten the cluster name in cluster.toml, then run \
+             palm apply",
+            name.len()
         );
     }
     Ok(name)

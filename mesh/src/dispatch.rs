@@ -37,7 +37,7 @@ impl Handlers {
         for (alpn, _) in &self.entries {
             if !seen.insert(alpn.clone()) {
                 bail!(
-                    "two handlers claim alpn `{}`",
+                    "two handlers claim alpn `{}`; one alpn takes one handler — drop a route",
                     String::from_utf8_lossy(alpn)
                 );
             }

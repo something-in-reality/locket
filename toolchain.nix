@@ -23,7 +23,7 @@
     {
       options.workspace = lib.mkOption {
         default = { };
-        description = "The workspace seam: the crane internals crates build through, and what each crate contributes to the shared test runs and to a member host's package set.";
+        description = "The workspace seam: the crane internals crates build through, and what each crate contributes to the shared test runs and to a host's package set.";
         type = lib.types.submodule {
           options = {
             craneLib = lib.mkOption {
@@ -52,7 +52,7 @@
             member = lib.mkOption {
               type = lib.types.attrsOf lib.types.package;
               default = { };
-              description = "The plane's binaries composed into every member host's pkgs — each crate contributes the packages its NixOS module launches.";
+              description = "The binaries composed into every host's pkgs — each crate contributes the packages its NixOS module launches.";
             };
           };
         };
@@ -84,15 +84,14 @@
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; six sets the build reads
           # must survive it: the `.proto` schemas protocol's build script
-          # compiles, image/tests' ESP credential
-          # `checks.credential-envelope` puts through systemd,
-          # palm/tests' rendered documents and the compose fixture its tests
-          # resolve, hash and evaluate — one data repo, `.nix` fragments and
-          # sealed files included, under palm/tests/fixtures/compose/ —
-          # protocol/pool.json and protocol/machine.json — the two documents
-          # nix reads and a pinning test holds the constants to — and every
-          # crate's nix/, the tree palm's compose tests evaluate composeLock
-          # from inside the sandbox.
+          # compiles, image/tests' ESP credential the flake's credential check
+          # puts through systemd, palm/tests' rendered documents and the compose
+          # fixture its tests resolve, hash and evaluate — one data repo, `.nix`
+          # fragments and sealed files included, under
+          # palm/tests/fixtures/compose/ — protocol/pool.json and
+          # protocol/machine.json — the two documents nix reads and a pinning
+          # test holds the constants to — and every crate's nix/, the tree
+          # palm's compose tests evaluate composeLock from inside the sandbox.
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)

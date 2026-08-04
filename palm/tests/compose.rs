@@ -1,16 +1,10 @@
-//! The lock palm writes is a lock compose can read: the committed fixture
-//! is the lock `resolve.rs` asserts resolve authors, carried through the
-//! one interpreter to every host's toplevel — both architectures, so both
-//! are reached. Evaluation only: the projection forces `drvPath`, which
-//! instantiates and never builds. It is the one gate whose absence is
-//! discovered after `palm apply` has made a rev truth.
-//!
-//! One `nix eval --json` of `tests/compose/projection.nix` feeds every
-//! test here. Evaluation is expensive, so the projection is memoised to
-//! `target/` under a digest of everything it reads — the workspace's nix
-//! tree, the fixture, protocol's documents — and nextest's process-per-test
-//! model is met with a file lock: the first test evaluates, the rest read.
-//! `BLESS=1` through `resolve.rs` re-authors an edited fixture.
+//! The lock palm writes is a lock compose can read: the committed fixture is
+//! carried through the one interpreter to every host's toplevel, both
+//! architectures reached. One `nix eval --json` of `tests/compose/projection.nix`
+//! feeds every test here — evaluation only, forcing `drvPath` — memoised to
+//! `target/` under a digest of everything it reads, with a file lock so one
+//! process evaluates and the rest read. `BLESS=1` through `resolve.rs`
+//! re-authors an edited fixture.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,7 +16,7 @@ use serde::Deserialize;
 use sha2::Digest;
 
 #[derive(Deserialize)]
-struct Projection {
+struct Rendered {
     topology: Topology,
     trusted: Vec<String>,
     hosts: BTreeMap<String, Host>,
@@ -190,7 +184,7 @@ fn eval(file: &Path) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).expect("nix eval emits json")
 }
 
-/// Everything the projection reads, digested: the workspace's nix tree and
+/// Everything the evaluation reads, digested: the workspace's nix tree and
 /// the two protocol documents, plus the injected inputs. The digest names
 /// the cache entry, so an edit anywhere in the surface is a fresh
 /// evaluation and an untouched tree reads the memo.
@@ -217,7 +211,7 @@ fn inputs_digest() -> String {
     let mut hash = sha2::Sha256::new();
     for path in files {
         hash.update(path.to_string_lossy().as_bytes());
-        hash.update(fs::read(&path).expect("reading a projection input"));
+        hash.update(fs::read(&path).expect("reading an evaluation input"));
     }
     for var in [
         "BELMONT_NIXPKGS",
@@ -229,12 +223,12 @@ fn inputs_digest() -> String {
     hex::encode(hash.finalize())
 }
 
-/// The projection, evaluated once across every test process: the cache file
+/// The rendered set, evaluated once across every test process: the cache file
 /// is keyed by the inputs digest, and a file lock serialises the processes
 /// so exactly one evaluates while the rest wait and read.
-fn projection() -> &'static Projection {
-    static PROJECTION: OnceLock<Projection> = OnceLock::new();
-    PROJECTION.get_or_init(|| {
+fn rendered() -> &'static Rendered {
+    static RENDERED: OnceLock<Rendered> = OnceLock::new();
+    RENDERED.get_or_init(|| {
         let dir = workspace().join("target/belmont-compose");
         fs::create_dir_all(&dir).expect("the compose cache directory");
         let cache = dir.join(format!("{}.json", inputs_digest()));
@@ -250,12 +244,12 @@ fn projection() -> &'static Projection {
                 fresh
             }
         };
-        serde_json::from_str(&raw).expect("the projection deserializes")
+        serde_json::from_str(&raw).expect("the rendered set deserializes")
     })
 }
 
 fn hosts() -> impl Iterator<Item = (&'static String, &'static Host)> {
-    projection().hosts.iter()
+    rendered().hosts.iter()
 }
 
 // The whole fixture composes: every host reaches its three built attrs —
@@ -264,7 +258,7 @@ fn hosts() -> impl Iterator<Item = (&'static String, &'static Host)> {
 // reached.
 #[test]
 fn every_host_composes_to_its_three_built_attrs() {
-    let p = projection();
+    let p = rendered();
     assert_eq!(p.hosts.len(), 3);
     for (name, host) in hosts() {
         for drv in [&host.drv.toplevel, &host.drv.uki, &host.drv.pool] {
@@ -278,32 +272,29 @@ fn every_host_composes_to_its_three_built_attrs() {
     );
 }
 
-// What every member carries, whatever it holds: the daemon and the opener,
-// the closure's word on where the log is, the builder's trusted half, and
-// the boot credential read by the document's name — so a units sweep that
-// drops the read or renames it fails here rather than on the machine.
+// What every host carries, whatever it holds: the daemon and the secrets
+// unit, the closure's word on where the log is, the builder's trusted half,
+// and the boot credential read by the document's name — so a units sweep
+// that drops the read or renames it fails here rather than on the machine.
 
 #[test]
-fn every_member_runs_the_daemon() {
+fn every_host_runs_the_daemon() {
     for (name, host) in hosts() {
         assert!(host.units.contains(&"belmont-nixos".into()), "{name}");
     }
 }
 
 #[test]
-fn the_topology_reaches_every_members_config() {
+fn the_topology_reaches_every_hosts_config() {
     for (name, host) in hosts() {
-        assert_eq!(host.topology_log, projection().topology.log, "{name}");
+        assert_eq!(host.topology_log, rendered().topology.log, "{name}");
     }
 }
 
 #[test]
-fn the_trusted_key_reaches_every_members_nix() {
+fn the_trusted_key_reaches_every_hosts_nix() {
     for (name, host) in hosts() {
-        assert!(
-            host.trusted_keys.contains(&projection().trusted[0]),
-            "{name}"
-        );
+        assert!(host.trusted_keys.contains(&rendered().trusted[0]), "{name}");
     }
 }
 
@@ -315,24 +306,24 @@ fn the_daemon_reads_the_boot_credential_by_name() {
 }
 
 #[test]
-fn the_mesh_port_is_open_on_every_member() {
+fn the_mesh_port_is_open_on_every_host() {
     for (name, host) in hosts() {
         assert!(
-            host.udp_ports.contains(&protocol::machine::MESH_PORT),
+            host.udp_ports.contains(&protocol::sockets::MESH_PORT),
             "{name}"
         );
     }
 }
 
 #[test]
-fn every_member_substitutes_through_its_own_cache() {
-    let cache = format!("http://{}", protocol::machine::CACHE);
+fn every_host_substitutes_through_its_own_cache() {
+    let cache = format!("http://{}", protocol::sockets::CACHE);
     for (name, host) in hosts() {
         assert!(host.substituters.contains(&cache), "{name}");
     }
 }
 
-// The opener: a real unit with its tmpfs root, ordered before every
+// The secrets unit: a real unit with its tmpfs root, ordered before every
 // consumer of an opened path and required by each of them, over sealed
 // files that each declare owner and group.
 
@@ -344,7 +335,7 @@ const CONSUMERS: [&str; 4] = [
 ];
 
 #[test]
-fn the_opener_is_a_oneshot_reading_the_boot_credential() {
+fn the_secrets_unit_is_a_oneshot_reading_the_boot_credential() {
     for (name, host) in hosts() {
         assert_eq!(host.opener.kind, "oneshot", "{name}");
         assert_eq!(host.opener.load_credential, protocol::CREDENTIAL, "{name}");
@@ -352,7 +343,7 @@ fn the_opener_is_a_oneshot_reading_the_boot_credential() {
 }
 
 #[test]
-fn the_opener_orders_before_its_consumers_and_fails_them_with_it() {
+fn the_secrets_unit_orders_before_its_consumers_and_fails_them_with_it() {
     for (name, host) in hosts() {
         for unit in CONSUMERS {
             assert!(host.opener.before.contains(&unit.into()), "{name}: {unit}");
@@ -377,7 +368,7 @@ fn the_secrets_root_rides_tmpfiles() {
 }
 
 #[test]
-fn every_member_holds_sealed_declarations() {
+fn every_host_holds_sealed_declarations() {
     for (name, host) in hosts() {
         assert!(!host.secret_targets.is_empty(), "{name}");
     }
@@ -400,14 +391,14 @@ fn every_secret_opens_under_the_tmpfs_root() {
 // lock declares, and a kernel that speaks on a console from its first line.
 
 #[test]
-fn every_member_boots_systemd_boot() {
+fn every_host_boots_systemd_boot() {
     for (name, host) in hosts() {
         assert!(host.boot.systemd_boot, "{name}");
     }
 }
 
 #[test]
-fn every_member_boots_the_systemd_initrd() {
+fn every_host_boots_the_systemd_initrd() {
     for (name, host) in hosts() {
         assert!(host.boot.initrd_systemd, "{name}");
     }
@@ -428,7 +419,7 @@ fn the_store_binds_out_of_the_pool() {
 }
 
 #[test]
-fn every_member_speaks_on_a_console() {
+fn every_host_speaks_on_a_console() {
     for (name, host) in hosts() {
         assert!(
             host.boot
@@ -463,7 +454,7 @@ fn the_persist_sources_run_before_their_mounts() {
 
 // File persistence is a feature's own declaration: the fixture's openssh
 // fragment declares its host keys through belmont.persist, and the
-// declaration reaches every member that composed the feature.
+// declaration reaches every host that composed the feature.
 #[test]
 fn the_ssh_feature_persists_its_own_host_keys() {
     for (name, host) in hosts() {
@@ -482,7 +473,7 @@ fn the_ssh_feature_persists_its_own_host_keys() {
 #[test]
 fn the_log_host_runs_the_broker() {
     assert!(
-        projection().hosts["metal"]
+        rendered().hosts["metal"]
             .units
             .contains(&"belmont-log".into())
     );
@@ -491,7 +482,7 @@ fn the_log_host_runs_the_broker() {
 #[test]
 fn the_log_host_renders_the_brokers_credential() {
     assert!(
-        projection().hosts["metal"]
+        rendered().hosts["metal"]
             .units
             .contains(&"belmont-log-credential".into())
     );
@@ -499,18 +490,18 @@ fn the_log_host_renders_the_brokers_credential() {
 
 #[test]
 fn the_broker_binds_where_the_client_dials() {
-    assert_eq!(projection().log.tcp_address, protocol::machine::LOG);
+    assert_eq!(rendered().log.tcp_address, protocol::sockets::LOG);
 }
 
 #[test]
 fn the_broker_reads_its_rendered_environment() {
-    assert_eq!(projection().log.environment_file, "/run/belmont-log/env");
+    assert_eq!(rendered().log.environment_file, "/run/belmont-log/env");
 }
 
 #[test]
 fn the_broker_waits_for_its_credential() {
     assert!(
-        projection()
+        rendered()
             .log
             .after
             .contains(&"belmont-log-credential.service".into())
@@ -519,67 +510,67 @@ fn the_broker_waits_for_its_credential() {
 
 #[test]
 fn the_credential_unit_reads_the_boot_credential_by_name() {
-    assert_eq!(projection().log.credential_load, protocol::CREDENTIAL);
+    assert_eq!(rendered().log.credential_load, protocol::CREDENTIAL);
 }
 
 // The object host: the lock's retention window rendered, and the blobs no
-// member can fetch back kept across a reboot.
+// host can fetch back kept across a reboot.
 
 #[test]
 fn the_object_hosts_grace_window_is_the_locks() {
-    assert_eq!(projection().object.grace_days, 7);
+    assert_eq!(rendered().object.grace_days, 7);
 }
 
 #[test]
 fn the_object_store_persists() {
     assert!(
-        projection().hosts["worker"]
+        rendered().hosts["worker"]
             .persist_directories
             .contains(&"/var/lib/belmont-object".into())
     );
 }
 
 // The builder host: the emulation set is derived (every lock system but
-// its own), the lock's knobs reach nix.settings, and the duty's gate and
-// environment — the declared remote and the belmont source — are present.
-// The object host holds no builder duty, so a gate reads an absence too:
-// placement selects, and nothing else does.
+// its own), the lock's knobs reach nix.settings, and the build task's gate
+// and environment — the declared remote and the belmont source — are
+// present. The object host runs no build task, so a gate reads an absence
+// too: placement selects, and nothing else does.
 
 #[test]
 fn the_builders_emulation_set_is_derived() {
-    assert_eq!(projection().builder.emulated_systems, ["x86_64-linux"]);
+    assert_eq!(rendered().builder.emulated_systems, ["x86_64-linux"]);
 }
 
 #[test]
 fn the_builders_jobs_reach_nix_settings() {
-    assert_eq!(projection().builder.max_jobs, 2);
+    assert_eq!(rendered().builder.max_jobs, 2);
 }
 
 #[test]
 fn the_builders_cores_reach_nix_settings() {
-    assert_eq!(projection().builder.cores, 4);
+    assert_eq!(rendered().builder.cores, 4);
 }
 
 #[test]
 fn the_builders_repo_is_the_locks() {
     assert_eq!(
-        projection().builder.repo,
+        rendered().builder.repo,
         "https://github.com/012-dev/fixture.git"
     );
 }
 
-// The trusted set reaches the duty whole, by the channel the topology
+// The trusted set reaches the build task whole, by the channel the topology
 // takes: a builder derives only its own secret, so the other builders'
 // public halves are the closure's word.
 #[test]
-fn the_trusted_set_reaches_the_builder_duty() {
-    assert_eq!(projection().builder.trusted, projection().trusted);
+fn the_trusted_set_reaches_the_build_task() {
+    assert_eq!(rendered().builder.trusted, rendered().trusted);
 }
 
 #[test]
 fn the_builder_host_carries_the_belmont_flake() {
     assert!(
-        projection().hosts["metal"]
+        rendered().hosts["metal"]
             .daemon
             .environment
             .contains(&"BELMONT_FLAKE".into())
@@ -589,7 +580,7 @@ fn the_builder_host_carries_the_belmont_flake() {
 #[test]
 fn a_worker_carries_no_belmont_flake() {
     assert!(
-        !projection().hosts["worker"]
+        !rendered().hosts["worker"]
             .daemon
             .environment
             .contains(&"BELMONT_FLAKE".into())
@@ -607,7 +598,7 @@ fn a_worker_carries_no_belmont_flake() {
 #[test]
 fn the_cloud_console_rides_the_kernel_params() {
     assert!(
-        projection().hosts["tenant"]
+        rendered().hosts["tenant"]
             .boot
             .kernel_params
             .contains(&"console=ttyS0,115200".into())
@@ -617,7 +608,7 @@ fn the_cloud_console_rides_the_kernel_params() {
 #[test]
 fn the_cloud_console_rides_the_uki_cmdline() {
     assert!(
-        projection().hosts["tenant"]
+        rendered().hosts["tenant"]
             .boot
             .uki_cmdline
             .contains("console=ttyS0,115200")
@@ -626,7 +617,7 @@ fn the_cloud_console_rides_the_uki_cmdline() {
 
 #[test]
 fn the_cloud_initrd_carries_the_platforms_virtio() {
-    let modules = &projection().hosts["tenant"].boot.initrd_modules;
+    let modules = &rendered().hosts["tenant"].boot.initrd_modules;
     for module in ["virtio_blk", "virtio_scsi"] {
         assert!(modules.contains(&module.into()), "{module}");
     }
@@ -635,18 +626,18 @@ fn the_cloud_initrd_carries_the_platforms_virtio() {
 #[test]
 fn the_cloud_host_runs_no_guest_agent() {
     assert!(
-        !projection().hosts["tenant"]
+        !rendered().hosts["tenant"]
             .units
             .contains(&"google-guest-agent".into())
     );
 }
 
-// Placement selects the plane's modules too, and this host holds none of
-// them: no log broker, no object store, no builder duty.
+// Placement selects belmont's own service modules too, and this host holds
+// none of them: no log broker, no object store, no build task.
 #[test]
-fn the_cloud_host_holds_no_plane_service() {
+fn the_cloud_host_holds_no_belmont_service() {
     assert!(
-        !projection().hosts["tenant"]
+        !rendered().hosts["tenant"]
             .units
             .contains(&"belmont-log".into())
     );
@@ -656,20 +647,19 @@ fn the_cloud_host_holds_no_plane_service() {
 // never read it. If composition depended on it, the disk built from a lock
 // would change the image name recorded in that lock, which would change
 // the disk — the two would chase each other and every apply would plan a
-// replacement. Proved by construction: the same lock with an image stamped
+// replacement. Proved by construction: the same lock with an image recorded
 // on a host composes to the identical derivations.
 #[test]
 fn the_image_is_palms_alone() {
-    let p = projection();
+    let p = rendered();
     assert!(p.tenant_stamped == p.hosts["tenant"].drv);
 }
 
-// Log transition (049) propagates: a cluster naming a different log host
-// composes to a different closure, so relocating the role reaches every
-// member as an ordinary deploy.
+// A cluster naming a different log host composes to a different closure, so
+// relocating the role reaches every host as an ordinary deploy.
 #[test]
-fn a_relocated_log_recomposes_every_member() {
-    let p = projection();
+fn a_relocated_log_recomposes_every_host() {
+    let p = rendered();
     assert_ne!(p.relocated.metal_toplevel, p.hosts["metal"].drv.toplevel);
     assert_ne!(p.relocated.worker_toplevel, p.hosts["worker"].drv.toplevel);
 }

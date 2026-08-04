@@ -38,7 +38,7 @@ worker = {
   settings     = ["tuning"],
   users        = ["dyl"],
 }
-# The cloud arm: the provider's own vocabulary, tagged by `cloud`, with the
+# The cloud arm: the provider's own fields, tagged by `cloud`, with the
 # optional boot-disk floor declared so the grammar's third placement key is
 # exercised too.
 tenant = {

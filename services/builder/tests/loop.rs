@@ -1,9 +1,9 @@
 //! The loop's proof: BUILD in, CLOSURE and DEPLOY out, with the durability
 //! wait exercised against a second holder over a real wire. The chain is a
-//! fake — the sandbox holds no nix — so what runs here is exactly the
-//! duty's own machinery: the fold, the dueness derivation, the publishes,
-//! and the wait watching the other object host pull the closure it was
-//! just told about.
+//! fake — the sandbox holds no nix — so what runs here is exactly the build
+//! task's own code: the fold, the dueness derivation, the publishes, and the
+//! wait watching the other object host pull the closure it was just told
+//! about.
 
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use belmont_log::fixture::Broker;
 use belmont_log::{At, Log, ROOT_USER};
-use builder::{Built, Deps, Produce, Wait};
+use builder::{Built, Deps, Wait};
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use iroh_blobs::Hash;
 use mesh::Handlers;
@@ -63,7 +63,7 @@ fn store_hash(host: &str, revision: &str) -> String {
     hex::encode(Hash::new(format!("{host}-{revision}")).as_bytes())[..32].to_string()
 }
 
-impl Produce for Fake {
+impl builder::Build for Fake {
     async fn hosts(&self, _revision: &str) -> Result<Vec<String>> {
         Ok(self.hosts.clone())
     }
@@ -81,7 +81,7 @@ impl Produce for Fake {
         Ok(Built {
             toplevel: format!("/nix/store/{store_hash}-toplevel"),
             // This chain writes its own persistent tag above, so it hands the
-            // duty nothing left to root.
+            // build task nothing left to root.
             pins: object::ingest::Pins::default(),
             facts: vec![PathInfo {
                 store_path: format!("/nix/store/{store_hash}-toplevel"),
@@ -145,7 +145,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     .await
     .unwrap();
 
-    // The duty, on connections of its own.
+    // The build task, on connections of its own.
     let deps = Deps {
         endpoint: ep_a.clone(),
         store: store_a.clone(),
@@ -159,15 +159,16 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
             stall: Duration::from_secs(20),
         },
     };
-    let duty_log = open(&broker).await;
+    let task_log = open(&broker).await;
     tokio::spawn(async move {
-        if let Err(e) = builder::follow(duty_log, deps).await {
-            eprintln!("the duty died: {e:#}");
+        if let Err(e) = builder::follow(task_log, deps).await {
+            eprintln!("the build task died: {e:#}");
         }
     });
 
-    // The wait is real: the other holder is not pulling yet, so the duty
-    // publishes the first closure's facts and then withholds every Deploy.
+    // The wait is real: the other holder is not pulling yet, so the build
+    // task publishes the first closure's facts and then withholds every
+    // Deploy.
     let reader = open(&broker).await;
     until("the closure facts never published", async || {
         !reader.replay(protocol::CLOSURE).await.unwrap().is_empty()
@@ -218,8 +219,8 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         assert_eq!(deploy.topology.as_ref(), Some(&topology));
     }
     // The wait held: by each Deploy's publication the other holder held the
-    // closure — the assertion is retrospective but the ordering is the
-    // duty's, and a violated wait would have deployed before the pull loop
+    // closure — the assertion is retrospective but the ordering is the build
+    // task's, and a violated wait would have deployed before the pull loop
     // could fetch.
     for deploy in &deploys {
         let hash = store_hash(&deploy.host, "rev-1");

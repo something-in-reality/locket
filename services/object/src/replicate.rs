@@ -27,9 +27,9 @@ pub const INTERVAL: Duration = Duration::from_secs(30);
 /// pass whose peer set, wanted set and role are all read again.
 const PASS: Duration = Duration::from_secs(30 * 60);
 
-/// The duty loop: reconcile forever. Every member runs it; each tick reads
+/// The follow loop: reconcile forever. Every host runs it; each tick reads
 /// the peers the deploy fold currently derives and pulls exactly when this
-/// member is among the object hosts — presence in the newest fact's word,
+/// host is among the object hosts — presence in the newest fact's word,
 /// decided per pass, so a host the declaration promotes mid-life starts
 /// pulling on its next tick. A failed pass is retried on the next tick —
 /// the fold keeps saying what must exist.
@@ -108,7 +108,9 @@ pub async fn sync(
         if store.blobs.blobs().has(blob).await? {
             continue;
         }
-        let mut outcome = Err(anyhow!("no other object host is known"));
+        let mut outcome = Err(anyhow!(
+            "the topology names no other object host to pull from"
+        ));
         for peer in peers.others() {
             outcome = fetch(store, endpoint, peer, blob).await;
             if outcome.is_ok() {

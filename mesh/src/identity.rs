@@ -13,7 +13,7 @@ pub use iroh_base::{EndpointId, SecretKey};
 
 /// Domain-separation salt for every derivation in this scheme.
 /// Changing it rotates every identity in every cluster.
-const SALT: &[u8] = b"012/identity/v0";
+const SALT: &[u8] = b"belmont/identity/v0";
 
 fn derive(ikm: &[u8], info: &str) -> Zeroizing<[u8; 32]> {
     let mut okm = Zeroizing::new([0u8; 32]);
@@ -59,12 +59,12 @@ pub fn log_root_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
     derive(root.as_bytes(), "key/log-root")
 }
 
-/// A member's own broker credential material, at `key/log-member` under its
-/// own root — what the member authenticates to the log with. The seed-holder
-/// derives the identical value for every host, which is what lets it
-/// provision members that never share a root with the broker.
-pub fn log_member_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
-    derive(root.as_bytes(), "key/log-member")
+/// A host's own broker credential material, at `key/log-host` under its own
+/// root — what the host authenticates to the log with. The seed-holder derives
+/// the identical value for every host, so it provisions hosts that never share
+/// a root with the broker.
+pub fn log_host_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
+    derive(root.as_bytes(), "key/log-host")
 }
 
 /// The host's nix signing key, at `key/nix-signing` under its root — the
@@ -97,23 +97,23 @@ mod tests {
         HostRoot::new([7u8; 32])
     }
 
-    /// The pinned scheme: HKDF-SHA256, salt `012/identity/v0`, leaves
+    /// The pinned scheme: HKDF-SHA256, salt `belmont/identity/v0`, leaves
     /// `key/iroh` and `key/secrets` — byte-for-byte the derivation palm and
-    /// the member already agreed on. These vectors move only when the scheme
-    /// is deliberately re-cut, which rotates every identity in every cluster.
+    /// the host already agree on. These vectors move only when the scheme is
+    /// deliberately re-cut, which rotates every identity in every cluster.
     #[test]
     fn the_scheme_is_pinned() {
         assert_eq!(
             endpoint_id(&root()).to_string(),
-            "1507cbdb419dedfe77a65f34cdf80c6f9a2e324a6751aec8f538a5b6e9b8e849"
+            "96ecfb677f02b4e26ccb714eca8fa2ea6629cd3bd104ea4ea1e3c1b6cab0b374"
         );
         assert_eq!(
             secret_identity(&root()).as_str(),
-            "AGE-SECRET-KEY-1X3DCPVKZKAAUGSKZLYFG49NXVYYM5903608RASX73A3QKK7850CS66W7JS"
+            "AGE-SECRET-KEY-1355TRQTSV2SKNFX4KS797RRJ7JFRSR2HHRHHZXDT60FFWDJG5G5SFK9QXL"
         );
         assert_eq!(
             secret_recipient(&root()),
-            "age16l99zqvusmz9kwnlh6h4ekr354fz8dt88u2yqeaxldd0v74mk3qsmu69ww"
+            "age1jutdew7ryqd3vms5h9lvw7p89djqcp4anlwj59w8zdfe60e04cuqf5g6qm"
         );
     }
 
@@ -139,44 +139,44 @@ mod tests {
     #[test]
     fn the_two_leaves_differ() {
         // One leaked key must not be the other: the wire identity and the
-        // secret opener share a root, never bytes.
+        // secrets key share a root, never bytes.
         assert_ne!(endpoint_key(&root()).to_bytes(), *secret_scalar(&root()));
     }
 
     /// The log's two leaves join the pinned family: the broker's root
-    /// credential under the log host's root, a member's own under its own,
-    /// and neither is any sibling's bytes. Moving these locks every member
-    /// out of the log until the broker is re-provisioned.
+    /// credential under the log host's root, a host's own under its own, and
+    /// neither is any sibling's bytes. Moving these locks every host out of
+    /// the log until the broker is re-provisioned.
     #[test]
     fn the_log_leaves_are_pinned_and_their_own() {
         assert_eq!(
             hex::encode(log_root_key(&root()).as_slice()),
-            "e22ca190a7d034d45ec6fe7365dc5d617a603ce5516e9d55a35fc08b7f02a5af"
+            "bf14db771f1376b5dda3029f9c24114e63e0d33fd70886ed7406a96846565973"
         );
         assert_eq!(
-            hex::encode(log_member_key(&root()).as_slice()),
-            "aec537250e6203f53c3c4023d5fead43b155d29d1d4aa37f62c9974f71a79605"
+            hex::encode(log_host_key(&root()).as_slice()),
+            "d152f236fd5736761d84724151c78b2e9ed3526c73b14b98000e7426e3ce56dd"
         );
-        for leaf in [log_root_key(&root()), log_member_key(&root())] {
+        for leaf in [log_root_key(&root()), log_host_key(&root())] {
             assert_ne!(*leaf, endpoint_key(&root()).to_bytes());
             assert_ne!(*leaf, *secret_scalar(&root()));
         }
-        assert_ne!(*log_root_key(&root()), *log_member_key(&root()));
+        assert_ne!(*log_root_key(&root()), *log_host_key(&root()));
         assert_ne!(
-            *log_member_key(&root()),
-            *log_member_key(&HostRoot::new([8u8; 32]))
+            *log_host_key(&root()),
+            *log_host_key(&HostRoot::new([8u8; 32]))
         );
     }
 
     /// The signing leaf joins the pinned family: deterministic, distinct
     /// from its siblings, and moved only by a deliberate re-cut of the
-    /// scheme — which invalidates every signature every member trusts.
+    /// scheme — which invalidates every signature every host trusts.
     #[test]
     fn the_signing_leaf_is_pinned_and_its_own() {
         let key = nix_signing_key(&root());
         assert_eq!(
             hex::encode(key.verifying_key().as_bytes()),
-            "9630db08090ddada401d782ccb4c6d219f4dd97d57c79a5a4b2d24658efe6ac5"
+            "a4da3e7b6e38be0d9495f2afd2e2b12420d8479c02b0c9e098934cf3b4da8f6d"
         );
         assert_ne!(*key.as_bytes(), endpoint_key(&root()).to_bytes());
         assert_ne!(*key.as_bytes(), *secret_scalar(&root()));

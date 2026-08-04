@@ -25,9 +25,9 @@ use tracing::{debug, warn};
 
 use crate::{ALPN, Peers, Store};
 
-/// Where the cache binds — every member's own substituter, from the one copy
-/// the member's nix settings are rendered from (`protocol/machine.json`).
-pub const ADDR: &str = protocol::machine::CACHE;
+/// Where the cache binds — every host's own substituter, from the one copy
+/// the host's nix settings are rendered from (`protocol/machine.json`).
+pub const ADDR: &str = protocol::sockets::CACHE;
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
 /// Either cache 404s on the other's paths, so the order decides only who pays
@@ -37,7 +37,7 @@ const PRIORITY: u32 = 30;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
-/// The binary cache over one member's store.
+/// The binary cache over one host's store.
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
@@ -142,7 +142,7 @@ fn narinfo(fact: &PathInfo) -> String {
 }
 
 /// Stream a nar from the local blob store, reading through the mesh first
-/// when this member doesn't hold it.
+/// when this host lacks it.
 async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     // The path is whatever nix asked for, so the ref is parsed the same
     // guarded way a fact's is.
@@ -162,7 +162,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .context("pinning the nar for the response")?;
     if !cache.store.blobs.blobs().has(hash).await? {
         let peers = cache.peers.borrow().clone();
-        let mut outcome = Err(anyhow!("no object host is known"));
+        let mut outcome = Err(anyhow!("the topology names no object host to read through"));
         for peer in peers.others() {
             outcome = read_through(cache, peer, hash).await;
             if outcome.is_ok() {

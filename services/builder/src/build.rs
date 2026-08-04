@@ -1,11 +1,9 @@
-//! The duty: fold BUILD, derive what is undone, do it. State is two facts'
-//! worth of derivation — the newest BUILD, and the latest Deploy per host —
-//! so a restarted builder replays and finds nothing due rather than
-//! remembering what it did. Per due host the pass runs the one chain:
-//! produce (fetch → verify → build → sign → ingest), publish the closure's
-//! facts, wait — bounded and reported — until every object host holds the
-//! closure, then publish the Deploy, topology forwarded verbatim from the
-//! BUILD that carried it.
+//! The build task: fold BUILD, derive what is undone, do it. State is two
+//! facts' worth of derivation — the newest BUILD, and the latest Deploy per
+//! host — so a restarted builder replays and finds nothing due. Per due host
+//! the pass runs one chain — fetch, verify, build, sign, ingest — publishes
+//! the closure's facts, waits until every object host holds the closure, then
+//! publishes the Deploy with the topology forwarded verbatim from the BUILD.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -14,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use belmont_log::{Fact, Fold, Log};
 use iroh_blobs::Hash;
 use mesh::endpoint::EndpointAddr;
-use protocol::{BUILD, Build, CLOSURE, DEPLOY, Deploy, PathInfo, Topology};
+use protocol::{BUILD, CLOSURE, DEPLOY, Deploy, PathInfo, Topology};
 use tracing::{info, warn};
 
 use crate::{repo, sign, store, verify};
@@ -23,20 +21,19 @@ use crate::{repo, sign, store, verify};
 /// recovery is the replay — so the name only has to be its own.
 const CONSUMER: &str = "builder";
 
-/// What one production run yields: the toplevel the Deploy names, the whole
-/// closure's publishable facts, and the pins holding the blobs those facts
-/// name until they are published. A chain that roots its own blobs — the
-/// loop's proof — leaves the pins empty.
+/// One build's yield: the toplevel the Deploy names, the whole closure's
+/// publishable facts, and the pins holding the blobs those facts name until
+/// they are published. A chain that roots its own blobs leaves the pins empty.
 pub struct Built {
     pub toplevel: String,
     pub facts: Vec<PathInfo>,
     pub pins: object::ingest::Pins,
 }
 
-/// The chain behind the loop. [`Machinery`] is the real one; the loop's
-/// proof substitutes a fake so the fold, the publishes and the durability
-/// wait run against a scratch broker with no nix in the sandbox.
-pub trait Produce: Send + Sync {
+/// The chain behind the loop. [`Nix`] is the real one; the loop's proof
+/// substitutes a fake, so the fold, the publishes and the durability wait run
+/// against a scratch broker with no nix in the sandbox.
+pub trait Build: Send + Sync {
     /// The hosts `revision`'s verified lock declares.
     fn hosts(&self, revision: &str) -> impl Future<Output = Result<Vec<String>>> + Send;
     /// One host's closure at `revision`: built, signed, ingested.
@@ -49,10 +46,9 @@ pub trait Produce: Send + Sync {
 }
 
 /// The durability wait's shape: how often to ask, and how long without
-/// progress before the pass fails loudly rather than wedging. Progress — the
-/// outstanding count falling, blobs still absent plus holders that have not
-/// answered — resets the clock, so a big closure on a slow wire is never
-/// timed out while it moves; only a stalled one is.
+/// progress before the pass fails loudly. Progress — the outstanding count
+/// falling — resets the clock, so a big closure on a slow wire is timed out
+/// only once it stops moving.
 pub struct Wait {
     pub poll: Duration,
     pub stall: Duration,
@@ -66,9 +62,8 @@ const STALL_MARGIN: Duration = Duration::from_secs(2 * 60);
 impl Default for Wait {
     fn default() -> Self {
         Wait {
-            // The holders pull on replication's own tick, so this is the
-            // rate at which anything can change; asking faster than once
-            // past it only heats the wire, and each ask costs a probe of
+            // The holders pull on replication's own tick, so this is the rate
+            // at which anything can change, and each ask costs a probe of
             // every blob against every holder.
             poll: object::replicate::INTERVAL,
             // A holder's pull of one blob is bounded by `object::FETCH`, and
@@ -86,8 +81,8 @@ impl Default for Wait {
 pub struct Deps<P> {
     pub endpoint: mesh::Endpoint,
     pub store: object::Store,
-    /// A log connection of the duty's own — one handle serialises, and the
-    /// fold holds the other.
+    /// A log connection of the build task's own — one handle serialises, and
+    /// the fold holds the other.
     pub publisher: Log,
     pub produce: P,
     pub wait: Wait,
@@ -96,14 +91,14 @@ pub struct Deps<P> {
 #[derive(Default)]
 struct State {
     /// The newest BUILD — an older one is superseded intent, never built.
-    build: Option<(u64, Build)>,
+    build: Option<(u64, protocol::Build)>,
     /// The latest Deploy's (offset, revision) per host: what already
     /// happened, read from the log rather than remembered.
     deployed: BTreeMap<String, (u64, String)>,
 }
 
 impl State {
-    fn build(&mut self, fact: Fact<Build>) {
+    fn build(&mut self, fact: Fact<protocol::Build>) {
         if self.build.as_ref().is_none_or(|(at, _)| fact.offset > *at) {
             self.build = Some((fact.offset, fact.message));
         }
@@ -117,16 +112,16 @@ impl State {
     }
 }
 
-/// The duty, forever: replay BUILD and DEPLOY, then follow, deriving a pass
-/// at the head and on every batch. Owns its log connection and its deps, so
-/// the caller spawns it whole. An error — a failed build, a stalled wait —
-/// propagates to the caller, whose retry re-derives from a fresh replay;
-/// everything already done is skipped by the derivation, not by memory.
-pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()> {
+/// The build task, forever: replay BUILD and DEPLOY, then follow, deriving a
+/// pass at the head and on every batch. Owns its log connection and its deps,
+/// so the caller spawns it whole. An error propagates to the caller, whose
+/// retry re-derives from a fresh replay; everything already done is skipped by
+/// the derivation, not by memory.
+pub async fn follow<P: Build + 'static>(log: Log, deps: Deps<P>) -> Result<()> {
     // The derive is a plain closure returning a boxed future over shared
     // deps: an async closure borrowing the deps trips rustc's higher-ranked
-    // Send inference, and this duty must be spawnable. `constrain` spells
-    // the lending shape the inference needs.
+    // Send inference, and this task must be spawnable. `constrain` spells the
+    // lending shape the inference needs.
     fn constrain<F>(f: F) -> F
     where
         F: for<'a> FnMut(
@@ -139,7 +134,7 @@ pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()>
     }
     let deps = std::sync::Arc::new(deps);
     Fold::new(State::default())
-        .on::<Build>(BUILD, |state: &mut State, fact| state.build(fact))
+        .on::<protocol::Build>(BUILD, |state: &mut State, fact| state.build(fact))
         .on::<Deploy>(DEPLOY, |state: &mut State, fact| state.deploy(fact))
         .follow(
             &log,
@@ -153,21 +148,19 @@ pub async fn follow<P: Produce + 'static>(log: Log, deps: Deps<P>) -> Result<()>
         .await
 }
 
-/// One pass: every host the newest BUILD's lock declares whose latest
-/// Deploy does not carry that revision gets built, published, made durable,
-/// and deployed — in declaration order, one at a time; dispatch policy is
-/// parked with the builder redesign. The pass reads a snapshot: a BUILD
-/// arriving mid-pass supersedes on the next derive, and the pass in flight
-/// finishes its host list at the revision it started — convergence comes
-/// from the following pass, never from interrupting this one. One host's
-/// failure is reported and the rest still deploy; the pass fails at the
-/// end, naming every host that did not.
-async fn pass<P: Produce>(state: &State, deps: &Deps<P>) -> Result<()> {
+/// One pass: every host the newest BUILD's lock declares whose latest Deploy
+/// does not carry that revision gets built, published, made durable, and
+/// deployed — in declaration order, one at a time. The pass reads a snapshot:
+/// a BUILD arriving mid-pass supersedes on the next derive, and the pass in
+/// flight finishes its host list at the revision it started on. One host's
+/// failure is reported and the rest still deploy; the pass fails at the end,
+/// naming every host that did not.
+async fn pass<P: Build>(state: &State, deps: &Deps<P>) -> Result<()> {
     let Some((_, build)) = &state.build else {
         return Ok(());
     };
     let Some(topology) = build.topology.as_ref() else {
-        // Malformed intent, not work: nothing renders members without a
+        // Malformed intent, not work: a host's config renders from the
         // topology, and erroring would hot-loop the retry on the same fact.
         warn!(
             revision = %repo::short(&build.revision),
@@ -192,7 +185,8 @@ async fn pass<P: Produce>(state: &State, deps: &Deps<P>) -> Result<()> {
     }
     if !failed.is_empty() {
         bail!(
-            "{} of the lock's hosts did not deploy at {} ({}) — the retry re-derives",
+            "{} of the lock's hosts did not deploy at {}: {}; every host the lock declares \
+             must reach the revision — the retry re-derives from a fresh replay",
             failed.len(),
             repo::short(&build.revision),
             failed.join(", ")
@@ -203,9 +197,9 @@ async fn pass<P: Produce>(state: &State, deps: &Deps<P>) -> Result<()> {
 
 /// One host's leg of the pass: build, publish the facts, hold the deploy
 /// until the closure is durable, publish it.
-async fn deploy<P: Produce>(
+async fn deploy<P: Build>(
     deps: &Deps<P>,
-    build: &Build,
+    build: &protocol::Build,
     topology: &Topology,
     host: &str,
 ) -> Result<()> {
@@ -219,10 +213,9 @@ async fn deploy<P: Produce>(
     }
     // The facts are on the log: the blobs they name are rooted refs, and the
     // ingest's pins hand over to persistent tags here. Before this line
-    // nothing outlives the process, so a build abandoned anywhere in it —
-    // a failed dump, a log that would not take the facts — leaves no bytes
-    // pinned for a GC that can account for neither them nor a fact naming
-    // them.
+    // nothing outlives the process, so a build abandoned anywhere in it leaves
+    // no bytes pinned for a GC that can account for neither them nor a fact
+    // naming them.
     built.pins.root(&deps.store).await?;
     durable(deps, topology, &built.facts).await?;
     deps.publisher
@@ -232,8 +225,8 @@ async fn deploy<P: Produce>(
                 host: host.to_string(),
                 closure: built.toplevel.clone(),
                 revision: build.revision.clone(),
-                // Verbatim from the BUILD: an observer reads what the
-                // host was told without replaying BUILD.
+                // Verbatim from the BUILD: an observer reads what the host was
+                // told without replaying BUILD.
                 topology: Some(topology.clone()),
             },
         )
@@ -243,13 +236,11 @@ async fn deploy<P: Produce>(
 }
 
 /// Wait until every object host in the topology holds the whole closure —
-/// they pull what the just-published facts name; this only watches. The
-/// builder's own store holds everything it built, so it asks the others.
-/// Bounded by stall, reported every poll. A holder that did not answer is a
-/// holder that said nothing: it counts as one thing outstanding and is
-/// re-dialed on the next poll, never scored as lacking the whole closure —
-/// which would pin the count at its maximum and withhold the deploy from
-/// holders that have every byte.
+/// they pull what the just-published facts name; this only watches. Bounded
+/// by stall, reported every poll. A holder that did not answer counts as one
+/// thing outstanding and is re-dialed on the next poll, rather than scored as
+/// lacking the whole closure — which would pin the count at its maximum and
+/// withhold the deploy from holders that have every byte.
 async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> Result<()> {
     let blobs: Vec<Hash> = facts
         .iter()
@@ -259,8 +250,8 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
         })
         .collect::<Result<_>>()?;
     // The holders the instruction named, for the whole of this leg. Topology
-    // rides each fact, so the pass is bound to the BUILD it started on —
-    // a promotion arrives as the next BUILD's word, not mid-wait.
+    // rides each fact, so the pass is bound to the BUILD it started on — a
+    // promotion arrives as the next BUILD's word, not mid-wait.
     let holders = object::Peers::among(
         topology
             .object_endpoints()?
@@ -302,8 +293,10 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
             moved = Instant::now();
         } else if moved.elapsed() > deps.wait.stall {
             bail!(
-                "object hosts still lack {missing} blobs with {unreachable} unreachable after \
-                 {:?} without progress — the deploy is withheld",
+                "the object hosts still lack {missing} blobs with {unreachable} unreachable \
+                 after {:?} without progress; every object host must hold the closure before \
+                 the deploy — check the object hosts the topology names, then the retry \
+                 re-derives",
                 deps.wait.stall
             );
         }
@@ -312,22 +305,22 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
 }
 
 /// The real chain: fetch the declared remote at the revision, verify the
-/// fetched lock, build the host's toplevel through the one entry, sign it
-/// as this host's derived key, ingest it into the local store. The nix
-/// invocations block, so they run under `block_in_place` — the object
-/// crate's own pattern; the runtime never hosts a build.
-pub struct Machinery {
+/// fetched lock, build the host's toplevel through the one entry, sign it as
+/// this host's derived key, ingest it into the local store. The nix
+/// invocations block, so they run under `block_in_place`; the runtime never
+/// hosts a build.
+pub struct Nix {
     /// Who this builder is — the credential's word.
     cluster: String,
     host: String,
     host_root: protocol::HostRoot,
-    /// The declared remote, rendered from the lock into the duty's config.
+    /// The declared remote, rendered from the lock into this builder's config.
     repo: String,
-    /// What every member must trust to realise a closure: each builder
-    /// host's public signing half. Derived from the seed at compose and
-    /// rendered into this duty's config beside the remote — a builder holds
-    /// only its own secret, so the other builders' halves reach it the way
-    /// the topology does, as the closure's word.
+    /// What every host must trust to realise a closure: each builder host's
+    /// public signing half. Derived from the seed at compose and rendered into
+    /// this builder's config beside the remote — a builder holds only its own
+    /// secret, so the other builders' halves reach it the way the topology
+    /// does, as the closure's word.
     trusted: Vec<String>,
     store: object::Store,
     /// The pass asks for one revision several times — the host list, then
@@ -342,7 +335,7 @@ struct Checkout {
     rendered: String,
 }
 
-impl Machinery {
+impl Nix {
     pub fn new(
         cluster: String,
         host: String,
@@ -351,7 +344,7 @@ impl Machinery {
         trusted: Vec<String>,
         store: object::Store,
     ) -> Self {
-        Machinery {
+        Nix {
             cluster,
             host,
             host_root,
@@ -384,7 +377,7 @@ impl Machinery {
     }
 }
 
-impl Produce for Machinery {
+impl Build for Nix {
     async fn hosts(&self, revision: &str) -> Result<Vec<String>> {
         let (_, lock) = tokio::task::block_in_place(|| self.checkout(revision))?;
         Ok(lock.hosts.keys().cloned().collect())
@@ -392,8 +385,8 @@ impl Produce for Machinery {
 
     async fn produce(&self, revision: &str, topology: &Topology, host: &str) -> Result<Built> {
         // Every builder host's key rides into what this pass composes, so a
-        // cluster with several builders renders one closure whichever of
-        // them built it.
+        // cluster with several builders renders one closure whichever of them
+        // built it.
         consistent(
             &self.trusted,
             &sign::public_key(&self.host_root, &self.cluster, &self.host),
@@ -428,16 +421,15 @@ impl Produce for Machinery {
 }
 
 /// The two derivations of one key, held equal: the seed derived the whole
-/// trusted set at compose and rendered it into this duty's config, and the
-/// duty derives `own` from its own credential. `own` is in the set exactly
-/// when the seed behind the closure is the seed behind the credential — and
-/// a closure signed outside its own members' trust is one nothing realises.
+/// trusted set at compose and rendered it into this builder's config, and the
+/// builder derives `own` from its own credential. `own` is in the set exactly
+/// when the seed behind the closure is the seed behind the credential.
 fn consistent(trusted: &[String], own: &str) -> Result<()> {
     if !trusted.iter().any(|key| key == own) {
         bail!(
-            "this builder signs as `{own}`, which the trusted set its closure carries \
-             ({}) does not name — the seed that derived the set and the credential that \
-             derived the key are different seeds",
+            "this builder signs as `{own}`; the trusted set its closure carries ({}) names \
+             other keys — the set and this host's credential must derive from one seed, so \
+             re-compose the closure with palm apply",
             trusted.join(", ")
         );
     }
@@ -450,9 +442,9 @@ mod tests {
 
     use super::*;
 
-    /// The joint the guard watches, in the values it really sees: a
-    /// cluster's trusted set is every builder's key, and the builder whose
-    /// credential derives one of them is the one that may compose with it.
+    /// The joint the guard watches, in the values it really sees: a cluster's
+    /// trusted set is every builder's key, and the builder whose credential
+    /// derives one of them is the one that may compose with it.
     #[test]
     fn a_builder_composes_only_with_a_set_holding_its_own_key() {
         let key = |host| sign::public_key(&HostRoot::new([7u8; 32]), "dev", host);
@@ -463,10 +455,10 @@ mod tests {
         assert!(consistent(&[], &mine).is_err());
     }
 
-    /// The wait's two budgets against the machinery they watch: progress is
-    /// counted in whole blobs, so the stall budget has to clear one holder's
-    /// own fetch deadline or a single slow nar fails every pass forever; and
-    /// the poll rate is the rate at which anything can change.
+    /// The wait's two budgets against the object crate's own constants:
+    /// progress is counted in whole blobs, so the stall budget has to clear
+    /// one holder's own fetch deadline; and the poll rate is the rate at
+    /// which anything can change.
     #[test]
     fn the_stall_budget_clears_one_holders_fetch() {
         let wait = Wait::default();

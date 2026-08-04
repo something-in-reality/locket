@@ -13,7 +13,7 @@ use fatfs::{FatType, FileSystem, FormatVolumeOptions, FsOptions, ReadWriteSeek};
 use protocol::{CREDENTIAL, Credential, Partition};
 
 use crate::disk::{self, Region};
-use crate::envelope;
+use crate::encrypted;
 
 /// What the firmware runs when nothing tells it otherwise — and what the
 /// first converge installs the host's own loader from.
@@ -21,8 +21,8 @@ const BOOT: &str = "EFI/BOOT";
 
 /// Where systemd-stub reads credentials. The import into the initrd strips
 /// the `.cred` suffix, so the daemon asks for the credential under the name
-/// protocol declares — the same name the envelope embeds and systemd checks
-/// the two against.
+/// protocol declares — the same name the encrypted file embeds and systemd
+/// checks the two against.
 const CREDENTIALS: &str = "loader/credentials";
 
 /// The ESP's size: the floor the layout puts under it, which is what first
@@ -31,7 +31,7 @@ pub fn size(section: &Partition) -> Result<u64> {
     let declared = section
         .size_min_bytes
         .as_deref()
-        .context("the layout gives the esp no minimum size, and assembly has none to guess")?;
+        .context("the layout gives the esp no minimum size; declare one on the esp partition")?;
     disk::bytes(declared).context("the esp's size")
 }
 
@@ -44,7 +44,7 @@ pub fn write(
 ) -> Result<()> {
     if section.format != "vfat" {
         bail!(
-            "the layout formats the esp `{}`; the firmware reads FAT",
+            "the layout formats the esp `{}`; the firmware reads FAT — declare `vfat`",
             section.format
         );
     }
@@ -79,7 +79,7 @@ pub fn write(
             .create_file(&name)
             .with_context(|| format!("creating {CREDENTIALS}/{name}"))?;
         credential_file
-            .write_all(envelope::wrap(CREDENTIAL, credential.encode().as_slice()).as_bytes())
+            .write_all(encrypted::encrypt(CREDENTIAL, credential.encode().as_slice()).as_bytes())
             .and_then(|()| credential_file.flush())
             .with_context(|| format!("writing {CREDENTIALS}/{name}"))?;
     }
@@ -96,7 +96,7 @@ fn machine(uki: &mut File) -> Result<&'static str> {
     uki.read_exact(&mut dos)
         .context("is smaller than a PE header")?;
     if &dos[..2] != b"MZ" {
-        bail!("is no PE binary, and a UKI is what the firmware runs");
+        bail!("is no PE binary; the firmware runs a UKI");
     }
     let header = u32::from_le_bytes(dos[0x3c..0x40].try_into().expect("four bytes"));
     uki.seek(SeekFrom::Start(u64::from(header)))
@@ -109,7 +109,7 @@ fn machine(uki: &mut File) -> Result<&'static str> {
     match u16::from_le_bytes([coff[4], coff[5]]) {
         0x8664 => Ok("BOOTX64.EFI"),
         0xaa64 => Ok("BOOTAA64.EFI"),
-        other => bail!("is built for machine {other:#06x}, and belmont's are x86_64 and aarch64"),
+        other => bail!("is built for machine {other:#06x}; belmont builds x86_64 and aarch64"),
     }
 }
 

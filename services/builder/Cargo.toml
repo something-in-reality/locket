@@ -20,7 +20,7 @@ walkdir.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# The loop's proof stands the duty against a scratch broker, two members'
+# The loop's proof stands the build task against a scratch broker, two hosts'
 # stores and relayless loopback endpoints — the object crate's pattern.
 belmont-log = { path = "../log", features = ["fixture"] }
 ed25519-dalek.workspace = true

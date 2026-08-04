@@ -13,7 +13,7 @@ use belmont_log::{Fold, Log};
 use iroh_blobs::Hash;
 use protocol::{CLOSURE, DEPLOY, Deploy, PathInfo};
 
-/// The folded state, shared with the cache and the duty loops.
+/// The folded state, shared with the cache and the follow loops.
 pub type Index = Arc<RwLock<State>>;
 
 /// This reader's name at the broker. The fold commits no position — its
@@ -82,7 +82,7 @@ impl State {
     /// Fold one closure fact in, keyed by store hash: the newest wins whole.
     /// The store hash fixes the path's content but not its narinfo — a
     /// re-sign under a rotated cluster key publishes the same hash with
-    /// different `Sig` lines, and a member trusting only the new key rejects
+    /// different `Sig` lines, and a host trusting only the new key rejects
     /// the path if the fold keeps the first set.
     fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
         match self.facts.entry(info.store_hash.clone()) {
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(rooted(&live), vec![2, 5]);
         assert!(live.grace.is_empty());
 
-        // And with no window at all — every member's rule — supersession
+        // And with no window at all — every host's rule — supersession
         // releases the path the moment it is superseded.
         let live = state.liveness(0, 3000);
         assert_eq!(rooted(&live), vec![2, 5]);
@@ -476,7 +476,7 @@ mod tests {
             shuffled.liveness(GRACE, 4000)
         );
         // And what converged is the re-signed fact, whatever order it
-        // arrived in: a member trusting only the current key must be served
+        // arrived in: a host trusting only the current key must be served
         // the current signatures.
         for state in [&ordered, &shuffled] {
             assert_eq!(state.info(&hash(3)).unwrap().signatures, ["cluster:3"]);

@@ -103,8 +103,10 @@ pub fn seal(seed: &Seed, repo: &Path, path: &Path, plain: &[u8]) -> Result<Vec<u
 /// Open sealed bytes with the seed's own recipient half.
 pub fn open(seed: &Seed, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let identity = seed_identity(seed)?;
-    opens_with(sealed, &identity)
-        .context("opening with the seed — sealed under another seed? palm rotate moves custody")
+    opens_with(sealed, &identity).context(
+        "opening with this seed; the file is sealed to a different one — pass the seed it was \
+         sealed to, or run palm rotate to move every secret onto this one",
+    )
 }
 
 /// Reseal the `.secret` at `path` in place, to its current recipient set.
@@ -135,7 +137,13 @@ fn tree_relative(repo: &Path, path: &Path) -> Result<String> {
         .with_context(|| format!("resolving {}", path.display()))?;
     Ok(path
         .strip_prefix(&repo)
-        .with_context(|| format!("{} lies outside the repo", path.display()))?
+        .with_context(|| {
+            format!(
+                "{} lies outside the data repo; palm seals files inside it — pass a path \
+                 under the repo root",
+                path.display()
+            )
+        })?
         .to_string_lossy()
         .into_owned())
 }
@@ -173,7 +181,8 @@ pub fn validate(seed: &Seed, resolved: &Resolved) -> Result<()> {
         let path = resolved.root.join(src);
         let sealed = std::fs::read(&path).with_context(|| {
             format!(
-                "reading {} — every placed .secret travels in the closure",
+                "reading {}; every placed .secret travels in the closure — seal it with \
+                 palm secret",
                 path.display()
             )
         })?;
@@ -183,21 +192,21 @@ pub fn validate(seed: &Seed, resolved: &Resolved) -> Result<()> {
             resolved.path.parent().unwrap_or(&resolved.root).display(),
         );
         if open(seed, &sealed).is_err() {
-            bail!("`{src}` does not open with this seed — {reseal}");
+            bail!("`{src}` does not open with this seed; every .secret seals to it — {reseal}");
         }
         for (host, identity) in &identities {
             let opens = opens_with(&sealed, identity).is_ok();
             let carries = carriers.contains(host.as_str());
             if carries && !opens {
                 bail!(
-                    "`{src}` is placed on `{host}` but not sealed to it — \
-                     the host could never open it at activation; {reseal}"
+                    "`{src}` is placed on `{host}` and is not sealed to it; the host would \
+                     fail to open it at activation — {reseal}"
                 );
             }
             if !carries && opens {
                 bail!(
-                    "`{src}` is not placed on `{host}` but still opens for it — \
-                     a stale recipient keeps a door open; {reseal}"
+                    "`{src}` is not placed on `{host}` and still opens for it; the host is a \
+                     stale recipient — {reseal}"
                 );
             }
         }

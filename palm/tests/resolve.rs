@@ -127,7 +127,7 @@ fn a_double_placement_is_refused_by_name() {
 }
 
 #[test]
-fn a_selection_outside_the_vocabulary_is_refused() {
+fn a_selection_no_root_holds_is_refused() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     write(

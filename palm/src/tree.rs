@@ -1,7 +1,7 @@
 //! The three roots on disk, read for the lock: selections checked against
-//! the vocabulary, and `home/`/`root/` trees turned into file placements.
-//! Module resolution is not here — Nix walks the pinned tree itself
-//! (`palm/nix/route.nix`), because only Nix can resolve `pkgs.<name>`.
+//! each root's top level, and `home/`/`root/` trees turned into file
+//! placements. Module resolution is Nix's — it walks the pinned tree itself
+//! (`palm/nix/route.nix`), because only Nix resolves `pkgs.<name>`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +16,16 @@ const TREES: [&str; 2] = ["home", "root"];
 /// destination, so it comes off the placed path.
 pub const SECRET: &str = "secret";
 
-/// The directory a top-level selection names, or a refusal that names the
-/// vocabulary.
+/// The directory a top-level selection names, or a refusal naming the root
+/// it was looked for in.
 pub fn selected(repo: &Path, root: &str, name: &str) -> Result<PathBuf> {
     let dir = repo.join(root).join(name);
     if !dir.is_dir() {
-        bail!("`{name}` is not in {root}/ — the top level of a root is its vocabulary");
+        bail!(
+            "cluster.toml selects `{name}` and {root}/ holds no directory of that name; a \
+             selection names a directory at the top level of its root — add {root}/{name}/, \
+             or select a name that exists"
+        );
     }
     Ok(dir)
 }
@@ -218,10 +222,10 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_selection_names_the_vocabulary() {
+    fn an_absent_selection_names_its_root() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repo.path().join("features")).unwrap();
         let err = placed_files(repo.path(), "features", "ghost", &[]).unwrap_err();
-        assert!(err.to_string().contains("vocabulary"), "{err}");
+        assert!(err.to_string().contains("features/ghost"), "{err}");
     }
 }

@@ -1,4 +1,4 @@
-# The group's second member — proves the subscription imports them all,
+# The group's second fragment — proves the subscription imports them all,
 # and exercises file persistence: the feature that runs sshd is the one
 # that declares its host keys survive.
 {

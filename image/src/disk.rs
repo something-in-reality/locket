@@ -1,6 +1,6 @@
 //! The disk itself: where the layout's partitions land on a file, and the
 //! table that names them. Sizes, labels and types are read from the layout
-//! and translated — repart's vocabulary going in, the GPT the firmware reads
+//! and translated — repart's spelling going in, the GPT the firmware reads
 //! coming out.
 
 use std::collections::BTreeMap;
@@ -109,7 +109,9 @@ pub fn bytes(size: &str) -> Result<u64> {
     let (count, scale) = match size.chars().next_back() {
         Some(unit) if unit.is_ascii_alphabetic() => (
             &size[..size.len() - 1],
-            scale(unit).with_context(|| format!("`{size}` is no size systemd spells"))?,
+            scale(unit).with_context(|| {
+                format!("`{size}` is no repart size; systemd spells them `4096`, `512M`, `1G`")
+            })?,
         ),
         _ => (size, 1),
     };
@@ -117,7 +119,9 @@ pub fn bytes(size: &str) -> Result<u64> {
         .parse::<u64>()
         .ok()
         .and_then(|count| count.checked_mul(scale))
-        .with_context(|| format!("`{size}` is no size systemd spells"))
+        .with_context(|| {
+            format!("`{size}` is no repart size; systemd spells them `4096`, `512M`, `1G`")
+        })
 }
 
 /// A window on the disk: one partition's bytes, addressed from zero and
@@ -195,9 +199,10 @@ fn kind(name: &str) -> Result<partition_types::Type> {
     Ok(match name {
         "esp" => partition_types::EFI,
         "linux-generic" => partition_types::LINUX_FS,
-        other => {
-            bail!("the layout gives a partition the type `{other}`, which assembly cannot write")
-        }
+        other => bail!(
+            "the layout gives a partition the type `{other}`; assembly writes `esp` and \
+             `linux-generic`"
+        ),
     })
 }
 

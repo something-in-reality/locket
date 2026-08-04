@@ -28,11 +28,17 @@ const LIMIT_GB: u64 = 2048;
 /// so the size travels as a resolution rather than as a file's length.
 pub fn gigabytes(len: u64) -> Result<u64> {
     if len == 0 {
-        bail!("an empty disk has nothing to make an image of");
+        bail!(
+            "the disk is 0 bytes; an image is made from a disk with contents — run palm build \
+             to write one"
+        );
     }
     let size_gb = len.div_ceil(GIGABYTE);
     if size_gb > LIMIT_GB {
-        bail!("a {size_gb} GB disk is over the {LIMIT_GB} GB an image may be");
+        bail!(
+            "the disk declares {size_gb} GB; an image takes at most {LIMIT_GB} GB — shrink the \
+             layout in cluster.toml, then run palm build"
+        );
     }
     Ok(size_gb)
 }
@@ -52,7 +58,8 @@ pub fn write(raw: &Path, size: u64, out: &Path) -> Result<()> {
         .len();
     if len > size {
         bail!(
-            "{} is {len} bytes and the image the lock names declares {size}",
+            "{} is {len} bytes and the image the lock names declares {size}; the disk has to \
+             fit the size the lock records — run palm apply to re-resolve it",
             raw.display()
         );
     }

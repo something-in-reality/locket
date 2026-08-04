@@ -1,19 +1,10 @@
 //! The cloud arm: a host whose disk we cannot write is stood up from an image
 //! the provider holds. Palm owns content — the artifact store, the tarball,
-//! the image — which is content-addressed and idempotent by name, so the name
-//! is the whole of its state and no tofu state is needed for it. Tofu owns
-//! the network plane and the instances, which are relational; it runs
-//! stateless, because desired comes from the lock and actual from the
-//! provider.
-//!
-//! Desired is the lock's alone. Every field an instance is rendered from —
-//! the image, the boot disk, the zone — is a committed resolution, so what
-//! the provider is asked for changes when the lock changed and at no other
-//! moment; discovery says only what exists, which decides imports and
-//! deletions. Tofu creates and updates what the lock names, and deletion is
-//! this arm's own, through the API: a ceremony that holds no state has
-//! nothing to destroy from, so what the lock stopped naming is collected by
-//! the delta between an exact desired set and a complete read.
+//! the image — content-addressed and idempotent by name; tofu owns the
+//! network and the instances, and runs stateless because desired comes from
+//! the lock alone and actual from a complete read of the provider. Deletion
+//! goes through the API rather than tofu: what the lock stopped naming is the
+//! delta between the two.
 
 pub mod gcp;
 pub mod tarball;
@@ -92,15 +83,15 @@ pub struct ImageSpec<'a> {
     pub region: &'a str,
 }
 
-/// Actual, as one read. The network plane carries no labels, so it is found
-/// by exact name — every name here is one this cluster's render would have
-/// given, never one that merely starts like it. Instances and images carry
-/// labels and are found by those.
+/// Actual, as one read. The network resources carry no labels, so they are
+/// found by exact name — every name here is one this cluster's render would
+/// have given, never one that merely starts like it. Instances and images
+/// carry labels and are found by those.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Actual {
-    /// The global plane: this cluster's network and firewall, by name.
+    /// The global resources: this cluster's network and firewall, by name.
     pub network: BTreeSet<String>,
-    /// The regional plane: this cluster's subnetworks and the regions
+    /// The regional resources: this cluster's subnetworks and the regions
     /// holding them. A region the lock no longer names leaves one here, and
     /// the region is how it is deleted.
     pub subnetworks: BTreeSet<Subnetwork>,
@@ -148,9 +139,9 @@ pub struct CloudHost<'a> {
     pub image: &'a Image,
     /// The disk `palm build` wrote, in the directory `--images` named. Read
     /// only when the image has to be uploaded: apply never builds one, and an
-    /// image already stored needs no artifact at all. `None` when the
-    /// ceremony named no directory, which is the apply that resolves every
-    /// image from the lock.
+    /// image already stored needs no artifact at all. `None` when the apply
+    /// named no directory, which is the apply that resolves every image from
+    /// the lock.
     pub disk: Option<PathBuf>,
 }
 
@@ -175,7 +166,7 @@ pub fn converge(resolved: &Resolved, prior: &BTreeSet<Cloud>, images: Option<&Pa
 /// resolution otherwise — so an apply that names no directory leaves the plan
 /// exactly where the lock left it, and a disk the operator pointed at is the
 /// one thing that moves it. The directory is named and never assumed: the
-/// image's name is a ForceNew field, so a disk found by where the ceremony
+/// image's name is a ForceNew field, so a disk found by where the apply
 /// happened to be run would replace the machine it names.
 pub fn resolutions(
     cluster: &str,
@@ -215,10 +206,10 @@ fn resolution(disk: &Path, cluster: &str, host: &str) -> Result<Image> {
     })
 }
 
-/// Every cloud host's placement, read by the provider whose vocabulary it is
+/// Every cloud host's placement, read by the provider whose fields it is
 /// written in. The reading is pure and is the one `converge` plans from, so a
-/// placement that cannot be planned is refused by `check` in CI rather than at
-/// the ceremony.
+/// placement that cannot be planned is refused by `check` in CI rather than
+/// part-way through an apply.
 pub fn validate(lock: &Lock) -> Result<()> {
     for (name, host) in &lock.hosts {
         let Placement::Cloud { provider, fields } = &host.placement else {
@@ -292,7 +283,13 @@ fn architecture(host: &Host) -> Result<Architecture> {
     Architecture::ALL
         .into_iter()
         .find(|a| a.linux_double() == host.system)
-        .with_context(|| format!("no architecture builds `{}`", host.system))
+        .with_context(|| {
+            format!(
+                "the lock gives system `{}`; palm builds x86_64-linux and aarch64-linux — \
+                 declare one of those in cluster.toml, then run palm apply",
+                host.system
+            )
+        })
 }
 
 /// Put `host`'s image in the provider's hands: tarball, upload, image, and
@@ -365,13 +362,12 @@ where
         .collect()
 }
 
-/// tofu's litter is the point of the design: state, plugins and the render
-/// live in a directory that exists for one ceremony. Desired came from the
-/// lock and actual from the provider, so there is nothing for a state file to
-/// remember.
+/// Apply `document` with tofu. State, plugins and the render live in a
+/// directory that exists for this one call: desired came from the lock and
+/// actual from the provider, so there is nothing for a state file to hold.
 pub fn tofu(document: &str) -> Result<()> {
-    // tofu is the operator's binary, like nix and git — said plainly here,
-    // because a missing one this deep in a ceremony reads as a broken apply.
+    // tofu is the operator's binary, like nix and git; the refusal is
+    // explicit because a missing one this deep in an apply reads as a bug.
     if Command::new("tofu")
         .arg("version")
         .stdout(std::process::Stdio::null())
@@ -380,7 +376,8 @@ pub fn tofu(document: &str) -> Result<()> {
         .is_err()
     {
         bail!(
-            "`tofu` is not on PATH — the cloud arm renders for opentofu, which `nix develop` carries"
+            "`tofu` is not on PATH; the cloud arm renders for opentofu — run palm apply from \
+             `nix develop`, which carries it"
         );
     }
 
@@ -407,7 +404,7 @@ pub fn tofu(document: &str) -> Result<()> {
     )
 }
 
-/// Where tofu caches provider plugins between ceremonies.
+/// Where tofu caches provider plugins between runs.
 fn plugin_cache() -> Option<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)

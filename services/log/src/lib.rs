@@ -3,7 +3,7 @@
 //! broker. Payloads are `belmont.v1` messages named by their content type.
 //!
 //! The broker is adapted at its home: the log host's own daemon speaks the
-//! loopback socket ([`LOCAL`]); every other member speaks the same wire over
+//! loopback socket ([`LOCAL`]); every other host speaks the same wire over
 //! the mesh on [`ALPN`], which the log host bridges to that socket.
 
 mod client;

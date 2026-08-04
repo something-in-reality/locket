@@ -1,9 +1,9 @@
 # The object service: the cluster's blobs on the hosts the cluster names. The
-# store itself is the daemon's — every member holds one and substitutes
-# through it — so this module runs no unit of its own. What belongs to the
-# service alone is retention: an object host keeps an unrooted blob for a
-# window, where every other member keeps what the deploy plane roots. That is
-# a rule, so it has no option; the window is a policy, so it has exactly one.
+# store itself is the daemon's — every host holds one and substitutes through
+# it — so this module runs no unit of its own. What belongs to the service
+# alone is retention: an object host keeps an unrooted blob for a window, where
+# every other host keeps what the deploy facts root. That is a rule, so it has
+# no option; the window is a policy, so it has exactly one.
 # Palm selects this module for the hosts running the service, so it carries no
 # guard asking whether it is one.
 { lib, ... }:
@@ -20,7 +20,7 @@
     '';
   };
 
-  # Closures by hash: bytes no member can fetch back once they are collected,
+  # Closures by hash: bytes no host can fetch back once they are collected,
   # and an object host is where they last. `object::STATE` in its other
   # expression. Under `config`, which is what a module declaring `options`
   # takes.

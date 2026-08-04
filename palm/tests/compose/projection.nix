@@ -50,7 +50,7 @@ let
     "belmont-fixture-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU="
   ];
 
-  # Evaluation-only stand-ins for the plane's binaries: the real packages
+  # Evaluation-only stand-ins for belmont's own binaries: the real packages
   # build in their own checks, and a unit's text needs only an outPath.
   packagesFor =
     system:
@@ -97,7 +97,7 @@ let
     pool = host.config.system.build.pool.drvPath;
   };
 
-  # One host, projected: what the member render asserts, host by host.
+  # One host, rendered: what compose.rs asserts, host by host.
   member =
     host:
     let
@@ -174,7 +174,7 @@ builtins.addErrorContext
     };
 
     # The builder host's render: the derived emulation set, the lock's
-    # knobs, and the duty's environment.
+    # knobs, and the build task's environment.
     builder = {
       emulated_systems = metal.boot.binfmt.emulatedSystems;
       max_jobs = metal.nix.settings.max-jobs;
@@ -183,7 +183,7 @@ builtins.addErrorContext
       trusted = metal.belmont.builder.trusted;
     };
 
-    # The same lock with an image stamped on the cloud host — composed
+    # The same lock with an image recorded on the cloud host — composed
     # again, so Rust can hold the derivations identical: the image is
     # palm's alone and nix never reads it.
     tenant_stamped =
@@ -203,7 +203,7 @@ builtins.addErrorContext
         }).tenant;
 
     # A cluster naming a different log host — composed again, so Rust can
-    # hold the toplevels apart: relocating the role reaches every member as
+    # hold the toplevels apart: relocating the role reaches every host as
     # an ordinary deploy.
     relocated =
       let

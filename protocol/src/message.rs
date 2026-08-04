@@ -1,5 +1,5 @@
-//! The four log messages and their envelope: every fact rides the log as
-//! protobuf bytes under a content type naming the message.
+//! The four log messages: every fact rides the log as protobuf bytes under a
+//! content type naming the message.
 
 use anyhow::{Context, Result};
 use iroh_base::EndpointId;
@@ -9,18 +9,18 @@ pub use crate::wire::{Build, Deploy, PathInfo, Status, Topology};
 
 /// The build-instruction topic; the builder consumes it.
 pub const BUILD: &str = "build";
-/// The instruction topic; each member folds the Deploys naming its host.
+/// The instruction topic; each host folds the Deploys naming it.
 pub const DEPLOY: &str = "deploy";
 /// The outcome topic; anything observing deploys consumes it.
 pub const STATUS: &str = "status";
 /// The closure-fact topic: one [`PathInfo`] per store path the builder
-/// ingests; every member's store module folds it into its index.
+/// ingests; every host's store module folds it into its index.
 pub const CLOSURE: &str = "closure";
 
-/// The platform's own topics — the deploy plane's four, reserved by name.
-/// A guest's grant reaches none of them: the runtime's send gate refuses
-/// these names whatever an app manifest asks for, so an app cannot publish
-/// where the plane's facts live.
+/// The platform's own four topics, reserved by name. A guest's grant reaches
+/// none of them: the runtime's send gate refuses these names whatever an app
+/// manifest asks for, so an app cannot publish where the platform's facts
+/// live.
 pub const TOPICS: [&str; 4] = [BUILD, DEPLOY, STATUS, CLOSURE];
 
 /// A log payload: a protobuf message whose type name rides the event as its
@@ -69,7 +69,7 @@ impl Status {
 
 impl Topology {
     /// The topology `palm release` derives: where the services are, as the
-    /// values every member's config is rendered with.
+    /// values every host's config is rendered with.
     pub fn of(log: &[EndpointId], object: &[EndpointId]) -> Self {
         let bytes = |ids: &[EndpointId]| ids.iter().map(|id| id.as_bytes().to_vec()).collect();
         Topology {
@@ -100,7 +100,7 @@ pub(crate) fn endpoint_id(bytes: &[u8]) -> Result<EndpointId> {
     let bytes: &[u8; 32] = bytes
         .try_into()
         .with_context(|| format!("an endpoint id is 32 bytes, not {}", bytes.len()))?;
-    EndpointId::from_bytes(bytes).context("not an ed25519 public key")
+    EndpointId::from_bytes(bytes).context("the endpoint id is not an ed25519 public key")
 }
 
 #[cfg(test)]
@@ -228,7 +228,7 @@ mod tests {
     }
 
     /// The closure fact's tags, spelled out — every field of the one message
-    /// a member's narinfo is rendered from, so a renumbering cannot silently
+    /// a host's narinfo is rendered from, so a renumbering cannot silently
     /// move a signature into a reference or a size into a name.
     #[test]
     fn a_path_info_pins_its_field_numbers() {

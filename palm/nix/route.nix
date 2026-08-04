@@ -33,8 +33,8 @@ rec {
       };
 
   # One selection from a root: `tree` is the pinned tree, `root` names the
-  # vocabulary, `name` the entry. `convention` is the features/ rule — a
-  # leaf's name resolves to pkgs.<name>.
+  # root, `name` the entry. `convention` is the features/ rule — a leaf's
+  # name resolves to pkgs.<name>.
   select =
     {
       tree,
@@ -46,7 +46,7 @@ rec {
       dir = tree + "/${root}/${name}";
     in
     if !builtins.pathExists dir then
-      throw "`${name}` is not in ${root}/ — the top level of a root is its vocabulary"
+      throw "cluster.toml selects `${name}` and ${root}/ holds no directory of that name; a selection names a directory at the top level of its root — add ${root}/${name}/, or select a name that exists"
     else
       walk {
         inherit convention name;

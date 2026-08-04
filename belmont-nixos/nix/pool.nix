@@ -74,8 +74,8 @@ let
     exec udevadm settle
   '';
 
-  # What survives on any member, then what this system's modules declare
-  # (belmont.persist, the vocabulary options.nix defines).
+  # What survives on any host, then what this system's modules declare
+  # (belmont.persist, the option options.nix defines).
   declared = kind: lib.filter (p: p.${kind} != null) config.belmont.persist;
   directories = [
     { directory = "/var/lib/nixos"; }
@@ -102,9 +102,9 @@ let
   ) config.boot.initrd.systemd.mounts;
 
   # Their sources, created before they mount: impermanence creates a bind's
-  # source only where the systemd initrd is off, and this substrate runs it on,
-  # so a fresh pool would meet every one of those mounts with nothing to bind
-  # and lose the state to the tmpfs root, shadowed on the next boot.
+  # source only where the systemd initrd is off, and boot.nix enables it, so a
+  # fresh pool would meet every one of those mounts with nothing to bind and
+  # lose the state to the tmpfs root, shadowed on the next boot.
   persistSources = pkgs.writeShellScript "belmont-persist-sources" ''
     set -eu
     PATH=/bin:/sbin

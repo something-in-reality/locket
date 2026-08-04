@@ -1,4 +1,4 @@
-//! The holdings probe: which of a set of blobs does another member fully
+//! The holdings probe: which of a set of blobs does another host fully
 //! hold? The question the builder's durability wait asks each object host
 //! before publishing the Deploy that roots a closure. Read-only on both
 //! sides: iroh-blobs' Observe request, one bitfield per blob, completeness
@@ -51,9 +51,9 @@ pub async fn absent(
             .connect(peer.clone(), ALPN)
             .await
             .context("dialing the object host")?;
-        // Owned, not borrowed: the duty that calls this hands its whole pass
-        // to a boxed future, and a borrow taken across the concurrency here
-        // is what trips rustc's higher-ranked `Send` inference there.
+        // Owned, not borrowed: the build task that calls this hands its whole
+        // pass to a boxed future, and a borrow taken across the concurrency
+        // here is what trips rustc's higher-ranked `Send` inference there.
         let answers = futures_util::stream::iter(blobs.to_vec())
             .map(|blob| {
                 let connection = connection.clone();

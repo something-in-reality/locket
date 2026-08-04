@@ -1,8 +1,7 @@
-// The four log messages — the deploy plane's facts. `palm release` publishes
+// The four log messages — the platform's facts. `palm release` publishes
 // Build; the builder folds it, publishes one PathInfo per store path it
-// ingests and one Deploy per host; every member publishes the Status of
-// acting on its Deploy. The log carries them; everything replays from
-// offset zero.
+// ingests and one Deploy per host; every host publishes the Status of acting
+// on its Deploy. The log carries them; everything replays from offset zero.
 //
 // Field-number discipline: a field number is never reused. A retired field
 // keeps its number as a `reserved` line and the next field takes the next
@@ -17,24 +16,22 @@ package belmont.v1;
 // Build every host of the cluster at `revision` of the data repo, ingest the
 // closures into the object store, and publish a Deploy per host. Topology
 // rides the fact: the endpoints are derived from the seed at release time,
-// and the builder — which holds no seed — renders them into the member
-// configs it builds. The log is cluster-scoped, so the fact names no cluster.
+// and the builder — which holds no seed — renders them into the host configs
+// it builds. The log is cluster-scoped, so the fact names no cluster.
 message Build {
   string revision = 1;
   Topology topology = 2;
 }
 
-// Where the cluster's services are: the values every member's config is
+// Where the cluster's services are: the values every host's config is
 // rendered with. Endpoints are 32-byte ed25519 endpoint ids.
 message Topology {
   repeated bytes log = 1;
   repeated bytes object = 2;
 
-  // 3 carried the relay and is retired with it: the mesh rides the n0
-  // default, and the owned-relay design returns as a new field when it is
-  // designed (dyl/026 §5.3). The name is reserved beside the number, so the
-  // returning field takes a fresh number and readers of generated code never
-  // meet two `relay`s.
+  // 3 is retired with the relay: the mesh rides the n0 default. The name is
+  // reserved beside the number, so a later field takes a fresh number and
+  // readers of generated code never meet two `relay`s.
   reserved 3;
   reserved "relay";
 }
@@ -53,11 +50,10 @@ message Deploy {
 // The observed outcome of acting on a Deploy. Latest-per-host is the state;
 // everything older is history.
 message Status {
-  // What acting on the instruction came to. An enum where a bool sat: an
-  // outcome set grows — in-progress, rebooting, refused are all conceivable
-  // — and a bool cannot. Only states the daemon genuinely reaches are named;
-  // a value a reader predates decodes as the integer it is and reads as
-  // OUTCOME_UNSPECIFIED.
+  // What acting on the instruction came to. The set grows — in-progress,
+  // rebooting and refused are all conceivable — so only states the daemon
+  // genuinely reaches are named; a value a reader predates decodes as the
+  // integer it is and reads as OUTCOME_UNSPECIFIED.
   enum Outcome {
     OUTCOME_UNSPECIFIED = 0;
     // The closure was realised and the system switched to it.
@@ -71,9 +67,9 @@ message Status {
   string detail = 4;
   Outcome outcome = 5;
 
-  // 3 carried `ok`, the bool that could not grow — retired for `outcome`.
-  // The name is reserved beside the number: a later boolean-shaped field is
-  // never spelled `ok` again.
+  // 3 is retired with `ok`, which `outcome` replaced. The name is reserved
+  // beside the number, so a later boolean-shaped field is never spelled `ok`
+  // again.
   reserved 3;
   reserved "ok";
 }

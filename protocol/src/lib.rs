@@ -1,6 +1,6 @@
 //! The wire — every format two belmont programs must agree on: the four log
 //! messages, the credential a host boots with, the disk layout, the lock, and
-//! the names and addresses a member's units spell. One crate owns them all, so
+//! the names and addresses a host's units spell. One crate owns them all, so
 //! a second copy has nowhere to live.
 //!
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
@@ -10,9 +10,9 @@
 mod credential;
 mod layout;
 pub mod lock;
-pub mod machine;
 mod message;
 pub mod pool;
+pub mod sockets;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
 mod wire {

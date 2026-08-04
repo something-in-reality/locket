@@ -1,6 +1,6 @@
 //! `palm release` — publish `Build { revision, topology }` for remote main.
 //! Topology rides the fact: the endpoints are derived from the seed here,
-//! and the builder — which holds no seed — renders them into the member
+//! and the builder — which holds no seed — renders them into the host
 //! configs it builds. From the fact on, the cluster builds and deploys
 //! itself; palm dials nothing but the log.
 
@@ -22,20 +22,24 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let fetched = repo::fetch_rev(&root, &rev)?;
     let resolved = check::verify(&fetched.join("clusters").join(&name)).with_context(|| {
         format!(
-            "remote main {} does not hold the lock its declaration authors — \
-             palm apply re-authors and pushes",
+            "remote main {} carries a lock its declaration does not re-author; release \
+             publishes only a rev whose lock is current — run palm apply to re-author \
+             and push it",
             repo::short(&rev)
         )
     })?;
     if resolved.lock.log_hosts().is_empty() {
-        bail!("cluster `{name}` names no log host — nothing to publish to");
+        bail!(
+            "cluster `{name}` declares no log host and release publishes to the log — \
+             declare one in cluster.toml, then run palm apply"
+        );
     }
     let url = repo::remote_url(&root)?;
     if !same_repo(&url, &resolved.lock.repo)? {
         bail!(
-            "the checkout's remote is `{url}` but the lock declares `{}` — \
-             the builder fetches the declared repo, so a fact from here would \
-             name a rev it cannot see; fix the declaration or the remote",
+            "this checkout's remote is `{url}` and the lock declares `{}`; the builder fetches \
+             the declared repo, so a fact published here would name a rev it cannot see — \
+             point the remote at the declared repo, or declare this one and run palm apply",
             resolved.lock.repo
         );
     }
@@ -47,14 +51,15 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let log = dial::log(seed, &resolved.lock).await?;
-        // Members authenticate as themselves and the broker cannot derive
-        // what they present, so the seed-holder gives each its account here
-        // — before the fact that sets them converging, so a host added to
-        // the declaration can read the build that names it.
+        // Hosts authenticate as themselves and the broker cannot derive what
+        // they present, so the seed-holder gives each its account here —
+        // before the fact that sets them converging, so a host added to the
+        // declaration can read the build that names it.
         dial::provision(seed, &resolved.lock, &log).await?;
         log.publish(BUILD, &build).await.with_context(|| {
             format!(
-                "build {} not published — no host converges; re-run release",
+                "publishing build {} to the log; until it lands no host converges — \
+                 run palm release again",
                 repo::short(&rev)
             )
         })

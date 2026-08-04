@@ -57,7 +57,7 @@ struct Reduction<S> {
 /// event whose content type names a claimed message and does not decode as it
 /// is corruption: it is warned about by topic and offset and skipped, so one
 /// malformed payload is quarantined in the log rather than wedging every
-/// reader of the plane. The topics are `NeverExpire` and members are denied
+/// reader of the log. The topics are `NeverExpire` and hosts are denied
 /// purge, so a fold that failed on it would be a fold only the seed-holder
 /// could ever restart.
 pub struct Fold<S> {
@@ -139,7 +139,10 @@ impl<S> Fold<S> {
         mut derive: impl AsyncFnMut(&mut S, Wake) -> Result<()>,
     ) -> Result<()> {
         if self.reductions.is_empty() {
-            bail!("a fold with no handlers reads nothing");
+            bail!(
+                "this fold registered no handlers; a fold claims at least one \
+                 (topic, message) pair — register one with Fold::on"
+            );
         }
         self.claimed_once()?;
         let mut live = Vec::new();
@@ -155,9 +158,9 @@ impl<S> Fold<S> {
         // Every tail this fold reads must still be there on every pass:
         // `select_all` drops an exhausted stream and carries on with the
         // rest, so a tail that ended — the log stopped answering it — would
-        // leave the deriver ticking forever on a world that stopped
-        // arriving. Tearing the follow down is what makes the caller's
-        // retry replay the whole of it afresh.
+        // leave the deriver ticking forever on a log that stopped arriving.
+        // Tearing the follow down is what makes the caller's retry replay
+        // the whole of it afresh.
         let tails = live.len();
         let mut pace = pace.map(|tick| {
             let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
@@ -200,7 +203,8 @@ impl<S> Fold<S> {
         for reduction in &self.reductions {
             if !seen.insert((reduction.topic, reduction.message.as_str())) {
                 bail!(
-                    "two handlers claim `{}` on `{}`",
+                    "two handlers claim `{}` on `{}`; a fold takes one handler per \
+                     (topic, message) — drop the duplicate Fold::on",
                     reduction.message,
                     reduction.topic
                 );
@@ -237,11 +241,11 @@ impl<S> Fold<S> {
     }
 }
 
-/// The error a shrunken tail set is: loud, and naming how much of the world
-/// stopped arriving.
+/// The error a shrunken tail set is, naming how many tails stopped arriving.
 fn ended(tails: usize, alive: usize) -> anyhow::Error {
     anyhow::anyhow!(
-        "{} of {tails} log tails ended — the fold reads a partial world; the retry replays",
+        "{} of {tails} log tails ended; a fold reads every tail it registered — \
+         the retry replays from offset zero",
         tails - alive
     )
 }
@@ -276,7 +280,7 @@ mod tests {
     }
 
     /// The newest closure per host, by offset — the shape every reader of the
-    /// deploy plane folds to.
+    /// deploy topic folds to.
     type Newest = BTreeMap<String, (u64, String)>;
 
     fn newest() -> Fold<Newest> {
@@ -313,7 +317,7 @@ mod tests {
             Build::default().encode_to_vec(),
             &content_type::<Build>(),
         ));
-        // A payload from outside the plane entirely.
+        // A payload from outside the platform entirely.
         fold.apply(&event(DEPLOY, 3, b"{}".to_vec(), "application/json"));
         // The floor relays foreign content types verbatim: a trailing
         // media-type parameter still names the message this fold claims.
@@ -328,10 +332,10 @@ mod tests {
     }
 
     /// One corrupt payload is quarantined, never a wedge: the topics never
-    /// expire and no member may purge them, so a fold that failed on it would
-    /// stop every reader of the plane until the seed-holder intervened. What
-    /// it must not do is starve the facts behind it — including the topics
-    /// registered after the one carrying it.
+    /// expire and no host may purge them, so a fold that failed on it would
+    /// stop every reader of the log until the seed-holder intervened. The
+    /// facts behind it still fold — including the topics registered after the
+    /// one carrying it.
     #[test]
     fn a_claimed_message_that_does_not_decode_is_quarantined_not_folded() {
         let mut fold = Fold::new((Newest::new(), Vec::new()))
@@ -367,10 +371,10 @@ mod tests {
         assert_eq!(fold.state.1, ["rev-1"]);
     }
 
-    /// The shape a shrunken tail set is reported in: how much of the world
-    /// stopped arriving, out of how much was registered.
+    /// The shape a shrunken tail set is reported in: how many tails stopped
+    /// arriving, out of how many were registered.
     #[test]
-    fn an_ended_tail_names_how_much_of_the_world_it_took() {
+    fn an_ended_tail_names_how_many_tails_it_took() {
         let err = format!("{:#}", ended(2, 1));
         assert!(err.contains("1 of 2 log tails ended"), "{err}");
         assert!(format!("{:#}", ended(2, 0)).contains("2 of 2"));
@@ -506,8 +510,8 @@ mod tests {
     }
 
     /// The pace: a follower with nothing landing still derives, told so —
-    /// and a fact landing derives as a batch. The retry seam every duty
-    /// hangs off.
+    /// and a fact landing derives as a batch. The retry seam every follow
+    /// loop hangs off.
     #[tokio::test]
     async fn the_tick_derives_while_nothing_lands() {
         let broker = fixture::Broker::start();

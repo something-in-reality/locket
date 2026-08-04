@@ -1,12 +1,9 @@
-//! `cluster.tf.json`, rendered from the lock. Tofu holds the network plane
-//! and the instances — the relational half — and holds no state between
-//! ceremonies: every resource that already exists is imported into a fresh
-//! state, so one apply reconciles what is there with what the lock says.
-//!
-//! Two rules make that round trip lossless, and both are load-bearing rather
-//! than stylistic: identity-free `metadata` (never `metadata_startup_script`,
-//! which imports unset and reads as a rebuild), and `ignore_changes` naming
-//! exactly `labels`.
+//! `cluster.tf.json`, rendered from the lock. Tofu holds the network and the
+//! instances — the relational half — and holds no state between applies:
+//! every resource that already exists is imported into a fresh state, so one
+//! apply reconciles what is there with what the lock says. Two rules keep
+//! that round trip lossless: identity-free `metadata`, and `ignore_changes`
+//! naming exactly `labels`.
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
@@ -59,7 +56,10 @@ pub fn region(zone: &str) -> Result<&str> {
         {
             Ok(region)
         }
-        _ => bail!("`{zone}` is not a zone — a zone is its region and a letter, `us-central1-a`"),
+        _ => bail!(
+            "`{zone}` is not a zone; a zone is its region and a letter — write it as \
+             `us-central1-a`, then run palm check"
+        ),
     }
 }
 
@@ -220,9 +220,9 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
                 },
             },
             // policy::MESH_PROTOCOL and the shape around it: the mesh is QUIC
-            // and a member's port is ephemeral, so the rule is the protocol
-            // rather than a port. Nothing else is reachable: no ssh, no
-            // inbound TCP at all.
+            // and a host's port is ephemeral, so the rule is the protocol
+            // rather than a port. The instance is reachable on that and
+            // nothing else: no ssh, no inbound TCP.
             "google_compute_firewall": {
                 "mesh": {
                     "name": firewall,

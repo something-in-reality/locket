@@ -1,12 +1,12 @@
 # belmont-log: the cluster's log, bound to loopback on the host the cluster names.
-# belmont-nixos fronts it on the log ALPN, so every other member reaches it over
+# belmont-nixos fronts it on the log ALPN, so every other host reaches it over
 # the mesh. Palm selects this module for that host, so it carries no guard
 # asking whether it is one — and no options: placement is the composer's, and
 # the log has no knobs of its own.
 { pkgs, ... }:
 let
   # Where the broker binds and the name systemd hands the credential under:
-  # protocol/machine.json is the one copy, and protocol::machine pins the
+  # protocol/machine.json is the one copy, and protocol::sockets pins the
   # client's own constants to it, so this unit and the programs on either end
   # of it cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../../protocol/machine.json);
@@ -33,7 +33,7 @@ in
       RemainAfterExit = true;
       ExecStart = "${pkgs.belmont-log-credential}/bin/belmont-log-credential ${env}";
       # The credential's name, from the document above — the same read the
-      # daemon and the secrets opener make.
+      # daemon and its secrets mode make.
       LoadCredentialEncrypted = machine.credential;
     };
   };
@@ -64,7 +64,7 @@ in
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
       # The root account, derived: required, because the file is one the
       # unit above always writes and a broker on its stock credential is one
-      # no member could reach.
+      # no host could reach.
       EnvironmentFile = env;
       DynamicUser = true;
       StateDirectory = "belmont-log";

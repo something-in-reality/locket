@@ -17,11 +17,11 @@ use palm::Seed;
     about = "Author a cluster-data repo, ship it, and stand its hosts up on the mesh",
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Validate: check                  — seedless; what CI runs.\n\
-        Produce:  build <cluster>/<host> — a local stamped image.\n\
+        Assemble: build <cluster>/<host> — one host's disk image, locally.\n\
         Ship:     apply, release         — author and push the lock; publish the build fact.\n\
         Operate:  status                 — readiness off the log.\n\
         Author:   secret, update         — seal secrets, refresh the pin.\n\
-        Maintain: rotate                 — move custody to a new seed.\n\n\
+        Maintain: rotate                 — reseal every secret to a new seed.\n\n\
         Every verb but check takes --seed, the 32-byte hex root of trust."
 )]
 struct Cli {
@@ -37,7 +37,7 @@ enum Cmd {
         #[arg(long)]
         cluster: PathBuf,
     },
-    /// Produce one host's stamped disk image, locally.
+    /// Build one host's disk image, locally.
     Build {
         /// `<cluster-dir>/<host>` — the host whose disk to assemble.
         target: String,
@@ -156,7 +156,8 @@ fn main() -> Result<()> {
             let (repo, _) = palm::resolve::locate(&cluster)?;
             if path.extension().is_none_or(|x| x != "secret") {
                 bail!(
-                    "{} does not end in .secret — only .secret is sealed",
+                    "{} does not end in `.secret`; palm seals only `.secret` files — \
+                     pass the path of the file to seal",
                     path.display()
                 );
             }
@@ -171,8 +172,9 @@ fn main() -> Result<()> {
                 None => {
                     if std::io::stdin().is_terminal() {
                         bail!(
-                            "no plaintext — pipe it on stdin, pass --secret, \
-                             or --reseal the existing file"
+                            "stdin is a terminal and no plaintext was given — pipe the \
+                             plaintext on stdin, pass --secret, or pass --reseal to reseal \
+                             the existing file"
                         );
                     }
                     let mut buf = zeroize::Zeroizing::new(Vec::new());
@@ -202,8 +204,9 @@ fn main() -> Result<()> {
             for path in palm::secrets::all_secrets(&repo)? {
                 let sealed =
                     std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-                let plain = palm::secrets::open(&old, &sealed)
-                    .with_context(|| format!("{} — sealed to the old seed?", path.display()))?;
+                let plain = palm::secrets::open(&old, &sealed).with_context(|| {
+                    format!("opening {} with the seed being retired", path.display())
+                })?;
                 std::fs::write(&path, palm::secrets::seal(&new, &repo, &path, &plain)?)
                     .with_context(|| format!("resealing {}", path.display()))?;
                 count += 1;

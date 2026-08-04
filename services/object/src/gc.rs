@@ -1,9 +1,8 @@
-//! GC: mark-and-sweep over the fold, through the blob store's tag machinery.
-//! The mark is a fresh bounded replay; a replay that cannot complete — the log
-//! unreachable, a read that failed mid-flight — aborts the sweep by
-//! construction, because deleting on a partial state is the one unrecoverable
-//! move. A fact the fold cannot resolve is a different thing: it names no
-//! blob, so it protects none, and [`read`] warns and marks the rest.
+//! GC: mark-and-sweep over the fold, through the blob store's own tags. The
+//! mark is a fresh bounded replay; a replay that cannot complete aborts the
+//! sweep by construction, because deleting on a partial state is the one
+//! unrecoverable move. A fact the fold cannot resolve names no blob, so it
+//! protects none, and [`read`] warns and marks the rest.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -22,9 +21,9 @@ use crate::index;
 /// How often a sweep fires. Grace is measured in days; hourly is dense.
 pub const SWEEP: Duration = Duration::from_secs(60 * 60);
 
-/// What a host keeps beyond what the deploy plane roots. Rootedness is the
-/// rule every member follows; a window past it is the object service's
-/// retention policy, and the only knob the service has.
+/// What a host keeps beyond what the deploy facts root. Rootedness is the rule
+/// every host follows; a window past it is the object service's retention
+/// policy, and the only knob the service has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retention {
     Rooted,
@@ -39,7 +38,7 @@ impl Retention {
     /// time. Saturating: the manifest bounds the declaration to ten years,
     /// and saturation keeps the arithmetic total for a lock written by hand —
     /// a wide window stays wide instead of wrapping to a short one that
-    /// collects bytes no member can fetch back.
+    /// collects bytes no host can fetch back.
     pub(crate) fn window(self) -> u64 {
         match self {
             Retention::Rooted => 0,
@@ -167,13 +166,13 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
 struct Marked {
     /// Every blob that must survive the sweep.
     keep: HashSet<Hash>,
-    /// Those of them the deploy plane roots, which carry a persistent tag.
+    /// Those of them the deploy facts root, which carry a persistent tag.
     rooted: BTreeSet<Hash>,
     /// Every blob some fact names — the only tags this replay may judge. A
     /// `root/…` tag on a blob no fact names belongs to work this replay is
     /// simply too old to see: an ingest whose facts landed after the replay
     /// was taken, or a replica that just arrived. Deleting it deletes bytes
-    /// no member can fetch back. An unparsable blob ref names no tag either
+    /// no host can fetch back. An unparsable blob ref names no tag either
     /// way.
     known: HashSet<Hash>,
 }
@@ -181,8 +180,8 @@ struct Marked {
 /// The fold's verdict, read tolerantly. A deploy still awaiting its facts,
 /// or a fact whose blob ref is not a hash, is warned about and skipped: it
 /// names no blob, so it protects none, and the sweep proceeds on what the log
-/// does say. Failing here instead would abort every sweep on every member for
-/// as long as the fact stood — and the topics never expire and members are
+/// does say. Failing here instead would abort every sweep on every host for
+/// as long as the fact stood — and the topics never expire and hosts are
 /// denied purge, so only the seed-holder could ever clear it.
 ///
 /// Skipping is safe because it withholds no protection: a store hash with no
@@ -229,8 +228,8 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marked {
 mod tests {
     use super::*;
 
-    /// The rule and the policy in the one type: a member's window is no
-    /// window at all, and the service's is exactly what the cluster declared.
+    /// The rule and the policy in the one type: a host's window is no window
+    /// at all, and the service's is exactly what the cluster declared.
     #[test]
     fn rootedness_is_a_window_of_zero() {
         assert_eq!(Retention::Rooted.window(), 0);

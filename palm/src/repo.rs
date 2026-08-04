@@ -20,7 +20,10 @@ const REMOTE_SECRET: &str = "remote.secret";
 /// The checked-out branch. A detached HEAD is on no branch and errors here.
 pub fn current_branch(root: &Path) -> Result<String> {
     Ok(git(root, &["symbolic-ref", "--short", "HEAD"])
-        .context("reading the branch — is HEAD detached?")?
+        .context(
+            "reading the checked-out branch; a detached HEAD is on no branch — run \
+             git checkout main",
+        )?
         .trim()
         .to_string())
 }
@@ -36,7 +39,7 @@ pub fn changed_paths(root: &Path) -> Result<Vec<String>> {
 }
 
 /// Commit exactly `authored` — palm's one auto-commit. Any other path in the
-/// porcelain appeared from outside this ceremony (an editor autosave, a
+/// porcelain appeared from outside the apply (an editor autosave, a
 /// concurrent agent) and is refused by name, never committed under the
 /// machine's credential.
 pub fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
@@ -55,7 +58,10 @@ pub fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
         .collect();
     for path in &changed {
         if !authored.contains(path) {
-            bail!("unauthored change appeared during apply: {path}");
+            bail!(
+                "`{path}` changed during apply and apply did not author it; apply commits only \
+                 what it authored — revert or commit it, then run palm apply"
+            );
         }
     }
     let files: Vec<&str> = changed.iter().map(String::as_str).collect();
@@ -63,7 +69,7 @@ pub fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
     run(root, &["commit", "-m", "lock"], "git commit")
 }
 
-/// Everything the push needs, verified before the ceremony does anything it
+/// Everything the push needs, verified before the apply does anything it
 /// cannot take back: the credential opens, the remote answers, and remote main
 /// is an ancestor of what this apply will push. Each is knowable up front, and
 /// a push that fails after the cloud leg leaves a live instance on a lock
@@ -76,15 +82,15 @@ pub fn preflight(seed: &Seed, root: &Path) -> Result<()> {
     };
     if !holds(root, &rev)? {
         bail!(
-            "remote main is {} and this checkout does not hold it — apply pushes HEAD to main, \
-             so fetch and merge first",
+            "remote main is {} and this checkout does not hold that commit; apply pushes HEAD \
+             to main — run git fetch, merge it, then run palm apply",
             short(&rev)
         );
     }
     if !ancestor(root, &rev)? {
         bail!(
-            "remote main {} is not an ancestor of HEAD — apply pushes HEAD to main and remote \
-             main is truth; merge it, then run apply",
+            "remote main {} is not an ancestor of HEAD; apply pushes HEAD to main and remote \
+             main is truth — merge it, then run palm apply",
             short(&rev)
         );
     }
@@ -109,9 +115,8 @@ fn token(seed: &Seed, root: &Path) -> Result<Zeroizing<String>> {
 }
 
 /// Whether this checkout holds `rev` as a commit — what makes the ancestry
-/// below a question the local repo can answer. A rev it does not hold is an
-/// ordinary answer here, so git's own account of the miss is not the operator's
-/// diagnostic; the refusal above is.
+/// below a question the local repo can answer. A missing rev is an ordinary
+/// `false` here; `preflight` states the diagnostic.
 fn holds(root: &Path, rev: &str) -> Result<bool> {
     asked(root, &["cat-file", "-e", &format!("{rev}^{{commit}}")])
 }
@@ -167,14 +172,15 @@ pub fn push(seed: &Seed, root: &Path) -> Result<()> {
 
 /// Remote main's revision — what `release` publishes.
 pub fn remote_main_rev(root: &Path) -> Result<String> {
-    remote_main(root)?.context("the remote has no main branch")
+    remote_main(root)?.context(
+        "the remote holds no main branch; release publishes remote main's revision — \
+         run palm apply to push it",
+    )
 }
 
 /// Remote main as the remote reports it, `None` when the remote holds no main
-/// yet — the state a repo's first push leaves behind. A remote that could not
-/// be read is an error rather than an absent main: reachability is the thing
-/// the push needs, and a remote nobody could ask says nothing about what it
-/// holds.
+/// yet — the state before a repo's first push. An unreadable remote is an
+/// error rather than an absent main: reachability is what the push needs.
 fn remote_main(root: &Path) -> Result<Option<String>> {
     let remote = remote(root)?;
     let ls = git(root, &["ls-remote", &remote, "refs/heads/main"])?;
@@ -195,8 +201,8 @@ pub fn remote_url(root: &Path) -> Result<String> {
 
 /// Fetch `rev` of the repo's remote to the store — the tree `release` acts
 /// on, so every published fact corresponds to a pushed rev and the working
-/// tree is never a source. The fetch itself is the builder's: the daemon
-/// duty performs the same one from the declared remote.
+/// tree is never a source. The fetch itself is the builder's: the daemon's
+/// build task performs the same one from the declared remote.
 pub fn fetch_rev(root: &Path, rev: &str) -> Result<PathBuf> {
     let remote = remote(root)?;
     let url = git(root, &["remote", "get-url", &remote])?;
@@ -209,7 +215,11 @@ fn remote(root: &Path) -> Result<String> {
     let remotes: Vec<&str> = out.split_whitespace().collect();
     match remotes[..] {
         [remote] => Ok(remote.to_string()),
-        _ => bail!("a data repo has exactly one remote — found {remotes:?}"),
+        _ => bail!(
+            "the data repo has {} remotes {remotes:?}; palm pushes to exactly one — add or \
+             remove remotes with git remote, then run palm apply",
+            remotes.len()
+        ),
     }
 }
 

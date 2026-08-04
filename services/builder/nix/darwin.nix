@@ -5,9 +5,8 @@
 # manifest grammar can express (palm's Architecture::ALL) — "every cluster
 # system" for any cluster a lock could name.
 #
-# ACTIVATION IS A DELIBERATE, MANUAL STEP — landing this file changes
-# nothing. The running hand-rolled linux-builder keeps working until the
-# operator replaces it:
+# Activation is a manual step — landing this file changes nothing. To
+# activate:
 #
 #   1. add belmont as an input to the darwin flake (~/.config/nix):
 #        inputs.belmont.url = "git+file:///Users/dyl/code/belmont";
@@ -15,14 +14,12 @@
 #        imports = [ inputs.belmont.darwinModules.builder ];
 #   3. sudo darwin-rebuild switch --flake ~/.config/nix
 #
-# The switch builds the new VM through the still-running builder before
-# replacing it — the branch is not sawn off while stood upon. What
-# activation buys: every linux system the grammar names becomes buildable
+# The switch builds the new VM through the builder still running, then
+# replaces it. Activated, every linux system the grammar names is buildable
 # here, natively or emulated, so `nix build .#checks.aarch64-linux.*` and
-# emulated non-native derivations run. What it does not buy: nextest for a
-# foreign system — tests execute the workspace's binaries, and emulation
-# cannot make a foreign binary native; the x86_64-linux test column runs
-# where a native x86_64-linux builder exists.
+# emulated non-native derivations run. Tests execute the workspace's
+# binaries and emulation cannot make a foreign binary native, so the
+# x86_64-linux test column runs where a native x86_64-linux builder exists.
 {
   lib,
   pkgs,
@@ -36,9 +33,8 @@
     # different thing deserving a different name.
     vcpus = lib.mkOption {
       type = lib.types.ints.unsigned;
-      # The hand-rolled builder ran 1 vCPU and serialised every linux
-      # build. Six parallelise a rustc build while the smallest current
-      # operator machine (8 cores) stays interactive beside it.
+      # Six parallelise a rustc build while the smallest current operator
+      # machine (8 cores) stays interactive beside it.
       default = 6;
       description = "vCPUs the builder VM holds.";
     };

@@ -1,11 +1,11 @@
-//! The other object hosts: an input, never a discovery. A member reads them
+//! The other object hosts: an input, never a discovery. A host reads them
 //! from the topology its closure was rendered with and holds them as a value.
 
 use anyhow::Result;
 use mesh::{EndpointId, endpoint::EndpointAddr};
 use protocol::Topology;
 
-/// Where blobs come from, in the order to ask, and whether this member is one
+/// Where blobs come from, in the order to ask, and whether this host is one
 /// of the places they come from. Constructed from what the caller was told —
 /// nothing here is learned from a peer, and nothing is written down.
 #[derive(Clone, Debug, Default)]
@@ -41,14 +41,14 @@ impl Peers {
         peers
     }
 
-    /// Whether this member runs the object service — its own presence among
-    /// the hosts, never a flag of its own.
+    /// Whether this host runs the object service — read from its own presence
+    /// in the host list, never a flag of its own.
     pub fn hosting(&self) -> bool {
         self.hosting
     }
 
-    /// The hosts to ask, in declaration order. Empty, a blob this member
-    /// lacks is simply one it does not have.
+    /// The hosts to ask, in declaration order. Empty, a blob this host lacks
+    /// is simply one it does not have.
     pub fn others(&self) -> &[EndpointAddr] {
         &self.others
     }
@@ -65,7 +65,7 @@ mod tests {
     /// The two questions one list answers: who to ask, and whether we are
     /// asked. Order is the declaration's.
     #[test]
-    fn a_member_reads_its_own_role_out_of_the_host_list() {
+    fn a_host_reads_its_own_role_out_of_the_host_list() {
         let peers = Peers::of(
             &Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
             endpoint(3),

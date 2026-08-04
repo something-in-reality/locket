@@ -67,7 +67,7 @@ macro_rules! name_type {
 
 /// The widest a host name may be. The name is carried by every name derived
 /// from it, and the tightest of those is the broker's: iggy caps a username at
-/// 50 characters and the member's is `belmont-<host>`. An image name carries it
+/// 50 characters and the host's is `belmont-<host>`. An image name carries it
 /// too, beside the cluster and the content hash.
 const HOST_NAME_WIDEST: usize = 42;
 
@@ -173,10 +173,9 @@ pub struct Cluster {
     /// `[cluster.app-services]` — what apps consume.
     #[serde(default, rename = "app-services")]
     pub app_services: AppServices,
-    /// The cluster's own relay, reserved: parsed, and refused until the
-    /// owned-relay design lands. The key holds its place in the grammar so that
-    /// naming a relay is answered by what the platform does not do yet, rather
-    /// than by the unknown-key refusal a typo gets.
+    /// The cluster's own relay, reserved: the key parses and `validate`
+    /// refuses it, so naming a relay is answered by a refusal that says the
+    /// feature is unimplemented rather than by the unknown-key refusal.
     #[serde(default)]
     pub relay: Option<String>,
 }
@@ -227,7 +226,7 @@ pub struct ObjectDecl {
 #[serde(deny_unknown_fields)]
 pub struct BuilderDecl {
     pub hosts: Vec<HostName>,
-    /// nix `--max-jobs`; the default bounds rustc on the smallest member.
+    /// nix `--max-jobs`; the default bounds rustc on the smallest host.
     #[serde(default = "default_jobs")]
     pub jobs: u32,
     /// nix `--cores`; 0 gives each job the whole machine.
@@ -337,12 +336,15 @@ impl Manifest {
     /// Invariants the types can't express alone: relations between fields.
     fn validate(&self) -> Result<()> {
         if !self.apps.is_empty() {
-            bail!("apps: not implemented — parsed, and refused until the runtime redesign");
+            bail!(
+                "cluster.toml declares [apps]; apps: not implemented — remove the section, \
+                 then run palm check"
+            );
         }
         if self.cluster.relay.is_some() {
             bail!(
-                "relay: not implemented — parsed, and refused until the owned-relay design \
-                 lands; the mesh rides n0's default relays"
+                "cluster.toml names a relay; relay: not implemented and the mesh rides n0's \
+                 default relays — remove the key, then run palm check"
             );
         }
         if self.cluster.nixpkgs.trim().is_empty() {
@@ -352,7 +354,10 @@ impl Manifest {
             bail!("[cluster] repo is empty — name the data repo's git url");
         }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
-            bail!("cluster declares no hosts");
+            bail!(
+                "cluster.toml declares no hosts; a cluster is the hosts it names — add a \
+                 [nixos.hosts.<name>] table"
+            );
         }
         if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
             self.embedded
@@ -360,38 +365,50 @@ impl Manifest {
                 .contains_key(h.as_str())
                 .then_some(h.as_str())
         }) {
-            bail!("`{name}` is declared in both [nixos.hosts] and [embedded.hosts]");
+            bail!(
+                "`{name}` is declared in both [nixos.hosts] and [embedded.hosts]; a host \
+                 belongs to one — drop the declaration that does not apply"
+            );
         }
         if let Some(object) = &self.cluster.services.object {
             if object.grace_days == 0 {
                 bail!(
-                    "object: grace-days is at least 1 — the builder's durability \
-                     wait rides the grace window, and a zero window deadlocks it"
+                    "[cluster.services.object] declares `grace-days = 0`; the builder's \
+                     durability wait rides the grace window and a zero window deadlocks it \
+                     — declare at least 1, then run palm check"
                 );
             }
             if object.grace_days > GRACE_DAYS_WIDEST {
                 bail!(
-                    "object: grace-days is at most {GRACE_DAYS_WIDEST} — the collector holds the \
-                     window in microseconds, and a wider one wraps to a window shorter than the \
-                     one declared"
+                    "[cluster.services.object] declares `grace-days = {}`; the collector holds \
+                     the window in microseconds and a wider one wraps to a window shorter than \
+                     the one declared — declare at most {GRACE_DAYS_WIDEST}, then run palm check",
+                    object.grace_days
                 );
             }
         }
         for (service, hosts, plural) in self.declared_services() {
             if hosts.is_empty() {
-                bail!("service `{service}` names no host");
+                bail!(
+                    "service `{service}` names no host; a declared service runs somewhere — \
+                     name a host, or drop the service"
+                );
             }
             if !plural && hosts.len() > 1 {
-                bail!("multiple hosts for {service}: not implemented");
+                bail!(
+                    "service `{service}` names {} hosts; multiple hosts for {service}: not \
+                     implemented — name exactly one",
+                    hosts.len()
+                );
             }
             if let Some(dup) = first_duplicate(hosts.iter().map(|h| h.as_str())) {
-                bail!("service `{service}` names `{dup}` twice");
+                bail!("service `{service}` names `{dup}` twice — list each host once");
             }
             for host in hosts {
                 if !self.nixos.hosts.contains_key(host.as_str()) {
                     bail!(
-                        "cluster names {service} host `{host}` but [nixos.hosts] declares no \
-                         such host"
+                        "service `{service}` names host `{host}` and [nixos.hosts] declares no \
+                         such host — declare it, or name one that is declared"
                     );
                 }
             }
@@ -403,7 +420,7 @@ impl Manifest {
                 ("users", &decl.users),
             ] {
                 if let Some(dup) = first_duplicate(names.iter().map(|n| n.as_str())) {
-                    bail!("host `{host}`: {root} lists `{dup}` twice");
+                    bail!("host `{host}`: {root} lists `{dup}` twice — list each name once");
                 }
             }
         }
@@ -465,9 +482,9 @@ mod tests {
         assert_eq!(names, ["log", "object", "builder", "database"]);
     }
 
-    /// The cloud placement is the provider's own vocabulary, tagged by
+    /// The cloud placement is written in the provider's own fields, tagged by
     /// `cloud`, and a size is written as a size: the grammar is the
-    /// provider's, so `disk-gb` is a number where `zone` is a word.
+    /// provider's, so `disk-gb` is a number where `zone` is a string.
     #[test]
     fn a_cloud_host_is_a_tagged_table() {
         let m = Manifest::parse(
@@ -803,7 +820,7 @@ mod tests {
 
     /// The collector holds the window in microseconds, so a window wide enough
     /// to wrap that arithmetic is refused where it is written — a wrapped
-    /// window collects bytes no member can fetch back.
+    /// window collects bytes no host can fetch back.
     #[test]
     fn a_grace_window_past_ten_years_is_refused() {
         let cluster = |days: u32| {

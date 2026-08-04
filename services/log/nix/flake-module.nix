@@ -1,7 +1,7 @@
 # The log service's build: the foreign broker binary and the credential
-# renderer its module (default.nix) launches, contributed to every member
-# host's pkgs — and the broker again as `IGGY_SERVER`, the log node the
-# crate's cross-machine tests spawn on loopback.
+# renderer its module (default.nix) launches, contributed to every host's pkgs
+# — and the broker again as `IGGY_SERVER`, the log node the crate's
+# cross-machine tests spawn on loopback.
 { ... }:
 {
   perSystem =

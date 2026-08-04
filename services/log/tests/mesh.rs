@@ -38,7 +38,7 @@ fn status(host: &str) -> Status {
     Status::of(host, "/nix/store/rev-1-toplevel", Outcome::Switched, "")
 }
 
-async fn member() -> Endpoint {
+async fn host() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .bind()
@@ -59,7 +59,7 @@ async fn publish_fold_and_commit_across_the_mesh() {
     tokio::spawn(bridge(home, broker.addr));
 
     let log = Log::open(
-        At::Mesh(member().await, to.clone()),
+        At::Mesh(host().await, to.clone()),
         ROOT_USER,
         Broker::CREDENTIAL,
     )
@@ -69,7 +69,7 @@ async fn publish_fold_and_commit_across_the_mesh() {
         log.publish(STATUS, &status(host)).await.unwrap();
     }
 
-    // The plane's read, across the mesh: a replay folded into a state.
+    // The platform's read, across the mesh: a replay folded into a state.
     let seen = Fold::new(Vec::new())
         .on::<Status>(STATUS, |seen: &mut Vec<String>, fact| {
             seen.push(fact.message.host)
@@ -87,7 +87,7 @@ async fn publish_fold_and_commit_across_the_mesh() {
     log.commit(consumer, STATUS, first.offset).await.unwrap();
 
     // A fresh mesh connection resumes past the committed offset.
-    let log = Log::open(At::Mesh(member().await, to), ROOT_USER, Broker::CREDENTIAL)
+    let log = Log::open(At::Mesh(host().await, to), ROOT_USER, Broker::CREDENTIAL)
         .await
         .unwrap();
     let stream = log.consume(consumer, STATUS, Cursor::Resume).unwrap();

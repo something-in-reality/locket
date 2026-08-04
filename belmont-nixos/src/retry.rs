@@ -1,8 +1,8 @@
-//! The daemon's patience: every duty loop — the index fold, the builder,
-//! the converge — runs as rounds of dial-and-follow, and this is the wait
-//! between them. A round that held for a while earns the floor back; one
-//! that died at once doubles toward the ceiling, so a dead log costs a slow
-//! knock rather than a hot loop, and a healed one is rejoined promptly.
+//! The daemon's patience: every task loop — the index fold, the builder, the
+//! converge — runs as rounds of dial-and-follow, and this is the wait between
+//! them. A round that held for a while earns the floor back; one that died at
+//! once doubles toward the ceiling, so a dead log costs a slow knock rather
+//! than a hot loop, and a healed one is rejoined promptly.
 
 use std::time::Duration;
 
@@ -40,9 +40,9 @@ impl Backoff {
 mod tests {
     use super::*;
 
-    /// Young deaths climb to the ceiling; one held round resets the climb.
+    /// Early exits climb to the ceiling; one held round resets the climb.
     #[test]
-    fn young_deaths_climb_and_a_held_round_resets() {
+    fn early_exits_climb_and_a_held_round_resets() {
         let mut backoff = Backoff::new();
         assert_eq!(backoff.after(Duration::ZERO), FLOOR);
         assert_eq!(backoff.after(Duration::ZERO), FLOOR * 2);

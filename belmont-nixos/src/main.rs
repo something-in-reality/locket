@@ -1,8 +1,9 @@
-//! belmont-nixos — the NixOS member daemon: one process owning the mesh endpoint
-//! and every duty the cluster's facts hand this host. Every boot is the same
-//! boot: read the credential systemd hands over, derive the keys, bind the
-//! mesh, serve what this host serves, and converge on the deploy facts. The
-//! seed never comes here, and nothing derived is ever written to disk.
+//! belmont-nixos — the NixOS host daemon: one process owning the mesh
+//! endpoint and every task the cluster's facts hand this host. Every boot is
+//! the same boot: read the credential systemd hands over, derive the keys,
+//! bind the mesh, serve what this host serves, and converge on the deploy
+//! facts. The seed never comes here, and nothing derived is ever written to
+//! disk.
 
 mod bridge;
 mod config;
@@ -25,9 +26,9 @@ use tracing::{info, warn};
 const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel>";
 
 /// The daemon's QUIC socket — fixed so the firewall can name it, from the one
-/// copy the module in `nix/` opens (`protocol/machine.json`). Daemon
-/// vocabulary: mesh binds wherever it is told.
-const PORT: u16 = protocol::machine::MESH_PORT;
+/// copy the module in `nix/` opens (`protocol/machine.json`). The port is the
+/// daemon's; mesh binds wherever it is told.
+const PORT: u16 = protocol::sockets::MESH_PORT;
 
 /// The seam runtime plugs into when apps land: wasm guests arrive as further
 /// entries in this table — `runtime` is a handler source, never the host.
@@ -36,7 +37,7 @@ fn guests(handlers: Handlers) -> Handlers {
     handlers
 }
 
-/// One supervised duty task and the name a failure is reported under.
+/// One supervised task and the name a failure is reported under.
 type Task = (&'static str, tokio::task::JoinHandle<()>);
 
 /// Wait for the first of `tasks` to end, and say what ending means. Every one
@@ -56,8 +57,8 @@ async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
             anyhow::anyhow!("the {what} task ended, and it was to run forever")
         }
         Some(Ok((what, Err(e)))) => anyhow::anyhow!("the {what} task died: {e}"),
-        Some(Err(e)) => anyhow::anyhow!("a duty's own supervisor died: {e}"),
-        None => anyhow::anyhow!("the daemon supervises no duty tasks at all"),
+        Some(Err(e)) => anyhow::anyhow!("a task's own supervisor died: {e}"),
+        None => anyhow::anyhow!("the daemon supervises no tasks at all"),
     }
 }
 
@@ -103,9 +104,9 @@ fn main() -> Result<()> {
 fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once, the keys derived from its root —
     // this startup and every other. The age pair's secret half belongs to
-    // the opener beside this daemon (`belmont-secrets`, src/bin/); the public
-    // half is safe to say out loud, and is what `.secret` files are sealed
-    // to for this host to open them.
+    // `belmont-secrets` beside this daemon (src/bin/); the public half is safe
+    // to say out loud, and is what `.secret` files are sealed to for this host
+    // to open them.
     let credential = Credential::from_boot()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
@@ -128,7 +129,7 @@ fn daemon(config: Config) -> Result<()> {
 /// Everything the daemon is, from the endpoint out — serve before depend:
 /// the endpoint binds, the handlers register, the cache listens, and only
 /// then does anything ask for the log. A log outage degrades convergence
-/// only; a rebooting member still serves every blob it holds.
+/// only; a rebooting host still serves every blob it holds.
 async fn serve(config: Config, credential: Credential) -> Result<()> {
     let identity = mesh::endpoint_key(&credential.host_root);
     let recipient = mesh::secret_recipient(&credential.host_root);
@@ -142,15 +143,15 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // closure's doing.
     let at_log_home = config.log_hosts(&credential).contains(&endpoint.id());
 
-    // The address book, factless until the converge fold writes the first
-    // fact through it: the object peers, and the log hosts every dial asks
+    // The addresses, factless until the converge fold writes the first fact
+    // through them: the object peers, and the log hosts every dial asks
     // first.
     let (peers_tx, peers_rx) = tokio::sync::watch::channel(object::Peers::default());
     let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::<EndpointId>::new());
 
-    // The one way every duty reaches the log: the newest fact's word, the
+    // The one way every task reaches the log: the newest fact's word, the
     // closure's word as the factless fallback, one bounded round per ask.
-    let reach = log::Reach {
+    let dialer = log::LogDialer {
         endpoint: endpoint.clone(),
         at_home: at_log_home,
         fallback: config.log_hosts(&credential),
@@ -159,16 +160,16 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         root: protocol::HostRoot::new(*credential.host_root.as_bytes()),
     };
 
-    // Every member holds a blob store and serves it. The store stands with
+    // Every host holds a blob store and serves it. The store stands with
     // no log answering: GC dials at each mark, and a mark that cannot
     // complete aborts that sweep alone.
-    let gc_reach = reach.clone();
+    let gc_dialer = dialer.clone();
     let store = object::Store::open(
         Path::new(object::STATE),
         object::Policy::new(
             object::dial(move || {
-                let reach = gc_reach.clone();
-                async move { reach.dial().await }
+                let dialer = gc_dialer.clone();
+                async move { dialer.dial().await }
             }),
             config.retention(),
         ),
@@ -188,12 +189,12 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     }
     let router = guests(handlers).serve(endpoint.clone())?;
 
-    // Every duty that runs beside the foreground one is spawned and
+    // Every task that runs beside the foreground one is spawned and
     // supervised: a task that ends is a subsystem gone, and this process
     // must die for the unit to restart it.
     let mut tasks: Vec<Task> = Vec::new();
 
-    // Replication runs on every member; each tick reads the watched peers
+    // Replication runs on every host; each tick reads the watched peers
     // and pulls exactly when this host is among the object hosts.
     tasks.push((
         "replication",
@@ -204,12 +205,12 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         )),
     ));
 
-    // The binary cache: nix substitutes every member through its own daemon;
+    // The binary cache: nix substitutes every host through its own daemon;
     // a nar miss reads through the mesh from the object hosts. A bind that
     // fails at boot is fatal — the address is the closure's promise — and a
     // serve that dies later is rebound after the backoff: every deploy's
     // realise reads through here, so the listener owes the same patience as
-    // every duty.
+    // every task.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
@@ -246,7 +247,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tasks.push(("binary cache", cache));
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
-    let book = converge::Book {
+    let addresses = converge::Addresses {
         us: endpoint.id(),
         peers: peers_tx,
         log: log_tx,
@@ -255,36 +256,36 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = duties(&reach, &config, &credential, &store, &book, tasks) => result?,
+        result = run_tasks(&dialer, &config, &credential, &store, &addresses, tasks) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
     Ok(())
 }
 
-/// The duty loops — every one of them rounds of dial-and-follow with the
+/// The task loops — every one of them rounds of dial-and-follow with the
 /// backoff between, so a log outage is waited out with a slow knock and
-/// recovery is a fresh replay. The converge duty runs in the foreground and
-/// every other is supervised beside it, `tasks` carrying the ones the caller
+/// recovery is a fresh replay. Converge runs in the foreground and every
+/// other task is supervised beside it, `tasks` carrying the ones the caller
 /// already started; no committed positions exist anywhere, and a restarted
 /// daemon re-derives.
-async fn duties(
-    reach: &log::Reach,
+async fn run_tasks(
+    dialer: &log::LogDialer,
     config: &Config,
     credential: &Credential,
     store: &object::Store,
-    book: &converge::Book,
+    addresses: &converge::Addresses,
     mut tasks: Vec<Task>,
 ) -> Result<()> {
     // The index fold: closure and deploy facts behind the binary cache,
     // forever.
-    let index_reach = reach.clone();
+    let index_dialer = dialer.clone();
     let index_store = store.clone();
     let index = tokio::spawn(async move {
         let mut backoff = retry::Backoff::new();
         loop {
             let started = std::time::Instant::now();
-            match index_reach.dial().await {
+            match index_dialer.dial().await {
                 Ok(log) => {
                     if let Err(e) = index_store.follow(&log).await {
                         warn!(
@@ -303,45 +304,45 @@ async fn duties(
     });
     tasks.push(("index fold", index));
 
-    // The builder duty, gated by its config section — rendered exactly onto
+    // The builder task, gated by its config section — rendered exactly onto
     // the lock's builder hosts. A failed pass (a broken build, a stalled
     // durability wait) is re-derived from a fresh replay after the backoff:
     // everything already done is skipped by derivation, not memory.
     if let Some(builder_config) = config.builder() {
-        info!(repo = %builder_config.repo, "holding the builder duty");
+        info!(repo = %builder_config.repo, "holding the builder task");
         let repo = builder_config.repo.clone();
         let trusted = builder_config.trusted.clone();
-        let duty_reach = reach.clone();
+        let builder_dialer = dialer.clone();
         let store = store.clone();
         let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
-        let duty = tokio::spawn(async move {
+        let builder_task = tokio::spawn(async move {
             let mut backoff = retry::Backoff::new();
             loop {
                 let started = std::time::Instant::now();
                 if let Err(e) =
-                    build_round(&duty_reach, &store, &cluster, &host, &repo, &trusted).await
+                    build_round(&builder_dialer, &store, &cluster, &host, &repo, &trusted).await
                 {
                     warn!(
                         error = format!("{e:#}"),
-                        "the builder duty failed — re-deriving"
+                        "the builder task failed — re-deriving"
                     );
                 }
                 tokio::time::sleep(backoff.after(started.elapsed())).await;
             }
         });
-        tasks.push(("builder duty", duty));
+        tasks.push(("builder", builder_task));
     }
 
     tokio::select! {
-        result = converge::run(reach, &switch::Systemd, &credential.host, book) => result,
+        result = converge::run(dialer, &switch::Systemd, &credential.host, addresses) => result,
         e = supervise(tasks) => Err(e),
     }
 }
 
-/// One builder round: two connections of the duty's own, the machinery
-/// rebuilt from the closure's word, and the fold until it dies.
+/// One builder round: two connections of the task's own, the nix edge rebuilt
+/// from the closure's word, and the fold until it dies.
 async fn build_round(
-    reach: &log::Reach,
+    dialer: &log::LogDialer,
     store: &object::Store,
     cluster: &str,
     host: &str,
@@ -349,19 +350,19 @@ async fn build_round(
     trusted: &[String],
 ) -> Result<()> {
     let deps = builder::Deps {
-        endpoint: reach.endpoint.clone(),
+        endpoint: dialer.endpoint.clone(),
         store: store.clone(),
-        publisher: reach.dial().await?,
-        produce: builder::Machinery::new(
+        publisher: dialer.dial().await?,
+        produce: builder::Nix::new(
             cluster.to_owned(),
             host.to_owned(),
-            protocol::HostRoot::new(*reach.root.as_bytes()),
+            protocol::HostRoot::new(*dialer.root.as_bytes()),
             repo.to_owned(),
             trusted.to_vec(),
             store.clone(),
         ),
         wait: builder::Wait::default(),
     };
-    let duty_log = reach.dial().await?;
-    builder::follow(duty_log, deps).await
+    let log = dialer.dial().await?;
+    builder::follow(log, deps).await
 }

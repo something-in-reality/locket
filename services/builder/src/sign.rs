@@ -1,11 +1,9 @@
 //! Signing: the derived key in nix's own clothes. The pair derives from
-//! `host_root` (`mesh::identity::nix_signing_key`); this module renders it
-//! as the key files nix defines and signs through `nix store sign` — nix
-//! computes each path's fingerprint (nar hash, size, references) from its
-//! own database, so no second copy of that grammar exists here to drift.
-//! The cost is the secret transiting a 0600 tempfile for the length of one
-//! invocation, which is strictly less exposure than the on-disk
-//! `secret-key-files` nix itself expects builders to keep.
+//! `host_root` (`mesh::identity::nix_signing_key`); this module renders it as
+//! the key files nix defines and signs through `nix store sign`, so nix
+//! computes each path's fingerprint (nar hash, size, references) from its own
+//! database and no second copy of that grammar exists here to drift. The
+//! secret transits a 0600 tempfile for the length of one invocation.
 
 use std::io::Write;
 use std::path::Path;
@@ -46,9 +44,9 @@ pub fn secret_key(root: &HostRoot, cluster: &str, host: &str) -> Zeroizing<Strin
 }
 
 /// The public half in trusted-public-keys form — `<name>:base64(public)`.
-/// Composition renders it into every member's trusted keys, from the same
-/// derivation this module signs under: the duty computes it from its own
-/// credential and palm from the seed, so a member trusts exactly one key
+/// Composition renders it into every host's trusted keys, from the same
+/// derivation this module signs under: the build task computes it from its
+/// own credential and palm from the seed, so a host trusts exactly one key
 /// and no key is ever stored.
 pub fn public_key(root: &HostRoot, cluster: &str, host: &str) -> String {
     let key = mesh::identity::nix_signing_key(root);

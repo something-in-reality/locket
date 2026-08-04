@@ -1,14 +1,12 @@
-//! Disk assembly: the one way a machine comes into existence. A GPT disk
-//! carrying this host's UKI, the credential that gives it its identity, and the
-//! closure the UKI names — which it converges from when it is born with no log
-//! to read. Written to a device for metal, uploaded as an image for cloud; from
-//! the machine's side there is no difference.
-//!
-//! The shape of the disk is [`protocol::Layout`], declared once and read here
-//! and by the module that mounts the pool and grows it on first boot.
+//! Disk assembly: a GPT disk carrying this host's UKI, the credential that
+//! gives it its identity, and the closure the UKI names — what a host with no
+//! log to read bootstraps from. Written to a device for metal, uploaded as an
+//! image for cloud; from the machine's side there is no difference. The shape
+//! of the disk is [`protocol::Layout`], read here and by the module that
+//! mounts the pool and grows it on first boot.
 
 mod disk;
-mod envelope;
+mod encrypted;
 mod esp;
 mod name;
 mod pool;
@@ -30,13 +28,13 @@ pub struct Parts<'a> {
     /// signed image and the disk carries the host it was built for.
     pub uki: &'a Path,
     /// This host's identity: the root every key derives from, and the log
-    /// endpoints it is born knowing. The UKI beside it in the ESP is this
+    /// endpoints it bootstraps with. The UKI beside it in the ESP is this
     /// host's too; this is what makes it *this* host rather than a machine
     /// running its closure.
     pub credential: &'a Credential,
-    /// A pool filesystem holding the closure the UKI names, for a host born
-    /// able to converge before its cluster can serve it. It arrives whole from
-    /// the build that realised that closure.
+    /// A pool filesystem holding the closure the UKI names, so the host can
+    /// converge before its cluster can serve it. It arrives whole from the
+    /// build that realised that closure.
     pub pool: Option<&'a Path>,
 }
 
@@ -106,13 +104,17 @@ fn sizes<'a>(layout: &'a Layout, parts: &Parts<'_>) -> Result<Vec<(&'a Partition
                 .map(|path| pool::size(path, &section.format))
                 .transpose()?,
             other => bail!(
-                "the layout declares a partition `{other}`, and assembly has nothing to put in it"
+                "the layout declares a partition `{other}`; assembly writes `{ESP}` and `{POOL}` \
+                 only — drop it from the layout"
             ),
         };
         sized.extend(size.map(|size| (section, size)));
     }
     if parts.pool.is_some() && !sized.iter().any(|(section, _)| section.label == POOL) {
-        bail!("a closure was handed over, and the layout declares no `{POOL}` to carry it");
+        bail!(
+            "a closure was handed over and the layout declares no `{POOL}` partition to carry it \
+             — add one to the layout, or build without --with-closure"
+        );
     }
     Ok(sized)
 }
@@ -259,7 +261,7 @@ mod tests {
     /// credential that is one host's, at the path systemd-stub reads on every
     /// boot. `tests/belmont.cred` is that second file for this host and
     /// `tests/belmont` what a boot lays under it, held here byte for byte
-    /// because they are the pair `checks.credential-envelope` puts through
+    /// because they are the pair the flake's credential check puts through
     /// systemd's own reader.
     #[test]
     fn the_esp_carries_the_uki_and_the_credential() {
@@ -285,7 +287,7 @@ mod tests {
         let cred = String::from_utf8(in_esp(&out, "loader/credentials/belmont.cred")).unwrap();
         assert_eq!(cred, include_str!("../tests/belmont.cred"));
 
-        let (name, payload) = envelope::open(&cred);
+        let (name, payload) = encrypted::decrypt(&cred);
         assert_eq!(name, protocol::CREDENTIAL);
         assert_eq!(payload, include_bytes!("../tests/belmont"));
 

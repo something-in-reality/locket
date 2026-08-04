@@ -1,14 +1,7 @@
-//! `palm build <cluster>/<host>` — one host's stamped disk, locally: the
-//! UKI, the credential, the declared layout, and the host's pool — its closure
-//! as the filesystem a genesis machine converges from with no log to read.
-//! Always local, never dispatched — this verb exists to work when the cluster
-//! cannot.
-//!
-//! `--with-closure` is required, and the flag stays because the disk it asks
-//! for is the one the boot path can use: the UKI's cmdline names this host's
-//! own toplevel, so a disk whose pool does not hold that closure boots into
-//! emergency with nothing there able to fetch it. What a credential-only disk
-//! should do instead is a design that has not landed.
+//! `palm build <cluster>/<host>` — one host's disk image, locally: the UKI,
+//! the credential, the declared layout, and the host's pool — its closure as
+//! the filesystem a genesis machine converges from with no log to read.
+//! Always local, never dispatched — this verb works when the cluster cannot.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,7 +36,10 @@ impl FromStr for Target {
                 cluster: cluster.to_path_buf(),
                 host: host.to_string(),
             }),
-            _ => bail!("`{s}` is not <cluster-dir>/<host>"),
+            _ => bail!(
+                "`{s}` names no host; build takes <cluster-dir>/<host> — pass e.g. \
+                 clusters/dev/dev-3"
+            ),
         }
     }
 }
@@ -51,23 +47,25 @@ impl FromStr for Target {
 pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>) -> Result<()> {
     if !with_closure {
         bail!(
-            "a credential-only disk cannot boot: the UKI names a closure the pool does not hold, \
-             and nothing in the initrd can fetch one — pass --with-closure (the credential-only \
-             boot design has not landed)"
+            "build was asked for a credential-only disk; the UKI's cmdline names this host's \
+             toplevel and the initrd fetches nothing, so the pool has to carry that closure — \
+             pass --with-closure"
         );
     }
     let resolved = check::verify(&target.cluster)?;
     let (_, name) = resolve::locate(&target.cluster)?;
-    let host = resolved
-        .lock
-        .hosts
-        .get(&target.host)
-        .with_context(|| format!("cluster `{name}` declares no host `{}`", target.host))?;
+    let host = resolved.lock.hosts.get(&target.host).with_context(|| {
+        format!(
+            "cluster `{name}` declares no host `{}`; build takes a host the lock names — \
+                 declare it in cluster.toml and run palm apply, or name one the lock holds",
+            target.host
+        )
+    })?;
 
     let out = out_path(&target.host, out)?;
 
     // What the host knows about itself at boot: its root, and the log
-    // endpoints as birth values — derived here, recorded nowhere.
+    // endpoints it bootstraps with — derived here, recorded nowhere.
     let cluster_name = &resolved.lock.cluster;
     let topology = topology(seed, &resolved.lock);
     let credential = Credential {
@@ -101,10 +99,10 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
     let pool = with_closure
         .then(|| -> Result<_> {
             let pool = compose(jobs, cores).build("pool")?;
-            // Signed as the cluster's builder and not as this host: members
+            // Signed as the cluster's builder and not as this host: hosts
             // trust the builder's derived key alone, so a genesis closure
-            // carries that signature or is substitutable from nowhere. The
-            // key derives here from the seed and there from the builder's
+            // carries that signature to be substitutable at all. The key
+            // derives here from the seed and there from the builder's
             // credential — the same bytes by construction.
             let toplevel = compose(jobs, cores).build("toplevel")?;
             if let Some(builder_host) = resolved.lock.builder_hosts().first() {
@@ -154,7 +152,8 @@ fn uki_file(dir: &Path) -> Result<PathBuf> {
     match (found.pop(), found.is_empty()) {
         (Some(uki), true) => Ok(uki),
         _ => bail!(
-            "{} does not hold exactly one .efi — system.build.uki changed shape",
+            "{} holds no single .efi; system.build.uki is expected to hold exactly one — \
+             check the nixpkgs revision the lock pins",
             dir.display()
         ),
     }
@@ -175,7 +174,7 @@ fn out_path(host: &str, out: Option<&Path>) -> Result<PathBuf> {
     if inside {
         bail!(
             "this directory is a git worktree and the image carries the host's identity — \
-             name the destination: --out <path>"
+             run palm build --out <path> naming a destination outside it"
         );
     }
     Ok(PathBuf::from(format!("{host}.img")))

@@ -1,7 +1,7 @@
-# The member daemon's build: both bins of the crate — the daemon and the
-# secrets opener are one boot path, the same credential, the same derivation
-# family — contributed to every member host's pkgs under the name the
-# module beside this file launches them by.
+# The host daemon's build: both bins of the crate — the daemon and
+# belmont-secrets are one boot path, the same credential, the same derivation
+# family — contributed to every host's pkgs under the name the module beside
+# this file launches them by.
 { ... }:
 {
   perSystem =

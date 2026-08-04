@@ -1,13 +1,11 @@
-//! The lock: `clusters/<c>/cluster.lock`, the agreement between the Rust
-//! that authors it (`palm apply`) and the Nix that reads it (compose). JSON,
-//! not protobuf — one side of the agreement is Nix.
-//!
-//! The lock stores resolutions, never derivations: the nixpkgs revision, the
-//! tree's content hash, and the declaration's projection. Nothing in it is
-//! computable from the seed — no endpoint ids, no key material — and nothing
-//! in it restates what a module already declares — no expanded persist sets.
-//! Topology is not here: `release` derives it from the seed and publishes it
-//! in `Build`; compose takes it as an injected argument beside the lock.
+//! The lock: `clusters/<c>/cluster.lock`, the agreement between the Rust that
+//! authors it (`palm apply`) and the Nix that reads it (compose) — JSON,
+//! because one side of the agreement is Nix. It stores resolutions, never
+//! derivations: the nixpkgs revision, the tree's content hash, and what the
+//! declaration renders to. Everything computable from the seed stays out, as
+//! does anything a module already declares. Topology rides the log —
+//! `release` derives it and publishes it in `Build`, and compose takes it as
+//! an injected argument beside the lock.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -252,9 +250,9 @@ pub struct Image {
 
 /// How a host comes into existence: a machine whose disk we write, or a
 /// cloud instance under a named provider. Provider fields are the
-/// provider's own — a shared vocabulary over one provider would be a
-/// mapping designed against a single case — so palm makes no claim about
-/// what a key means, and every value is carried as the word it renders to.
+/// provider's own — a shared grammar over one provider would be a mapping
+/// designed against a single case — so palm makes no claim about what a key
+/// means, and every value is carried as the word it renders to.
 /// A declaration may write a number as a number; the provider's own reader
 /// is where it becomes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,7 +281,8 @@ impl Provider {
         match word {
             GCP => Ok(Provider::Gcp),
             other => Err(E::custom(format!(
-                "placement names cloud `{other}` — `{GCP}` is the provider palm implements"
+                "placement names cloud `{other}`; `{GCP}` is the one provider palm \
+                 implements — fix the placement in cluster.toml and re-run palm apply"
             ))),
         }
     }
@@ -348,34 +347,34 @@ impl Serialize for Placement {
 /// carries it. A size is written as a number and a flag as a flag — the
 /// grammar is the provider's, not TOML's — and each becomes the word the
 /// provider's reader parses. A structure is refused: a placement is flat.
-struct Word(String);
+struct Scalar(String);
 
-impl<'de> Deserialize<'de> for Word {
+impl<'de> Deserialize<'de> for Scalar {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Scalar;
+        struct Shape;
 
-        impl serde::de::Visitor<'_> for Scalar {
-            type Value = Word;
+        impl serde::de::Visitor<'_> for Shape {
+            type Value = Scalar;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "a word, a number or a flag")
             }
 
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Word, E> {
-                Ok(Word(v.to_string()))
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
             }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Word, E> {
-                Ok(Word(v.to_string()))
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
             }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Word, E> {
-                Ok(Word(v.to_string()))
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
             }
-            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Word, E> {
-                Ok(Word(v.to_string()))
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Scalar, E> {
+                Ok(Scalar(v.to_string()))
             }
         }
 
-        d.deserialize_any(Scalar)
+        d.deserialize_any(Shape)
     }
 }
 
@@ -395,8 +394,9 @@ impl<'de> Deserialize<'de> for Placement {
                     return Ok(Placement::Metal);
                 }
                 Err(E::custom(format!(
-                    "placement = \"{word}\" — the one bare placement is \"{METAL}\"; \
-                     a cloud host is a table tagged `{CLOUD}`"
+                    "placement = \"{word}\"; the one bare placement is \"{METAL}\" and a \
+                     cloud host is a table tagged `{CLOUD}` — fix the placement in \
+                     cluster.toml and re-run palm apply"
                 )))
             }
 
@@ -406,7 +406,7 @@ impl<'de> Deserialize<'de> for Placement {
             ) -> Result<Placement, M::Error> {
                 let mut provider = None;
                 let mut fields = BTreeMap::new();
-                while let Some((key, Word(value))) = map.next_entry::<String, Word>()? {
+                while let Some((key, Scalar(value))) = map.next_entry::<String, Scalar>()? {
                     if key == CLOUD {
                         provider = Some(Provider::parse(&value)?);
                     } else {
@@ -414,7 +414,10 @@ impl<'de> Deserialize<'de> for Placement {
                     }
                 }
                 let provider = provider.ok_or_else(|| {
-                    serde::de::Error::custom(format!("a placement table names no `{CLOUD}`"))
+                    serde::de::Error::custom(format!(
+                        "a placement table names no `{CLOUD}`; a cloud host tags its table \
+                         `{CLOUD} = \"<provider>\"` — fix cluster.toml and re-run palm apply"
+                    ))
                 })?;
                 Ok(Placement::Cloud { provider, fields })
             }
@@ -446,8 +449,8 @@ impl Lock {
         self.services.object.as_ref().map_or(&[], |s| &s.hosts)
     }
 
-    /// The builder hosts — whose derived signing keys every member trusts,
-    /// and empty while a cluster is being stood up.
+    /// The builder hosts — whose derived signing keys every host trusts, and
+    /// empty while a cluster is being stood up.
     pub fn builder_hosts(&self) -> &[String] {
         self.services.builder.as_ref().map_or(&[], |s| &s.hosts)
     }
@@ -637,8 +640,8 @@ mod tests {
     }
 
     /// The provider is parsed where the lock is: a placement naming a cloud
-    /// palm does not implement dies at the parse, so compose and the
-    /// ceremonies downstream receive a provider, never a word to validate.
+    /// palm does not implement dies at the parse, so compose and the apply
+    /// sequence downstream receive a provider, never a word to validate.
     #[test]
     fn a_placement_naming_an_unknown_cloud_is_refused() {
         let err = serde_json::from_value::<Placement>(json!({ "cloud": "aws", "zone": "z" }))

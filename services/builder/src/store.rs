@@ -2,8 +2,8 @@
 //! build entry. The staged tree is the three roots exactly as a rev would
 //! hold them — `.secret` files included, symlinks kept — so the pin agrees
 //! with any tree `fetchTree` derives from a commit. Both invocations meet
-//! here: `palm build` against the operator's working tree, the daemon duty
-//! against a fetched rev.
+//! here: `palm build` against the operator's working tree, the daemon's build
+//! task against a fetched rev.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,7 +85,8 @@ pub fn add_roots(repo: &Path, pin: &TreePin) -> Result<PathBuf> {
     )?;
     if hashed.trim() != pin.nar_hash {
         bail!(
-            "the working tree hashes to {} but the lock pins {} — palm apply re-authors it",
+            "the working tree hashes to {}; the lock pins {} — run palm apply to \
+             re-author the lock against this tree",
             hashed.trim(),
             pin.nar_hash
         );
@@ -100,7 +101,7 @@ pub fn add_roots(repo: &Path, pin: &TreePin) -> Result<PathBuf> {
 }
 
 /// The belmont flake compose is evaluated from: pinned into palm at its own
-/// build and rendered into a builder host's duty environment, so the Rust
+/// build and rendered into a builder host's unit environment, so the Rust
 /// that authored the lock and the Nix that reads it are the same revision.
 /// The value is a flake URL; a bare path — the store path a release build
 /// carries — gets the `path:` scheme it means.
@@ -129,9 +130,9 @@ fn belmont_flake() -> String {
 /// Where a build's out-link lands. `nix build --no-link` roots nothing, and a
 /// builder host runs nix with `min-free` armed, so nix's own auto-GC may
 /// collect a just-built closure in the window between the build and the
-/// deploy that roots it in the object plane. The link is the standard root:
-/// one per (host, attribute), so the next build of the same one replaces it,
-/// which is how the root is released.
+/// deploy that roots it. The link is the standard root: one per (host,
+/// attribute), so the next build of the same one replaces it, which is how
+/// the root is released.
 const OUT_LINKS: &str = "/var/lib/belmont-builder/roots";
 
 /// The out-link for one host's attribute, in a directory that exists. `palm
@@ -150,8 +151,8 @@ fn out_link(host: &str, attr: &str) -> Result<PathBuf> {
 
 /// One host's composition: the pinned tree, the lock it reads, and the two
 /// derived arguments that ride beside it. Both invocations meet in this
-/// type — `palm build` fills it from the seed, the duty from its credential
-/// — so a closure is built through one entry whichever drives it.
+/// type — `palm build` fills it from the seed, the build task from its
+/// credential — so a closure is built through one entry whichever drives it.
 pub struct Compose<'a> {
     /// The data repo whose three roots the tree pin covers.
     pub repo: &'a Path,

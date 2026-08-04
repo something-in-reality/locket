@@ -44,26 +44,24 @@ impl fmt::Debug for HostRoot {
 
 /// What a host knows about itself at boot, parsed: the root is 32 bytes, the
 /// names are non-empty, the endpoints are real endpoint ids. Everything but
-/// `host_root` is a birth value — enough to find the log the first time,
-/// superseded by whatever the latest closure says.
+/// `host_root` is a value the host bootstraps with — enough to find the log
+/// the first time, superseded by whatever the latest closure says.
 ///
-/// The wire shape is `belmont.v1.Credential` (`proto/`), protobuf like
-/// everything the crate owns: skippable tagged fields are what let the
-/// credential grow — a future capability layer is a new field an old reader
-/// skips, never a new format — and a boot artifact nobody hand-edits gains
-/// nothing from a text encoding.
+/// The wire shape is `belmont.v1.Credential` (`proto/`): skippable tagged
+/// fields let the credential grow, so a future capability layer is a new
+/// field an old reader skips rather than a new format.
 pub struct Credential {
     pub host_root: HostRoot,
     pub cluster: String,
     pub host: String,
-    /// The log hosts' endpoints at birth — at least one, or the host could
-    /// never converge. A list from the start, so multi-host log costs no
-    /// format change.
+    /// The log hosts' endpoints the host bootstraps with — at least one, or
+    /// the host could never converge. A list from the start, so multi-host
+    /// log costs no format change.
     pub log: Vec<EndpointId>,
 }
 
-/// Every field but the root: an `assert_eq!` or a log line must not be the
-/// way an identity escapes.
+/// Every field but the root: the root stays out of `assert_eq!` output and
+/// log lines.
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Credential {
@@ -84,10 +82,10 @@ impl fmt::Debug for Credential {
 impl Credential {
     /// The boot read: `$CREDENTIALS_DIRECTORY/belmont`, where a unit's
     /// `LoadCredentialEncrypted=` lays the plaintext. Every program that acts
-    /// as this host reads it here — the daemon, the secrets opener, the log
+    /// as this host reads it here — the daemon, its secrets mode, the log
     /// broker's credential renderer — so the agreement with systemd has one
-    /// expression. systemd is quiet about a credential that never arrived,
-    /// so the loud, named failure is this function's whole job.
+    /// expression. systemd stays quiet about a credential that never arrived,
+    /// so the named failure is this function's whole job.
     pub fn from_boot() -> Result<Self> {
         Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
     }
@@ -101,13 +99,13 @@ impl Credential {
     }
 
     /// Read the credential file at `path` — the boot read. A missing or
-    /// mangled credential fails here, loudly: systemd treats plaintext ESP
-    /// credentials as untrusted and will not shout on the daemon's behalf.
+    /// mangled credential fails here: systemd treats plaintext ESP
+    /// credentials as untrusted and reports nothing on the daemon's behalf.
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = Zeroizing::new(std::fs::read(path).with_context(|| {
             format!(
-                "no credential at {} — the host cannot know itself; \
-                 was the image assembled without one?",
+                "no credential at {}; image assembly writes one into the ESP — \
+                 re-assemble this host's image with palm build",
                 path.display()
             )
         })?);
@@ -119,18 +117,25 @@ impl Credential {
         let mut wire = wire::Credential::decode(bytes).context("decoding the credential")?;
         let root: [u8; 32] = wire.host_root.as_slice().try_into().map_err(|_| {
             anyhow::anyhow!(
-                "the credential's host_root is {} bytes, not 32",
+                "the credential's host_root is {} bytes, not 32 — the credential is \
+                 malformed; re-assemble this host's image with palm build",
                 wire.host_root.len()
             )
         })?;
         wire.host_root.zeroize();
         for (field, value) in [("cluster", &wire.cluster), ("host", &wire.host)] {
             if value.is_empty() {
-                bail!("the credential names no {field}");
+                bail!(
+                    "the credential names no {field}; image assembly writes both the \
+                     cluster and the host — re-assemble this host's image with palm build"
+                );
             }
         }
         if wire.log.is_empty() {
-            bail!("the credential names no log hosts — the host could never converge");
+            bail!(
+                "the credential names no log hosts; a host needs at least one endpoint to \
+                 find the log — declare the log service and re-run palm apply, then palm build"
+            );
         }
         let log = wire
             .log
@@ -262,8 +267,8 @@ mod tests {
         assert!(err.to_string().contains("names no host"), "{err}");
     }
 
-    /// Birth values exist to find the log; a credential without one is a host
-    /// that parses cleanly and can never converge, refused at the parse.
+    /// The bootstrap values exist to find the log; a credential naming none
+    /// parses cleanly and can never converge, so it is refused at the parse.
     #[test]
     fn a_logless_credential_is_refused() {
         let wire = wire::Credential {

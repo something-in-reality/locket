@@ -1,7 +1,8 @@
 //! belmont-nixos's configuration: what the closure tells the daemon that the
-//! credential and the log do not. One interface, two expressions — this
-//! parser and the nix module one directory away that renders it. No file at
-//! all is a host running the generic image: birth values only.
+//! credential and the log do not. One interface, two expressions — this parser
+//! and the nix module one directory away that renders it. No file at all is a
+//! host running the generic image, which runs on the values it bootstraps
+//! with.
 
 use std::path::Path;
 
@@ -13,9 +14,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Default)]
 pub struct Config {
-    /// The log hosts as the lock derived them — what supersedes the
-    /// credential's birth values, so a relocated log reaches this host as an
-    /// ordinary deploy.
+    /// The log hosts as the lock derived them — what supersedes the values
+    /// the credential bootstraps with, so a relocated log reaches this host as
+    /// an ordinary deploy.
     log: Vec<EndpointId>,
     object: Option<Object>,
     builder: Option<Builder>,
@@ -38,10 +39,9 @@ struct Object {
     grace_days: u32,
 }
 
-/// The builder duty's environment — rendered exactly onto the lock's
-/// builder hosts, so its presence is the duty's gate: the same
-/// presence-in-a-list rule every role reads by, materialised through
-/// composition.
+/// The builder task's environment — rendered exactly onto the lock's builder
+/// hosts, so its presence is the task's gate: the same presence-in-a-list rule
+/// every role reads by, materialised through composition.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builder {
@@ -49,7 +49,7 @@ pub struct Builder {
     pub repo: String,
     /// Every builder host's public signing half, in nix's
     /// `trusted-public-keys` form: the seed's derivation at compose, so a
-    /// closure this duty builds trusts the same set whichever builder
+    /// closure this task builds trusts the same set whichever builder
     /// produced it. This host derives its own half from its credential and
     /// finds it here.
     pub trusted: Vec<String>,
@@ -65,8 +65,9 @@ impl Config {
             .log
             .iter()
             .map(|id| {
-                id.parse()
-                    .with_context(|| format!("`{id}` in the config's log endpoints"))
+                id.parse().with_context(|| {
+                    format!("`{id}` in the config's log endpoints is no endpoint id")
+                })
             })
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -76,8 +77,8 @@ impl Config {
         })
     }
 
-    /// The log hosts to dial: the closure's word when it says one, the
-    /// credential's birth values otherwise.
+    /// The log hosts to dial: the closure's word when it says one, the values
+    /// the credential bootstraps with otherwise.
     pub fn log_hosts(&self, credential: &Credential) -> Vec<EndpointId> {
         if self.log.is_empty() {
             credential.log.clone()
@@ -96,7 +97,7 @@ impl Config {
         }
     }
 
-    /// The builder duty's environment — present exactly when the lock names
+    /// The builder task's environment — present exactly when the lock names
     /// this host a builder.
     pub fn builder(&self) -> Option<&Builder> {
         self.builder.as_ref()
@@ -130,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rendered_config_supersedes_the_birth_values() {
+    fn a_rendered_config_supersedes_the_bootstrap_values() {
         let config = load(&format!(
             "log = [\"{}\"]\n[object]\ngrace-days = 30\n",
             endpoint(2)
@@ -140,12 +141,12 @@ mod tests {
         assert_eq!(config.retention(), Retention::GraceDays(30));
     }
 
-    /// The builder section is the duty's gate: rendered onto builder hosts
+    /// The builder section is the task's gate: rendered onto builder hosts
     /// alone, absent everywhere else. It carries the trusted set the seed
-    /// derived, because the duty renders that set into every closure it
+    /// derived, because the task renders that set into every closure it
     /// builds and can derive only its own half of it.
     #[test]
-    fn the_builder_duty_is_gated_by_its_section() {
+    fn the_builder_task_is_gated_by_its_section() {
         let config = load(concat!(
             "[builder]\n",
             "repo = \"https://github.com/012-dev/infra.git\"\n",
@@ -162,10 +163,10 @@ mod tests {
         assert!(Config::default().builder().is_none());
     }
 
-    /// The generic image's system: no file, so no config — birth values and
-    /// the every-member rule.
+    /// The generic image's system: no file, so no config — the values the
+    /// credential bootstraps with, and the every-host rule.
     #[test]
-    fn no_config_is_birth_values_and_rootedness() {
+    fn no_config_is_bootstrap_values_and_rootedness() {
         let config = Config::default();
         assert_eq!(config.log_hosts(&credential()), vec![endpoint(1)]);
         assert_eq!(config.retention(), Retention::Rooted);

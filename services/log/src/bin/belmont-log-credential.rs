@@ -1,14 +1,9 @@
 //! belmont-log-credential — the broker's root credential, rendered. The log
 //! host derives it from the credential systemd hands it and writes the
-//! environment file the broker starts under, in tmpfs, root-only.
-//!
-//! It is a unit of its own rather than the broker's `ExecStartPre` because
-//! systemd reads `EnvironmentFile=` before a unit's first `Exec` runs: a file
-//! the broker itself renders could never be a file the broker reads.
-//!
-//! The same derivation reaches the other two sides without this file: the
-//! seed-holder re-derives it from the seed to dial as root, and members
-//! present accounts of their own. Nothing is copied anywhere.
+//! environment file the broker starts under, in tmpfs, root-only. It is a
+//! unit of its own because systemd reads `EnvironmentFile=` before a unit's
+//! first `Exec` runs: a file the broker itself renders could never be a file
+//! the broker reads.
 
 use std::fs::Permissions;
 use std::io::Write;

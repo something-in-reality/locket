@@ -1,5 +1,5 @@
 //! The log's mesh transport: the broker's own wire over one long-lived iroh
-//! bidi stream on [`crate::ALPN`]. The member half of the log wire — the log
+//! bidi stream on [`crate::ALPN`]. The host half of the log wire — the log
 //! host bridges accepted streams to the broker's loopback socket.
 
 use std::fmt;
@@ -25,7 +25,7 @@ const RESPONSE_HEADER_LENGTH: usize = 8;
 
 /// The largest response this transport will allocate for. The length is a
 /// `u32` off the wire and the peer is whichever endpoint a Deploy fact named,
-/// so a bare `as usize` zero-fills up to 4 GiB of this member's memory on one
+/// so a bare `as usize` zero-fills up to 4 GiB of this host's memory on one
 /// header. The bound clears every real answer by orders of magnitude — a poll
 /// draws a thousand records of protobuf facts — so exceeding it is a peer
 /// claiming something the log does not hold.
@@ -458,12 +458,12 @@ mod tests {
     }
 
     async fn client_to(broker: EndpointAddr) -> MeshClient {
-        let member = Endpoint::builder(presets::Minimal)
+        let host = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .bind()
             .await
             .unwrap();
-        MeshClient::new(member, broker, "user", "credential").with_deadlines(PROOF, PROOF)
+        MeshClient::new(host, broker, "user", "credential").with_deadlines(PROOF, PROOF)
     }
 
     /// The named defect this deadline dissolves: a broker that accepts the

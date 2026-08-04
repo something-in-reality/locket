@@ -1,6 +1,8 @@
+NOTE: STALE!
+
 # belmont
 
-The 012 deploy plane: declared clusters of NixOS hosts, joined by a mesh, converging from a log.
+The 012 deploy layer: declared clusters of NixOS hosts, joined by a mesh, converging from a log.
 `palm` reads `~/infra` (the cluster-data repo), authors the lock, and writes facts; every host runs
 `belmont-nixos`, which derives its identity from a credential at each boot and converges from the
 log. Nothing pushes: palm writes facts, hosts pull what they need.
@@ -71,7 +73,7 @@ closure, age-sealed to the hosts that place them, opened into tmpfs at activatio
 
 ```sh
 palm check   --cluster ~/infra/clusters/dev            # seedless: declaration, tree, lock agree
-palm build   clusters/dev/dev-3 --with-closure --out … # a stamped disk, locally (closure required)
+palm build   clusters/dev/dev-3 --with-closure --out … # a content-addressed disk (closure required)
 palm apply   --cluster … --seed … [--images <dir>]     # lock + cloud; never builds
 palm release --cluster … --seed …                      # publish the Build fact
 palm status  --cluster … --seed …                      # readiness, folded from the log

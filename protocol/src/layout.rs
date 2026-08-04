@@ -4,9 +4,9 @@
 //! drift. This is the one place a second copy means a host that does not
 //! boot.
 //!
-//! Sections speak systemd-repart's vocabulary and serialize under repart's
-//! own key spellings, so what lands in the lock is repart.d sections either
-//! side feeds through without translation.
+//! Sections serialize under systemd-repart's own key spellings, so what lands
+//! in the lock is repart.d sections either side feeds through without
+//! translation.
 
 use std::collections::BTreeMap;
 

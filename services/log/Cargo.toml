@@ -27,7 +27,7 @@ tracing.workspace = true
 zeroize.workspace = true
 
 # The scratch broker every cross-machine proof in the workspace starts
-# (src/fixture.rs). Off for the plane's binaries, on for anyone's tests.
+# (src/fixture.rs). Off for the platform's binaries, on for anyone's tests.
 [features]
 fixture = ["dep:tempfile"]
 

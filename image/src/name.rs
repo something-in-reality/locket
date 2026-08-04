@@ -1,6 +1,6 @@
-//! What an image is called: the host it was stamped for, and its content. The
-//! host half makes a listing readable at a glance; the content half makes the
-//! same bytes stored twice one artifact, so nothing has to remember which
+//! What an image is called: the host it was assembled for, and its content.
+//! The host half makes a listing readable at a glance; the content half makes
+//! the same bytes stored twice one artifact, so nothing has to remember which
 //! image a machine came from.
 
 use std::fmt;
@@ -40,7 +40,7 @@ impl Digest {
         Ok(Digest(hash.finalize().into()))
     }
 
-    /// The name an image of these bytes, stamped for `cluster`/`host`, is
+    /// The name an image of these bytes, assembled for `cluster`/`host`, is
     /// called wherever it is stored.
     pub fn name(&self, cluster: &str, host: &str) -> Result<String> {
         let name = format!(
@@ -49,8 +49,8 @@ impl Digest {
         );
         if name.len() > WIDEST {
             bail!(
-                "the image would be named `{name}`, past the {WIDEST} characters a store gives a \
-                 name — `{cluster}`/`{host}` leaves {} for the two of them",
+                "the image would be named `{name}`, past the {WIDEST} characters a store allows \
+                 — shorten `{cluster}` and `{host}` in cluster.toml to {} together",
                 WIDEST - (name.len() - cluster.len() - host.len())
             );
         }
@@ -91,7 +91,7 @@ mod tests {
     }
 
     /// The host is in the name, so a listing says which machine each image
-    /// was stamped for.
+    /// was assembled for.
     #[test]
     fn the_host_is_in_the_name() {
         let name = digest(b"an image").name("dev", "cloud-1").unwrap();

@@ -1,4 +1,4 @@
-//! The service proof: two members' worth of machinery — a blob on endpoint A,
+//! The service proof: two hosts' worth of the service — a blob on endpoint A,
 //! its fact published through a scratch broker, the fold and the cache booted
 //! on endpoint B, and the bytes reaching B by pull alone.
 
@@ -102,8 +102,8 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let broker = Broker::start();
 
-    // Member A holds the blob and serves it on the object ALPN — a handler
-    // in the daemon's table, which is the only way this crate reaches a wire.
+    // Host A holds the blob and serves it on the object ALPN — a handler in
+    // the daemon's table, which is the only way this crate reaches a wire.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(dir_a.path(), Policy::new(dial(&broker), Retention::Rooted))
         .await
@@ -123,7 +123,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let fact = fact(store_hash, tag.hash, nar.len() as u64);
     log.publish(CLOSURE, &fact).await.unwrap();
 
-    // Member B: empty blob store, the fold, and the cache pointed at A.
+    // Host B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(dir_b.path(), Policy::new(dial(&broker), Retention::Rooted))
         .await
@@ -179,7 +179,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let broker = Broker::start();
 
-    // Member A holds the blob and serves it.
+    // Host A holds the blob and serves it.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(dir_a.path(), Policy::new(dial(&broker), Retention::Rooted))
         .await
@@ -201,7 +201,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     log.publish(CLOSURE, &fact).await.unwrap();
     log.publish(DEPLOY, &deploy("b", &path)).await.unwrap();
 
-    // Member B is the other object host: an empty store, the fold, then one
+    // Host B is the other object host: an empty store, the fold, then one
     // pull once the fold roots the blob.
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(
@@ -272,8 +272,8 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     // naming a closure whose facts never arrive, and a fact whose blob ref is
     // not a hash, each name no blob — so each is warned about and the mark
     // goes on marking what the log does say. Aborting instead would stop GC
-    // on every member for as long as the fact stood, and the topics never
-    // expire and no member may purge them.
+    // on every host for as long as the fact stood, and the topics never
+    // expire and no host may purge them.
     log.publish(
         DEPLOY,
         &deploy("c", &format!("/nix/store/{}-ghost", "z".repeat(32))),
@@ -302,7 +302,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let keep = store_b
         .mark()
         .await
-        .expect("an unresolvable fact aborted every sweep on this member");
+        .expect("an unresolvable fact aborted every sweep on this host");
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
     assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
 }
@@ -316,7 +316,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
 async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it() {
     let broker = Broker::start();
 
-    // Member A built the closure: the blob, its fact, and no Deploy at all.
+    // Host A built the closure: the blob, its fact, and no Deploy at all.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(
         dir_a.path(),
@@ -339,7 +339,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
         .await
         .unwrap();
 
-    // Member B is the other object host: empty store, the fold, its own wire.
+    // Host B is the other object host: empty store, the fold, its own wire.
     let dir_b = tempfile::tempdir().unwrap();
     let store_b = Store::open(
         dir_b.path(),
@@ -368,7 +368,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     // One malformed fact must not take the pass with it: a blob ref that is
     // not a hash names nothing to fetch, and every blob that does have one is
     // still fetched. Propagating it instead would mean no blob is ever
-    // fetched again on this member.
+    // fetched again on this host.
     let mangled = "c".repeat(32);
     log.publish(
         CLOSURE,
@@ -478,7 +478,7 @@ async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
     }
     assert!(
         store.blobs.blobs().has(fresh).await.unwrap(),
-        "the sweep deleted a blob ingest had tagged and no member can fetch back"
+        "the sweep deleted a blob ingest had tagged and no host can fetch back"
     );
     assert!(store.blobs.blobs().has(rooted.hash).await.unwrap());
     // And the reconcile left ingest's tag alone rather than replacing it.

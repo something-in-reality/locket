@@ -1,15 +1,14 @@
-# The credential a machine is born knowing itself by, read by the
-# implementation that reads it at boot. `image/tests/belmont.cred` is
-# what assembly writes into ESP:/loader/credentials/ — the image
-# crate's own test holds it equal to that, byte for byte — and
-# `image/tests/belmont` is the payload systemd must lay under that
-# name for the daemon. `--name=` is the check that matters alongside
-# the tag, and it is asked here by the document every unit's
-# LoadCredentialEncrypted= is rendered from: systemd validates the name
-# the envelope embeds against it, so assembly's envelope, the fixture's
+# The credential a machine bootstraps its identity from, put through the
+# implementation that reads it at boot. `image/tests/belmont.cred` is what
+# assembly writes into ESP:/loader/credentials/ — the image crate's own test
+# holds it equal to that, byte for byte — and `image/tests/belmont` is the
+# payload systemd must lay under that name for the daemon. `--name=` is the
+# check that matters alongside the tag, and it is asked here by the document
+# every unit's LoadCredentialEncrypted= is rendered from: systemd validates
+# the name the file embeds against it, so what assembly writes, the fixture's
 # stem and every unit's read are one name. Under `fakeroot` because
-# systemd-creds routes a non-root caller through io.systemd.Credentials,
-# and a build has no broker to reach.
+# systemd-creds routes a non-root caller through io.systemd.Credentials, and a
+# build has no broker to reach.
 { ... }:
 {
   perSystem =

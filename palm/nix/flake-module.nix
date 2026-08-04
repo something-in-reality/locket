@@ -1,12 +1,12 @@
 # palm's flake face: `flake.lib.composeLock` — the one interpreter,
 # { lock, topology } → nixosConfigurations (compose.nix), with packagesFor
-# supplying the plane's binaries at each host's architecture from what the
+# supplying belmont's own binaries at each host's architecture from what the
 # crates contribute through `workspace.member` — and the operator binary,
 # wrapped over the tools its verbs shell out to: nix for every evaluation
-# and build, git for the data repo's ceremonies, opentofu for the cloud
-# plane. The crate's tests shell `nix` too (`nix hash path` under check,
-# `nix eval` under the compose tests), so palm declares the binary and the
-# evaluation inputs for the shared test runs.
+# and build, git for the data repo, opentofu for the cloud. The crate's
+# tests shell `nix` too (`nix hash path` under check, `nix eval` under the
+# compose tests), so palm declares the binary and the evaluation inputs for
+# the shared test runs.
 {
   inputs,
   withSystem,

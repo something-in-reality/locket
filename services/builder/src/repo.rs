@@ -3,10 +3,10 @@
 //! rev's tree, never a working tree.
 //!
 //! A private repo's credential is nix's own `access-tokens`: the cluster
-//! seals it as a `.secret`, the opener lands it on the builder host before
-//! this daemon starts, and nix.conf includes it. That keeps the mechanism
-//! the fetcher's rather than this module's — a public repo declares nothing
-//! and the fetch is anonymous.
+//! seals it as a `.secret`, activation lands it on the builder host before
+//! this daemon starts, and nix.conf includes it. That keeps the mechanism the
+//! fetcher's rather than this module's — a public repo declares nothing and
+//! the fetch is anonymous.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -45,7 +45,12 @@ pub fn github_slug(url: &str) -> Result<&str> {
     let slug = url
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("git@github.com:"))
-        .with_context(|| format!("{url} is not a github remote"))?;
+        .with_context(|| {
+            format!(
+                "{url} is not a github remote; github is the one transport — set \
+                 `[cluster] repo` to a github url and re-run palm apply"
+            )
+        })?;
     Ok(slug.strip_suffix(".git").unwrap_or(slug))
 }
 

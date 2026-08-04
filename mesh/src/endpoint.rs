@@ -40,5 +40,5 @@ pub async fn dial(endpoint: &Endpoint, id: EndpointId, alpn: &[u8]) -> Result<Co
     endpoint
         .connect(id, alpn)
         .await
-        .with_context(|| format!("dialing {} — is the peer on this network?", id.fmt_short()))
+        .with_context(|| format!("dialing {}", id.fmt_short()))
 }

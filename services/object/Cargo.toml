@@ -20,7 +20,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The proofs stand two members up against a scratch broker: this crate's
+# The proofs stand two hosts up against a scratch broker: this crate's
 # fixture-gated log, and endpoints bound without a relay.
 belmont-log = { path = "../log", features = ["fixture"] }
 iroh.workspace = true

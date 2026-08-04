@@ -32,8 +32,9 @@ fn fixture(root: &Path) {
     write(root, "users/dyl/default.nix", "{ }\n");
 }
 
-/// The same cluster with one cloud host, whose placement is the provider's own
-/// vocabulary — `placement` is what varies between the two spellings below.
+/// The same cluster with one cloud host, whose placement is written in the
+/// provider's own fields — `placement` is what varies between the two
+/// spellings below.
 fn cloud(placement: &str) -> String {
     format!(
         r#"
@@ -87,7 +88,7 @@ fn check_refuses_a_drifted_tree() {
 
     let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
     assert!(
-        format!("{err:#}").contains("palm apply re-authors it"),
+        format!("{err:#}").contains("run palm apply to re-author it"),
         "{err:#}"
     );
 }
@@ -103,7 +104,7 @@ fn check_refuses_a_drifted_declaration() {
 
     let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
     assert!(
-        format!("{err:#}").contains("palm apply re-authors it"),
+        format!("{err:#}").contains("run palm apply to re-author it"),
         "{err:#}"
     );
 }
@@ -120,15 +121,15 @@ fn check_holds_the_pin_to_the_declared_branch() {
     let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
     let err = format!("{err:#}");
     assert!(err.contains("nixos-25.11"), "{err}");
-    assert!(err.contains("re-resolves"), "{err}");
+    assert!(err.contains("re-resolve"), "{err}");
 }
 
-/// A cloud placement is read by the provider whose vocabulary it is, and that
-/// reading is the one the ceremony plans a machine from — so a key spelled
-/// wrong is refused where CI runs rather than at the apply that creates the
-/// instance.
+/// A cloud placement is read by the provider whose fields it is written in,
+/// and that reading is the one an apply plans a machine from — so a key
+/// spelled wrong is refused where CI runs rather than at the apply that
+/// creates the instance.
 #[test]
-fn check_refuses_a_placement_the_ceremony_could_not_plan() {
+fn check_refuses_a_placement_an_apply_could_not_plan() {
     let repo = tempfile::tempdir().expect("tempdir");
     fixture(repo.path());
     let placed = r#"{ cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a" }"#;
@@ -160,5 +161,8 @@ fn check_names_a_missing_lock() {
     fixture(repo.path());
 
     let err = palm::check::check(&repo.path().join("clusters/dev")).expect_err("check refuses");
-    assert!(format!("{err:#}").contains("authored"), "{err:#}");
+    assert!(
+        format!("{err:#}").contains("run palm apply to author it"),
+        "{err:#}"
+    );
 }
