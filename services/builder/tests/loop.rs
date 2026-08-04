@@ -1,5 +1,5 @@
-//! The loop's proof: BUILD in, CLOSURE and DEPLOY out, with the durability
-//! wait exercised against a second holder over a real wire. The chain is a
+//! The loop's test: BUILD in, CLOSURE and DEPLOY out, with the durability
+//! wait exercised against a second replica over a real wire. The chain is a
 //! fake — the sandbox holds no nix — so what runs here is exactly the build
 //! task's own code: the fold, the dueness derivation, the publishes, and the
 //! wait watching the other object host pull the closure it was just told
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use belmont_log::fixture::Broker;
 use belmont_log::{At, Log, ROOT_USER};
-use builder::{Built, Deps, Wait};
+use builder::{BuildOutput, Deps, WaitConfig};
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use iroh_blobs::Hash;
 use mesh::Handlers;
@@ -53,8 +53,8 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 
 /// The chain, faked at its boundary: one path per (host, revision), its NAR
 /// entering the builder's store and its fact handcrafted — what the real
-/// chain's build+sign+ingest yields, without nix.
-struct Fake {
+/// chain's build+sign+ingest results, without nix.
+struct FakeBuild {
     store: Store,
     hosts: Vec<String>,
 }
@@ -63,12 +63,17 @@ fn store_hash(host: &str, revision: &str) -> String {
     hex::encode(Hash::new(format!("{host}-{revision}")).as_bytes())[..32].to_string()
 }
 
-impl builder::Build for Fake {
+impl builder::Build for FakeBuild {
     async fn hosts(&self, _revision: &str) -> Result<Vec<String>> {
         Ok(self.hosts.clone())
     }
 
-    async fn produce(&self, revision: &str, _topology: &Topology, host: &str) -> Result<Built> {
+    async fn closure(
+        &self,
+        revision: &str,
+        _topology: &Topology,
+        host: &str,
+    ) -> Result<BuildOutput> {
         let nar = format!("{host} at {revision} ").into_bytes().repeat(500);
         let held = self.store.blobs.add_bytes(nar.clone()).temp_tag().await?;
         let blob = held.hash();
@@ -78,7 +83,7 @@ impl builder::Build for Fake {
             .set(object::root_tag(&blob), blob)
             .await?;
         let store_hash = store_hash(host, revision);
-        Ok(Built {
+        Ok(BuildOutput {
             toplevel: format!("/nix/store/{store_hash}-toplevel"),
             // This chain writes its own persistent tag above, so it hands the
             // build task nothing left to root.
@@ -102,7 +107,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     let broker = Broker::start();
 
     // The builder is one of two object hosts — its store receives what it
-    // builds; the other holder pulls over the wire before any Deploy exists.
+    // builds; the other replica pulls over the wire before any Deploy exists.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(
         dir_a.path(),
@@ -132,7 +137,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
     let follow_log = open(&broker).await;
     tokio::spawn(async move { folding.follow(&follow_log).await });
 
-    // The topology BUILD carries: both holders, some log host.
+    // The topology BUILD carries: both replicas, some log host.
     let topology = Topology::of(&[ep_a.id()], &[ep_a.id(), ep_b.id()]);
     let log = open(&broker).await;
     log.publish(
@@ -150,11 +155,11 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         endpoint: ep_a.clone(),
         store: store_a.clone(),
         publisher: open(&broker).await,
-        produce: Fake {
+        build: FakeBuild {
             store: store_a.clone(),
             hosts: vec!["h1".into(), "h2".into()],
         },
-        wait: Wait {
+        wait: WaitConfig {
             poll: Duration::from_millis(100),
             stall: Duration::from_secs(20),
         },
@@ -166,7 +171,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         }
     });
 
-    // The wait is real: the other holder is not pulling yet, so the build
+    // The wait is real: the other replica is not pulling yet, so the build
     // task publishes the first closure's facts and then withholds every
     // Deploy.
     let reader = open(&broker).await;
@@ -180,7 +185,7 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
         "a deploy landed while an object host lacked the closure"
     );
 
-    // The holder starts pulling — replicate's loop on a fast tick — and the
+    // The replica starts pulling — replicate's loop on a fast tick — and the
     // deploys follow.
     {
         let (store, ep) = (store_b.clone(), ep_b.clone());
@@ -215,12 +220,12 @@ async fn the_loop_folds_a_build_into_closures_and_deploys() {
             deploy.closure,
             format!("/nix/store/{}-toplevel", store_hash(&deploy.host, "rev-1"))
         );
-        // Topology rides the fact verbatim from the BUILD that carried it.
+        // Topology is carried in the fact verbatim from the BUILD that named it.
         assert_eq!(deploy.topology.as_ref(), Some(&topology));
     }
-    // The wait held: by each Deploy's publication the other holder held the
+    // The wait held: by each Deploy's publication the other replica held the
     // closure — the assertion is retrospective but the ordering is the build
-    // task's, and a violated wait would have deployed before the pull loop
+    // task's, and a violated wait would have deployed before the fetch loop
     // could fetch.
     for deploy in &deploys {
         let hash = store_hash(&deploy.host, "rev-1");

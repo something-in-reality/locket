@@ -34,21 +34,22 @@ const MAX_RESPONSE: u32 = 64 * 1024 * 1024;
 /// How long reaching the broker across the mesh may take — the connect and
 /// the stream open together. An unreachable log host costs this much per
 /// attempt, never a hang.
-const DIAL: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one whole exchange — the request written, the response read —
-/// may take. A broker that accepted the stream and then wedged costs this
+/// may take. A broker that accepted the stream and then hung costs this
 /// much: the connection is closed as failed, the caller sees a transport
 /// error, and the one-reconnect contract below takes over.
 const EXCHANGE: Duration = Duration::from_secs(30);
 
-/// The whole of one heal, worst case — every deadline
+/// The whole of one reconnect, worst case — every deadline
 /// [`send_raw_with_response`](BinaryTransport::send_raw_with_response) can
 /// spend before it answers: the exchange that failed, the re-dial, the login
-/// the reconnect rides, and the one retry. The client's own bound clears
+/// the reconnect carries, and the one retry. The client's own bound clears
 /// this ([`crate::client`]), so nothing layered above the transport can cut
-/// a heal into a timeout of its own.
-pub(crate) const HEAL: Duration = Duration::from_secs(EXCHANGE.as_secs() * 3 + DIAL.as_secs());
+/// a reconnect into a timeout of its own.
+pub(crate) const RECONNECT: Duration =
+    Duration::from_secs(EXCHANGE.as_secs() * 3 + CONNECT_TIMEOUT.as_secs());
 
 /// One connection's exchange path. Requests and responses interleave
 /// strictly: the lock on the containing `Option` serializes whole exchanges.
@@ -69,24 +70,24 @@ pub(crate) struct MeshClient {
     stream: Arc<Mutex<Option<Stream>>>,
     state: Mutex<ClientState>,
     events: (Sender<DiagnosticEvent>, Receiver<DiagnosticEvent>),
-    /// The transport's two deadlines — [`DIAL`] and [`EXCHANGE`] in
+    /// The transport's two deadlines — [`CONNECT_TIMEOUT`] and [`EXCHANGE`] in
     /// production; a test wedging a broker shortens them.
     dial: Duration,
     exchange: Duration,
-    /// Held while the one reconnect runs. The reconnect's own login rides
-    /// `send_raw_with_response` too, so without this flag a broker that
+    /// Held while the one reconnect runs. The reconnect's own login goes
+    /// through `send_raw_with_response` too, so without this flag a broker that
     /// dials but never answers would recurse reconnects without bound.
-    /// [`Healing`] owns its lifetime.
-    healing: AtomicBool,
+    /// [`Reconnecting`] owns its lifetime.
+    reconnecting: AtomicBool,
 }
 
-/// The healing flag raised, and lowered however the reconnect ends — the
+/// The reconnect flag raised, and lowered however the reconnect ends — the
 /// retry's answer, an error on the way out, or the drop a cancelled caller
 /// leaves behind. A flag left raised is a client that can never reconnect
 /// again, so the lowering belongs to a drop rather than to a path.
-struct Healing<'a>(&'a AtomicBool);
+struct Reconnecting<'a>(&'a AtomicBool);
 
-impl Drop for Healing<'_> {
+impl Drop for Reconnecting<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
@@ -118,13 +119,13 @@ impl MeshClient {
             stream: Arc::new(Mutex::new(None)),
             state: Mutex::new(ClientState::Disconnected),
             events: (sender, receiver),
-            dial: DIAL,
+            dial: CONNECT_TIMEOUT,
             exchange: EXCHANGE,
-            healing: AtomicBool::new(false),
+            reconnecting: AtomicBool::new(false),
         }
     }
 
-    /// Shorten the deadlines so a proof can wedge a broker without waiting
+    /// Shorten the deadlines so a test can hold a broker unresponsive without waiting
     /// out the production values.
     #[cfg(test)]
     fn with_deadlines(mut self, dial: Duration, exchange: Duration) -> Self {
@@ -274,7 +275,7 @@ impl MeshClient {
                 }
                 Ok(answer) => answer,
                 // A broker that took the request and never answered has
-                // wedged this stream for every exchange behind it: the
+                // stalled this stream for every exchange behind it: the
                 // connection is failed here, under the same lock the
                 // exchange held, so the one-reconnect contract opens a
                 // fresh one.
@@ -312,10 +313,10 @@ impl BinaryTransport for MeshClient {
         match self.send_raw(code, payload.clone()).await {
             // One reconnect, one retry — the reference transport's contract.
             // The flag holds the "one": the reconnect's login lands back
-            // here, and a failure inside the healing pass surfaces instead
+            // here, and a failure inside the reconnecting pass surfaces instead
             // of opening another.
-            Err(e) if recoverable(&e) && !self.healing.swap(true, Ordering::SeqCst) => {
-                let _healing = Healing(&self.healing);
+            Err(e) if recoverable(&e) && !self.reconnecting.swap(true, Ordering::SeqCst) => {
+                let _reconnecting = Reconnecting(&self.reconnecting);
                 self.disconnect().await?;
                 self.connect().await?;
                 self.send_raw(code, payload).await
@@ -394,7 +395,7 @@ fn request(code: u32, payload: &[u8]) -> Vec<u8> {
 
 /// The payload length a response header claims, refused past
 /// [`MAX_RESPONSE`]: the peer's claim is named, and nothing is allocated on
-/// a peer's word alone.
+/// a peer's claim alone.
 fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> {
     if length > MAX_RESPONSE {
         error!(
@@ -421,22 +422,22 @@ mod tests {
 
     use super::*;
 
-    /// The deadlines both proofs run at — long enough to tell one leg of a
-    /// heal from the next, short enough to wait out.
-    const PROOF: Duration = Duration::from_millis(300);
+    /// The deadlines both tests run at — long enough to tell one leg of a
+    /// reconnect from the next, short enough to wait out.
+    const TEST_DEADLINE: Duration = Duration::from_millis(300);
 
-    /// A broker that accepts the stream and answers nothing — the wedge both
-    /// proofs stand a client against.
-    async fn wedged_broker() -> EndpointAddr {
-        let home = Endpoint::builder(presets::Minimal)
+    /// A broker that accepts the stream and answers nothing — what both
+    /// tests stand a client against.
+    async fn unresponsive_broker() -> EndpointAddr {
+        let server = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .alpns(vec![crate::ALPN.to_vec()])
             .bind()
             .await
             .unwrap();
-        let addr = home.addr();
+        let addr = server.addr();
         tokio::spawn(async move {
-            while let Some(incoming) = home.accept().await {
+            while let Some(incoming) = server.accept().await {
                 tokio::spawn(async move {
                     let Ok(connection) = incoming.await else {
                         return;
@@ -444,8 +445,8 @@ mod tests {
                     while let Ok((send, mut recv)) = connection.accept_bi().await {
                         tokio::spawn(async move {
                             // The send half is held open: dropping it would
-                            // finish the peer's read, and a wedge answers
-                            // with silence, not an end.
+                            // finish the peer's read, and an unresponsive
+                            // broker answers with silence, not an end.
                             let _held = send;
                             let mut buf = [0u8; 1024];
                             while recv.read(&mut buf).await.ok().flatten().is_some() {}
@@ -463,37 +464,42 @@ mod tests {
             .bind()
             .await
             .unwrap();
-        MeshClient::new(host, broker, "user", "credential").with_deadlines(PROOF, PROOF)
+        MeshClient::new(host, broker, "user", "credential")
+            .with_deadlines(TEST_DEADLINE, TEST_DEADLINE)
     }
 
     /// The named defect this deadline dissolves: a broker that accepts the
     /// stream and answers nothing. Every exchange — the login here — costs
-    /// [`EXCHANGE`] (shortened for the proof), the connection is failed, the
+    /// [`EXCHANGE`] (shortened for the test), the connection is failed, the
     /// one reconnect is tried, and the caller gets an error rather than a
     /// hang.
     #[tokio::test]
-    async fn a_wedged_broker_costs_the_deadline_not_a_hang() {
-        let client = client_to(wedged_broker().await).await;
+    async fn an_unresponsive_broker_costs_the_deadline_not_a_hang() {
+        let client = client_to(unresponsive_broker().await).await;
         let started = Instant::now();
         MeshClient::connect(&client).await.unwrap_err();
         let elapsed = started.elapsed();
         // One exchange timed out, the reconnect's retry timed out again —
         // and nothing waited past the two deadlines plus slack.
-        assert!(elapsed >= PROOF, "returned before the deadline");
+        assert!(elapsed >= TEST_DEADLINE, "returned before the deadline");
         assert!(elapsed < Duration::from_secs(10), "hung for {elapsed:?}");
     }
 
-    /// A caller cut mid-heal leaves the client healable. The cut lands after
+    /// A caller cut mid-reconnect leaves the client able to reconnect. The cut lands
+    /// after
     /// the login's exchange has failed and the reconnect has raised the
     /// flag; the drop lowers it, so a later exchange still gets its one
     /// reconnect instead of meeting a client latched against dialing again.
     #[tokio::test]
-    async fn a_cancelled_heal_lowers_the_flag() {
-        let client = client_to(wedged_broker().await).await;
-        tokio::time::timeout(PROOF + PROOF / 2, MeshClient::connect(&client))
-            .await
-            .unwrap_err();
-        assert!(!client.healing.load(Ordering::SeqCst));
+    async fn a_cancelled_reconnect_lowers_the_flag() {
+        let client = client_to(unresponsive_broker().await).await;
+        tokio::time::timeout(
+            TEST_DEADLINE + TEST_DEADLINE / 2,
+            MeshClient::connect(&client),
+        )
+        .await
+        .unwrap_err();
+        assert!(!client.reconnecting.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -518,7 +524,7 @@ mod tests {
 
     /// The length is a `u32` a peer chose, and the peer is whichever endpoint
     /// a Deploy fact named: a claim past the bound is refused before a byte is
-    /// allocated for it, and the claim itself rides the refusal.
+    /// allocated for it, and the claim itself is named in the refusal.
     #[test]
     fn a_response_past_the_bound_is_refused_rather_than_allocated() {
         let broker = iroh::SecretKey::from_bytes(&[3u8; 32]).public();

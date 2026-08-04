@@ -1,5 +1,5 @@
 //! `palm release` — publish `Build { revision, topology }` for remote main.
-//! Topology rides the fact: the endpoints are derived from the seed here,
+//! Topology is carried in the fact: the endpoints are derived from the seed here,
 //! and the builder — which holds no seed — renders them into the host
 //! configs it builds. From the fact on, the cluster builds and deploys
 //! itself; palm dials nothing but the log.
@@ -52,7 +52,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     runtime.block_on(async {
         let log = dial::log(seed, &resolved.lock).await?;
         // Hosts authenticate as themselves and the broker cannot derive what
-        // they present, so the seed-holder gives each its account here —
+        // they present, so the seed owner gives each its account here —
         // before the fact that sets them converging, so a host added to the
         // declaration can read the build that names it.
         dial::provision(seed, &resolved.lock, &log).await?;
@@ -65,7 +65,7 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
         })
     })?;
     println!(
-        "build {} published — the cluster takes it from here",
+        "build {} published — hosts converge from the log",
         repo::short(&rev)
     );
     Ok(())

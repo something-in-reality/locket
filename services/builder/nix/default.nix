@@ -1,7 +1,7 @@
 # The builder host: nix tuned to the lock's declared knobs, binfmt for
 # every system the lock names except this host's own, and the daemon's build
-# environment — the declared remote rides the daemon's config
-# (belmont-nixos/nix), the belmont source rides the unit's environment
+# environment — the declared remote is carried in the daemon's config
+# (belmont-nixos/nix), the belmont source is carried in the unit's environment
 # here. Placement is the composer's (palm/nix/compose.nix): the module is
 # selected exactly for hosts in the lock's builder service, so it carries
 # no am-I-this-host guard, and every option is required — the lock always
@@ -17,7 +17,7 @@
     jobs = lib.mkOption {
       type = lib.types.ints.unsigned;
       example = 2;
-      description = "Concurrent derivations (nix.settings.max-jobs) — the lock's word, also handed to each build as --max-jobs.";
+      description = "Concurrent derivations (nix.settings.max-jobs) — from the lock, also passed to each build as --max-jobs.";
     };
     cores = lib.mkOption {
       type = lib.types.ints.unsigned;
@@ -39,7 +39,7 @@
     };
     flake = lib.mkOption {
       type = lib.types.str;
-      description = "The belmont source the builder evaluates composeLock from — the revision that built this daemon, riding the closure.";
+      description = "The belmont source the builder evaluates composeLock from — the revision that built this daemon, carried in the closure.";
     };
     trusted = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -59,7 +59,7 @@
         # The builder's every nix invocation — flake prefetch, build --expr,
         # store sign — is flakes-shaped; the builder host grants that itself
         # rather than leaning on a settings selection. The fetch of a private
-        # data repo rides nix's own `access-tokens`, which the cluster
+        # data repo uses nix's own `access-tokens`, which the cluster
         # declares as a sealed file activation lands and nix.conf includes; a
         # public repo declares none and the fetch is anonymous.
         experimental-features = [

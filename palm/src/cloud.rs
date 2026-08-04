@@ -1,4 +1,4 @@
-//! The cloud arm: a host whose disk we cannot write is stood up from an image
+//! The cloud module: a host whose disk we cannot write is stood up from an image
 //! the provider holds. Palm owns content — the artifact store, the tarball,
 //! the image — content-addressed and idempotent by name; tofu owns the
 //! network and the instances, and runs stateless because desired comes from
@@ -34,7 +34,7 @@ pub const HOST: &str = "host";
 
 /// What a provider serves palm above the tofu render.
 ///
-/// The ruling's four operations are the artifact chain — ensure the store,
+/// The trait's four operations are the artifact chain — ensure the store,
 /// upload an artifact, ensure an image from it, and read what exists. Reading
 /// is one call and all-or-nothing on purpose: the delta drives deletion as
 /// well as creation, so a partial read that looked like emptiness would
@@ -127,7 +127,7 @@ pub enum ImageState {
     Failed,
 }
 
-/// A cloud host as the arm needs it: what the lock declares for it, and the
+/// A cloud host as this module needs it: what the lock declares for it, and the
 /// image the lock records it is stood up from.
 pub struct CloudHost<'a> {
     pub name: &'a str,
@@ -376,8 +376,8 @@ pub fn tofu(document: &str) -> Result<()> {
         .is_err()
     {
         bail!(
-            "`tofu` is not on PATH; the cloud arm renders for opentofu — run palm apply from \
-             `nix develop`, which carries it"
+            "`tofu` is not on PATH; palm renders OpenTofu configuration for the cloud — run \
+             palm apply from `nix develop`, which carries it"
         );
     }
 
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(orphans, [&actual[1]]);
     }
 
-    /// Nothing desired, everything held: the arm that decommissions a cluster
+    /// Nothing desired, everything held: the path that decommissions a cluster
     /// whose last cloud host was dropped.
     #[test]
     fn an_empty_desired_set_orphans_everything() {

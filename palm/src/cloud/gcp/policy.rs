@@ -4,7 +4,7 @@
 //! region derives from the hosts' zones and the project from the environment,
 //! so neither appears here.
 
-/// The boot disk's floor, in gigabytes, when a placement declares no
+/// The boot disk's minimum size, in gigabytes, when a placement declares no
 /// `disk-gb`. The pool is the last partition and grows into whatever disk the
 /// machine turns out to have, so this is a minimum and never a claim: the
 /// render raises it to the image's own size whenever that is larger.
@@ -24,8 +24,8 @@ pub const CIDR: &str = "10.0.0.0/20";
 
 /// The firewall is the mesh, stated: ingress from anywhere, QUIC's protocol
 /// and no port, because a host's port is ephemeral. No tags and no ssh — the
-/// serial console is the one out-of-band route. A cluster that narrowed this
-/// would not run, so it is not a knob.
+/// serial console is the only out-of-band route. These are constants: a
+/// cluster that narrowed them would not run.
 pub const MESH_DIRECTION: &str = "INGRESS";
 pub const MESH_SOURCE: &str = "0.0.0.0/0";
 pub const MESH_PROTOCOL: &str = "udp";
@@ -43,14 +43,14 @@ pub const EXTERNAL_IP: &str = "ephemeral";
 /// they are what makes the console's attestation readable.
 pub const SECURE_BOOT: bool = false;
 
-/// The one guest feature the image claims. The disk boots through
+/// The guest feature the image claims. The disk boots through
 /// systemd-stub, which is UEFI and nothing else; SECURE_BOOT is never
 /// claimed, for the reason above.
 pub const UEFI_COMPATIBLE: &str = "UEFI_COMPATIBLE";
 
 /// The serial console, enabled and logged on every instance. It is what an
-/// operator has when the mesh is what is broken, and the guest is built to
-/// speak on it (`belmont-nixos/nix/boot.nix` puts the kernel on ttyS0).
+/// operator has when the mesh is down, and the guest is built to
+/// log to it (`belmont-nixos/nix/boot.nix` puts the kernel on ttyS0).
 pub const SERIAL_ENABLE: &str = "serial-port-enable";
 pub const SERIAL_LOGGING: &str = "serial-port-logging-enable";
 

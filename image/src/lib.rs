@@ -1,7 +1,7 @@
 //! Disk assembly: a GPT disk carrying this host's UKI, the credential that
 //! gives it its identity, and the closure the UKI names — what a host with no
 //! log to read bootstraps from. Written to a device for metal, uploaded as an
-//! image for cloud; from the machine's side there is no difference. The shape
+//! image for cloud; from the machine's side there is no difference. The layout
 //! of the disk is [`protocol::Layout`], read here and by the module that
 //! mounts the pool and grows it on first boot.
 
@@ -29,8 +29,7 @@ pub struct Parts<'a> {
     pub uki: &'a Path,
     /// This host's identity: the root every key derives from, and the log
     /// endpoints it bootstraps with. The UKI beside it in the ESP is this
-    /// host's too; this is what makes it *this* host rather than a machine
-    /// running its closure.
+    /// host's too; the pairing is what makes the disk this specific host.
     pub credential: &'a Credential,
     /// A pool filesystem holding the closure the UKI names, so the host can
     /// converge before its cluster can serve it. It arrives whole from the
@@ -459,7 +458,7 @@ mod tests {
     }
 
     /// A layout that fixes no ESP size is a disk assembly would have to guess
-    /// the shape of.
+    /// the partition sizes of.
     #[test]
     fn an_unsized_esp_is_refused() {
         let dir = tempfile::tempdir().unwrap();

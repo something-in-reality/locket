@@ -51,7 +51,7 @@ pub fn verify(cluster: &Path) -> Result<Resolved> {
             resolved.manifest.cluster.nixpkgs
         );
     }
-    if resolved.rendered != committed {
+    if resolved.lock_json != committed {
         bail!(
             "cluster `{name}`: the committed lock differs from the one this declaration \
              authors — run palm apply to re-author it"

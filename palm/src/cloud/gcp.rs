@@ -217,14 +217,14 @@ fn region(instances: &[render::Instance]) -> Result<Option<String>> {
 pub(crate) struct Placed {
     zone: String,
     machine_type: String,
-    /// The boot disk's floor. Optional, because the floor already gives way
+    /// The boot disk's minimum size. Optional, because the minimum already gives way
     /// to the image's own size — so a required key here would ask every host
     /// to restate a number that is never a claim about what it gets.
     disk_gb: u64,
 }
 
 /// A gcp placement, read whole: every key this provider takes, the type it
-/// takes each as, and nothing else. Pure, and the one reading there is — the
+/// takes each as, and nothing else. Pure, and the only reading — the
 /// converge below plans from it and `check` validates through it, so a typo is
 /// refused in CI rather than part-way through an apply.
 pub(crate) fn placement(host: &str, declared: &BTreeMap<String, String>) -> Result<Placed> {
@@ -242,7 +242,7 @@ pub(crate) fn placement(host: &str, declared: &BTreeMap<String, String>) -> Resu
     let disk_gb = match fields.remove(DISK_GB) {
         Some(declared) => declared.parse().with_context(|| {
             format!(
-                "host `{host}`: `{DISK_GB} = \"{declared}\"`; the boot disk's floor is a whole \
+                "host `{host}`: `{DISK_GB} = \"{declared}\"`; the boot disk's minimum size is a whole \
                  number of gigabytes — write it as one, then run palm check"
             )
         })?,
@@ -293,7 +293,7 @@ impl Gcp {
         })
     }
 
-    /// The token this request rides, minted again when the held one has been
+    /// The token this request carries, generated again when the held one has been
     /// held long enough that the api would refuse it.
     fn token(&self) -> Result<Zeroizing<String>> {
         self.bearer.token(&self.http)
@@ -785,7 +785,7 @@ fn image_state(row: &Value) -> ImageState {
     }
 }
 
-/// The word the image resource takes for an architecture.
+/// The name the image resource takes for an architecture.
 fn architecture(architecture: Architecture) -> &'static str {
     match architecture {
         Architecture::X86_64 => "X86_64",
@@ -901,7 +901,7 @@ fn read(response: Response, what: &str) -> Result<Value> {
 /// hour and an apply's own bounds are longer than that — two thirty-minute
 /// operation waits and an upload of gigabytes — so the token is held here and
 /// minted again once it is old. One place holds the refresh credential, and no
-/// request rides a token past its life.
+/// request carries a token past its life.
 struct Bearer {
     adc: Adc,
     held: std::cell::RefCell<(Zeroizing<String>, std::time::Instant)>,
@@ -1178,7 +1178,7 @@ mod tests {
         );
     }
 
-    /// The plan's disk: the placement's floor, raised to the image when the
+    /// The plan's disk: the placement's minimum, raised to the image when the
     /// image is bigger, and an unknown key refused by name.
     #[test]
     fn the_boot_disk_floor_is_declared_and_optional() {

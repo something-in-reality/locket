@@ -15,24 +15,24 @@ pub struct Peers {
 }
 
 impl Peers {
-    /// The object hosts a [`Topology`] names, read as `us`.
-    pub fn of(topology: &Topology, us: EndpointId) -> Result<Self> {
+    /// The object hosts a [`Topology`] names, read against `local_id`.
+    pub fn of(topology: &Topology, local_id: EndpointId) -> Result<Self> {
         Ok(Self::among(
             topology
                 .object_endpoints()?
                 .into_iter()
                 .map(EndpointAddr::new),
-            us,
+            local_id,
         ))
     }
 
     /// The same read over an explicit list; [`of`](Peers::of) is the wire's
     /// spelling of it. An address carrying more than an id is the caller's to
     /// supply and this crate's to use verbatim.
-    pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, us: EndpointId) -> Self {
+    pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, local_id: EndpointId) -> Self {
         let mut peers = Self::default();
         for host in hosts {
-            if host.id == us {
+            if host.id == local_id {
                 peers.hosting = true;
             } else {
                 peers.others.push(host);
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mangled_topology_is_refused() {
+    fn a_malformed_topology_is_refused() {
         let topology = Topology {
             log: vec![],
             object: vec![vec![7; 31]],

@@ -1,5 +1,5 @@
-//! The one reader: walk the repo, validate the declaration, render it into
-//! the lock. Pure but for `Resolved::commit`, the one write it owns. The
+//! The reader: walk the repo, validate the declaration, render it into the
+//! lock. Pure but for `Resolved::commit`, the write it owns. The
 //! pins are the caller's — `apply` resolves them, `check` re-derives what it
 //! can — so resolution itself is seedless and networkless.
 
@@ -38,15 +38,16 @@ pub struct Resolved {
     /// The manifest the lock was read from, retained for renders that act on
     /// declarations directly (cloud placement).
     pub manifest: Manifest,
-    /// The lock's committed text and whether it differs on disk.
-    pub rendered: String,
+    /// The lock's committed JSON text; `changed` says whether it differs
+    /// from the copy on disk.
+    pub lock_json: String,
     pub path: PathBuf,
     pub changed: bool,
     pub root: PathBuf,
 }
 
 impl Resolved {
-    /// The product line: what the cluster resolved to.
+    /// The summary line printed after resolving.
     pub fn report(&self) {
         println!(
             "cluster `{}`: {} hosts{} → {}",
@@ -66,7 +67,7 @@ impl Resolved {
         if !self.changed {
             return Ok(());
         }
-        fs::write(&self.path, &self.rendered)
+        fs::write(&self.path, &self.lock_json)
             .with_context(|| format!("writing {}", self.path.display()))
     }
 }
@@ -136,15 +137,15 @@ pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
     // `apply` plans a machine from is the reading `check` refuses a typo by.
     crate::cloud::validate(&lock)?;
 
-    let rendered = lock.to_json()?;
+    let lock_json = lock.to_json()?;
     let path = root.join("clusters").join(&name).join("cluster.lock");
     let changed = fs::read_to_string(&path)
-        .map(|old| old != rendered)
+        .map(|old| old != lock_json)
         .unwrap_or(true);
     Ok(Resolved {
         lock,
         manifest,
-        rendered,
+        lock_json,
         path,
         changed,
         root,
@@ -156,8 +157,8 @@ fn resolve_host(root: &Path, host: &str, decl: &NixosHost, image: Option<Image>)
         names.iter().map(|n| n.as_str().to_string()).collect()
     };
     let users = list(&decl.users);
-    // A `home/` tree outside `users/` fans to each human on the host.
-    let humans: Vec<String> = users.iter().filter(|u| *u != "root").cloned().collect();
+    // A `home/` tree outside `users/` is placed for each non-root user.
+    let non_root: Vec<String> = users.iter().filter(|u| *u != "root").cloned().collect();
 
     let mut files = Vec::new();
     for (kind, selections) in [
@@ -167,7 +168,7 @@ fn resolve_host(root: &Path, host: &str, decl: &NixosHost, image: Option<Image>)
     ] {
         for name in selections {
             files.extend(
-                tree::placed_files(root, kind, name.as_str(), &humans)
+                tree::placed_files(root, kind, name.as_str(), &non_root)
                     .with_context(|| format!("host `{host}`"))?,
             );
         }

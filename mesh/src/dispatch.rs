@@ -1,7 +1,7 @@
 //! ALPN → handler dispatch. The table is data registered at construction —
 //! mesh hardcodes no protocol. The NixOS daemon registers its loopback
 //! bridge, embedded registers wasm guests; runtime plugs in as a handler
-//! source, not as the host.
+//! source, alongside the others.
 
 use anyhow::{Result, bail};
 use iroh::Endpoint;
@@ -61,9 +61,9 @@ mod tests {
     /// Answers every stream with one tag byte — enough to see which handler
     /// a connection reached.
     #[derive(Debug)]
-    struct Reply(u8);
+    struct EchoHandler(u8);
 
-    impl ProtocolHandler for Reply {
+    impl ProtocolHandler for EchoHandler {
         async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
             while let Ok((mut send, mut recv)) = connection.accept_bi().await {
                 recv.read_to_end(1).await.map_err(AcceptError::from_err)?;
@@ -91,8 +91,8 @@ mod tests {
         let server = local_endpoint().await?;
         let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
         let router = Handlers::new()
-            .route("test/a", Reply(b'a'))
-            .route("test/b", Reply(b'b'))
+            .route("test/a", EchoHandler(b'a'))
+            .route("test/b", EchoHandler(b'b'))
             .serve(server)?;
 
         let client = local_endpoint().await?;
@@ -117,8 +117,8 @@ mod tests {
     async fn a_double_claim_is_refused() -> Result<()> {
         let endpoint = local_endpoint().await?;
         let err = Handlers::new()
-            .route("test/a", Reply(b'a'))
-            .route("test/a", Reply(b'b'))
+            .route("test/a", EchoHandler(b'a'))
+            .route("test/a", EchoHandler(b'b'))
             .serve(endpoint.clone())
             .unwrap_err();
         assert!(err.to_string().contains("test/a"), "{err}");

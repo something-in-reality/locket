@@ -1,4 +1,4 @@
-//! The four log messages: every fact rides the log as protobuf bytes under a
+//! The four log messages: every fact is carried on the log as protobuf bytes under a
 //! content type naming the message.
 
 use anyhow::{Context, Result};
@@ -18,23 +18,23 @@ pub const STATUS: &str = "status";
 pub const CLOSURE: &str = "closure";
 
 /// The platform's own four topics, reserved by name. A guest's grant reaches
-/// none of them: the runtime's send gate refuses these names whatever an app
+/// none of them: the runtime's send path refuses these names whatever an app
 /// manifest asks for, so an app cannot publish where the platform's facts
 /// live.
 pub const TOPICS: [&str; 4] = [BUILD, DEPLOY, STATUS, CLOSURE];
 
-/// A log payload: a protobuf message whose type name rides the event as its
-/// content type — the one encoding for everything on the log.
+/// A log payload: a protobuf message whose type name is carried on the event as its
+/// content type — the encoding for everything on the log.
 pub trait Payload: prost::Message + prost::Name + Default {}
 impl<T: prost::Message + prost::Name + Default> Payload for T {}
 
-/// The content type an `M` rides under.
+/// The content type an `M` is carried under.
 pub fn content_type<M: prost::Name>() -> String {
     content_type_for(&M::full_name())
 }
 
-/// The one payload encoding on the log: the content type names the protobuf
-/// message. Kept string-first for the floor that relays foreign payloads
+/// The payload encoding on the log: the content type names the protobuf
+/// message. Kept string-first for the runtime that relays foreign payloads
 /// (wasi:messaging) verbatim; [`content_type`] is the typed front.
 pub fn content_type_for(full_name: &str) -> String {
     format!("application/x-protobuf; type={full_name}")
@@ -43,7 +43,7 @@ pub fn content_type_for(full_name: &str) -> String {
 /// [`content_type_for`] read backwards: the message a content type names, or
 /// `None` when it names none. The name ends where the media type's next
 /// parameter begins, so a payload that arrives carrying more of them — the
-/// floor relays foreign content types verbatim — still names its message.
+/// runtime relays foreign content types verbatim — still names its message.
 pub fn message_name(content_type: &str) -> Option<&str> {
     let name = content_type.split_once("type=")?.1;
     Some(name.split(';').next().unwrap_or(name).trim())
@@ -51,7 +51,7 @@ pub fn message_name(content_type: &str) -> Option<&str> {
 
 impl Status {
     /// The fact that `host` acted on its instruction — the constructor is how
-    /// an outcome never rides as `OUTCOME_UNSPECIFIED`.
+    /// an outcome is never published as `OUTCOME_UNSPECIFIED`.
     pub fn of(
         host: impl Into<String>,
         closure: impl Into<String>,
@@ -83,7 +83,7 @@ impl Topology {
         endpoints("log", &self.log)
     }
 
-    /// The object holders' endpoints, parsed.
+    /// The object replicas' endpoints, parsed.
     pub fn object_endpoints(&self) -> Result<Vec<EndpointId>> {
         endpoints("object", &self.object)
     }
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mangled_endpoint_is_refused_with_its_field_named() {
+    fn a_malformed_endpoint_is_refused_with_its_field_named() {
         let topology = Topology {
             log: vec![vec![7; 31]],
             object: vec![],
@@ -227,8 +227,8 @@ mod tests {
         assert_eq!(build.encode_to_vec(), expected);
     }
 
-    /// The closure fact's tags, spelled out — every field of the one message
-    /// a host's narinfo is rendered from, so a renumbering cannot silently
+    /// The closure fact's tags, spelled out — every field of the message a
+    /// host's narinfo is rendered from, so a renumbering cannot silently
     /// move a signature into a reference or a size into a name.
     #[test]
     fn a_path_info_pins_its_field_numbers() {

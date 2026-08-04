@@ -1,8 +1,8 @@
-//! Who may speak to the broker, and with what: two leaves of the one family
+//! Who may connect to the broker, and with what: two leaves of the same family
 //! under `host_root` (`mesh::identity`), rendered here as the strings iggy
 //! authenticates with. The broker's root account derives from the *log
 //! host's* root; each host's own account derives from *its own* root, under a
-//! username naming the host. The two share no root, so the seed-holder — who
+//! username naming the host. The two share no root, so the seed owner — who
 //! derives both — is what provisions hosts ([`crate::Log::ensure_host`], run
 //! by `palm release`), and the log has no shared password to place.
 
@@ -45,7 +45,7 @@ mod tests {
 
     /// The asymmetry stated as a test: the two sides of the log derive
     /// different secrets from different roots, and neither can compute the
-    /// other's — which is what the seed-holder's provisioning is for.
+    /// other's — which is what the seed owner's provisioning is for.
     #[test]
     fn the_broker_and_a_host_hold_different_secrets() {
         assert_ne!(*root(&root_of(7)), *host(&root_of(7)));

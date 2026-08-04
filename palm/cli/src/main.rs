@@ -67,8 +67,7 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Publish the build fact for remote main; the cluster takes it from
-    /// there.
+    /// Publish the build fact for remote main.
     Release {
         /// The cluster directory (`<repo>/clusters/<name>`).
         #[arg(long)]
@@ -131,7 +130,8 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // stdout is the product report; diagnostics ride stderr, quiet by default.
+    // stdout carries the command's output; diagnostics go to stderr, quiet
+    // by default.
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::builder()
@@ -212,7 +212,7 @@ fn main() -> Result<()> {
                 count += 1;
             }
             println!(
-                "resealed {count} secrets to the new seed — every identity moved with it; \
+                "resealed {count} secrets to the new seed — every derived identity changed; \
                  run palm apply per cluster to re-pin, and re-image the hosts"
             );
             Ok(())

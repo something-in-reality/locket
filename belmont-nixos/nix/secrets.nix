@@ -1,11 +1,11 @@
 # `belmont-secrets`, one shot per activation, ahead of everything that reads an
-# opened path. The sealed files ride the closure; this unit derives the host's
+# opened path. The sealed files are part of the closure; this unit derives the host's
 # age identity from the credential systemd hands it and opens each declaration
 # into tmpfs, where a reboot removes the plaintext and the next activation
 # regenerates it.
 #
 # The unit is the daemon's sibling — same crate, same credential, same
-# derivation family — so it rides every host, and the declarations
+# derivation family — so it is placed on every host, and the declarations
 # (`belmont.secrets`, written by composition) are what decide whether it has
 # anything to do.
 {
@@ -26,7 +26,7 @@ let
   manifest = pkgs.writeText "belmont-secrets.json" (builtins.toJSON secrets);
   # Everything that reads a path it opens. Every nix invocation does:
   # nix.conf carries a required `include` of an opened path (the access tokens
-  # a private data repo's fetch rides), and an include nix cannot read is an
+  # a private data repo's fetch uses), and an include nix cannot read is an
   # error on every invocation — the daemon's first build, the daemon's own
   # builds through the nix daemon, and the optimise timer's store walk alike.
   # sshd is the fourth because a login session reads the opened files under a

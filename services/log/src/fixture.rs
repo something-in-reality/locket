@@ -29,10 +29,10 @@ impl Broker {
     }
 
     /// Spawn a broker whose root account carries `credential` — a cluster's
-    /// broker as `belmont-log-credential` provisions it, so a proof can
-    /// stand the derived family against a real one. `IGGY_SERVER` names the
-    /// binary — the broker's own name, since the environment is the vendor's;
-    /// the gate and the dev shell both put it there.
+    /// broker as `belmont-log-credential` provisions it, so a test can stand
+    /// the derived family against a real one. `IGGY_SERVER` names the binary
+    /// — the broker's own name, since the environment is the vendor's;
+    /// the CI checks and the dev shell both put it there.
     pub fn start_as(credential: &str) -> Self {
         let server =
             std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");

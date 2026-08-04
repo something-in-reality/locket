@@ -3,7 +3,7 @@
 # persist set — belmont.persist, contributed by the module that owns each
 # path, never declared by a host. Everything else starts empty.
 #
-# One carrier, so one pool: a machine whose disk palm writes and a machine
+# One image format, so one pool: a machine whose disk palm writes and a machine
 # stood up from an image palm uploaded mount the same layout the same way,
 # and the boot module beside this one carries the whole of what differs.
 #
@@ -34,7 +34,7 @@ let
     );
   device = label: "/dev/disk/by-partlabel/${(byLabel label).Label}";
 
-  # Where the pool lands — protocol/pool.json's word, the same one the
+  # Where the pool lands — protocol/pool.json's path, the same one the
   # daemon's genesis converge reads paths under.
   mount = contract.mount;
 

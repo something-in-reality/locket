@@ -1,4 +1,4 @@
-//! The one reader against a real tree: arrange a data repo on disk, resolve
+//! The reader against a real tree: arrange a data repo on disk, resolve
 //! it, assert the lock that comes out — and hold the committed compose
 //! fixture to be exactly the lock resolve authors, so the Rust that writes
 //! the interface and the Nix that reads it are tested against one artifact.
@@ -56,7 +56,7 @@ fn fixture(root: &Path) {
         "#,
     );
     write(root, "features/dev/default.nix", "{ }\n");
-    // Grouped feature: a home tree below a feature subdir fans to humans.
+    // Grouped feature: a home tree below a feature subdir is placed per user.
     write(root, "features/dev/git/home/.gitconfig", "[user]\n");
     write(root, "features/shell/zsh/home/.zshrc", "z\n");
     write(root, "settings/base/default.nix", "{ }\n");
@@ -96,7 +96,7 @@ fn resolve_projects_a_cluster() {
     assert_eq!(
         dsts,
         [
-            "/home/dyl/.gitconfig",           // features/dev, fanned to the human
+            "/home/dyl/.gitconfig",           // features/dev, placed for the user
             "/home/dyl/.zshrc",               // features/shell
             "/etc/issue",                     // settings/base root tree
             "/var/lib/secrets/token",         // the secret, suffix off
@@ -179,7 +179,7 @@ fn an_embedded_host_composes_nothing() {
 }
 
 /// The committed compose fixture is the lock resolve authors from the
-/// committed fixture tree — the same artifact the `lock-composes` gate
+/// committed fixture tree — the same artifact the `lock-composes` check
 /// interprets, so the two expressions of the interface meet in one file.
 /// The tree pin is re-derived here, which also holds the committed hash to
 /// the committed tree. `BLESS=1` re-authors the fixture after an
@@ -206,7 +206,7 @@ fn the_compose_fixture_is_the_lock_resolve_authors() {
         .expect("the committed fixture lock");
     Lock::parse(&committed).expect("fixture lock parses");
     assert_eq!(
-        resolved.rendered, committed,
+        resolved.lock_json, committed,
         "palm/tests/fixtures/compose/clusters/fixture/cluster.lock is not the lock resolve \
          authors — BLESS=1 re-authors it after an intentional change"
     );

@@ -40,7 +40,7 @@ struct Object {
 }
 
 /// The builder task's environment — rendered exactly onto the lock's builder
-/// hosts, so its presence is the task's gate: the same presence-in-a-list rule
+/// hosts, so its presence enables the task: the same presence-in-a-list rule
 /// every role reads by, materialised through composition.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,8 +77,8 @@ impl Config {
         })
     }
 
-    /// The log hosts to dial: the closure's word when it says one, the values
-    /// the credential bootstraps with otherwise.
+    /// The log hosts to dial: from the config the closure carries when it
+    /// names one, the values the credential bootstraps with otherwise.
     pub fn log_hosts(&self, credential: &Credential) -> Vec<EndpointId> {
         if self.log.is_empty() {
             credential.log.clone()
@@ -89,7 +89,7 @@ impl Config {
 
     /// What this host keeps beyond the rooted set: the declared grace window
     /// where the closure carries the object policy, rootedness everywhere
-    /// else — a rule, not a knob.
+    /// else. Fixed here, never declared.
     pub fn retention(&self) -> Retention {
         match &self.object {
             Some(object) => Retention::GraceDays(object.grace_days),
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(config.retention(), Retention::GraceDays(30));
     }
 
-    /// The builder section is the task's gate: rendered onto builder hosts
+    /// The builder section enables the task: rendered onto builder hosts
     /// alone, absent everywhere else. It carries the trusted set the seed
     /// derived, because the task renders that set into every closure it
     /// builds and can derive only its own half of it.
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mangled_endpoint_is_refused_by_name() {
+    fn a_malformed_endpoint_is_refused_by_name() {
         let err = format!("{:#}", load("log = [\"not-a-key\"]\n").unwrap_err());
         assert!(err.contains("not-a-key"), "{err}");
     }

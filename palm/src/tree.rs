@@ -31,10 +31,10 @@ pub fn selected(repo: &Path, root: &str, name: &str) -> Result<PathBuf> {
 }
 
 /// Every file the selection places, in walk order. A `home/` tree in
-/// `users/<name>` lands on that person; anywhere else it fans to each of
-/// `humans`. A `root/` tree lands at the absolute path from `/`. Ownership
-/// comes from the tree, never a declaration.
-pub fn placed_files(repo: &Path, root: &str, name: &str, humans: &[String]) -> Result<Vec<File>> {
+/// `users/<name>` is placed for that user; anywhere else it is placed once
+/// per entry in `users`. A `root/` tree is placed at the absolute path from
+/// `/`. Ownership comes from the tree, never a declaration.
+pub fn placed_files(repo: &Path, root: &str, name: &str, users: &[String]) -> Result<Vec<File>> {
     let unit = selected(repo, root, name)?;
     let mut out = Vec::new();
     for path in files_under(&unit)? {
@@ -53,10 +53,10 @@ pub fn placed_files(repo: &Path, root: &str, name: &str, humans: &[String]) -> R
             .into_owned();
         match tree {
             "home" => {
-                // A person's own tree lands on them alone; any other home
-                // tree fans to every human on the host.
+                // A user's own tree is placed for that user alone; any other
+                // home tree is placed for every user on the host.
                 let person = [name.to_string()];
-                let targets: &[String] = if root == "users" { &person } else { humans };
+                let targets: &[String] = if root == "users" { &person } else { users };
                 for user in targets {
                     out.push(home_file(user, src.clone(), &sub, secret));
                 }
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn a_feature_home_tree_fans_to_every_human() {
+    fn a_feature_home_tree_is_placed_for_every_user() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/shell/zsh/home/.zshrc", "z");
         let files = placed_files(
@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_home_tree_lands_on_that_person_alone() {
+    fn a_user_home_tree_is_placed_for_that_user_only() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "users/dyl/home/.config/git/config", "[]");
         let files = placed_files(repo.path(), "users", "dyl", &["ada".into()]).unwrap();
@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_tree_lands_at_the_absolute_path() {
+    fn a_root_tree_is_placed_at_the_absolute_path() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "settings/base/root/etc/issue", "hello");
         let files = placed_files(repo.path(), "settings", "base", &[]).unwrap();

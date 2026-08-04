@@ -30,20 +30,13 @@ const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <
 /// daemon's; mesh binds wherever it is told.
 const PORT: u16 = protocol::sockets::MESH_PORT;
 
-/// The seam runtime plugs into when apps land: wasm guests arrive as further
-/// entries in this table — `runtime` is a handler source, never the host.
-/// Until it lands, the table passes through unchanged.
-fn guests(handlers: Handlers) -> Handlers {
-    handlers
-}
-
 /// One supervised task and the name a failure is reported under.
 type Task = (&'static str, tokio::task::JoinHandle<()>);
 
-/// Wait for the first of `tasks` to end, and say what ending means. Every one
-/// of them loops forever by construction — the retry lives inside the loop —
-/// so a handle that completes at all is a task that died, and a panic tokio
-/// caught is the usual way. Failing the process is what makes
+/// Wait for the first of `tasks` to end, and return the error it means. Every
+/// one of them loops forever by construction, the retry inside the loop, so a
+/// handle that completes at all is a task that died — usually a panic tokio
+/// caught. Failing the process is what makes
 /// `Restart=on-failure` mean anything: a dropped handle leaves the unit green
 /// with replication, the cache, the index or the builder gone for the
 /// process's whole life.
@@ -64,7 +57,7 @@ async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
 
 fn main() -> Result<()> {
     // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
-    // Both entries narrate here — under the transient switch unit stderr is
+    // Both entries log here — under the transient switch unit stderr is
     // the journal, which is exactly where a Failed detail reads back from.
     let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
@@ -139,21 +132,22 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
     // Roles are presence in lists, never a flag: this host serves the log
     // exactly when its own derived endpoint appears among the log hosts —
-    // the closure's word, because the broker beside this daemon is the
-    // closure's doing.
-    let at_log_home = config.log_hosts(&credential).contains(&endpoint.id());
+    // from the config the closure carries, because the broker beside this
+    // daemon is the closure's doing.
+    let hosts_log = config.log_hosts(&credential).contains(&endpoint.id());
 
-    // The addresses, factless until the converge fold writes the first fact
+    // The addresses, empty until the converge fold writes the first fact
     // through them: the object peers, and the log hosts every dial asks
     // first.
     let (peers_tx, peers_rx) = tokio::sync::watch::channel(object::Peers::default());
     let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::<EndpointId>::new());
 
-    // The one way every task reaches the log: the newest fact's word, the
-    // closure's word as the factless fallback, one bounded round per ask.
+    // How every task reaches the log: the log hosts the newest fact
+    // names, the config the closure carries as the fallback before the first
+    // Deploy, one bounded round per request.
     let dialer = log::LogDialer {
         endpoint: endpoint.clone(),
-        at_home: at_log_home,
+        local_broker: hosts_log,
         fallback: config.log_hosts(&credential),
         fact: log_rx,
         host: credential.host.clone(),
@@ -176,18 +170,18 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     )
     .await?;
 
-    // The handler table: each cluster service only at its home — the foreign
-    // protocol adapted where it lives. Everyone else speaks the service's
+    // The handler table: each cluster service only on the host that runs it,
+    // the foreign protocol adapted where it lives. Everyone else uses the service's
     // wire across the mesh; no loopback carry remains anywhere.
     let mut handlers = Handlers::new().route(object::ALPN, store.protocol());
-    if at_log_home {
+    if hosts_log {
         handlers = handlers.route(
             belmont_log::ALPN,
             bridge::Forward::to(belmont_log::LOCAL.parse()?),
         );
         info!(service = "log", addr = %belmont_log::LOCAL, "serving");
     }
-    let router = guests(handlers).serve(endpoint.clone())?;
+    let router = handlers.serve(endpoint.clone())?;
 
     // Every task that runs beside the foreground one is spawned and
     // supervised: a task that ends is a subsystem gone, and this process
@@ -207,10 +201,10 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
     // The binary cache: nix substitutes every host through its own daemon;
     // a nar miss reads through the mesh from the object hosts. A bind that
-    // fails at boot is fatal — the address is the closure's promise — and a
-    // serve that dies later is rebound after the backoff: every deploy's
-    // realise reads through here, so the listener owes the same patience as
-    // every task.
+    // fails at boot is fatal — the address comes from the config the closure
+    // carries — and a serve that dies later is rebound after the backoff:
+    // every deploy's realise reads through here, so the listener uses the
+    // same backoff as every task.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
@@ -247,8 +241,8 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tasks.push(("binary cache", cache));
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
-    let addresses = converge::Addresses {
-        us: endpoint.id(),
+    let addresses = converge::TopologyWatch {
+        local_id: endpoint.id(),
         peers: peers_tx,
         log: log_tx,
     };
@@ -274,7 +268,7 @@ async fn run_tasks(
     config: &Config,
     credential: &Credential,
     store: &object::Store,
-    addresses: &converge::Addresses,
+    addresses: &converge::TopologyWatch,
     mut tasks: Vec<Task>,
 ) -> Result<()> {
     // The index fold: closure and deploy facts behind the binary cache,
@@ -304,7 +298,7 @@ async fn run_tasks(
     });
     tasks.push(("index fold", index));
 
-    // The builder task, gated by its config section — rendered exactly onto
+    // The builder task, enabled by its config section — rendered exactly onto
     // the lock's builder hosts. A failed pass (a broken build, a stalled
     // durability wait) is re-derived from a fresh replay after the backoff:
     // everything already done is skipped by derivation, not memory.
@@ -340,7 +334,7 @@ async fn run_tasks(
 }
 
 /// One builder round: two connections of the task's own, the nix edge rebuilt
-/// from the closure's word, and the fold until it dies.
+/// from the config the closure carries, and the fold until it dies.
 async fn build_round(
     dialer: &log::LogDialer,
     store: &object::Store,
@@ -353,7 +347,7 @@ async fn build_round(
         endpoint: dialer.endpoint.clone(),
         store: store.clone(),
         publisher: dialer.dial().await?,
-        produce: builder::Nix::new(
+        build: builder::Nix::new(
             cluster.to_owned(),
             host.to_owned(),
             protocol::HostRoot::new(*dialer.root.as_bytes()),
@@ -361,7 +355,7 @@ async fn build_round(
             trusted.to_vec(),
             store.clone(),
         ),
-        wait: builder::Wait::default(),
+        wait: builder::WaitConfig::default(),
     };
     let log = dialer.dial().await?;
     builder::follow(log, deps).await

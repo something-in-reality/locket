@@ -1,7 +1,7 @@
-# palm's flake face: `flake.lib.composeLock` — the one interpreter,
+# palm's flake face: `flake.lib.composeLock` — the interpreter,
 # { lock, topology } → nixosConfigurations (compose.nix), with packagesFor
 # supplying belmont's own binaries at each host's architecture from what the
-# crates contribute through `workspace.member` — and the operator binary,
+# crates contribute through `workspace.hostPackages` — and the operator binary,
 # wrapped over the tools its verbs shell out to: nix for every evaluation
 # and build, git for the data repo, opentofu for the cloud. The crate's
 # tests shell `nix` too (`nix hash path` under check, `nix eval` under the
@@ -13,7 +13,7 @@
   ...
 }:
 let
-  packagesFor = system: withSystem system ({ config, ... }: config.workspace.member);
+  packagesFor = system: withSystem system ({ config, ... }: config.workspace.hostPackages);
 in
 {
   flake.lib = {

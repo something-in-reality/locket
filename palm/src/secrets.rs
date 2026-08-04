@@ -41,7 +41,7 @@ pub fn placed_hosts(repo: &Path, src: &str) -> Result<BTreeSet<(String, String)>
             .with_context(|| format!("reading {}", dir.join("cluster.toml").display()))?;
         let manifest = Manifest::parse(&text).with_context(|| format!("cluster `{cluster}`"))?;
         for (host, decl) in &manifest.nixos.hosts {
-            let has_humans = decl.users.iter().any(|u| u.as_str() != "root");
+            let has_users = decl.users.iter().any(|u| u.as_str() != "root");
             let selected = [
                 ("features", &decl.features),
                 ("settings", &decl.settings),
@@ -52,7 +52,7 @@ pub fn placed_hosts(repo: &Path, src: &str) -> Result<BTreeSet<(String, String)>
             .any(|(kind, name)| {
                 let unit = PathBuf::from(kind).join(name.as_str());
                 match tree::tree_of(&unit, Path::new(src)) {
-                    Some(("home", _)) => kind == "users" || has_humans,
+                    Some(("home", _)) => kind == "users" || has_users,
                     Some(_) => true,
                     None => false,
                 }

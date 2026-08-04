@@ -152,7 +152,7 @@ fn a_subnetwork_in_another_region_is_not_this_plan_s() {
     );
 }
 
-/// The boot disk is the placement's declared floor, raised to the image's own
+/// The boot disk is the placement's declared minimum, raised to the image's own
 /// size when the image is larger: a disk cannot be smaller than what is
 /// written onto it, and both numbers are the lock's.
 #[test]
@@ -205,11 +205,11 @@ fn an_empty_lock_renders_no_instance() {
 /// A provider that records what was asked of it, so the store's decisions can
 /// be read without a network.
 #[derive(Default)]
-struct Recorder {
+struct RecordingProvider {
     stored: RefCell<Vec<String>>,
 }
 
-impl Provider for Recorder {
+impl Provider for RecordingProvider {
     fn ensure_store(&self, region: &str) -> Result<()> {
         self.stored.borrow_mut().push(format!("store {region}"));
         Ok(())
@@ -264,7 +264,7 @@ fn stored(state: Option<ImageState>, disk: Option<&std::path::Path>) -> Result<V
             .collect(),
         ..Actual::default()
     };
-    let provider = Recorder::default();
+    let provider = RecordingProvider::default();
     palm::cloud::store(&provider, &host, "australia-southeast1", &actual)?;
     Ok(provider.stored.into_inner())
 }

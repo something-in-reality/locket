@@ -72,15 +72,15 @@ pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
     for host in lock.hosts.keys() {
         match latest.get(host) {
             Some((_, s)) => {
-                let verdict = match s.outcome() {
+                let outcome = match s.outcome() {
                     Outcome::Switched => "converged",
                     Outcome::Failed => "FAILED",
                     Outcome::Unspecified => "unknown — a future outcome this palm predates",
                 };
                 let closure = short(&s.closure);
                 match s.detail.is_empty() {
-                    true => println!("{host}: {verdict} → {closure}"),
-                    false => println!("{host}: {verdict} → {closure} ({})", brief(&s.detail)),
+                    true => println!("{host}: {outcome} → {closure}"),
+                    false => println!("{host}: {outcome} → {closure} ({})", brief(&s.detail)),
                 }
             }
             None => println!("{host}: no status — never converged through the log"),

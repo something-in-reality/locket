@@ -43,7 +43,7 @@ pub struct Cache {
     endpoint: Endpoint,
     /// Where a nar miss reads through to — the object hosts, tried in
     /// order, read at each miss from the watch the deploy fold writes: the
-    /// newest fact's word, not the boot's. With none, a miss is a real miss.
+    /// newest fact's list, not the boot's. With none, a miss is a real miss.
     peers: tokio::sync::watch::Receiver<Peers>,
 }
 
@@ -182,7 +182,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
 
 /// One read-through attempt: the blob is the whole request, so a peer that
 /// cannot serve it leaves the next one to try. Bounded by [`crate::FETCH`]
-/// whole — a stalled peer costs the deadline, never wedges the request.
+/// whole — a stalled peer costs the deadline, never hangs the request.
 async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
     let attempt = async {
         let connection = cache

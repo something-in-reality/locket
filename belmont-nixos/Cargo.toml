@@ -21,7 +21,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# The proofs stand the daemon's pieces against a scratch broker and relayless
+# The tests stand the daemon's pieces against a scratch broker and relayless
 # loopback endpoints.
 belmont-log = { path = "../services/log", features = ["fixture"] }
 iroh.workspace = true

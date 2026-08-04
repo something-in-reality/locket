@@ -9,10 +9,10 @@
     {
       packages = {
         # The log node, from the Apache Iggy monorepo at the server tag that
-        # pairs with the `iggy` client the log crate speaks. Its own lockfile,
+        # pairs with the `iggy` client the log crate uses. Its own lockfile,
         # outside the workspace; hwloc is needed at build and runtime.
         # Built on darwin too: it is what the log crate's tests run against,
-        # and the gate runs them on every system.
+        # and the CI checks run them on every system.
         iggy-server = config.workspace.craneLib.buildPackage {
           pname = "iggy-server";
           version = "0.8.0";
@@ -35,7 +35,7 @@
       };
 
       workspace = {
-        member = { inherit (config.packages) iggy-server belmont-log-credential; };
+        hostPackages = { inherit (config.packages) iggy-server belmont-log-credential; };
         env.IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
       };
     };

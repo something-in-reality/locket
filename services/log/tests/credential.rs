@@ -1,6 +1,6 @@
 //! The three sides of the log, against a real broker: the host that runs it,
-//! the seed-holder that dials it, and a host that is neither. Each derives
-//! what it presents from a root it already holds, and this proof is where
+//! the seed owner that dials it, and a host that is neither. Each derives
+//! what it presents from a root it already holds, and this test is where
 //! they are held compatible.
 
 use belmont_log::{At, Log, ROOT_USER, STREAM, credential, fixture::Broker};
@@ -19,7 +19,7 @@ fn other_host() -> HostRoot {
 }
 
 /// The broker as its own host provisions it: the root account is a leaf of
-/// the log host's root, so the seed-holder — who reaches that root — is the
+/// the log host's root, so the seed owner — who reaches that root — is the
 /// only other party that can open it as root.
 async fn broker_and_root() -> (Broker, Log) {
     let broker = Broker::start_as(&credential::root(&log_host()));
@@ -29,11 +29,11 @@ async fn broker_and_root() -> (Broker, Log) {
         &credential::root(&log_host()),
     )
     .await
-    .expect("the seed-holder opens the broker it provisioned");
+    .expect("the seed owner opens the broker it provisioned");
     (broker, root)
 }
 
-/// The whole loop: the broker starts under its derived root, the seed-holder
+/// The whole loop: the broker starts under its derived root, the seed owner
 /// dials it, gives a host the account its own root derives, and the host —
 /// holding no seed and no file — reaches the log and appends to it.
 #[tokio::test]
@@ -46,7 +46,7 @@ async fn a_host_reaches_the_log_on_its_own_derivation() {
         &[STATUS],
     )
     .await
-    .expect("the seed-holder provisions the host");
+    .expect("the seed owner provisions the host");
 
     let host = Log::open(
         At::Local(broker.addr.to_string()),
@@ -66,7 +66,7 @@ async fn a_host_reaches_the_log_on_its_own_derivation() {
 }
 
 /// A host's reach stops at the cluster's own stream. The account the
-/// seed-holder provisions is scoped to it, so a host appends and reads there
+/// seed owner provisions is scoped to it, so a host appends and reads there
 /// and has nothing at all on any other stream — and no stream, including the
 /// durable log, is a host's to delete.
 #[tokio::test]
@@ -81,7 +81,7 @@ async fn a_host_reaches_the_cluster_stream_and_no_other() {
         &[STATUS],
     )
     .await
-    .expect("the seed-holder provisions the host");
+    .expect("the seed owner provisions the host");
 
     let host = Log::open(
         At::Local(broker.addr.to_string()),
@@ -143,7 +143,7 @@ async fn provisioning_twice_leaves_one_working_account() {
 /// Re-provisioning updates in place: the account exists for the whole of it,
 /// so a create that fails after a delete cannot leave a host with no account
 /// at all — the failure mode of every release under delete-then-create. The
-/// proof is that no moment of the second run has the host locked out.
+/// test asserts that no moment of the second run has the host locked out.
 #[tokio::test]
 async fn re_provisioning_never_takes_the_account_away() {
     let (broker, root) = broker_and_root().await;
@@ -155,7 +155,7 @@ async fn re_provisioning_never_takes_the_account_away() {
         &[STATUS],
     )
     .await
-    .expect("the seed-holder provisions the host");
+    .expect("the seed owner provisions the host");
     let held = open().await.expect("the host opens the log as itself");
 
     // The grant is rewritten in place, so the connection the host already
@@ -177,7 +177,7 @@ async fn re_provisioning_never_takes_the_account_away() {
 
     // A rotated seed derives a credential the broker no longer answers to:
     // that account cannot be updated into the new one and is replaced, which
-    // is the only path a delete rides on. What matters is the account the run
+    // is the only path a delete takes. What matters is the account the run
     // leaves behind.
     let rotated = credential::host(&HostRoot::new([11u8; 32]));
     root.ensure_host(&credential::user("dev-3"), &rotated, &[STATUS])
@@ -200,7 +200,7 @@ async fn re_provisioning_never_takes_the_account_away() {
 #[tokio::test]
 async fn a_host_appends_only_to_the_topics_it_publishes() {
     let (broker, root) = broker_and_root().await;
-    // The platform's topics exist because the seed-holder made them: the
+    // The platform's topics exist because the seed owner made them: the
     // reporter is granted one of them and can make none.
     root.ensure_host(
         &credential::user("dev-3"),
@@ -208,14 +208,14 @@ async fn a_host_appends_only_to_the_topics_it_publishes() {
         &[STATUS],
     )
     .await
-    .expect("the seed-holder provisions the reporter");
+    .expect("the seed owner provisions the reporter");
     root.ensure_host(
         &credential::user("builder-1"),
         &credential::host(&HostRoot::new([9u8; 32])),
         &[STATUS, CLOSURE, DEPLOY],
     )
     .await
-    .expect("the seed-holder provisions the builder");
+    .expect("the seed owner provisions the builder");
 
     let reporter = Log::open(
         At::Local(broker.addr.to_string()),
@@ -281,7 +281,7 @@ async fn an_underived_credential_is_refused() {
         )
         .await
         .is_err(),
-        "a host the seed-holder never provisioned has no account"
+        "a host the seed owner never provisioned has no account"
     );
 
     assert!(

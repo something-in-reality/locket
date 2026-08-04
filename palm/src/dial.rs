@@ -35,7 +35,7 @@ pub async fn log(seed: &Seed, lock: &Lock) -> Result<Log> {
 /// Give every host the lock names an account on the broker, under a
 /// credential derived from its own root. The broker and a host share no root,
 /// so nothing on the cluster can derive what a host presents — the
-/// seed-holder, who derives both sides, is what makes them agree. Idempotent:
+/// seed owner, who derives both sides, is what makes them agree. Idempotent:
 /// an existing account is brought to the current derivation in place, so a
 /// host added to the declaration joins the log at the next release.
 pub async fn provision(seed: &Seed, lock: &Lock, log: &Log) -> Result<()> {
@@ -55,7 +55,7 @@ pub async fn provision(seed: &Seed, lock: &Lock, log: &Log) -> Result<()> {
 /// The topics this host appends to, derived from where the lock places the
 /// services. Every host publishes the outcome of acting on its instruction; a
 /// builder host additionally publishes the closure facts and the deploys that
-/// root them. BUILD is the seed-holder's alone — `palm release` writes it as
+/// root them. BUILD is the seed owner's alone — `palm release` writes it as
 /// the broker's root, so no host's grant names it.
 fn publishes(lock: &Lock, host: &str) -> Vec<&'static str> {
     let mut topics = vec![protocol::STATUS];

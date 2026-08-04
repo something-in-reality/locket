@@ -1,7 +1,7 @@
-//! The at-home bridge: [`Forward`] pipes every stream accepted on a service
-//! ALPN to the foreign server's loopback socket — a cluster service's server
-//! adapted at its home. The only place a service's wire touches loopback;
-//! everywhere else it crosses the mesh.
+//! The local-broker bridge: [`Forward`] pipes every stream accepted on a
+//! service ALPN to the foreign server's loopback socket — a cluster service's
+//! server adapted on the host that runs it. The only place a service's wire
+//! touches loopback; everywhere else it crosses the mesh.
 
 use std::net::SocketAddr;
 
@@ -68,15 +68,15 @@ mod tests {
             .await?)
     }
 
-    /// The whole at-home shape on loopback: a TCP server standing in for the
-    /// broker, [`Forward`] serving its ALPN, and a peer's bidi stream reading
-    /// back what the server answered.
+    /// The whole local-broker path on loopback: a TCP server standing in for
+    /// the broker, [`Forward`] serving its ALPN, and a peer's bidi stream
+    /// reading back what the server answered.
     #[tokio::test]
     async fn a_stream_reaches_the_loopback_server_and_back() -> Result<()> {
-        let server = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let at = server.local_addr()?;
+        let broker = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let at = broker.local_addr()?;
         tokio::spawn(async move {
-            while let Ok((mut socket, _)) = server.accept().await {
+            while let Ok((mut socket, _)) = broker.accept().await {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4];
                     socket.read_exact(&mut buf).await.unwrap();
@@ -86,11 +86,11 @@ mod tests {
             }
         });
 
-        let home = local_endpoint().await?;
-        let addr = EndpointAddr::new(home.id()).with_ip_addr(home.bound_sockets()[0]);
+        let server = local_endpoint().await?;
+        let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
         let router = Handlers::new()
             .route("test/bridge", Forward::to(at))
-            .serve(home)?;
+            .serve(server)?;
 
         let peer = local_endpoint().await?;
         let conn = peer.connect(addr, b"test/bridge").await?;

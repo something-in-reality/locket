@@ -14,10 +14,10 @@ use anyhow::{Context, Result, bail};
 
 /// How long a switch — realise, profile, activate — may run before systemd
 /// fails it as `timeout`: generous for a whole system pulled over a slow
-/// wire, finite for a wedged one, which the retry tick then re-derives.
+/// wire, finite for a hung one, which the retry tick then re-derives.
 const SWITCH_DEADLINE: Duration = Duration::from_secs(60 * 60);
 
-/// How many journal lines ride into a Failed detail.
+/// How many journal lines are carried into a Failed detail.
 const JOURNAL_TAIL: u32 = 15;
 
 /// The longest detail a Failed carries — the journal's newest end wins.
@@ -28,7 +28,7 @@ const UNIT_GLOB: &str = "belmont-switch-*.service";
 
 /// The system profile: the commit point of a converge. [`set_profile`] writes
 /// it and [`crate::genesis`] reads its absence as "this machine has never
-/// owned a generation", so the two must be the same path — a write and a look
+/// owned a generation", so the two must be the same path — a write and a read
 /// that disagree either make genesis due on every boot (a full
 /// `switch-to-configuration boot` before the mesh binds) or never due (store
 /// paths never enter the nix db, and every Deploy publishes Failed forever).
@@ -38,7 +38,7 @@ pub const PROFILE: &str = "/nix/var/nix/profiles/system";
 /// answer is a unit in hand, whatever state it is in.
 const NOT_FOUND: &str = "not-found";
 
-/// The one switch: realise the closure, record the generation, activate —
+/// The switch: realise the closure, record the generation, activate —
 /// every deploy takes the same steps. This is the body of the
 /// `belmont-nixos switch` subcommand, so the daemon that launched the unit
 /// is free to die under the activation it asked for.
@@ -61,8 +61,8 @@ pub fn register(registration: File) -> Result<()> {
 }
 
 /// Ensure `toplevel` is present in the local store, substituting when it is
-/// not — the pull: nix asks its substituters, and the first is this daemon's
-/// own loopback cache, which reads through the mesh.
+/// not — the fetch: nix queries its substituters, and the first is this
+/// daemon's own loopback cache, which reads through the mesh.
 fn realise(toplevel: &Path) -> Result<()> {
     if toplevel.exists() {
         return Ok(());
@@ -99,7 +99,7 @@ pub fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
 }
 
 /// Run to completion with output inherited — the journal is where a switch
-/// narrates — bailing on a nonzero exit.
+/// logs — bailing on a nonzero exit.
 fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
         .stdout(Stdio::inherit())
@@ -112,35 +112,35 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// One look at the switch units — the observable state of the transient
+/// One read of the switch units — the observable state of the transient
 /// attempt, from which a pass derives what to publish and whether to act.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Look {
+pub struct SwitchStatus {
     /// A switch unit is running — the system is mid-mutation; the pass
-    /// rests and the next pass reads the outcome.
+    /// returns without acting and the next pass reads the outcome.
     pub running: bool,
     /// The asked closure's attempt failed: the unit result and journal
-    /// tail, ready to ride a Failed.
+    /// tail, carried in a Failed.
     pub failed: Option<String>,
     /// Any switch unit is loaded at all — failed instances included, whoever
     /// they belonged to. A converged pass sweeps these, because a lingering
-    /// failed unit poisons every later activation's exit code.
+    /// failed unit turns every later activation's exit code to 4.
     pub loaded: bool,
 }
 
 /// The machine as a pass observes and drives it: the generation on the disk,
-/// one look at the switch attempt for a closure, the sweep of dead attempts,
-/// the start of one. [`Systemd`] is the real one; a pass proof substitutes its
+/// one read of the switch attempt for a closure, the sweep of dead attempts,
+/// the start of one. [`Systemd`] is the real one; a pass test substitutes its
 /// own.
 pub trait Switch: Send + Sync {
     fn current(&self) -> Option<PathBuf>;
-    fn look(&self, closure: &Path) -> impl Future<Output = Result<Look>> + Send;
+    fn status(&self, closure: &Path) -> impl Future<Output = Result<SwitchStatus>> + Send;
     fn sweep(&self) -> impl Future<Output = Result<()>> + Send;
     fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// The real machine: the /run symlink, and systemctl, systemd-run and
-/// journalctl spoken asynchronously so no pass blocks the runtime on a
+/// journalctl driven asynchronously so no pass blocks the runtime on a
 /// subprocess.
 ///
 /// PID 1 owns the transient unit, so switch-to-configuration stopping this
@@ -151,12 +151,12 @@ pub trait Switch: Send + Sync {
 /// readable until `reset-failed` unloads it; a unit that succeeds unloads
 /// itself, so success is read from the disk (`current == deployed`), never
 /// from the unit; a loaded name refuses `systemd-run` reuse, so every start
-/// sweeps first; `RuntimeMaxSec` fails a wedged switch as `timeout`, and needs
+/// sweeps first; `RuntimeMaxSec` fails a hung switch as `timeout`, and needs
 /// `Type=exec` because oneshot ignores it; a name's `LoadState` is the
-/// manager's own word on whether it holds a unit, so a refusal is read from
+/// manager's record of whether a unit exists under it, so a refusal is read from
 /// the name rather than from `systemd-run`'s message; switch-to-configuration
 /// touches only units whose fragments live under /etc/systemd/system, so the
-/// transient unit rides through the activation it performs; and a lingering
+/// transient unit survives the activation it performs; and a lingering
 /// failed unit turns every later activation's exit code to 4, which is why a
 /// converged pass sweeps failed instances too.
 pub struct Systemd;
@@ -173,26 +173,26 @@ impl Switch for Systemd {
     /// and journal tail, gathered before any sweep destroys them. Every
     /// loaded unit that has not failed reads as running: `--no-block`
     /// leaves the just-enqueued unit `inactive` with a pending job for a
-    /// moment, and a pass landing in that window must rest, not relaunch.
-    async fn look(&self, closure: &Path) -> Result<Look> {
+    /// moment, and a pass landing in that window returns without acting.
+    async fn status(&self, closure: &Path) -> Result<SwitchStatus> {
         let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
             .await
             .context("listing the switch units")?;
         let units = parse_units(&listing);
         let mine = unit_name(closure);
-        let mut look = Look {
+        let mut status = SwitchStatus {
             loaded: !units.is_empty(),
-            ..Look::default()
+            ..SwitchStatus::default()
         };
         for (unit, active) in &units {
             if active != "failed" {
-                look.running = true;
+                status.running = true;
             }
             if *unit == mine && active == "failed" {
-                look.failed = Some(failure_detail(unit).await);
+                status.failed = Some(failure_detail(unit).await);
             }
         }
-        Ok(look)
+        Ok(status)
     }
 
     /// Clear every dead switch attempt from the manager's memory. The glob
@@ -245,8 +245,8 @@ impl Switch for Systemd {
             .context("running systemd-run for the switch")?;
         if !output.status.success() {
             // A name already loaded is an attempt already in hand — the
-            // pass and the enqueue race by a moment — and the manager's own
-            // word on the name settles which refusal this is, where
+            // pass and the enqueue race by a moment — and the manager's
+            // `LoadState` for the name settles which refusal this is, where
             // systemd-run offers prose alone.
             let shown = systemctl(&["show", &unit, "--property=LoadState"])
                 .await
@@ -280,9 +280,9 @@ async fn systemctl(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The failed unit's story: its result properties and the journal's tail
-/// from the newest invocation. Best-effort by design — a machine that
-/// cannot narrate still reports the failure itself.
+/// The failed unit's diagnostics: its result properties and the journal's
+/// tail from the newest invocation. Best-effort by design — a machine that
+/// cannot read them still reports the failure itself.
 async fn failure_detail(unit: &str) -> String {
     let shown = systemctl(&[
         "show",
@@ -415,11 +415,11 @@ mod tests {
     }
 
     /// The enqueue race, read from the manager rather than from prose: a
-    /// name it holds — in whatever state — is an attempt already in hand,
-    /// and a name it has never heard of is not. A systemctl that could not
-    /// answer claims nothing, so the refusal surfaces.
+    /// name it holds, in whatever state, is an existing attempt; a name it has
+    /// never heard of is not. A systemctl that could not answer claims
+    /// nothing, so the refusal surfaces.
     #[test]
-    fn an_attempt_in_hand_is_read_from_the_load_state() {
+    fn an_existing_unit_is_read_from_the_load_state() {
         assert!(loaded("LoadState=loaded\n"));
         assert!(loaded("LoadState=masked\n"));
         assert!(!loaded(&format!("LoadState={NOT_FOUND}\n")));

@@ -86,7 +86,7 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         .map_or((2, 0), |b| (b.jobs, b.cores));
     let compose = |jobs, cores| Compose {
         repo: &resolved.root,
-        lock: &resolved.rendered,
+        lock: &resolved.lock_json,
         host: &target.host,
         topology: &topology,
         trusted: &trusted,
@@ -199,7 +199,7 @@ mod tests {
     }
 
     /// The UKI is found by what it is, so a nixpkgs rename of the file is a
-    /// named refusal here rather than a mangled ESP.
+    /// named refusal here rather than a malformed ESP.
     #[test]
     fn the_uki_is_the_one_efi_in_the_attr() {
         let dir = tempfile::tempdir().unwrap();

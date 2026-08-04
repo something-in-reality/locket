@@ -40,7 +40,7 @@ pub struct Instance {
     pub machine_type: String,
     /// The image's content-addressed name, as the lock records it.
     pub image: String,
-    /// The boot disk: the placement's declared floor, raised to the image's
+    /// The boot disk: the placement's declared minimum, raised to the image's
     /// own size when that is larger, since a disk cannot be smaller than
     /// what is written onto it.
     pub disk_gb: u64,
@@ -219,7 +219,7 @@ pub fn document(plan: &Plan<'_>) -> Result<String> {
                     "ip_cidr_range": policy::CIDR,
                 },
             },
-            // policy::MESH_PROTOCOL and the shape around it: the mesh is QUIC
+            // policy::MESH_PROTOCOL and the rule around it: the mesh is QUIC
             // and a host's port is ephemeral, so the rule is the protocol
             // rather than a port. The instance is reachable on that and
             // nothing else: no ssh, no inbound TCP.

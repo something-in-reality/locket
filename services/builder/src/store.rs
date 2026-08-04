@@ -44,7 +44,7 @@ pub fn stage_roots(repo: &Path) -> Result<tempfile::TempDir> {
 /// Copy every file under `src` to `dst`, symlinks kept as symlinks — a NAR
 /// distinguishes a link from its target, so a link copied as a file would
 /// hash the staged tree away from every tree derived from a rev. `.secret`
-/// files travel too: sealed bytes ride the closure like any other file.
+/// files travel too: sealed bytes are part of the closure like any other file.
 pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     if !src.exists() {
         return Ok(());
@@ -150,7 +150,7 @@ fn out_link(host: &str, attr: &str) -> Result<PathBuf> {
 }
 
 /// One host's composition: the pinned tree, the lock it reads, and the two
-/// derived arguments that ride beside it. Both invocations meet in this
+/// derived arguments that accompany it. Both invocations meet in this
 /// type — `palm build` fills it from the seed, the build task from its
 /// credential — so a closure is built through one entry whichever drives it.
 pub struct Compose<'a> {

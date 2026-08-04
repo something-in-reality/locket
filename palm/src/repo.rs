@@ -225,7 +225,7 @@ fn remote(root: &Path) -> Result<String> {
 
 /// The url push writes to: https derived from the remote's slug, never the
 /// remote's own transport — the sealed token is the repo's one push
-/// credential, and it rides https by construction.
+/// credential, and it uses https by construction.
 fn push_url(root: &Path) -> Result<String> {
     let remote = remote(root)?;
     let url = git(root, &["remote", "get-url", &remote])?;

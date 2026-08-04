@@ -15,11 +15,11 @@
     { pkgs, lib, ... }:
     {
       checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        credential-envelope =
+        credential =
           let
             machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
           in
-          pkgs.runCommand "credential-envelope"
+          pkgs.runCommand "credential"
             {
               nativeBuildInputs = [
                 pkgs.systemd

@@ -1,15 +1,15 @@
 //! The converge loop: fold the log to this host's newest Deploy and its own
 //! newest Status, and each pass derive the observed outcome from the
 //! generation on the disk and publish it exactly when the log does not already
-//! say it. STATUS is a derivation, never a record — no in-process memory
-//! survives a pass, so a daemon killed by its own switch replays and publishes
-//! what its predecessor never could.
+//! say it. STATUS is derived on every pass: no in-process memory survives
+//! one, so a daemon killed by its own switch replays and publishes what its
+//! predecessor never could.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Log, Wake};
+use belmont_log::{Fold, Log, Trigger};
 use mesh::EndpointId;
 use object::Peers;
 use protocol::{DEPLOY, Deploy, Outcome, STATUS, Status};
@@ -19,10 +19,10 @@ use crate::log::LogDialer;
 use crate::retry::Backoff;
 use crate::switch::Switch;
 
-/// The pace: how often a pass runs with nothing new — the retry of a failed
-/// switch, and the re-derivation of anything a crash left undone. A failed
+/// The pace: how often a pass runs with nothing new. It carries the retry of
+/// a failed switch and the re-derivation of anything a crash left undone. A failed
 /// switch is retried on the paced wakes alone, so the batches other hosts'
-/// facts drive cannot hot-loop an attempt.
+/// facts drive cannot retry an attempt without delay.
 const TICK: Duration = Duration::from_secs(5 * 60);
 
 /// This reader's name at the broker. The fold commits no position — its
@@ -31,45 +31,46 @@ const CONSUMER: &str = "converge";
 
 /// What a pass writes outside the log: the newest fact's topology, held as
 /// watched values every consumer reads at its own moment of use. The topology
-/// rides each fact, so a host added mid-life heals on its first one and the
-/// credential's bootstrap values serve the factless host alone.
-pub struct Addresses {
+/// is carried in each fact, so a host added at runtime reconverges on its
+/// first one and the credential's bootstrap values serve a host with no
+/// facts alone.
+pub struct TopologyWatch {
     /// Whose presence is read out of the fact's object list.
-    pub us: EndpointId,
-    /// The object peers — the cache's read-through order and replication's
-    /// gate.
+    pub local_id: EndpointId,
+    /// The object peers — the cache's read-through order, and what enables
+    /// replication on this host.
     pub peers: tokio::sync::watch::Sender<Peers>,
     /// The log hosts every dial asks first; empty while no fact names one.
     pub log: tokio::sync::watch::Sender<Vec<EndpointId>>,
 }
 
-impl Addresses {
-    /// The newest word on the topology, written through. The two lists are
-    /// independent facts, so each is read on its own: one that does not
-    /// parse is warned and skipped, the other is written anyway, and the
-    /// pass's remaining work is hostage to neither.
+impl TopologyWatch {
+    /// The newest topology, written through. The two lists are independent
+    /// facts, so each is read on its own: one that does not parse is warned
+    /// and skipped, the other is written anyway, and the pass's remaining
+    /// work is blocked by neither.
     fn note(&self, state: &State) {
         let topology = state.topology.as_ref().map(|(_, topology)| topology);
-        match topology.map(|t| Peers::of(t, self.us)).transpose() {
+        match topology.map(|t| Peers::of(t, self.local_id)).transpose() {
             Ok(peers) => {
                 self.peers.send(peers.unwrap_or_default()).ok();
             }
             Err(e) => warn!(
                 error = format!("{e:#}"),
-                "the fact's object list is mangled"
+                "the fact's object list is malformed"
             ),
         }
         match topology.map(|t| t.log_endpoints()).transpose() {
             Ok(log) => {
                 self.log.send(log.unwrap_or_default()).ok();
             }
-            Err(e) => warn!(error = format!("{e:#}"), "the fact's log list is mangled"),
+            Err(e) => warn!(error = format!("{e:#}"), "the fact's log list is malformed"),
         }
     }
 }
 
 /// The folded state: the log reduced to this host's newest instruction and
-/// its own newest published word.
+/// its own newest published Status.
 #[derive(Debug, PartialEq)]
 struct State {
     /// This host's name — facts naming anyone else fold to nothing.
@@ -77,10 +78,10 @@ struct State {
     /// The newest Deploy naming this host, by log offset.
     deployed: Option<(u64, Deploy)>,
     /// The newest Status from this host, by log offset — what the log
-    /// already says, against which a pass decides whether to speak.
+    /// already records, against which a pass decides whether to publish.
     published: Option<(u64, Status)>,
-    /// The newest word on the topology, kept apart from `deployed`: an
-    /// instruction that says nothing about topology supersedes the switch
+    /// The newest topology, kept apart from `deployed`: an instruction that
+    /// names no topology supersedes the switch
     /// without demoting the addresses.
     topology: Option<(u64, protocol::Topology)>,
 }
@@ -128,16 +129,16 @@ impl State {
     }
 
     /// Whether the log already says `outcome` for `closure` from this host.
-    fn said(&self, closure: &str, outcome: Outcome) -> bool {
+    fn already_published(&self, closure: &str, outcome: Outcome) -> bool {
         self.published
             .as_ref()
             .is_some_and(|(_, s)| s.closure == closure && s.outcome() == outcome)
     }
 
-    /// Fold a word this pass just gave, ahead of the log handing it back:
+    /// Fold a Status this pass just published, ahead of the log handing it back:
     /// the publish succeeded, so this *is* the log's newest — only its
     /// offset is still in flight, and anything later is genuinely later.
-    fn spoke(&mut self, status: Status) {
+    fn record_published(&mut self, status: Status) {
         let next = self.published.as_ref().map_or(0, |(offset, _)| offset + 1);
         self.published = Some((next, status));
     }
@@ -153,7 +154,7 @@ fn reduce(host: &str) -> Fold<State> {
         })
 }
 
-/// The loop, forever: dial, replay, follow with the pace, a pass per wake.
+/// The loop, forever: dial, replay, follow with the pace, a pass per trigger.
 /// A dead connection or a failed pass tears the round down; the backoff
 /// waits it out and the next round re-derives everything from a fresh
 /// replay — recovery and steady state are the same code.
@@ -161,7 +162,7 @@ pub async fn run<S: Switch>(
     dialer: &LogDialer,
     switch: &S,
     host: &str,
-    addresses: &Addresses,
+    addresses: &TopologyWatch,
 ) -> Result<()> {
     let mut backoff = Backoff::new();
     loop {
@@ -182,7 +183,7 @@ async fn round<S: Switch>(
     dialer: &LogDialer,
     switch: &S,
     host: &str,
-    addresses: &Addresses,
+    addresses: &TopologyWatch,
 ) -> Result<()> {
     let deploys = dialer.dial().await?;
     let publisher = dialer.dial().await?;
@@ -192,7 +193,9 @@ async fn round<S: Switch>(
             &deploys,
             CONSUMER,
             Some(TICK),
-            async |state: &mut State, wake| pass(state, wake, switch, &publisher, addresses).await,
+            async |state: &mut State, trigger| {
+                pass(state, trigger, switch, &publisher, addresses).await
+            },
         )
         .await
 }
@@ -201,31 +204,32 @@ async fn round<S: Switch>(
 /// run at boot (the replay's head), on every fact batch, and on [`TICK`].
 async fn pass<S: Switch>(
     state: &mut State,
-    wake: Wake,
+    trigger: Trigger,
     switch: &S,
     publisher: &Log,
-    addresses: &Addresses,
+    addresses: &TopologyWatch,
 ) -> Result<()> {
-    // The topology rides each fact — written through before any switch
-    // work, so the addresses heal even while a deploy is mid-flight.
+    // The topology is carried in each fact — written through before any
+    // switch work, so the addresses are current even while a deploy is
+    // mid-flight.
     addresses.note(state);
 
-    // Factless: genesis's business is the disk, and this pass has no
+    // No facts yet: genesis's business is the disk, and this pass has no
     // instruction to derive an outcome from.
     let Some((_, deploy)) = &state.deployed else {
         return Ok(());
     };
     let deploy = deploy.clone();
     let closure = Path::new(&deploy.closure);
-    let look = switch.look(closure).await?;
+    let status = switch.status(closure).await?;
 
-    if look.running {
+    if status.running {
         // Mid-mutation, and the running unit outranks the disk:
         // switch-to-configuration sets /run/current-system inside activate,
         // ahead of the units it starts and restarts, so the generation
         // already reads as the deployed closure while the switch is still
         // working. Judgment waits for the pass that sees the unit gone —
-        // nothing is observed yet, and nothing unobservable rides the wire,
+        // nothing is observed yet, and nothing unobservable is published,
         // so the outcome set stays {Switched, Failed}.
         return Ok(());
     }
@@ -235,26 +239,26 @@ async fn pass<S: Switch>(
         // a predecessor the switch killed, a crash between activate and
         // publish. The derivation cannot tell them apart, which is the
         // point. A unit that failed *after* the generation flipped is a
-        // partial activation — switched, with the failure as testimony.
-        let detail = match &look.failed {
+        // partial activation — switched, with the failure as diagnostic detail.
+        let detail = match &status.failed {
             Some(failure) => format!("switched; the activation reported a failure — {failure}"),
             None => "switched".into(),
         };
-        speak(state, &deploy, Outcome::Switched, &detail, publisher).await?;
-        // A dead attempt still loaded poisons every later activation's
-        // exit code; nothing is running here, so sweep the failed instances.
-        if look.loaded {
+        publish_status(state, &deploy, Outcome::Switched, &detail, publisher).await?;
+        // A dead attempt still loaded turns every later activation's exit
+        // code to 4; nothing is running here, so sweep the failed instances.
+        if status.loaded {
             switch.sweep().await?;
         }
         return Ok(());
     }
 
-    if let Some(detail) = &look.failed {
+    if let Some(detail) = &status.failed {
         // The unit's result and journal tail, captured before any sweep
-        // destroys them; said once per (closure, outcome) — retries that
+        // destroys them; published once per (closure, outcome) — retries that
         // fail the same way add journal, not facts.
-        speak(state, &deploy, Outcome::Failed, detail, publisher).await?;
-        if matches!(wake, Wake::Head | Wake::Tick) {
+        publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
+        if matches!(trigger, Trigger::ReplayComplete | Trigger::Tick) {
             info!(closure = %deploy.closure, "retrying the failed switch");
             switch.start(closure).await?;
         }
@@ -262,7 +266,7 @@ async fn pass<S: Switch>(
     }
 
     // Due and unattempted — a fresh instruction, a rebooted machine, an
-    // attempt an operator cleared: launch now, on any wake; only re-tries
+    // attempt an operator cleared: launch now, on any trigger; only re-tries
     // are paced.
     info!(closure = %deploy.closure, "switching");
     switch.start(closure).await?;
@@ -270,16 +274,16 @@ async fn pass<S: Switch>(
 }
 
 /// Publish the observed outcome exactly when the log does not already say
-/// it. Identity is (closure, outcome): the detail is testimony, not a new
+/// it. Identity is (closure, outcome): the detail is diagnostic, not a new
 /// fact, so a retry failing with a fresh journal republishes nothing.
-async fn speak(
+async fn publish_status(
     state: &mut State,
     deploy: &Deploy,
     outcome: Outcome,
     detail: &str,
     publisher: &Log,
 ) -> Result<()> {
-    if state.said(&deploy.closure, outcome) {
+    if state.already_published(&deploy.closure, outcome) {
         return Ok(());
     }
     let status = Status::of(&deploy.host, &deploy.closure, outcome, detail);
@@ -291,7 +295,7 @@ async fn speak(
         Outcome::Switched => info!(closure = %deploy.closure, "converged"),
         _ => warn!(closure = %deploy.closure, detail = %detail, "converge failed"),
     }
-    state.spoke(status);
+    state.record_published(status);
     Ok(())
 }
 
@@ -304,7 +308,7 @@ mod tests {
     use protocol::Topology;
 
     use super::*;
-    use crate::switch::Look;
+    use crate::switch::SwitchStatus;
 
     fn deploy(host: &str, n: u8) -> Deploy {
         Deploy {
@@ -318,20 +322,20 @@ mod tests {
     /// Scripted observations, recording what the pass asked of it — the
     /// whole systemd surface behind four fields.
     #[derive(Default)]
-    struct Fake {
+    struct FakeSwitch {
         current: Option<PathBuf>,
-        look: Look,
+        status: SwitchStatus,
         started: Mutex<Vec<PathBuf>>,
         swept: Mutex<u32>,
     }
 
-    impl Switch for Fake {
+    impl Switch for FakeSwitch {
         fn current(&self) -> Option<PathBuf> {
             self.current.clone()
         }
 
-        async fn look(&self, _closure: &Path) -> Result<Look> {
-            Ok(self.look.clone())
+        async fn status(&self, _closure: &Path) -> Result<SwitchStatus> {
+            Ok(self.status.clone())
         }
 
         async fn sweep(&self) -> Result<()> {
@@ -365,15 +369,15 @@ mod tests {
     }
 
     fn addresses() -> (
-        Addresses,
+        TopologyWatch,
         tokio::sync::watch::Receiver<Peers>,
         tokio::sync::watch::Receiver<Vec<EndpointId>>,
     ) {
         let (peers_tx, peers_rx) = tokio::sync::watch::channel(Peers::default());
         let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::new());
         (
-            Addresses {
-                us: endpoint(9),
+            TopologyWatch {
+                local_id: endpoint(9),
                 peers: peers_tx,
                 log: log_tx,
             },
@@ -387,7 +391,7 @@ mod tests {
     }
 
     /// Reversed and redelivered, with foreign hosts interleaved: the fold
-    /// lands on the newest instruction and the newest own word.
+    /// lands on the newest instruction and this host's newest own Status.
     #[test]
     fn a_shuffled_replay_folds_to_the_newest_own_facts() {
         let deploys = [
@@ -396,7 +400,7 @@ mod tests {
             (deploy("a", 3), 2),
             (deploy("b", 4), 3),
         ];
-        let words = [
+        let published = [
             (
                 Status::of("a", "/nix/store/1-toplevel", Outcome::Switched, ""),
                 0,
@@ -415,7 +419,7 @@ mod tests {
         for (d, offset) in &deploys {
             ordered.deploy(d.clone(), *offset);
         }
-        for (s, offset) in &words {
+        for (s, offset) in &published {
             ordered.status(s.clone(), *offset);
         }
 
@@ -423,7 +427,7 @@ mod tests {
         for (d, offset) in deploys.iter().rev().chain(&deploys) {
             shuffled.deploy(d.clone(), *offset);
         }
-        for (s, offset) in words.iter().rev().chain(&words) {
+        for (s, offset) in published.iter().rev().chain(&published) {
             shuffled.status(s.clone(), *offset);
         }
 
@@ -451,15 +455,15 @@ mod tests {
     }
 
     /// Already derived: current is the deployed closure and the log already
-    /// says Switched — a pass owes the wire nothing.
+    /// records Switched — a pass publishes nothing.
     #[tokio::test]
-    async fn a_converged_pass_with_its_word_said_publishes_nothing() {
+    async fn a_converged_pass_with_its_status_published_publishes_nothing() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/1-toplevel".into()),
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 1), 0);
@@ -468,41 +472,48 @@ mod tests {
             0,
         );
 
-        pass(&mut state, Wake::Head, &switch, &publisher, &addresses)
-            .await
-            .unwrap();
+        pass(
+            &mut state,
+            Trigger::ReplayComplete,
+            &switch,
+            &publisher,
+            &addresses,
+        )
+        .await
+        .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), Vec::<PathBuf>::new());
     }
 
     /// Observed ≠ published publishes once: the second pass reads its own
-    /// word and rests — no fact batch has to hand it back first.
+    /// Status and returns without acting — no fact batch has to hand it
+    /// back first.
     #[tokio::test]
-    async fn an_unsaid_outcome_publishes_exactly_once() {
+    async fn an_unpublished_outcome_publishes_exactly_once() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/1-toplevel".into()),
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 1), 0);
 
         for _ in 0..2 {
-            pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+            pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
                 .await
                 .unwrap();
         }
-        let said = statuses(&publisher).await;
-        assert_eq!(said.len(), 1);
-        assert_eq!(said[0].outcome(), Outcome::Switched);
-        assert_eq!(said[0].closure, "/nix/store/1-toplevel");
+        let published = statuses(&publisher).await;
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].outcome(), Outcome::Switched);
+        assert_eq!(published[0].closure, "/nix/store/1-toplevel");
     }
 
     /// Cause B's lost fact, derived: the predecessor switched and died
     /// before publishing — the restarted daemon replays the log as it
-    /// stands, observes current == deployed, and speaks the Switched its
+    /// stands, observes current == deployed, and publishes the Switched its
     /// predecessor never could.
     #[tokio::test]
     async fn a_crashed_predecessor_s_switch_is_derived_not_lost() {
@@ -519,60 +530,66 @@ mod tests {
 
         // The restarted daemon: a fresh replay, the disk already switched.
         let mut state = reduce("a").replay(&log).await.unwrap();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let (addresses, _, _) = addresses();
         let publisher = scratch(&broker).await;
-        pass(&mut state, Wake::Head, &switch, &publisher, &addresses)
-            .await
-            .unwrap();
+        pass(
+            &mut state,
+            Trigger::ReplayComplete,
+            &switch,
+            &publisher,
+            &addresses,
+        )
+        .await
+        .unwrap();
 
-        let said = statuses(&publisher).await;
-        assert_eq!(said.len(), 2);
-        assert_eq!(said[1].closure, "/nix/store/2-toplevel");
-        assert_eq!(said[1].outcome(), Outcome::Switched);
+        let published = statuses(&publisher).await;
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[1].closure, "/nix/store/2-toplevel");
+        assert_eq!(published[1].outcome(), Outcome::Switched);
     }
 
-    /// A failed unit rides the wire once, with its detail; the retry keys
-    /// on the paced wakes alone, so the batches other hosts drive cannot
-    /// hot-loop the attempt.
+    /// A failed unit is published once, with its detail; the retry keys on
+    /// the paced ticks alone, so the batches other hosts drive cannot retry
+    /// the attempt without delay.
     #[tokio::test]
     async fn a_failure_is_published_with_its_detail_and_retried_on_the_tick() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/1-toplevel".into()),
-            look: Look {
+            status: SwitchStatus {
                 failed: Some("belmont-switch-2.service: result=exit-code status=1".into()),
                 loaded: true,
                 running: false,
             },
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 2), 1);
 
         // Batches publish the observation and pace the retry out.
         for _ in 0..2 {
-            pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+            pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
                 .await
                 .unwrap();
         }
-        let said = statuses(&publisher).await;
-        assert_eq!(said.len(), 1);
-        assert_eq!(said[0].outcome(), Outcome::Failed);
+        let published = statuses(&publisher).await;
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].outcome(), Outcome::Failed);
         assert!(
-            said[0].detail.contains("result=exit-code"),
+            published[0].detail.contains("result=exit-code"),
             "{}",
-            said[0].detail
+            published[0].detail
         );
         assert_eq!(*switch.started.lock().unwrap(), Vec::<PathBuf>::new());
 
-        // The tick retries; the word is already said, so once it stays.
-        pass(&mut state, Wake::Tick, &switch, &publisher, &addresses)
+        // The tick retries; the Status is already published, so once it stays.
+        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await.len(), 1);
@@ -582,22 +599,22 @@ mod tests {
         );
     }
 
-    /// A fresh instruction launches on any wake — acting is prompt; only
-    /// re-tries are paced — and nothing rides the wire until something is
+    /// A fresh instruction launches on any trigger — acting is prompt; only
+    /// re-tries are paced — and nothing is published until something is
     /// observed.
     #[tokio::test]
     async fn a_due_closure_launches_and_publishes_nothing_yet() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/1-toplevel".into()),
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 2), 1);
 
-        pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
@@ -610,23 +627,23 @@ mod tests {
     /// Mid-mutation is not an outcome: a running unit publishes nothing and
     /// launches nothing — the outcome set stays {Switched, Failed}.
     #[tokio::test]
-    async fn a_running_switch_rests_the_pass() {
+    async fn a_running_switch_defers_the_pass() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/1-toplevel".into()),
-            look: Look {
+            status: SwitchStatus {
                 running: true,
                 loaded: true,
                 failed: None,
             },
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 2), 1);
 
-        pass(&mut state, Wake::Tick, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
@@ -636,68 +653,78 @@ mod tests {
     /// The generation flips inside the activation, ahead of the units it
     /// starts, so a running switch is observed beside a disk that already
     /// reads as converged. The running unit wins: the pass publishes
-    /// nothing, and the word the log ends up with is the one derived after
-    /// the unit is gone — here a partial activation, whose failure rides as
-    /// the Switched's testimony.
+    /// nothing, and the Status the log ends up with is derived after the unit
+    /// is gone — here a partial activation, whose failure is carried as the
+    /// Switched's detail.
     #[tokio::test]
-    async fn a_switch_running_past_the_generation_flip_defers_the_word() {
+    async fn a_switch_running_past_the_generation_flip_defers_the_status() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let mut state = State::new("a");
         state.deploy(deploy("a", 2), 1);
 
-        let activating = Fake {
+        let activating = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
-            look: Look {
+            status: SwitchStatus {
                 running: true,
                 loaded: true,
                 failed: None,
             },
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
-        pass(&mut state, Wake::Tick, &activating, &publisher, &addresses)
-            .await
-            .unwrap();
+        pass(
+            &mut state,
+            Trigger::Tick,
+            &activating,
+            &publisher,
+            &addresses,
+        )
+        .await
+        .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*activating.swept.lock().unwrap(), 0);
 
         // The unit exits 4 — a unit failed to start after the generation
         // flipped. The pass that sees the dead unit derives the failure.
-        let partial = Fake {
+        let partial = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
-            look: Look {
+            status: SwitchStatus {
                 running: false,
                 loaded: true,
                 failed: Some("belmont-switch-2.service: result=exit-code status=4".into()),
             },
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
-        pass(&mut state, Wake::Tick, &partial, &publisher, &addresses)
+        pass(&mut state, Trigger::Tick, &partial, &publisher, &addresses)
             .await
             .unwrap();
-        let said = statuses(&publisher).await;
-        assert_eq!(said.len(), 1);
-        assert_eq!(said[0].outcome(), Outcome::Switched);
-        assert!(said[0].detail.contains("status=4"), "{}", said[0].detail);
+        let published = statuses(&publisher).await;
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].outcome(), Outcome::Switched);
+        assert!(
+            published[0].detail.contains("status=4"),
+            "{}",
+            published[0].detail
+        );
     }
 
     /// Converged with a failed unit loaded: the pass sweeps it, because a
-    /// dead attempt left in memory poisons every later activation's exit
-    /// code.
+    /// dead attempt left in memory turns every later activation's exit code
+    /// to 4.
     #[tokio::test]
     async fn a_converged_pass_sweeps_the_failed_instances() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let switch = Fake {
+        let switch = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
-            look: Look {
+            status: SwitchStatus {
                 loaded: true,
                 running: false,
                 failed: None,
             },
-            ..Fake::default()
+            ..FakeSwitch::default()
         };
         let mut state = State::new("a");
         state.deploy(deploy("a", 2), 1);
@@ -706,22 +733,22 @@ mod tests {
             0,
         );
 
-        pass(&mut state, Wake::Tick, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.swept.lock().unwrap(), 1);
     }
 
-    /// One mangled list costs the addresses only that list: the log
+    /// One malformed list costs the addresses only that list: the log
     /// endpoints — what every dial reads — are written through beside an
     /// object list that does not parse.
     #[tokio::test]
-    async fn a_mangled_object_list_leaves_the_log_addresses_written() {
+    async fn a_malformed_object_list_leaves_the_log_addresses_written() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, peers_rx, log_rx) = addresses();
-        let switch = Fake::default();
+        let switch = FakeSwitch::default();
         let mut state = State::new("a");
         state.deploy(
             Deploy {
@@ -734,7 +761,7 @@ mod tests {
             0,
         );
 
-        pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
@@ -742,19 +769,25 @@ mod tests {
         assert!(peers_rx.borrow().others().is_empty());
     }
 
-    /// The addresses heal from factless to the fact's word: a host added
-    /// mid-life reads its peers and its log out of its first fact.
+    /// The addresses are set from the first fact: a host added at runtime
+    /// reads its peers and its log out of it.
     #[tokio::test]
-    async fn the_addresses_heal_on_the_first_fact() {
+    async fn the_addresses_are_set_from_the_first_fact() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, peers_rx, log_rx) = addresses();
-        let switch = Fake::default();
+        let switch = FakeSwitch::default();
         let mut state = State::new("a");
 
-        pass(&mut state, Wake::Head, &switch, &publisher, &addresses)
-            .await
-            .unwrap();
+        pass(
+            &mut state,
+            Trigger::ReplayComplete,
+            &switch,
+            &publisher,
+            &addresses,
+        )
+        .await
+        .unwrap();
         assert!(!peers_rx.borrow().hosting());
         assert!(log_rx.borrow().is_empty());
 
@@ -765,7 +798,7 @@ mod tests {
             },
             0,
         );
-        pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert!(peers_rx.borrow().hosting());
@@ -783,7 +816,7 @@ mod tests {
         // A newer instruction that says nothing about topology supersedes
         // the switch without demoting the addresses.
         state.deploy(deploy("a", 2), 5);
-        pass(&mut state, Wake::Batch, &switch, &publisher, &addresses)
+        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert!(peers_rx.borrow().hosting());

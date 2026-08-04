@@ -13,7 +13,7 @@ use crate::identity::{EndpointId, SecretKey};
 /// Bind this identity's endpoint at `port` — 0 for an ephemeral socket
 /// (palm's per-invocation dial), fixed where a firewall must name it.
 /// Local peers resolve over mDNS where multicast exists; everything else
-/// rides the n0 defaults.
+/// uses the n0 defaults.
 pub async fn bind(identity: SecretKey, port: u16) -> Result<Endpoint> {
     let builder = || -> Result<_> {
         Endpoint::builder(presets::N0)

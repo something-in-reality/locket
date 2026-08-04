@@ -16,9 +16,8 @@ image/          operator-side disk assembly: GPT, ESP (UKI + credential), option
 services/log/   the log service (belmont-log): iggy client, the Fold primitive, broker module
 services/object/ the object service: blob store, nar cache, GC, replication
 services/builder/ the builder service: the store edge (stage, pin, fetch, build) both invocations share
-belmont-nixos/  the NixOS daemon: credential boot, mesh floor, converge, its unit module
-palm/           parser, composer, driver + palm/cli (the palm binary)
-nix/            compose.nix (lock → nixosConfigurations) + route.nix + hardware/ + build/
+belmont-nixos/  the NixOS daemon: credential boot, mesh runtime, converge, its unit module
+palm/           parser, composer, driver + palm/cli (the palm binary) + palm/nix (compose.nix, route.nix)
 flake.nix       wires everything; exposes lib.composeLock
 ```
 
@@ -41,7 +40,7 @@ Evaluation and validation take the lock alone — `palm check` is seedless.
 ## Cluster services
 
 `[cluster.services]` is what the cluster is; `[cluster.app-services]` is what apps consume. Every
-service takes one shape — `{ hosts = [...] }` — with its knobs beside it.
+service takes one form — `{ hosts = [...] }` — with its knobs beside it.
 
 ```toml
 [cluster.services]
@@ -54,18 +53,18 @@ database = { hosts = ["dev-3"] }
 ```
 
 `log` is the broker. `builder` turns released revisions into signed closures. `object` names the
-store's durable holders; `grace-days` is the window an unrooted blob lingers — stated, never
+store's durable replicas; `grace-days` is how long an unrooted blob is kept — stated, never
 defaulted. `database` is single-node postgres, loopback-bound, dialed over the mesh. The `relay`
-key is reserved and refuses loudly — the mesh rides n0's default relays until the owned-relay
+key is reserved and refuses loudly — the mesh uses n0's default relays until the owned-relay
 design lands.
 
 ## How a machine exists
 
-One carrier: `palm build <cluster>/<host> --with-closure` assembles a raw disk — the host's UKI,
+One image format: `palm build <cluster>/<host> --with-closure` assembles a raw disk — the host's UKI,
 whose cmdline names that host's own toplevel; the host's credential beside it in the ESP; and the
 closure the UKI names, in the pool. `--with-closure` is required: a disk without the pool names a
 closure nothing on it holds, and its initrd has no way to fetch one. Written to a device or
-uploaded as a cloud image, the machine boots UEFI, systemd hands the daemon its credential, and the
+uploaded as a cloud image, the machine boots UEFI, systemd passes the daemon its credential, and the
 daemon derives its keys and converges. First boot is not special. Secrets travel inside the
 closure, age-sealed to the hosts that place them, opened into tmpfs at activation.
 
@@ -80,14 +79,14 @@ palm status  --cluster … --seed …                      # readiness, folded f
 palm secret  --path … --seed …                         # seal (--reseal after placement changes)
 ```
 
-## Gate
+## CI checks
 
 ```
 nix flake check
-nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,route-merge,credential-envelope}
+nix build .#checks.aarch64-linux.{nextest,clippy,lock-composes,route-merge,credential}
 ```
 
-clippy `-D warnings`, nextest, lock-composes, route-merge, credential-envelope, treefmt — the
+clippy `-D warnings`, nextest, lock-composes, route-merge, credential, treefmt — the
 host system's column, plus aarch64-linux built explicitly
 through the declared linux-builder. The x86_64-linux column runs where a native x86_64-linux
 builder exists (local-server, or CI later): nextest *executes* the workspace's binaries, which

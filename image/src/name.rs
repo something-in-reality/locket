@@ -76,7 +76,7 @@ mod tests {
         Digest::of(file.path()).unwrap()
     }
 
-    /// The shape every store an image lands in will take: a lower-case token,
+    /// The form every store an image lands in will take: a lower-case token,
     /// opening with a letter, inside 63 characters.
     #[test]
     fn a_name_is_an_identifier_anywhere() {

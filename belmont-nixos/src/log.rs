@@ -1,9 +1,9 @@
-//! The daemon's way to the log: [`LogDialer`] holds the at-home rule — the log
-//! host speaks the broker's own loopback socket, every other host the same wire
-//! over the mesh — dials the newest deploy fact's addresses ahead of the
-//! closure's, and presents a credential derived from this host's root at each
-//! dial. One bounded round per ask, so a log outage costs attempts and the
-//! caller's backoff, never a hang.
+//! The daemon's way to the log: [`LogDialer`] holds the local-broker rule —
+//! a log host uses the broker's own loopback socket, every other host the
+//! same wire over the mesh — dials the newest deploy fact's addresses ahead
+//! of the closure's, and presents a credential derived from this host's
+//! root at each dial. One bounded round per request, so a log outage costs
+//! attempts and the caller's backoff, never a hang.
 
 use anyhow::{Context, Result, anyhow};
 use belmont_log::{At, Log, ROOT_USER, credential};
@@ -11,19 +11,19 @@ use mesh::endpoint::EndpointAddr;
 use mesh::{Endpoint, EndpointId};
 use protocol::HostRoot;
 
-/// One handle to everything a dial derives from. Cloning hands a task its
-/// own copy; the root is reconstructed per clone so each carrier zeroizes
-/// its own.
+/// One handle to everything a dial derives from. Cloning gives a task its own
+/// copy; the root is reconstructed per clone so each clone zeroizes its own.
 pub struct LogDialer {
     pub endpoint: Endpoint,
-    /// Whether this host is the log's home — the closure's word, because
-    /// the broker beside this daemon is the closure's doing.
-    pub at_home: bool,
-    /// The factless fallback: the closure's word where one was rendered,
-    /// the credential's bootstrap values on the generic image.
+    /// Whether this host runs the broker — from the config the closure
+    /// carries, because the broker beside this daemon is the closure's doing.
+    pub local_broker: bool,
+    /// The fallback used before the first Deploy: the config the closure
+    /// carries where one was rendered, the credential's bootstrap values on
+    /// the generic image.
     pub fallback: Vec<EndpointId>,
-    /// The newest deploy fact's word on where the log is — written by the
-    /// converge fold, empty until a fact names one.
+    /// The log hosts the newest deploy fact names — written by the converge
+    /// fold, empty until a fact names one.
     pub fact: tokio::sync::watch::Receiver<Vec<EndpointId>>,
     pub host: String,
     pub root: HostRoot,
@@ -33,7 +33,7 @@ impl Clone for LogDialer {
     fn clone(&self) -> Self {
         Self {
             endpoint: self.endpoint.clone(),
-            at_home: self.at_home,
+            local_broker: self.local_broker,
             fallback: self.fallback.clone(),
             fact: self.fact.clone(),
             host: self.host.clone(),
@@ -43,15 +43,15 @@ impl Clone for LogDialer {
 }
 
 impl LogDialer {
-    /// One bounded round: loopback at the log's home, and the mesh everywhere
+    /// One bounded round: loopback on a log host, and the mesh everywhere
     /// else — each named host tried once, the newest fact's list first and
     /// then whatever of the fallback it does not name. The fallback stays in
-    /// the round because a log transition's fact names the new home before the
-    /// new home answers, and the outgoing log keeps this host reachable until
-    /// the incoming one is. Every leg is deadlined below this call, so the
-    /// round costs attempts, never a hang.
+    /// the round because a log transition's fact names the new log host
+    /// before that host answers, and the outgoing log keeps this host
+    /// reachable until the incoming one is. Every leg is deadlined below this
+    /// call, so the round costs attempts, never a hang.
     pub async fn dial(&self) -> Result<Log> {
-        if self.at_home {
+        if self.local_broker {
             return Log::open(
                 At::Local(belmont_log::LOCAL.into()),
                 ROOT_USER,

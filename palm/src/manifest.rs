@@ -120,7 +120,7 @@ impl Architecture {
     /// Every architecture, so a reader over the set cannot miss one.
     pub const ALL: [Architecture; 2] = [Architecture::X86_64, Architecture::Aarch64];
 
-    /// The word a host declares — and the word `palm build` takes.
+    /// The name a host declares — and the name `palm build` takes.
     pub fn as_str(self) -> &'static str {
         match self {
             Architecture::X86_64 => "x86_64",
@@ -180,8 +180,8 @@ pub struct Cluster {
     pub relay: Option<String>,
 }
 
-/// `[cluster.services]` — every service names its hosts in the one shape;
-/// services with knobs extend it, none escape it.
+/// `[cluster.services]` — every service names its hosts the same way;
+/// services with knobs extend that, none escape it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Services {
@@ -197,7 +197,7 @@ pub struct AppServices {
     pub database: Option<ServiceDecl>,
 }
 
-/// The one service shape: the hosts that hold it.
+/// A service's placement: the hosts that run it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceDecl {
@@ -209,7 +209,7 @@ pub struct ServiceDecl {
 /// 213,503 days overflows into an arbitrarily short one.
 const GRACE_DAYS_WIDEST: u32 = 3650;
 
-/// `object = { hosts, grace-days }` — the durable holders and the days a
+/// `object = { hosts, grace-days }` — the durable replicas and the days a
 /// tombstoned object lingers before collection. The window is a policy the
 /// cluster states: the nix module takes it as a required option, so the
 /// declaration is where it is written and the only place it lives.
@@ -343,7 +343,7 @@ impl Manifest {
         }
         if self.cluster.relay.is_some() {
             bail!(
-                "cluster.toml names a relay; relay: not implemented and the mesh rides n0's \
+                "cluster.toml names a relay; relay: not implemented and the mesh uses n0's \
                  default relays — remove the key, then run palm check"
             );
         }
@@ -374,7 +374,7 @@ impl Manifest {
             if object.grace_days == 0 {
                 bail!(
                     "[cluster.services.object] declares `grace-days = 0`; the builder's \
-                     durability wait rides the grace window and a zero window deadlocks it \
+                     durability wait is bounded by the grace window and a zero window deadlocks it \
                      — declare at least 1, then run palm check"
                 );
             }
@@ -514,7 +514,7 @@ mod tests {
                 assert_eq!(*provider, protocol::lock::Provider::Gcp);
                 assert_eq!(fields["machine-type"], "e2-small");
                 assert_eq!(fields["zone"], "us-central1-a");
-                assert!(!fields.contains_key("disk-gb"), "the floor is optional");
+                assert!(!fields.contains_key("disk-gb"), "the minimum is optional");
             }
             other => panic!("parsed {other:?}"),
         }

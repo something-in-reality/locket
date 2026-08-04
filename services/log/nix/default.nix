@@ -16,12 +16,12 @@ let
   env = "/run/belmont-log/env";
 in
 {
-  # The log is durable truth, so its data directory is the one thing here that
+  # The log is durable truth, so its data directory is the only state here that
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
   # The broker's root credential, derived from this host's own root: the log
-  # host is the one machine that can compute it, and the seed-holder is the
+  # host is the one machine that can compute it, and the seed owner is the
   # one operator. Its own unit, because systemd reads EnvironmentFile= before
   # a unit's first Exec — a file the broker rendered could never be a file
   # the broker reads.
@@ -53,10 +53,10 @@ in
       IGGY_QUIC_ENABLED = "false";
       # The websocket listener binds a fixed port and its failure is a
       # critical-task abort that takes metadata init down with it. Nothing
-      # speaks it here.
+      # uses it here.
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/belmont-log";
-      # The root account rides the env file below as a username+password
+      # The root account is passed in the env file below as a username+password
       # pair — iggy refuses one without the other, so the unit itself names
       # neither.
     };

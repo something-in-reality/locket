@@ -1,5 +1,5 @@
-//! The mesh proof: the broker's wire over an iroh stream end to end — a
-//! scratch broker, a hand-rolled at-home bridge, and `Log::open` at
+//! The mesh test: the broker's wire over an iroh stream end to end — a
+//! scratch broker, a hand-rolled local-broker bridge, and `Log::open` at
 //! `At::Mesh` publishing, folding and committing between two in-process
 //! endpoints.
 
@@ -12,7 +12,7 @@ use iroh::{Endpoint, RelayMode, endpoint::presets};
 use protocol::{Outcome, STATUS, Status};
 use tokio::net::TcpStream;
 
-/// The at-home adapter, hand-rolled: accept the log ALPN and pipe each bidi
+/// The local-broker adapter, hand-rolled: accept the log ALPN and pipe each bidi
 /// stream to the broker's loopback socket.
 async fn bridge(endpoint: Endpoint, broker: SocketAddr) {
     while let Some(incoming) = endpoint.accept().await {
@@ -49,14 +49,14 @@ async fn host() -> Endpoint {
 #[tokio::test]
 async fn publish_fold_and_commit_across_the_mesh() {
     let broker = Broker::start();
-    let home = Endpoint::builder(presets::Minimal)
+    let server = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await
         .unwrap();
-    let to = home.addr();
-    tokio::spawn(bridge(home, broker.addr));
+    let to = server.addr();
+    tokio::spawn(bridge(server, broker.addr));
 
     let log = Log::open(
         At::Mesh(host().await, to.clone()),

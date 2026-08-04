@@ -239,7 +239,7 @@ mod tests {
     /// Every partition starts and ends on the alignment, and the disk keeps
     /// room past the last one for the table that mirrors the first.
     #[test]
-    fn partitions_land_aligned_with_the_backup_table_beyond_them() {
+    fn partitions_are_aligned_and_the_backup_table_fits_beyond_them() {
         let (esp, pool) = (section("esp"), section("pool"));
         let (placed, total) = place(&[(&esp, 3), (&pool, ALIGNMENT + 1)]);
         assert_eq!(placed[0].start, ALIGNMENT);

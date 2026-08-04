@@ -2,7 +2,7 @@
 //! it lacks from the other object hosts and tags it persistently. Live is
 //! rooted-or-in-grace, not rooted alone, because publication precedes
 //! rooting: the builder publishes a closure's facts and waits for every
-//! holder before it publishes the Deploy that roots them — a holder that
+//! replica before it publishes the Deploy that roots them — a replica that
 //! fetched only rooted blobs would wait on the builder waiting on it.
 //! Nothing pushes — a host that lacks bytes goes and gets them.
 
@@ -15,9 +15,9 @@ use tracing::{info, warn};
 
 use crate::{ALPN, Peers, Store, gc};
 
-/// How often an object host reconciles its holdings against the fold. Also
-/// what the builder's durability wait paces itself by: holders pull on this
-/// tick, so asking faster than once past it only heats the wire.
+/// How often an object host reconciles its blob set against the fold. Also
+/// what the builder's durability wait paces itself by: replicas pull on
+/// this tick, so asking faster than once past it only heats the wire.
 pub const INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long one pass may run before it stops and lets the next tick derive
@@ -29,10 +29,10 @@ const PASS: Duration = Duration::from_secs(30 * 60);
 
 /// The follow loop: reconcile forever. Every host runs it; each tick reads
 /// the peers the deploy fold currently derives and pulls exactly when this
-/// host is among the object hosts — presence in the newest fact's word,
-/// decided per pass, so a host the declaration promotes mid-life starts
+/// host is among the object hosts — presence in the newest fact's list,
+/// decided per pass, so a host the declaration promotes at runtime starts
 /// pulling on its next tick. A failed pass is retried on the next tick —
-/// the fold keeps saying what must exist.
+/// the fold keeps stating what must exist.
 pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Receiver<Peers>) {
     loop {
         tokio::time::sleep(INTERVAL).await;
@@ -73,7 +73,7 @@ pub async fn sync(
             // A blob ref that is not a hash names no blob to fetch. It is
             // warned about and skipped, never propagated: one malformed fact
             // would otherwise take the whole wanted set with it and no blob
-            // would ever be fetched again — a wedge only the seed-holder
+            // would ever be fetched again — a stall only the seed owner
             // could clear, on a topic nobody may purge.
             .filter_map(|info| match crate::index::blob_ref(&info.blob_hash) {
                 Ok(hash) => Some(hash),

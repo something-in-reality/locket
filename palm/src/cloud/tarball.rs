@@ -1,4 +1,4 @@
-//! The shape a disk has to arrive in for a cloud to make an image of it: one
+//! The form a disk has to arrive in for a cloud to make an image of it: one
 //! file named `disk.raw`, old-GNU tar, gzipped, and a raw size that is a whole
 //! number of gigabytes. Every one of those is a hard requirement of the
 //! import, and none of them is visible in the resulting image — a tarball that

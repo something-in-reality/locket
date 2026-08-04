@@ -311,7 +311,7 @@ mod tests {
     /// A blob ref is a bare string a publisher chose, and the decoder behind
     /// `Hash::from_str` panics on a length it cannot fill: every reading of
     /// one goes through the guard, which returns an error the caller can
-    /// quarantine.
+    /// skip and log.
     #[test]
     fn a_blob_ref_of_any_length_is_an_error_and_never_a_panic() {
         let blob = Hash::new(b"nar bytes");
@@ -388,7 +388,7 @@ mod tests {
     /// A deploy whose facts haven't arrived is held — never dropped — and
     /// resolves by itself once the facts land.
     #[test]
-    fn a_held_deploy_resolves_as_facts_land() {
+    fn a_held_deploy_resolves_as_facts_arrive() {
         let mut state = State::default();
         state.deploy(deploy("a", 1), 0, 200);
         state.fact(fact(1, &[2]), 0, 100);

@@ -18,7 +18,7 @@
               file = lib.mkOption {
                 type = nullOr str;
                 default = null;
-                description = "A single file that survives — the ssh host keys' shape, where persisting the parent would shadow generated siblings.";
+                description = "A single file that survives — what the ssh host keys need, where persisting the parent directory would shadow generated siblings.";
               };
               user = lib.mkOption {
                 type = str;

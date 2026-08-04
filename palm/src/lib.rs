@@ -1,6 +1,6 @@
 //! palm — the operator's tool over a cluster-data repo: parse the
 //! declaration, author the lock, and act on the cluster it describes. The
-//! pure core is `manifest` (what a human writes) → `resolve` (the one reader
+//! pure core is `manifest` (what an operator writes) → `resolve` (the reader
 //! that walks the three roots) → [`protocol::lock`] (what Nix reads);
 //! everything else is the impure edge — the seal, git, the cloud, the mesh,
 //! and the store edge the `builder` crate owns. Modules are declared in

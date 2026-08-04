@@ -3,7 +3,7 @@
 //! because one side of the agreement is Nix. It stores resolutions, never
 //! derivations: the nixpkgs revision, the tree's content hash, and what the
 //! declaration renders to. Everything computable from the seed stays out, as
-//! does anything a module already declares. Topology rides the log —
+//! does anything a module already declares. Topology travels on the log —
 //! `release` derives it and publishes it in `Build`, and compose takes it as
 //! an injected argument beside the lock.
 
@@ -22,7 +22,7 @@ use crate::Layout;
 pub struct Lock {
     pub cluster: String,
     /// The data repo's git url, verbatim from `[cluster] repo` — where the
-    /// builder fetches BUILD revisions. Declared intent riding the lock, the
+    /// builder fetches BUILD revisions. Declared intent carried in the lock, the
     /// way the service tables do; never derived from a checkout's remotes.
     pub repo: String,
     /// The nixpkgs pin — the resolution of the manifest's branch name, moved
@@ -30,8 +30,8 @@ pub struct Lock {
     /// from this pin; palm's own binaries build from belmont's.
     pub nixpkgs: NixpkgsPin,
     /// The tree pin: the recursive NAR hash of the three roots (`features/`,
-    /// `settings/`, `users/`), `.secret` files included — sealed bytes ride
-    /// the closure like any other file.
+    /// `settings/`, `users/`), `.secret` files included — sealed bytes are part
+    /// of the closure like any other file.
     pub tree: TreePin,
     /// The disk layout, for the module that mounts the pool and grows it on
     /// first boot. Declared once in this crate; rendered here so image
@@ -53,12 +53,12 @@ pub struct Lock {
 /// The locked nixpkgs: a complete `fetchTree` node plus the branch it
 /// resolved from. `check` holds `branch` to the manifest; compose strips it
 /// and feeds the node to `fetchTree`, which verifies the hash — the same
-/// injection seam the tree pin uses, so a test can substitute a path node.
+/// injection point the tree pin uses, so a test can substitute a path node.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NixpkgsPin {
     #[serde(rename = "type")]
-    pub kind: NixpkgsKind,
+    pub kind: NixpkgsSource,
     pub owner: String,
     pub repo: String,
     /// The declared branch (`nixos-25.11`) — recorded so a branch change in
@@ -71,7 +71,7 @@ pub struct NixpkgsPin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum NixpkgsKind {
+pub enum NixpkgsSource {
     Github,
 }
 
@@ -80,7 +80,7 @@ impl NixpkgsPin {
     /// resolved to `rev` with `nar_hash`.
     pub fn github(branch: String, rev: String, nar_hash: String) -> Self {
         NixpkgsPin {
-            kind: NixpkgsKind::Github,
+            kind: NixpkgsSource::Github,
             owner: "nixos".into(),
             repo: "nixpkgs".into(),
             branch,
@@ -152,14 +152,14 @@ impl AppServices {
     }
 }
 
-/// The one service shape: the hosts that hold it.
+/// A service's placement: the hosts that run it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceHosts {
     pub hosts: Vec<String>,
 }
 
-/// The object store: its holders and the days a tombstoned object lingers.
+/// The object store: its replicas and the days a tombstoned object is kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectService {
@@ -201,11 +201,11 @@ pub struct Host {
     pub features: Vec<String>,
     /// Top-level names under `settings/`.
     pub settings: Vec<String>,
-    /// Top-level names under `users/` — people. A user here implies no
-    /// persisted home; `users/<name>` declares what survives.
+    /// Top-level names under `users/`: the non-root users on the host. A user
+    /// here implies no persisted home; `users/<name>` declares what survives.
     pub users: Vec<String>,
-    /// Files placed from the tree: a feature's `home/` fanned to each human,
-    /// a `users/<name>/home/` landed on that person, a `root/` tree at the
+    /// Files placed from the tree: a feature's `home/` placed for each user,
+    /// a `users/<name>/home/` placed for that user, a `root/` tree at the
     /// absolute path. Owner comes from the tree, never a declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<File>,
@@ -243,7 +243,7 @@ pub struct Image {
     pub name: String,
     /// The whole gigabytes that disk declares. Recorded so the plan renders
     /// from the lock alone — an apply whose image is already stored needs no
-    /// artifact on disk at all — and read as the floor under the boot disk.
+    /// artifact on disk at all — and read as the boot disk's minimum size.
     #[serde(rename = "size-gb")]
     pub size_gb: u64,
 }
@@ -252,7 +252,7 @@ pub struct Image {
 /// cloud instance under a named provider. Provider fields are the
 /// provider's own — a shared grammar over one provider would be a mapping
 /// designed against a single case — so palm makes no claim about what a key
-/// means, and every value is carried as the word it renders to.
+/// means, and every value is carried as the string it renders to.
 /// A declaration may write a number as a number; the provider's own reader
 /// is where it becomes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,7 +265,7 @@ pub enum Placement {
 }
 
 /// The cloud providers palm composes and converges for, parsed where the
-/// lock is: a placement naming any other word is refused at the parse, so
+/// lock is: a placement naming any other provider is refused at the parse, so
 /// every consumer downstream — the compose modules included — receives a
 /// provider it implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -273,12 +273,12 @@ pub enum Provider {
     Gcp,
 }
 
-/// The word each provider's `cloud` key carries — the wire spelling.
+/// The name each provider's `cloud` key carries — the wire spelling.
 const GCP: &str = "gcp";
 
 impl Provider {
-    fn parse<E: serde::de::Error>(word: &str) -> Result<Self, E> {
-        match word {
+    fn parse<E: serde::de::Error>(name: &str) -> Result<Self, E> {
+        match name {
             GCP => Ok(Provider::Gcp),
             other => Err(E::custom(format!(
                 "placement names cloud `{other}`; `{GCP}` is the one provider palm \
@@ -304,21 +304,21 @@ impl Serialize for Provider {
 
 impl<'de> Deserialize<'de> for Provider {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Name;
+        struct ProviderVisitor;
 
-        impl serde::de::Visitor<'_> for Name {
+        impl serde::de::Visitor<'_> for ProviderVisitor {
             type Value = Provider;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "a provider name")
             }
 
-            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Provider, E> {
-                Provider::parse(word)
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Provider, E> {
+                Provider::parse(name)
             }
         }
 
-        d.deserialize_str(Name)
+        d.deserialize_str(ProviderVisitor)
     }
 }
 
@@ -345,56 +345,56 @@ impl Serialize for Placement {
 
 /// One placement field's value, as the declaration writes it and the lock
 /// carries it. A size is written as a number and a flag as a flag — the
-/// grammar is the provider's, not TOML's — and each becomes the word the
-/// provider's reader parses. A structure is refused: a placement is flat.
-struct Scalar(String);
+/// grammar is the provider's, not TOML's — and each is carried as the string
+/// the provider's reader parses. A structure is refused: a placement is flat.
+struct Value(String);
 
-impl<'de> Deserialize<'de> for Scalar {
+impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Shape;
+        struct ValueVisitor;
 
-        impl serde::de::Visitor<'_> for Shape {
-            type Value = Scalar;
+        impl serde::de::Visitor<'_> for ValueVisitor {
+            type Value = self::Value;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "a word, a number or a flag")
+                write!(f, "a string, a number or a boolean")
             }
 
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Scalar, E> {
-                Ok(Scalar(v.to_string()))
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Value, E> {
+                Ok(Value(v.to_string()))
             }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Scalar, E> {
-                Ok(Scalar(v.to_string()))
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Value, E> {
+                Ok(Value(v.to_string()))
             }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Scalar, E> {
-                Ok(Scalar(v.to_string()))
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Value, E> {
+                Ok(Value(v.to_string()))
             }
-            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Scalar, E> {
-                Ok(Scalar(v.to_string()))
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Value, E> {
+                Ok(Value(v.to_string()))
             }
         }
 
-        d.deserialize_any(Shape)
+        d.deserialize_any(ValueVisitor)
     }
 }
 
 impl<'de> Deserialize<'de> for Placement {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Shape;
+        struct PlacementVisitor;
 
-        impl<'de> serde::de::Visitor<'de> for Shape {
+        impl<'de> serde::de::Visitor<'de> for PlacementVisitor {
             type Value = Placement;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(f, "\"{METAL}\" or a table tagged `{CLOUD}`")
             }
 
-            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Placement, E> {
-                if word == METAL {
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Placement, E> {
+                if value == METAL {
                     return Ok(Placement::Metal);
                 }
                 Err(E::custom(format!(
-                    "placement = \"{word}\"; the one bare placement is \"{METAL}\" and a \
+                    "placement = \"{value}\"; the one bare placement is \"{METAL}\" and a \
                      cloud host is a table tagged `{CLOUD}` — fix the placement in \
                      cluster.toml and re-run palm apply"
                 )))
@@ -406,7 +406,7 @@ impl<'de> Deserialize<'de> for Placement {
             ) -> Result<Placement, M::Error> {
                 let mut provider = None;
                 let mut fields = BTreeMap::new();
-                while let Some((key, Scalar(value))) = map.next_entry::<String, Scalar>()? {
+                while let Some((key, Value(value))) = map.next_entry::<String, Value>()? {
                     if key == CLOUD {
                         provider = Some(Provider::parse(&value)?);
                     } else {
@@ -423,7 +423,7 @@ impl<'de> Deserialize<'de> for Placement {
             }
         }
 
-        d.deserialize_any(Shape)
+        d.deserialize_any(PlacementVisitor)
     }
 }
 
@@ -444,7 +444,7 @@ impl Lock {
         self.services.log.as_ref().map_or(&[], |s| &s.hosts)
     }
 
-    /// The object holders — empty when the cluster names none yet.
+    /// The object replicas — empty when the cluster names none yet.
     pub fn object_hosts(&self) -> &[String] {
         self.services.object.as_ref().map_or(&[], |s| &s.hosts)
     }
@@ -524,10 +524,10 @@ mod tests {
         }
     }
 
-    /// The rendered shape is the agreement — these key spellings are what
+    /// The rendered JSON is the agreement — these key spellings are what
     /// compose reads, so a change here is a change to the interface.
     #[test]
-    fn the_lock_renders_the_shape_compose_reads() {
+    fn the_lock_renders_the_json_compose_reads() {
         let value = serde_json::to_value(lock()).unwrap();
         assert_eq!(
             value["repo"],
@@ -566,7 +566,7 @@ mod tests {
         );
         assert_eq!(value["services"]["object"]["grace-days"], json!(30));
         assert_eq!(value["app-services"]["database"]["hosts"], json!(["dev-3"]));
-        // The layout rides as repart sections (layout.rs pins the spelling).
+        // The layout is carried as repart sections (layout.rs pins the spelling).
         assert_eq!(
             value["layout"]["partitions"]["20-pool"]["Label"],
             json!("pool")
@@ -598,7 +598,7 @@ mod tests {
     }
 
     /// The image is a resolution, spelled as one: the name the bytes give it
-    /// and the size that names the boot disk's floor. It rides the host
+    /// and the size that sets the boot disk's minimum. It is part of the host
     /// entry, so what a plan is rendered from is what was committed.
     #[test]
     fn a_cloud_hosts_image_is_a_recorded_resolution() {
@@ -634,14 +634,14 @@ mod tests {
     }
 
     #[test]
-    fn a_placement_word_that_is_not_metal_is_refused() {
+    fn a_placement_string_that_is_not_metal_is_refused() {
         let err = serde_json::from_value::<Placement>(json!("embedded")).unwrap_err();
         assert!(err.to_string().contains("metal"), "{err}");
     }
 
     /// The provider is parsed where the lock is: a placement naming a cloud
     /// palm does not implement dies at the parse, so compose and the apply
-    /// sequence downstream receive a provider, never a word to validate.
+    /// sequence downstream receive a provider already validated.
     #[test]
     fn a_placement_naming_an_unknown_cloud_is_refused() {
         let err = serde_json::from_value::<Placement>(json!({ "cloud": "aws", "zone": "z" }))
@@ -649,12 +649,12 @@ mod tests {
         assert!(err.to_string().contains("gcp"), "{err}");
     }
 
-    /// A placement field is the provider's own word, and a declaration may
-    /// write a number as one — every value is carried as the word the
-    /// provider's reader parses, so the round trip is stable whichever
-    /// grammar wrote it. A structure is refused: a placement is flat.
+    /// A placement field is the provider's own, and a declaration may write a
+    /// number as one — every value is carried as the string the provider's
+    /// reader parses, so the round trip is stable whichever grammar wrote it.
+    /// A structure is refused: a placement is flat.
     #[test]
-    fn a_placement_field_is_a_scalar_carried_as_a_word() {
+    fn a_placement_field_is_carried_as_a_string() {
         let placement: Placement = serde_json::from_value(
             json!({ "cloud": "gcp", "zone": "us-central1-a", "disk-gb": 40 }),
         )
@@ -683,7 +683,7 @@ mod tests {
         assert!(err.to_string().contains("names no `cloud`"), "{err}");
     }
 
-    /// The spine, checkable: the rendered lock names no endpoint, no key, no
+    /// The invariant, checkable: the rendered lock names no endpoint, no key, no
     /// persist entry — those are derivations, and the lock refuses them by
     /// not having a key to put them under.
     #[test]

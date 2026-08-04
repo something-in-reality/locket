@@ -50,7 +50,7 @@ pub struct Pins {
 impl Pins {
     /// The facts have landed: every blob they name is a rooted ref now, so
     /// each takes its persistent tag and the pins are released.
-    pub async fn root(self, store: &Store) -> Result<()> {
+    pub async fn persist(self, store: &Store) -> Result<()> {
         for pin in &self.held {
             let blob = pin.hash();
             store

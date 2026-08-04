@@ -8,6 +8,6 @@
     { config, ... }:
     {
       packages.belmont-nixos = config.workspace.bin "belmont-nixos" "-p belmont-nixos";
-      workspace.member = { inherit (config.packages) belmont-nixos; };
+      workspace.hostPackages = { inherit (config.packages) belmont-nixos; };
     };
 }

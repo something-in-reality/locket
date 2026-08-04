@@ -53,14 +53,14 @@ pub fn secret_identity(root: &HostRoot) -> Zeroizing<String> {
 
 /// The broker's root credential material, at `key/log-root` under the log
 /// host's root — what the host running the broker provisions it with, and
-/// what the seed-holder re-derives to dial as root. `belmont_log::credential`
+/// what the seed owner re-derives to dial as root. `belmont_log::credential`
 /// renders it; this is the derivation alone.
 pub fn log_root_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
     derive(root.as_bytes(), "key/log-root")
 }
 
 /// A host's own broker credential material, at `key/log-host` under its own
-/// root — what the host authenticates to the log with. The seed-holder derives
+/// root — what the host authenticates to the log with. The seed owner derives
 /// the identical value for every host, so it provisions hosts that never share
 /// a root with the broker.
 pub fn log_host_key(root: &HostRoot) -> Zeroizing<[u8; 32]> {
@@ -137,8 +137,8 @@ mod tests {
     }
 
     #[test]
-    fn the_two_leaves_differ() {
-        // One leaked key must not be the other: the wire identity and the
+    fn the_two_derived_keys_differ() {
+        // A leaked key must not yield the other: the wire identity and the
         // secrets key share a root, never bytes.
         assert_ne!(endpoint_key(&root()).to_bytes(), *secret_scalar(&root()));
     }

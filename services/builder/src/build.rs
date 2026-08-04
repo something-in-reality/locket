@@ -21,52 +21,52 @@ use crate::{repo, sign, store, verify};
 /// recovery is the replay — so the name only has to be its own.
 const CONSUMER: &str = "builder";
 
-/// One build's yield: the toplevel the Deploy names, the whole closure's
+/// One build's result: the toplevel the Deploy names, the whole closure's
 /// publishable facts, and the pins holding the blobs those facts name until
 /// they are published. A chain that roots its own blobs leaves the pins empty.
-pub struct Built {
+pub struct BuildOutput {
     pub toplevel: String,
     pub facts: Vec<PathInfo>,
     pub pins: object::ingest::Pins,
 }
 
-/// The chain behind the loop. [`Nix`] is the real one; the loop's proof
+/// The chain behind the loop. [`Nix`] is the real one; the loop's test
 /// substitutes a fake, so the fold, the publishes and the durability wait run
 /// against a scratch broker with no nix in the sandbox.
 pub trait Build: Send + Sync {
     /// The hosts `revision`'s verified lock declares.
     fn hosts(&self, revision: &str) -> impl Future<Output = Result<Vec<String>>> + Send;
     /// One host's closure at `revision`: built, signed, ingested.
-    fn produce(
+    fn closure(
         &self,
         revision: &str,
         topology: &Topology,
         host: &str,
-    ) -> impl Future<Output = Result<Built>> + Send;
+    ) -> impl Future<Output = Result<BuildOutput>> + Send;
 }
 
 /// The durability wait's shape: how often to ask, and how long without
 /// progress before the pass fails loudly. Progress — the outstanding count
 /// falling — resets the clock, so a big closure on a slow wire is timed out
 /// only once it stops moving.
-pub struct Wait {
+pub struct WaitConfig {
     pub poll: Duration,
     pub stall: Duration,
 }
 
-/// What the stall budget leaves above one holder's own fetch deadline: room
-/// for the poll that discovers the arrival, and for the pull to have started
+/// What the stall budget leaves above one replica's own fetch deadline: room
+/// for the poll that discovers the arrival, and for the fetch to have started
 /// a tick late.
 const STALL_MARGIN: Duration = Duration::from_secs(2 * 60);
 
-impl Default for Wait {
+impl Default for WaitConfig {
     fn default() -> Self {
-        Wait {
-            // The holders pull on replication's own tick, so this is the rate
+        WaitConfig {
+            // The replicas pull on replication's own tick, so this is the rate
             // at which anything can change, and each ask costs a probe of
-            // every blob against every holder.
+            // every blob against every replica.
             poll: object::replicate::INTERVAL,
-            // A holder's pull of one blob is bounded by `object::FETCH`, and
+            // A replica's pull of one blob is bounded by `object::FETCH`, and
             // progress here is counted in whole blobs: a single legitimately
             // slow nar shows none for the whole of that fetch. The budget
             // clears it, so only a transfer that is genuinely not moving
@@ -84,8 +84,8 @@ pub struct Deps<P> {
     /// A log connection of the build task's own — one handle serialises, and
     /// the fold holds the other.
     pub publisher: Log,
-    pub produce: P,
-    pub wait: Wait,
+    pub build: P,
+    pub wait: WaitConfig,
 }
 
 #[derive(Default)]
@@ -126,7 +126,7 @@ pub async fn follow<P: Build + 'static>(log: Log, deps: Deps<P>) -> Result<()> {
     where
         F: for<'a> FnMut(
             &'a mut State,
-            belmont_log::Wake,
+            belmont_log::Trigger,
         )
             -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
     {
@@ -161,14 +161,14 @@ async fn pass<P: Build>(state: &State, deps: &Deps<P>) -> Result<()> {
     };
     let Some(topology) = build.topology.as_ref() else {
         // Malformed intent, not work: a host's config renders from the
-        // topology, and erroring would hot-loop the retry on the same fact.
+        // topology, and erroring would retry the same fact without delay.
         warn!(
             revision = %repo::short(&build.revision),
             "the newest BUILD carries no topology — nothing derives from it"
         );
         return Ok(());
     };
-    let hosts = deps.produce.hosts(&build.revision).await?;
+    let hosts = deps.build.hosts(&build.revision).await?;
     let mut failed = Vec::new();
     for host in hosts {
         if state
@@ -204,10 +204,7 @@ async fn deploy<P: Build>(
     host: &str,
 ) -> Result<()> {
     info!(host = %host, revision = %repo::short(&build.revision), "building");
-    let built = deps
-        .produce
-        .produce(&build.revision, topology, host)
-        .await?;
+    let built = deps.build.closure(&build.revision, topology, host).await?;
     for fact in &built.facts {
         deps.publisher.publish(CLOSURE, fact).await?;
     }
@@ -216,7 +213,7 @@ async fn deploy<P: Build>(
     // nothing outlives the process, so a build abandoned anywhere in it leaves
     // no bytes pinned for a GC that can account for neither them nor a fact
     // naming them.
-    built.pins.root(&deps.store).await?;
+    built.pins.persist(&deps.store).await?;
     durable(deps, topology, &built.facts).await?;
     deps.publisher
         .publish(
@@ -237,10 +234,10 @@ async fn deploy<P: Build>(
 
 /// Wait until every object host in the topology holds the whole closure —
 /// they pull what the just-published facts name; this only watches. Bounded
-/// by stall, reported every poll. A holder that did not answer counts as one
+/// by stall, reported every poll. A replica that did not answer counts as one
 /// thing outstanding and is re-dialed on the next poll, rather than scored as
 /// lacking the whole closure — which would pin the count at its maximum and
-/// withhold the deploy from holders that have every byte.
+/// withhold the deploy from replicas that have every byte.
 async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> Result<()> {
     let blobs: Vec<Hash> = facts
         .iter()
@@ -249,17 +246,17 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
                 .with_context(|| format!("in the fact for {}", fact.store_hash))
         })
         .collect::<Result<_>>()?;
-    // The holders the instruction named, for the whole of this leg. Topology
-    // rides each fact, so the pass is bound to the BUILD it started on — a
-    // promotion arrives as the next BUILD's word, not mid-wait.
-    let holders = object::Peers::among(
+    // The replicas the instruction named, for the whole of this leg. Topology
+    // is carried in each fact, so the pass is bound to the BUILD it started
+    // on — a promotion arrives with the next BUILD, not mid-wait.
+    let replicas = object::Peers::among(
         topology
             .object_endpoints()?
             .into_iter()
             .map(EndpointAddr::new),
         deps.endpoint.id(),
     );
-    if holders.others().is_empty() {
+    if replicas.others().is_empty() {
         return Ok(());
     }
     let mut fewest = usize::MAX;
@@ -267,11 +264,11 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
     loop {
         let mut missing = 0;
         let mut unreachable = 0;
-        for holder in holders.others() {
-            match object::probe::absent(&deps.store, &deps.endpoint, holder, &blobs).await {
+        for replica in replicas.others() {
+            match object::probe::absent(&deps.store, &deps.endpoint, replica, &blobs).await {
                 Ok(absent) => missing += absent,
                 Err(e) => {
-                    warn!(holder = %holder.id, error = format!("{e:#}"), "holder unreachable");
+                    warn!(replica = %replica.id, error = format!("{e:#}"), "replica unreachable");
                     unreachable += 1;
                 }
             }
@@ -282,11 +279,11 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
         info!(
             missing,
             unreachable,
-            holders = holders.others().len(),
+            replicas = replicas.others().len(),
             "waiting for the closure to be durable"
         );
         // What has to fall for the wait to be making progress: blobs still
-        // absent, plus holders that have not answered at all.
+        // absent, plus replicas that have not answered at all.
         let outstanding = missing + unreachable;
         if outstanding < fewest {
             fewest = outstanding;
@@ -305,12 +302,12 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
 }
 
 /// The real chain: fetch the declared remote at the revision, verify the
-/// fetched lock, build the host's toplevel through the one entry, sign it as
+/// fetched lock, build the host's toplevel through the single entry, sign it as
 /// this host's derived key, ingest it into the local store. The nix
 /// invocations block, so they run under `block_in_place`; the runtime never
 /// hosts a build.
 pub struct Nix {
-    /// Who this builder is — the credential's word.
+    /// Who this builder is, from its credential.
     cluster: String,
     host: String,
     host_root: protocol::HostRoot,
@@ -320,7 +317,7 @@ pub struct Nix {
     /// public signing half. Derived from the seed at compose and rendered into
     /// this builder's config beside the remote — a builder holds only its own
     /// secret, so the other builders' halves reach it the way the topology
-    /// does, as the closure's word.
+    /// does: from the config the closure carries.
     trusted: Vec<String>,
     store: object::Store,
     /// The pass asks for one revision several times — the host list, then
@@ -332,7 +329,7 @@ pub struct Nix {
 struct Checkout {
     revision: String,
     fetched: std::path::PathBuf,
-    rendered: String,
+    lock_json: String,
 }
 
 impl Nix {
@@ -363,7 +360,7 @@ impl Nix {
         {
             return Ok((
                 checkout.fetched.clone(),
-                protocol::Lock::parse(&checkout.rendered)?,
+                protocol::Lock::parse(&checkout.lock_json)?,
             ));
         }
         let fetched = repo::fetch(&self.repo, revision)?;
@@ -371,7 +368,7 @@ impl Nix {
         *held = Some(Checkout {
             revision: revision.to_string(),
             fetched: fetched.clone(),
-            rendered: lock.to_json()?,
+            lock_json: lock.to_json()?,
         });
         Ok((fetched, lock))
     }
@@ -383,8 +380,13 @@ impl Build for Nix {
         Ok(lock.hosts.keys().cloned().collect())
     }
 
-    async fn produce(&self, revision: &str, topology: &Topology, host: &str) -> Result<Built> {
-        // Every builder host's key rides into what this pass composes, so a
+    async fn closure(
+        &self,
+        revision: &str,
+        topology: &Topology,
+        host: &str,
+    ) -> Result<BuildOutput> {
+        // Every builder host's key is part of what this pass composes, so a
         // cluster with several builders renders one closure whichever of them
         // built it.
         consistent(
@@ -412,7 +414,7 @@ impl Build for Nix {
             Ok(toplevel)
         })?;
         let ingested = object::ingest::closure(&self.store, &toplevel).await?;
-        Ok(Built {
+        Ok(BuildOutput {
             toplevel: toplevel.display().to_string(),
             facts: ingested.facts,
             pins: ingested.pins,
@@ -457,11 +459,11 @@ mod tests {
 
     /// The wait's two budgets against the object crate's own constants:
     /// progress is counted in whole blobs, so the stall budget has to clear
-    /// one holder's own fetch deadline; and the poll rate is the rate at
+    /// one replica's own fetch deadline; and the poll rate is the rate at
     /// which anything can change.
     #[test]
-    fn the_stall_budget_clears_one_holders_fetch() {
-        let wait = Wait::default();
+    fn the_stall_budget_clears_one_replicas_fetch() {
+        let wait = WaitConfig::default();
         assert!(wait.stall > object::FETCH);
         assert_eq!(wait.poll, object::replicate::INTERVAL);
     }

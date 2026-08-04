@@ -1,4 +1,4 @@
-//! The service proof: two hosts' worth of the service — a blob on endpoint A,
+//! The service test: two hosts' worth of the service — a blob on endpoint A,
 //! its fact published through a scratch broker, the fold and the cache booted
 //! on endpoint B, and the bytes reaching B by pull alone.
 
@@ -16,7 +16,7 @@ use protocol::{CLOSURE, DEPLOY, Deploy, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// A relayless endpoint on the loopback: the proofs exercise the service, not
+/// A relayless endpoint on the loopback: the tests exercise the service, not
 /// reachability.
 async fn endpoint() -> Endpoint {
     Endpoint::builder(presets::Minimal)
@@ -219,8 +219,8 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     .await;
 
     let ep_b = endpoint().await;
-    let us = ep_b.id();
-    let peers = Peers::among([host, ep_b.addr()], us);
+    let local_id = ep_b.id();
+    let peers = Peers::among([host, ep_b.addr()], local_id);
     assert!(peers.hosting(), "B reads its role out of the host list");
     assert_eq!(peers.others().len(), 1, "and never asks itself");
     let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
@@ -268,7 +268,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let hash = Hash::from_str(&fact.blob_hash).unwrap();
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
-    // One fact nobody can resolve is quarantined, never a wedge. A Deploy
+    // One fact nobody can resolve is skipped and logged, never a stall. A Deploy
     // naming a closure whose facts never arrive, and a fact whose blob ref is
     // not a hash, each name no blob — so each is warned about and the mark
     // goes on marking what the log does say. Aborting instead would stop GC
@@ -280,13 +280,13 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     )
     .await
     .unwrap();
-    let mangled = "d".repeat(32);
+    let malformed = "d".repeat(32);
     log.publish(
         CLOSURE,
         &PathInfo {
             blob_hash: "not a blob ref".into(),
-            store_hash: mangled.clone(),
-            store_path: format!("/nix/store/{mangled}-hello-1.0"),
+            store_hash: malformed.clone(),
+            store_path: format!("/nix/store/{malformed}-hello-1.0"),
             references: vec![],
             ..fact.clone()
         },
@@ -295,7 +295,7 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     .unwrap();
     log.publish(
         DEPLOY,
-        &deploy("d", &format!("/nix/store/{mangled}-hello-1.0")),
+        &deploy("d", &format!("/nix/store/{malformed}-hello-1.0")),
     )
     .await
     .unwrap();
@@ -307,9 +307,9 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
 }
 
-/// Publication is what obliges a holder; the deploy comes after. The
-/// builder publishes a closure's facts and waits for every holder before it
-/// publishes the Deploy that roots them — so a holder pulls a fact-named
+/// Publication is what obliges a replica; the deploy comes after. The
+/// builder publishes a closure's facts and waits for every replica before it
+/// publishes the Deploy that roots them — so a replica fetches a fact-named
 /// blob while nothing roots it, and the probe watches it arrive over the
 /// same wire the builder's wait uses.
 #[tokio::test(flavor = "multi_thread")]
@@ -357,7 +357,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
         .serve(ep_b.clone())
         .unwrap();
 
-    // The probe reads B's holdings off the wire: nothing there yet.
+    // The probe reads B's blob set off the wire: nothing there yet.
     assert_eq!(
         object::probe::absent(&store_a, &ep_a, &host_b, &[tag.hash])
             .await
@@ -369,23 +369,23 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     // not a hash names nothing to fetch, and every blob that does have one is
     // still fetched. Propagating it instead would mean no blob is ever
     // fetched again on this host.
-    let mangled = "c".repeat(32);
+    let malformed = "c".repeat(32);
     log.publish(
         CLOSURE,
         &PathInfo {
             blob_hash: "not a blob ref".into(),
-            ..fact(&mangled, tag.hash, 1)
+            ..fact(&malformed, tag.hash, 1)
         },
     )
     .await
     .unwrap();
     until("the facts never reached B's fold", async || {
         let index = store_b.index.read().unwrap();
-        index.info(&store_hash).is_some() && index.info(&mangled).is_some()
+        index.info(&store_hash).is_some() && index.info(&malformed).is_some()
     })
     .await;
 
-    // No Deploy roots the closure, and the holder pulls it anyway — the
+    // No Deploy roots the closure, and the replica fetches it anyway — the
     // grace window is what makes a published fact live.
     let peers = Peers::among([host_a, host_b.clone()], ep_b.id());
     let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
@@ -419,7 +419,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
 /// them. This drives the real GC loop — the protect callback, the mark, the
 /// tag reconcile and the sweep itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_landed() {
+async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
     let broker = Broker::start();
     let log = open(&broker).await;
 

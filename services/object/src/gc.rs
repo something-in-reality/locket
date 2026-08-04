@@ -125,7 +125,7 @@ pub(crate) fn protect(
 /// returned here.
 pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
-    // deleting on a partial state is the one unrecoverable move.
+    // deleting on a partial state is unrecoverable.
     let index = index::replay(log).await?;
     // Fact-time against fact-time decides rooting and supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
@@ -134,7 +134,7 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
         .duration_since(UNIX_EPOCH)
         .context("the clock predates the epoch")?
         .as_micros() as u64;
-    let marked = read(&index.read().expect("index lock"), grace, now);
+    let marks = read(&index.read().expect("index lock"), grace, now);
 
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
     // else the fold can account for. Deleting a superseded ref's tag is its
@@ -146,24 +146,24 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
     while let Some(tag) = listing.next().await {
         let tag = tag.context("reading a tag")?;
         let ours = tag.name.as_ref() == root_tag(&tag.hash).as_bytes();
-        if ours && marked.rooted.contains(&tag.hash) {
+        if ours && marks.rooted.contains(&tag.hash) {
             have.insert(tag.hash);
-        } else if !ours || marked.known.contains(&tag.hash) {
+        } else if !ours || marks.known.contains(&tag.hash) {
             tags.delete(tag.name.clone())
                 .await
                 .with_context(|| format!("deleting tag {}", tag.name))?;
         }
     }
-    for blob in marked.rooted.difference(&have) {
+    for blob in marks.rooted.difference(&have) {
         tags.set(root_tag(blob), *blob)
             .await
             .with_context(|| format!("tagging {blob}"))?;
     }
-    Ok(marked.keep)
+    Ok(marks.keep)
 }
 
-/// The fold's verdict in blob refs.
-struct Marked {
+/// What the mark phase concluded, in blob refs.
+struct Marks {
     /// Every blob that must survive the sweep.
     keep: HashSet<Hash>,
     /// Those of them the deploy facts root, which carry a persistent tag.
@@ -177,17 +177,17 @@ struct Marked {
     known: HashSet<Hash>,
 }
 
-/// The fold's verdict, read tolerantly. A deploy still awaiting its facts,
+/// What the mark phase concluded, read tolerantly. A deploy still awaiting its facts,
 /// or a fact whose blob ref is not a hash, is warned about and skipped: it
 /// names no blob, so it protects none, and the sweep proceeds on what the log
 /// does say. Failing here instead would abort every sweep on every host for
 /// as long as the fact stood — and the topics never expire and hosts are
-/// denied purge, so only the seed-holder could ever clear it.
+/// denied purge, so only the seed owner could ever clear it.
 ///
 /// Skipping is safe because it withholds no protection: a store hash with no
-/// fact is a blob this replay knows nothing about, and [`Marked::known`] is
+/// fact is a blob this replay knows nothing about, and [`Marks::known`] is
 /// what keeps such a blob's ingest tag alive.
-fn read(state: &index::State, grace: u64, now: u64) -> Marked {
+fn read(state: &index::State, grace: u64, now: u64) -> Marks {
     let live = state.liveness(grace, now);
     for held in &live.held {
         warn!(
@@ -214,7 +214,7 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marked {
     let rooted: BTreeSet<Hash> = live.rooted.iter().filter_map(|hash| blob(hash)).collect();
     let mut keep: HashSet<Hash> = rooted.iter().copied().collect();
     keep.extend(live.grace.keys().filter_map(|hash| blob(hash)));
-    Marked {
+    Marks {
         keep,
         rooted,
         known: state
@@ -228,7 +228,7 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marked {
 mod tests {
     use super::*;
 
-    /// The rule and the policy in the one type: a host's window is no window
+    /// The rule and the policy in a single type: a host's window is no window
     /// at all, and the service's is exactly what the cluster declared.
     #[test]
     fn rootedness_is_a_window_of_zero() {

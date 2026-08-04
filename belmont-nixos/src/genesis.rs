@@ -1,8 +1,8 @@
 //! Genesis — the converge that happens before any log exists. A host that
 //! bootstraps with its closure in the pool boots straight into it (the UKI's
-//! cmdline names the toplevel), and what is left owing is ownership: the
-//! closure registered in the nix database and the generation set, so every
-//! later deploy switches from solid ground. The decision is a look at the disk
+//! cmdline names the toplevel), and what remains is ownership: the closure
+//! registered in the nix database and the generation set, so every later
+//! deploy switches from a registered generation. The decision is a read of the disk
 //! on every boot — the genesis pointer the pool carries and the absence of a
 //! system profile — never a flag, so first boot is not special and a re-image
 //! is a non-event.
@@ -23,10 +23,10 @@ pub struct Genesis {
     registration: PathBuf,
 }
 
-/// The look: a pool carrying a genesis closure, on a machine with no system
+/// The check: a pool carrying a genesis closure, on a machine with no system
 /// generation yet. Anything else — a log-converged host, or a genesis host
-/// on its second boot — owes nothing here. The profile read here is the one
-/// [`switch::set_profile`] writes, which is what makes the look and the
+/// on its second boot — needs nothing here. The profile read here is the one
+/// [`switch::set_profile`] writes, which is what makes the check and the
 /// commit point the same fact.
 pub fn due() -> Option<Genesis> {
     due_at(Path::new(pool::MOUNT), Path::new(switch::PROFILE))
@@ -42,7 +42,7 @@ fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
 
 /// Enact it: load the shipped registration into the nix database, switch —
 /// installing the bootloader an ESP that has only ever held the UKI lacks —
-/// and record the generation last. The profile is the commit point the look
+/// and record the generation last. The profile is the commit point the check
 /// above reads, so a kill anywhere before it leaves the same genesis due,
 /// and every step replays clean: load-db is additive, the install
 /// idempotent, the running system already this closure.
@@ -58,7 +58,7 @@ pub fn converge(genesis: &Genesis) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The look is two observations: the pointer the pool carries, and the
+    /// The check is two observations: the pointer the pool carries, and the
     /// profile the first switch writes. Each alone decides nothing.
     #[test]
     fn genesis_is_due_exactly_once() {
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(due.toplevel, Path::new("/nix/store/x-toplevel"));
         assert_eq!(due.registration, pool_root.join(pool::REGISTRATION));
 
-        // The switch wrote the profile: the same look now finds nothing due.
+        // The switch wrote the profile: the same check now finds nothing due.
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
         std::fs::write(&profile, b"").unwrap();
         assert_eq!(due_at(&pool_root, &profile), None);

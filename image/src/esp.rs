@@ -25,7 +25,7 @@ const BOOT: &str = "EFI/BOOT";
 /// checks the two against.
 const CREDENTIALS: &str = "loader/credentials";
 
-/// The ESP's size: the floor the layout puts under it, which is what first
+/// The ESP's size: the minimum the layout puts under it, which is what first
 /// boot would grow it to in any case.
 pub fn size(section: &Partition) -> Result<u64> {
     let declared = section

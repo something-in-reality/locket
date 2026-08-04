@@ -1,6 +1,6 @@
-//! The fold — the one read: a set of topics reduced into a state, replayed
-//! from offset zero and optionally carried on live. Every reader of the log
-//! is one of these; `publish` is the only other verb.
+//! The fold: a set of topics reduced into a state, replayed from offset zero
+//! and optionally carried on live. Every reader of the log is one of these;
+//! `publish` is the other verb.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -15,12 +15,12 @@ use tracing::warn;
 use crate::{Cursor, Event, Log};
 
 /// Why a derivation ran: the replay reaching the head, a live batch folded
-/// in, or [`Fold::follow`]'s pace firing with nothing new — the wake a
-/// deriver keys retry work on, so facts landing hot never hot-loop the
-/// retries.
+/// in, or [`Fold::follow`]'s pace firing with nothing new — the trigger a
+/// deriver keys retry work on, so a busy log never drives retries without
+/// delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wake {
-    Head,
+pub enum Trigger {
+    ReplayComplete,
     Batch,
     Tick,
 }
@@ -36,7 +36,7 @@ pub struct Fact<M> {
 
 type Handler<S> = Box<dyn FnMut(&mut S, &Event) + Send>;
 
-struct Reduction<S> {
+struct Registration<S> {
     topic: &'static str,
     /// The protobuf full name the content type must carry.
     message: String,
@@ -56,20 +56,20 @@ struct Reduction<S> {
 /// and is skipped — a topic outlives the messages any one reader knows. An
 /// event whose content type names a claimed message and does not decode as it
 /// is corruption: it is warned about by topic and offset and skipped, so one
-/// malformed payload is quarantined in the log rather than wedging every
-/// reader of the log. The topics are `NeverExpire` and hosts are denied
-/// purge, so a fold that failed on it would be a fold only the seed-holder
-/// could ever restart.
+/// malformed payload is skipped and logged rather than stalling every reader
+/// of the log. The topics are `NeverExpire` and hosts are denied purge, so a
+/// fold that failed on it would be a fold only the seed owner could ever
+/// restart.
 pub struct Fold<S> {
     state: S,
-    reductions: Vec<Reduction<S>>,
+    registrations: Vec<Registration<S>>,
 }
 
 impl<S> Fold<S> {
     pub fn new(state: S) -> Self {
         Self {
             state,
-            reductions: Vec::new(),
+            registrations: Vec::new(),
         }
     }
 
@@ -79,7 +79,7 @@ impl<S> Fold<S> {
         topic: &'static str,
         mut fold: impl FnMut(&mut S, Fact<M>) + Send + 'static,
     ) -> Self {
-        self.reductions.push(Reduction {
+        self.registrations.push(Registration {
             topic,
             message: M::full_name(),
             handler: Box::new(move |state, event| {
@@ -91,7 +91,7 @@ impl<S> Fold<S> {
                             offset = event.offset,
                             message = M::full_name(),
                             error = %e,
-                            "a fact is not the message it says it is — quarantined, not folded"
+                            "a fact is not the message it names — skipped and logged, not folded"
                         );
                         return;
                     }
@@ -126,19 +126,19 @@ impl<S> Fold<S> {
     /// `derive` runs once when the replay reaches the head, once after every
     /// batch — a batch folds whole, so a fact superseded inside one never
     /// derives — and, when `pace` is given, once per tick while nothing
-    /// lands. Each run is told its [`Wake`]: retry work keys on
-    /// [`Wake::Tick`] (and [`Wake::Head`], the fresh start), never on the
-    /// batches other hosts' facts drive, so a busy log cannot hot-loop a
-    /// retry. `consumer` names this reader at the broker; the fold commits
+    /// lands. Each run is told its [`Trigger`]: retry work keys on
+    /// [`Trigger::Tick`] (and [`Trigger::ReplayComplete`], the fresh start),
+    /// never on the batches other hosts' facts drive, so a busy log cannot
+    /// retry without delay. `consumer` names this reader at the broker; the fold commits
     /// no position, because its recovery is the replay.
     pub async fn follow(
         mut self,
         log: &Log,
         consumer: &str,
         pace: Option<Duration>,
-        mut derive: impl AsyncFnMut(&mut S, Wake) -> Result<()>,
+        mut derive: impl AsyncFnMut(&mut S, Trigger) -> Result<()>,
     ) -> Result<()> {
-        if self.reductions.is_empty() {
+        if self.registrations.is_empty() {
             bail!(
                 "this fold registered no handlers; a fold claims at least one \
                  (topic, message) pair — register one with Fold::on"
@@ -147,8 +147,8 @@ impl<S> Fold<S> {
         self.claimed_once()?;
         let mut live = Vec::new();
         for topic in self.topics() {
-            // The replay's head is where the live read starts, so the seam
-            // holds whatever lands between the two: an absolute offset can
+            // The replay's head is where the live read starts, so the
+            // boundary holds whatever lands between the two: an absolute offset can
             // neither skip a fact nor repeat one.
             let (events, next) = log.drain(topic).await?;
             self.fold(&events);
@@ -164,18 +164,18 @@ impl<S> Fold<S> {
         let tails = live.len();
         let mut pace = pace.map(|tick| {
             let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
-            // A long derive owes no burst of catch-up ticks.
+            // A long derive must not be followed by a burst of catch-up ticks.
             pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             pace
         });
-        let mut wake = Wake::Head;
+        let mut trigger = Trigger::ReplayComplete;
         loop {
-            derive(&mut self.state, wake).await?;
+            derive(&mut self.state, trigger).await?;
             let event = match pace.as_mut() {
                 Some(pace) => tokio::select! {
                     event = live.next() => event,
                     _ = pace.tick() => {
-                        wake = Wake::Tick;
+                        trigger = Trigger::Tick;
                         continue;
                     }
                 },
@@ -191,7 +191,7 @@ impl<S> Fold<S> {
             if live.len() < tails {
                 return Err(ended(tails, live.len()));
             }
-            wake = Wake::Batch;
+            trigger = Trigger::Batch;
         }
     }
 
@@ -200,13 +200,13 @@ impl<S> Fold<S> {
     /// the mesh's ALPN table refuses the same way.
     fn claimed_once(&self) -> Result<()> {
         let mut seen = BTreeSet::new();
-        for reduction in &self.reductions {
-            if !seen.insert((reduction.topic, reduction.message.as_str())) {
+        for registration in &self.registrations {
+            if !seen.insert((registration.topic, registration.message.as_str())) {
                 bail!(
                     "two handlers claim `{}` on `{}`; a fold takes one handler per \
                      (topic, message) — drop the duplicate Fold::on",
-                    reduction.message,
-                    reduction.topic
+                    registration.message,
+                    registration.topic
                 );
             }
         }
@@ -216,7 +216,7 @@ impl<S> Fold<S> {
     /// The registered topics, each once, in registration order.
     fn topics(&self) -> Vec<&'static str> {
         let mut seen = BTreeSet::new();
-        self.reductions
+        self.registrations
             .iter()
             .map(|r| r.topic)
             .filter(|topic| seen.insert(*topic))
@@ -231,12 +231,15 @@ impl<S> Fold<S> {
         let Some(name) = event.content_type.as_deref().and_then(message_name) else {
             return;
         };
-        let Self { state, reductions } = self;
-        if let Some(reduction) = reductions
+        let Self {
+            state,
+            registrations,
+        } = self;
+        if let Some(registration) = registrations
             .iter_mut()
             .find(|r| r.topic == event.topic && r.message == name)
         {
-            (reduction.handler)(state, event);
+            (registration.handler)(state, event);
         }
     }
 }
@@ -279,7 +282,7 @@ mod tests {
         }
     }
 
-    /// The newest closure per host, by offset — the shape every reader of the
+    /// The newest closure per host, by offset — the state every reader of the
     /// deploy topic folds to.
     type Newest = BTreeMap<String, (u64, String)>;
 
@@ -319,7 +322,7 @@ mod tests {
         ));
         // A payload from outside the platform entirely.
         fold.apply(&event(DEPLOY, 3, b"{}".to_vec(), "application/json"));
-        // The floor relays foreign content types verbatim: a trailing
+        // The runtime relays foreign content types verbatim: a trailing
         // media-type parameter still names the message this fold claims.
         fold.apply(&event(
             DEPLOY,
@@ -331,13 +334,13 @@ mod tests {
         assert_eq!(fold.state.keys().collect::<Vec<_>>(), ["a", "c"]);
     }
 
-    /// One corrupt payload is quarantined, never a wedge: the topics never
-    /// expire and no host may purge them, so a fold that failed on it would
-    /// stop every reader of the log until the seed-holder intervened. The
-    /// facts behind it still fold — including the topics registered after the
-    /// one carrying it.
+    /// One corrupt payload is skipped and logged, never a stall: the topics
+    /// never expire and no host may purge them, so a fold that failed on it
+    /// would stop every reader of the log until the seed owner intervened.
+    /// The facts behind it still fold — including the topics registered
+    /// after the one carrying it.
     #[test]
-    fn a_claimed_message_that_does_not_decode_is_quarantined_not_folded() {
+    fn a_claimed_message_that_does_not_decode_is_skipped_not_folded() {
         let mut fold = Fold::new((Newest::new(), Vec::new()))
             .on::<Deploy>(DEPLOY, |(seen, _): &mut (Newest, Vec<String>), fact| {
                 let slot = seen.entry(fact.message.host).or_default();
@@ -371,7 +374,7 @@ mod tests {
         assert_eq!(fold.state.1, ["rev-1"]);
     }
 
-    /// The shape a shrunken tail set is reported in: how many tails stopped
+    /// How a shrunken tail set is reported: how many tails stopped
     /// arriving, out of how many were registered.
     #[test]
     fn an_ended_tail_names_how_many_tails_it_took() {
@@ -460,7 +463,7 @@ mod tests {
         assert_eq!(deployed, ["a", "b"]);
     }
 
-    /// The seam: `follow` derives once at the head, then once per batch, and
+    /// The boundary: `follow` derives once at the head, then once per batch, and
     /// the live half neither repeats what the replay folded nor skips what
     /// landed between the two.
     #[tokio::test]
@@ -510,10 +513,10 @@ mod tests {
     }
 
     /// The pace: a follower with nothing landing still derives, told so —
-    /// and a fact landing derives as a batch. The retry seam every follow
+    /// and a fact landing derives as a batch. The interface every follow retry
     /// loop hangs off.
     #[tokio::test]
-    async fn the_tick_derives_while_nothing_lands() {
+    async fn the_tick_derives_while_nothing_arrives() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let topic = "tick-test";
@@ -529,36 +532,37 @@ mod tests {
                 &log,
                 "ticker",
                 Some(Duration::from_millis(100)),
-                async |seen: &mut Vec<String>, wake| {
-                    tx.send((wake, seen.len()))?;
+                async |seen: &mut Vec<String>, trigger| {
+                    tx.send((trigger, seen.len()))?;
                     Ok(())
                 },
             );
         tokio::select! {
             result = follow => result.unwrap(),
             () = async {
-                let (wake, seen) = rx.recv().await.unwrap();
-                assert_eq!((wake, seen), (Wake::Head, 1));
+                let (trigger, seen) = rx.recv().await.unwrap();
+                assert_eq!((trigger, seen), (Trigger::ReplayComplete, 1));
                 // Nothing lands; the pace fires anyway.
-                let (wake, seen) = rx.recv().await.unwrap();
-                assert_eq!((wake, seen), (Wake::Tick, 1));
+                let (trigger, seen) = rx.recv().await.unwrap();
+                assert_eq!((trigger, seen), (Trigger::Tick, 1));
                 // A fact lands; the next derive is its batch.
                 publisher.publish(topic, &deploy("a", "rev-2")).await.unwrap();
                 loop {
-                    let (wake, seen) = rx.recv().await.unwrap();
-                    if wake == Wake::Batch {
+                    let (trigger, seen) = rx.recv().await.unwrap();
+                    if trigger == Trigger::Batch {
                         assert_eq!(seen, 2);
                         break;
                     }
-                    assert_eq!((wake, seen), (Wake::Tick, 1));
+                    assert_eq!((trigger, seen), (Trigger::Tick, 1));
                 }
             } => {}
         }
     }
 
-    /// Two reductions claiming one (topic, message) is a construction error,
-    /// refused rather than resolved by table order — a second reduction added
-    /// to a fold would otherwise never run and never say so.
+    /// Two registrations claiming one (topic, message) is a construction
+    /// error, refused rather than resolved by table order — a second
+    /// registration added to a fold would otherwise never run and never
+    /// report it.
     #[tokio::test]
     async fn two_handlers_claiming_one_topic_and_message_are_refused() {
         let broker = fixture::Broker::start();

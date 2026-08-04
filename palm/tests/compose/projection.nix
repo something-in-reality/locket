@@ -98,12 +98,12 @@ let
   };
 
   # One host, rendered: what compose.rs asserts, host by host.
-  member =
+  rendered =
     host:
     let
       c = host.config;
       daemon = c.systemd.services."belmont-nixos";
-      opener = c.systemd.services."belmont-secrets";
+      secrets_unit = c.systemd.services."belmont-secrets";
       sources = c.boot.initrd.systemd.services."belmont-persist-sources";
       persist = kind: lib.filter (p: p.${kind} != null) c.belmont.persist;
     in
@@ -115,11 +115,11 @@ let
         load_credential = daemon.serviceConfig.LoadCredentialEncrypted;
         environment = lib.attrNames daemon.environment;
       };
-      opener = {
-        type = opener.serviceConfig.Type;
-        load_credential = opener.serviceConfig.LoadCredentialEncrypted;
-        inherit (opener) before;
-        required_by = opener.requiredBy;
+      secrets_unit = {
+        type = secrets_unit.serviceConfig.Type;
+        load_credential = secrets_unit.serviceConfig.LoadCredentialEncrypted;
+        inherit (secrets_unit) before;
+        required_by = secrets_unit.requiredBy;
       };
       topology_log = c.belmont.topology.log;
       trusted_keys = c.nix.settings.extra-trusted-public-keys;
@@ -155,7 +155,7 @@ builtins.addErrorContext
   )
   {
     inherit topology trusted;
-    hosts = lib.mapAttrs (_: member) composed;
+    hosts = lib.mapAttrs (_: rendered) composed;
 
     # The log host's render: the broker bound where its client dials it,
     # and the root credential rendered by a unit that asks for the boot
@@ -186,7 +186,7 @@ builtins.addErrorContext
     # The same lock with an image recorded on the cloud host — composed
     # again, so Rust can hold the derivations identical: the image is
     # palm's alone and nix never reads it.
-    tenant_stamped =
+    tenant_with_image =
       build
         (compose {
           lock = pinned // {

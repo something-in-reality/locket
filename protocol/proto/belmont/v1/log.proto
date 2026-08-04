@@ -15,7 +15,7 @@ package belmont.v1;
 
 // Build every host of the cluster at `revision` of the data repo, ingest the
 // closures into the object store, and publish a Deploy per host. Topology
-// rides the fact: the endpoints are derived from the seed at release time,
+// is carried in the fact: the endpoints are derived from the seed at release time,
 // and the builder — which holds no seed — renders them into the host configs
 // it builds. The log is cluster-scoped, so the fact names no cluster.
 message Build {
@@ -29,7 +29,7 @@ message Topology {
   repeated bytes log = 1;
   repeated bytes object = 2;
 
-  // 3 is retired with the relay: the mesh rides the n0 default. The name is
+  // 3 is retired with the relay: the mesh uses the n0 default. The name is
   // reserved beside the number, so a later field takes a fresh number and
   // readers of generated code never meet two `relay`s.
   reserved 3;
@@ -77,7 +77,7 @@ message Status {
 // One store path of a built closure: its narinfo fields plus the blob ref of
 // its NAR bytes in the blob store. Idempotent by `store_hash` — the hash
 // determines the path's content, so re-publication repeats the same fact.
-// The fact never names a location; holders come from topology.
+// The fact never names a location; replicas come from topology.
 message PathInfo {
   // The full `/nix/store/<hash>-<name>` path.
   string store_path = 1;

@@ -1,7 +1,7 @@
 //! The object service — closures by hash: a blob store every host serves on
 //! the mesh, an index folded from the closure and deploy topics, the binary
-//! cache nix substitutes through, the pull an object host owes, and GC over
-//! the fold.
+//! cache nix substitutes through, the fetch an object host must perform, and
+//! GC over the fold.
 //!
 //! A library the daemon composes. Nothing here dials a name it was not
 //! handed: the transport is an argument, the provider half is a handler the
@@ -44,7 +44,7 @@ pub const STATE: &str = "/var/lib/belmont-object";
 /// alone. [`dial`] builds one from an async closure.
 pub type Dial = Arc<dyn Fn() -> BoxFuture<'static, Result<Log>> + Send + Sync>;
 
-/// A [`Dial`] from an async closure — the one constructor.
+/// A [`Dial`] from an async closure — the constructor.
 pub fn dial<F, Fut>(f: F) -> Dial
 where
     F: Fn() -> Fut + Send + Sync + 'static,
@@ -61,8 +61,8 @@ where
 /// legitimately slow nar shows none for the whole of one of these.
 pub const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// One host's holdings: the blobs it has and the index it folded them
-/// against. Cloning shares both.
+/// The blobs one host holds, and the index it folded them against. Cloning
+/// shares both.
 #[derive(Clone)]
 pub struct Store {
     pub blobs: FsStore,

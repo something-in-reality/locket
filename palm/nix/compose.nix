@@ -1,4 +1,4 @@
-# The one interpreter: lock (+ topology) → nixosConfigurations. palm injects
+# The interpreter: lock (+ topology) → nixosConfigurations. palm injects
 # store paths into the lock's two pins and fetchTree verifies them; the
 # cluster's hosts evaluate under the lock's own nixpkgs, so palm's modules
 # stay on option surface that is stable across releases.
@@ -58,7 +58,7 @@ let
         ) files;
 
       # What `belmont-secrets` opens: the sealed bytes named by store path,
-      # so they ride the closure by this declaration and not by some other
+      # so they are part of the closure by this declaration and not by some other
       # file's placement, and the destination the consumer's symlink points
       # at. The lock records placement and each rule decides readership —
       # the owner reads what was sealed to its principal.
@@ -101,7 +101,7 @@ let
       }
     ];
 
-  # A host's machine story rides its placement, and one carrier means almost
+  # A host's machine configuration is decided by its placement, and one image format means almost
   # all of it is shared: every host mounts the same layout from the lock, and
   # the boot module is the whole of what a placement decides. The placement
   # itself arrives parsed — protocol's lock types refuse a provider palm
@@ -124,7 +124,7 @@ let
           # The host options (belmont.persist/topology/secrets), defined
           # beside the daemon that consumes them.
           (import ../../belmont-nixos/nix/options.nix)
-          # The daemon: every host runs one, so its module rides them all.
+          # The daemon: every host runs one, so its module is placed on them all.
           (import ../../belmont-nixos/nix)
           # The genesis pool — `palm build --with-closure`'s attr; a host
           # deployed over the mesh simply never has it built.

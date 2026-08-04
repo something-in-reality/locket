@@ -1,5 +1,5 @@
 //! The lock palm writes is a lock compose can read: the committed fixture is
-//! carried through the one interpreter to every host's toplevel, both
+//! carried through the interpreter to every host's toplevel, both
 //! architectures reached. One `nix eval --json` of `tests/compose/projection.nix`
 //! feeds every test here — evaluation only, forcing `drvPath` — memoised to
 //! `target/` under a digest of everything it reads, with a file lock so one
@@ -23,8 +23,8 @@ struct Rendered {
     log: Log,
     object: Object,
     builder: Builder,
-    tenant_stamped: Drv,
-    relocated: Relocated,
+    tenant_with_image: Drv,
+    relocated: RelocatedLog,
 }
 
 #[derive(Deserialize)]
@@ -38,7 +38,7 @@ struct Host {
     drv: Drv,
     units: Vec<String>,
     daemon: Daemon,
-    opener: Opener,
+    secrets_unit: SecretsUnit,
     topology_log: Vec<String>,
     trusted_keys: Vec<String>,
     udp_ports: Vec<u16>,
@@ -65,7 +65,7 @@ struct Daemon {
 }
 
 #[derive(Deserialize)]
-struct Opener {
+struct SecretsUnit {
     #[serde(rename = "type")]
     kind: String,
     load_credential: String,
@@ -114,7 +114,7 @@ struct Builder {
 }
 
 #[derive(Deserialize)]
-struct Relocated {
+struct RelocatedLog {
     metal_toplevel: String,
     worker_toplevel: String,
 }
@@ -273,7 +273,7 @@ fn every_host_composes_to_its_three_built_attrs() {
 }
 
 // What every host carries, whatever it holds: the daemon and the secrets
-// unit, the closure's word on where the log is, the builder's trusted half,
+// unit, the log hosts the closure names, the builder's trusted half,
 // and the boot credential read by the document's name — so a units sweep
 // that drops the read or renames it fails here rather than on the machine.
 
@@ -337,8 +337,12 @@ const CONSUMERS: [&str; 4] = [
 #[test]
 fn the_secrets_unit_is_a_oneshot_reading_the_boot_credential() {
     for (name, host) in hosts() {
-        assert_eq!(host.opener.kind, "oneshot", "{name}");
-        assert_eq!(host.opener.load_credential, protocol::CREDENTIAL, "{name}");
+        assert_eq!(host.secrets_unit.kind, "oneshot", "{name}");
+        assert_eq!(
+            host.secrets_unit.load_credential,
+            protocol::CREDENTIAL,
+            "{name}"
+        );
     }
 }
 
@@ -346,9 +350,12 @@ fn the_secrets_unit_is_a_oneshot_reading_the_boot_credential() {
 fn the_secrets_unit_orders_before_its_consumers_and_fails_them_with_it() {
     for (name, host) in hosts() {
         for unit in CONSUMERS {
-            assert!(host.opener.before.contains(&unit.into()), "{name}: {unit}");
             assert!(
-                host.opener.required_by.contains(&unit.into()),
+                host.secrets_unit.before.contains(&unit.into()),
+                "{name}: {unit}"
+            );
+            assert!(
+                host.secrets_unit.required_by.contains(&unit.into()),
                 "{name}: {unit}"
             );
         }
@@ -356,7 +363,7 @@ fn the_secrets_unit_orders_before_its_consumers_and_fails_them_with_it() {
 }
 
 #[test]
-fn the_secrets_root_rides_tmpfiles() {
+fn the_secrets_root_is_a_tmpfiles_rule() {
     for (name, host) in hosts() {
         assert!(
             host.secret_root_rules
@@ -386,9 +393,9 @@ fn every_secret_opens_under_the_tmpfs_root() {
     }
 }
 
-// One carrier: every host, wherever it is placed, boots the same way off
+// One image format: every host, wherever it is placed, boots the same way off
 // the same layout — UEFI through systemd-stub, the ESP and the pool the
-// lock declares, and a kernel that speaks on a console from its first line.
+// lock declares, and a kernel that logs to a console from its first line.
 
 #[test]
 fn every_host_boots_systemd_boot() {
@@ -419,7 +426,7 @@ fn the_store_binds_out_of_the_pool() {
 }
 
 #[test]
-fn every_host_speaks_on_a_console() {
+fn every_host_has_a_serial_console() {
     for (name, host) in hosts() {
         assert!(
             host.boot
@@ -531,9 +538,9 @@ fn the_object_store_persists() {
 }
 
 // The builder host: the emulation set is derived (every lock system but
-// its own), the lock's knobs reach nix.settings, and the build task's gate
+// its own), the lock's knobs reach nix.settings, and the build task is
 // and environment — the declared remote and the belmont source — are
-// present. The object host runs no build task, so a gate reads an absence
+// present. The object host runs no build task, so it reads an absence
 // too: placement selects, and nothing else does.
 
 #[test]
@@ -561,7 +568,7 @@ fn the_builders_repo_is_the_locks() {
 
 // The trusted set reaches the build task whole, by the channel the topology
 // takes: a builder derives only its own secret, so the other builders'
-// public halves are the closure's word.
+// public halves come from the config the closure carries.
 #[test]
 fn the_trusted_set_reaches_the_build_task() {
     assert_eq!(rendered().builder.trusted, rendered().trusted);
@@ -589,14 +596,14 @@ fn a_worker_carries_no_belmont_flake() {
 
 // The cloud guest, asserted where it matters: a headless machine whose
 // only out-of-band door is the serial console has to reach it from the
-// kernel's first line, and the cmdline that carries that rides inside the
+// kernel's first line, and the cmdline that carries it sits inside the
 // UKI — so the assertion is on the line systemd-stub embeds, not only on
 // the option that feeds it. The platform's virtio disk is the other half;
 // nothing else about this host differs from metal, and nothing reads the
 // provider's metadata, because the credential is inside the image.
 
 #[test]
-fn the_cloud_console_rides_the_kernel_params() {
+fn the_cloud_console_is_in_the_kernel_params() {
     assert!(
         rendered().hosts["tenant"]
             .boot
@@ -606,7 +613,7 @@ fn the_cloud_console_rides_the_kernel_params() {
 }
 
 #[test]
-fn the_cloud_console_rides_the_uki_cmdline() {
+fn the_cloud_console_is_in_the_uki_cmdline() {
     assert!(
         rendered().hosts["tenant"]
             .boot
@@ -652,7 +659,7 @@ fn the_cloud_host_holds_no_belmont_service() {
 #[test]
 fn the_image_is_palms_alone() {
     let p = rendered();
-    assert!(p.tenant_stamped == p.hosts["tenant"].drv);
+    assert!(p.tenant_with_image == p.hosts["tenant"].drv);
 }
 
 // A cluster naming a different log host composes to a different closure, so
@@ -665,10 +672,10 @@ fn a_relocated_log_recomposes_every_host() {
 }
 
 // The reading rules: a fragment defining one option in both classes must
-// yield both definitions — the halves are merged by the module system, not
-// by an attrset update that would keep the last one alone.
+// yield both definitions. The module system merges them; an attrset update
+// would keep only the last.
 #[test]
-fn a_fragments_two_class_halves_both_survive_the_merge() {
+fn a_fragment_defining_both_classes_merges_both() {
     let merged = eval(&workspace().join("palm/tests/compose/route-merge.nix"));
     let merged: Vec<String> = serde_json::from_value(merged).expect("a list of packages");
     for package in ["from-system", "from-nixos"] {

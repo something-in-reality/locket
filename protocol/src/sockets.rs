@@ -5,7 +5,7 @@
 //! one copy both sides read is `protocol/machine.json`; each module imports
 //! it, and the pinning test below holds these constants to it.
 
-/// Where the broker binds at the log's home: the address the daemon bridging
+/// Where the broker binds on a log host: the address the daemon bridging
 /// it dials (`belmont_log::LOCAL`) and the broker's own unit renders as
 /// `IGGY_TCP_ADDRESS`.
 pub const LOG: &str = "127.0.0.1:8012";

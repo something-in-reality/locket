@@ -1,5 +1,5 @@
 # belmont-nixos: this host's place in the cluster — one daemon owning the mesh
-# endpoint and every task the facts hand it: bridge the log at its home, serve
+# endpoint and every task the facts hand it: bridge the log on its host, serve
 # blobs everywhere, fold deploy facts and switch the system.
 #
 # The credential's whole path, verified against systemd v257:
@@ -7,7 +7,7 @@
 #      belmont.v1.Credential bytes encrypted as
 #      `systemd-creds encrypt --with-key=null --name=belmont` produces them,
 #      written in-tree by image/src/encrypted.rs. Null-key mode is systemd's
-#      own TPM2-absent carrier: the payload is plaintext, and the encryption
+#      own TPM2-absent encryption: the payload is plaintext, and the encryption
 #      is only what lets the chain below accept it. The file is base64, as
 #      every encrypted credential systemd reads is.
 #   2. systemd-stub packs /loader/credentials/*.cred into a cpio placed at
@@ -22,7 +22,7 @@
 #      checking the name the file embeds against the one asked for — and lays
 #      the plaintext at $CREDENTIALS_DIRECTORY/belmont, read-only, in
 #      non-swappable memory.
-# A present-but-mangled credential fails the unit right here, loudly. A
+# A present-but-malformed credential fails the unit right here, loudly. A
 # *missing* one is quiet by design in systemd — nothing built-in shouts for
 # us — so the loud, named failure on absence is the daemon's own first act
 # (`protocol::Credential::from_boot`, which every unit reading this
@@ -38,10 +38,10 @@ let
   # the one copy, and protocol::sockets pins the daemon's own constants to it,
   # so a unit here and the program it starts cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
-  # The object service's one knob rides into the daemon's config exactly
+  # The object service's one knob reaches the daemon's config exactly
   # where the composer selected the object module (services/object/nix),
   # and the builder's declared remote exactly where the builder module
-  # (services/builder/nix) was — presence in the config is the task's gate.
+  # (services/builder/nix) was — presence in the config enables the task.
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
   # The builder hosts' public signing halves, derived from the seed at
@@ -51,9 +51,9 @@ let
   trusted = config.belmont.builder.trusted or [ ];
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, palm/nix/compose.nix). The config file says where the
-  # log is — the closure's word, superseding the values the credential
+  # log is — from the config the closure carries, superseding the values the credential
   # bootstraps with, so a relocated log reaches this host as an ordinary
-  # deploy. Object placement rides each Deploy fact instead, which is where the
+  # deploy. Object placement is carried in each Deploy fact instead, which is where the
   # daemon reads it. A host with no topology is the generic image's: bootstrap
   # values alone.
   topology = config.belmont.topology;
@@ -65,13 +65,13 @@ let
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
-  # belmont-secrets rides beside the daemon: same crate, same credential, same
+  # belmont-secrets is placed beside the daemon: same crate, same credential, same
   # derivation family.
   imports = [ ./secrets.nix ];
 
   config = {
     # The mesh's two UDP ports: the daemon's fixed QUIC socket, and mDNS
-    # discovery on the number IANA gives it. Every protocol rides these;
+    # discovery on the number IANA gives it. Every protocol uses these;
     # everything else stays closed.
     networking.firewall.allowedUDPPorts = [
       5353

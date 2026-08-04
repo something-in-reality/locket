@@ -1,5 +1,5 @@
 # The workspace's native build foundation: toolchain, crane, dev shell, and
-# the flake's checks. `config.workspace` is the seam the crates write into —
+# the flake's checks. `config.workspace` is the interface the crates write into —
 # each declares its packages and test needs in its own nix/, and this module
 # folds the union into the one nextest check and the dev shell, so the two
 # runs carry the same binaries and environment and cannot desync. The outer
@@ -23,7 +23,7 @@
     {
       options.workspace = lib.mkOption {
         default = { };
-        description = "The workspace seam: the crane internals crates build through, and what each crate contributes to the shared test runs and to a host's package set.";
+        description = "The workspace interface: the crane internals crates build through, and what each crate contributes to the shared test runs and to a host's package set.";
         type = lib.types.submodule {
           options = {
             craneLib = lib.mkOption {
@@ -49,7 +49,7 @@
               default = { };
               description = "Test-time environment, declared by the crate whose tests read each variable; folded into the nextest check and the dev shell both.";
             };
-            member = lib.mkOption {
+            hostPackages = lib.mkOption {
               type = lib.types.attrsOf lib.types.package;
               default = { };
               description = "The binaries composed into every host's pkgs — each crate contributes the packages its NixOS module launches.";
@@ -134,10 +134,10 @@
             toolchain
             pkgs.cargo-nextest
             pkgs.sccache
-            # The cloud arm shells out to it, the way it shells out to nix.
+            # The cloud module shells out to it, the way it shells out to nix.
             pkgs.opentofu
             # `gcloud auth application-default login` is what puts the ADC
-            # credential where the cloud arm's REST calls read it.
+            # credential where the cloud module's REST calls read it.
             pkgs.google-cloud-sdk
           ]
           ++ config.workspace.tools;
@@ -167,7 +167,7 @@
       };
 
       checks = {
-        # The whole suite, the cross-machine proofs included: a scratch broker
+        # The whole suite, the cross-machine tests included: a scratch broker
         # and paired iroh endpoints live on the sandbox's loopback. Nothing is
         # `#[ignore]`d, and the sandbox carries every crate-declared binary
         # and variable the dev shell does, so this check and a bare

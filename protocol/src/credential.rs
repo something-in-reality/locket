@@ -99,7 +99,7 @@ impl Credential {
     }
 
     /// Read the credential file at `path` — the boot read. A missing or
-    /// mangled credential fails here: systemd treats plaintext ESP
+    /// malformed credential fails here: systemd treats plaintext ESP
     /// credentials as untrusted and reports nothing on the daemon's behalf.
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = Zeroizing::new(std::fs::read(path).with_context(|| {
@@ -313,7 +313,7 @@ mod tests {
 
     /// Absence and garbage both name the path they failed on.
     #[test]
-    fn a_missing_or_mangled_boot_credential_names_its_path() {
+    fn a_missing_or_malformed_boot_credential_names_its_path() {
         let dir = tempfile::tempdir().unwrap();
         let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
         assert!(err.contains(CREDENTIAL), "{err}");

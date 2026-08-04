@@ -35,8 +35,8 @@ const DIR_MODE: u32 = 0o500;
 const SHARED_DIR_MODE: u32 = 0o711;
 
 /// Every opened file's mode: the owner's read, and nobody else's. A secret is
-/// sealed to one principal and read by that principal, so readership is this
-/// rule rather than a knob on a placement.
+/// sealed to one principal and read by that principal, so readership is fixed
+/// here rather than declared per placement.
 const MODE: u32 = 0o400;
 
 /// One sealed file and where it opens — the composer's `belmont.secrets`

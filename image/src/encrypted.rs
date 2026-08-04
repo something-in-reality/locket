@@ -27,7 +27,7 @@ const IV: usize = 12;
 const TAG: usize = 16;
 
 /// `USEC_INFINITY` in both timestamp fields: the credential is as old and as
-/// current as the image it rides in. Assembly has no clock a first boot could
+/// current as the image it is written into. Assembly has no clock a first boot could
 /// meaningfully compare against, and a real reading would make one host
 /// assemble to two disks.
 const ALWAYS: u64 = u64::MAX;
@@ -142,7 +142,7 @@ fn text(bytes: &[u8]) -> String {
 
 /// Read a credential file the way systemd does — the name it embeds and the
 /// payload under it — checking every header field and the tag on the way. The
-/// proof that what assembly writes is what a boot opens.
+/// test that what assembly writes is what a boot opens.
 #[cfg(test)]
 pub(crate) fn decrypt(cred: &str) -> (String, Vec<u8>) {
     use aes_gcm::Tag;
@@ -167,30 +167,30 @@ pub(crate) fn decrypt(cred: &str) -> (String, Vec<u8>) {
 
     let (aad, rest) = bytes.split_at(header);
     let (sealed, tag) = rest.split_at(rest.len() - TAG);
-    let mut plain = sealed.to_vec();
+    let mut plaintext = sealed.to_vec();
     Aes256Gcm::new_from_slice(&key())
         .expect("a thirty-two byte key")
         .decrypt_in_place_detached(
             Nonce::from_slice(&bytes[32..32 + IV]),
             aad,
-            &mut plain,
+            &mut plaintext,
             Tag::from_slice(tag),
         )
         .expect("the tag verifies under systemd's null key");
 
     let name_size = usize::try_from(u32::from_le_bytes(
-        plain[16..20].try_into().expect("four bytes"),
+        plaintext[16..20].try_into().expect("four bytes"),
     ))
     .expect("a name size");
-    let name = String::from_utf8(plain[20..20 + name_size].to_vec()).expect("a name is utf-8");
+    let name = String::from_utf8(plaintext[20..20 + name_size].to_vec()).expect("a name is utf-8");
     let metadata = (20 + name_size).next_multiple_of(8);
     assert!(
-        plain[20 + name_size..metadata]
+        plaintext[20 + name_size..metadata]
             .iter()
             .all(|byte| *byte == 0),
         "the metadata header runs to a boundary in NUL bytes"
     );
-    (name, plain[metadata..].to_vec())
+    (name, plaintext[metadata..].to_vec())
 }
 
 #[cfg(test)]
@@ -222,7 +222,7 @@ mod tests {
     }
 
     /// The key systemd derives when it has neither a host key nor a TPM2 to
-    /// hash — the one number this whole carrier rests on.
+    /// hash — the number the whole encrypted credential rests on.
     #[test]
     fn the_null_key_is_the_sha256_of_nothing() {
         assert_eq!(
@@ -257,18 +257,18 @@ mod tests {
     fn an_encrypted_credential_never_expires() {
         let cred = encrypt("belmont", b"payload");
         let bytes = STANDARD.decode(cred.replace('\n', "")).unwrap();
-        let mut plain = bytes[48..bytes.len() - 16].to_vec();
+        let mut plaintext = bytes[48..bytes.len() - 16].to_vec();
         Aes256Gcm::new_from_slice(&key())
             .unwrap()
             .decrypt_in_place_detached(
                 Nonce::from_slice(&bytes[32..44]),
                 &bytes[..48],
-                &mut plain,
+                &mut plaintext,
                 aes_gcm::Tag::from_slice(&bytes[bytes.len() - 16..]),
             )
             .unwrap();
-        assert_eq!(plain[..8], ALWAYS.to_le_bytes());
-        assert_eq!(plain[8..16], ALWAYS.to_le_bytes());
+        assert_eq!(plaintext[..8], ALWAYS.to_le_bytes());
+        assert_eq!(plaintext[8..16], ALWAYS.to_le_bytes());
     }
 
     /// The round trip the daemon's first boot makes: the name systemd

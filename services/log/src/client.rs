@@ -1,6 +1,6 @@
-//! The client: one connection to the broker — loopback at the log's home,
-//! the same wire over the mesh anywhere else — carrying the one write path
-//! and the two reads a [`Fold`](crate::Fold) is built from.
+//! The client: one connection to the broker — loopback on a log host, the
+//! same wire over the mesh anywhere else — carrying the write path and the
+//! two reads a [`Fold`](crate::Fold) is built from.
 
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
@@ -42,23 +42,24 @@ const CONTENT_TYPE: &str = "content-type";
 /// A dead loopback broker costs this much at open, not a hang: the socket
 /// beside this process carries no deadline of its own, so the open is
 /// bounded here. The mesh open carries the transport's own deadlines — the
-/// dial, and the login's exchange with the heal behind it — and composes
-/// those instead.
+/// dial, and the login's exchange with the reconnect behind it — and
+/// composes those instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the outer bound leaves above the mesh transport's whole heal — room
-/// for a heal that runs to its own last deadline to answer here, rather than
-/// be cut into a timeout of this bound's.
-const HEAL_MARGIN: Duration = Duration::from_secs(30);
+/// What the outer bound leaves above the mesh transport's whole reconnect —
+/// room for a reconnect that runs to its own last deadline to answer here,
+/// rather than be cut into a timeout of this bound's.
+const RECONNECT_MARGIN: Duration = Duration::from_secs(30);
 
 /// Every exchange past the open is bounded end to end. The value is the mesh
-/// transport's whole heal budget ([`mesh::HEAL`] — the failed exchange at
-/// 30s, the re-dial at 10s, and the reconnect's login and retry at 30s each,
-/// 100s in all) plus [`HEAL_MARGIN`], so on the mesh the inner deadlines
-/// fire and heal first and this one catches the transport with no deadline
-/// of its own: the loopback broker, whose wedge would otherwise hold a
-/// publish or a replay forever.
-const EXCHANGE: Duration = Duration::from_secs(mesh::HEAL.as_secs() + HEAL_MARGIN.as_secs());
+/// transport's whole reconnect budget ([`mesh::RECONNECT`] — the failed
+/// exchange at 30s, the re-dial at 10s, and the reconnect's login and retry
+/// at 30s each, 100s in all) plus [`RECONNECT_MARGIN`], so on the mesh the
+/// inner deadlines fire and reconnect first and this one catches the
+/// transport with no deadline of its own: the loopback broker, whose hang
+/// would otherwise hold a publish or a replay indefinitely.
+const EXCHANGE: Duration =
+    Duration::from_secs(mesh::RECONNECT.as_secs() + RECONNECT_MARGIN.as_secs());
 
 /// Bound one exchange by [`EXCHANGE`], keeping the broker's error type so a
 /// caller can still read the benign statuses. A deadline reads as the
@@ -89,9 +90,9 @@ pub struct Event {
 impl Event {
     /// Decode the payload as an `M`; the content type must name it. Naming is
     /// [`protocol::message_name`]'s reading, not string equality — the
-    /// wasi:messaging floor relays a foreign content type verbatim, and a
+    /// wasi:messaging runtime relays a foreign content type verbatim, and a
     /// trailing media-type parameter still names the same message. This is
-    /// the one contract a [`Fold`](crate::Fold) also dispatches on.
+    /// the contract a [`Fold`](crate::Fold) also dispatches on.
     pub fn decode<M: Payload>(&self) -> Result<M> {
         let want = M::full_name();
         match self.content_type.as_deref().and_then(message_name) {
@@ -132,17 +133,17 @@ pub struct Log {
     /// Topics known to exist — existence is checked once per topic per handle.
     topics: Arc<Mutex<HashSet<String>>>,
     /// Held for its drop alone.
-    _tether: Arc<Tether>,
+    _shutdown: Arc<Shutdown>,
 }
 
-/// The shutdown a dropped connection owes, spawned because drop sites sit
+/// The shutdown a dropped connection must perform, spawned because drop sites sit
 /// inside the runtime whose task just ended. Outside any runtime — a process
 /// already exiting — the operating system collects the socket.
-struct Tether {
+struct Shutdown {
     client: Arc<dyn Client>,
 }
 
-impl Drop for Tether {
+impl Drop for Shutdown {
     fn drop(&mut self) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let client = self.client.clone();
@@ -153,7 +154,7 @@ impl Drop for Tether {
     }
 }
 
-/// Which transport reaches the broker. At the log's home that is the socket
+/// Which transport reaches the broker. On a log host that is the socket
 /// it binds ([`LOCAL`]); anywhere else it is the same wire on [`ALPN`], one
 /// bidi stream from this host's endpoint to the log host's address.
 pub enum At {
@@ -162,10 +163,10 @@ pub enum At {
 }
 
 impl Log {
-    /// Connect as `user` with `credential` — the one way in. Every caller
+    /// Connect as `user` with `credential` — the way in. Every caller
     /// derives what it presents at the moment it dials
     /// ([`crate::credential`]): the log host as the broker's root, a host as
-    /// itself, the seed-holder as either. No credential is ever read from a
+    /// itself, the seed owner as either. No credential is ever read from a
     /// file, so none has to be delivered to one.
     pub async fn open(at: At, user: &str, credential: &str) -> Result<Self> {
         let client: Arc<dyn Client> = match at {
@@ -204,7 +205,7 @@ impl Log {
         Self {
             client: client.clone(),
             topics: Arc::new(Mutex::new(HashSet::new())),
-            _tether: Arc::new(Tether { client }),
+            _shutdown: Arc::new(Shutdown { client }),
         }
     }
 
@@ -214,10 +215,10 @@ impl Log {
     /// that host's own loops produce. The grant holds nothing globally, so
     /// the account reaches no other stream at all, deletes and purges none
     /// (including the durable log itself), creates none, manages no topic,
-    /// and manages no users — no host can mint another principal or retire a
+    /// and manages no users — no host can generate another principal or retire a
     /// topic the log's history lives on.
     ///
-    /// Only the seed-holder can make it: the broker and a host share no root,
+    /// Only the seed owner can make it: the broker and a host share no root,
     /// so nothing on the cluster can derive what a host presents. `palm
     /// release` is where it runs, and the platform's topics are made here
     /// because a topic-scoped grant names topic ids.
@@ -305,7 +306,7 @@ impl Log {
         Ok(())
     }
 
-    /// Append a message to `topic` — the one write path. The topic is created
+    /// Append a message to `topic` — the write path. The topic is created
     /// on first use.
     pub async fn publish<M: Payload>(&self, topic: &str, message: &M) -> Result<()> {
         self.publish_raw(topic, message.encode_to_vec(), Some(&content_type::<M>()))
@@ -313,7 +314,7 @@ impl Log {
     }
 
     /// Append raw bytes; [`publish`](Log::publish) is the typed front. Kept
-    /// public for the floor that relays foreign payloads (wasi:messaging)
+    /// public for the runtime that relays foreign payloads (wasi:messaging)
     /// verbatim.
     pub async fn publish_raw(
         &self,
@@ -435,12 +436,12 @@ impl Log {
         // topic to exist up front, it surfaces poll errors to the caller, and
         // it auto-commits on receipt — before the effect, which is not the
         // at-least-once `commit` states. Here a topic may be younger than its
-        // consumer, retries ride inside the stream, and only `commit` commits.
+        // consumer, retries are handled inside the stream, and only `commit` commits.
         Ok(stream! {
             let mut next = start_offset(client.as_ref(), &consumer, &stream_id, &topic_id, from).await;
             loop {
-                // The poll itself rides the transport's deadlines; the outer
-                // bound catches a wedged broker, and ends the tail rather
+                // The poll itself uses the transport's deadlines; the outer
+                // bound catches an unresponsive broker, and ends the tail rather
                 // than retrying it — a stream that ends is a follower's cue
                 // to tear its round down and dial afresh.
                 match tokio::time::timeout(EXCHANGE, client
@@ -480,7 +481,7 @@ impl Log {
     ///
     /// Fail-safe: only a topic nobody has produced to reads as empty. A read
     /// that failed mid-flight is an error, because handing a caller a
-    /// truncated prefix as a complete history is the one unrecoverable move.
+    /// truncated prefix as a complete history is unrecoverable.
     pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Event>, u64)> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
@@ -514,7 +515,7 @@ impl Log {
                     }
                 }
             };
-            // The partition's head rides every poll; the first one taken is
+            // The partition's head is returned by every poll; the first one taken is
             // the read's bound. Without it the drain ends at the first empty
             // poll instead, so a producer still appending stretches the read
             // and what it returns is no prefix of the log in particular.
@@ -541,7 +542,7 @@ impl Log {
     }
 
     /// Make a stream by name — the broker's own surface, exposed for the
-    /// proof that stands a host's credential against the moves
+    /// test that stands a host's credential against the moves
     /// [`ensure_host`](Log::ensure_host) withholds. The cluster's one stream
     /// is made on first use, so nothing in production calls this.
     #[cfg(feature = "fixture")]
@@ -551,7 +552,7 @@ impl Log {
     }
 
     /// Delete one topic — the move `manage_topics` carries beside creation,
-    /// and the reason a host holds neither. Exposed for the proof that the
+    /// and the reason a host holds neither. Exposed for the test that the
     /// topic every deploy is instructed on is no host's to retire.
     #[cfg(feature = "fixture")]
     pub async fn delete_topic(&self, topic: &str) -> Result<()> {
@@ -562,7 +563,7 @@ impl Log {
     }
 
     /// Delete a stream and every topic in it — the move no host account
-    /// holds, exposed for the proof that none does.
+    /// holds, exposed for the test that none does.
     #[cfg(feature = "fixture")]
     pub async fn delete_stream(&self, stream: &str) -> Result<()> {
         self.client
@@ -675,10 +676,10 @@ mod tests {
         assert_eq!(event.decode::<Status>().unwrap(), want);
     }
 
-    /// The floor relays a foreign content type verbatim, so a payload can
+    /// The runtime relays a foreign content type verbatim, so a payload can
     /// arrive carrying more media-type parameters than this side writes. What
-    /// decides is the message the content type names — the one contract the
-    /// fold dispatches on.
+    /// decides is the message the content type names — the contract the fold
+    /// dispatches on.
     #[test]
     fn a_parameterised_content_type_still_names_its_message() {
         let want = status("host-a");
@@ -712,10 +713,10 @@ mod tests {
     }
 
     /// The bound above the transport clears the transport's own, so no
-    /// exchange deadline here can cut a heal running below it.
+    /// exchange deadline here can cut a reconnect running below it.
     #[test]
-    fn the_outer_bound_clears_the_transports_heal_budget() {
-        assert!(EXCHANGE > mesh::HEAL);
+    fn the_outer_bound_clears_the_transports_reconnect_budget() {
+        assert!(EXCHANGE > mesh::RECONNECT);
     }
 
     #[test]
@@ -819,8 +820,8 @@ mod tests {
         out.freeze()
     }
 
-    /// The one unrecoverable move: a read that failed mid-flight handed on as
-    /// a complete, shorter log.
+    /// The unrecoverable move: a read that failed mid-flight handed on as a
+    /// complete, shorter log.
     #[tokio::test]
     async fn a_partial_replay_is_an_error_not_an_empty_topic() {
         let log = Scripted::log([

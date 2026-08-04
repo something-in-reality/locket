@@ -27,13 +27,13 @@ impl Seed {
     }
 
     /// Loads the root of trust from `path`: 64 hex characters. The location
-    /// is the caller's to supply — the seed lives wherever the seed-holder
-    /// keeps it, never a path baked into the tool.
+    /// is the caller's to supply — the seed lives wherever its owner keeps
+    /// it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             bail!(
                 "no seed at {p}; every verb but check takes the 32-byte hex root of trust — \
-                 mint it once:\n  \
+                 generate it once:\n  \
                  (umask 077; head -c 32 /dev/urandom | od -An -tx1 \
                  | tr -d ' \\n' > {p})",
                 p = path.display()
@@ -45,14 +45,14 @@ impl Seed {
         let bytes: [u8; 32] = hex::decode(text.trim())
             .with_context(|| {
                 format!(
-                    "{} is not hex; the seed is 64 hex characters — mint a new one",
+                    "{} is not hex; the seed is 64 hex characters — generate a new one",
                     path.display()
                 )
             })?
             .try_into()
             .map_err(|b: Vec<u8>| {
                 anyhow!(
-                    "{} decodes to {} bytes; the seed is 32 — mint a new one",
+                    "{} decodes to {} bytes; the seed is 32 — generate a new one",
                     path.display(),
                     b.len()
                 )
@@ -81,7 +81,7 @@ pub fn host_root(seed: &Seed, cluster: &str, host: &str) -> HostRoot {
 }
 
 /// The repo-scope secret root: `.secret` files are sealed to its recipient
-/// beside the placed hosts', so the seed-holder can always open and reseal
+/// beside the placed hosts', so the seed owner can always open and reseal
 /// them. Seed-scoped, not cluster-scoped — features and their sealed
 /// secrets are shared across clusters; client separation is a separate seed.
 pub fn secret_root(seed: &Seed) -> HostRoot {
@@ -94,9 +94,9 @@ fn role_key(seed: &Seed, cluster: &str, role: &str) -> Zeroizing<[u8; 32]> {
     derive(seed.0.as_slice(), &format!("cluster/{cluster}/role/{role}"))
 }
 
-/// The operator's per-invocation endpoint identity: palm is not a host — it
-/// has no closure and publishes no facts about itself — but its dial still
-/// authenticates as a derived leaf rather than an anonymous socket.
+/// The operator's per-invocation endpoint identity: palm holds no closure and
+/// publishes no facts about itself, and its dial still authenticates as a
+/// derived leaf rather than an anonymous socket.
 pub fn operator_endpoint_key(seed: &Seed, cluster: &str) -> iroh_base::SecretKey {
     iroh_base::SecretKey::from_bytes(&role_key(seed, cluster, "operator/endpoint"))
 }
@@ -140,7 +140,7 @@ mod tests {
     }
 
     /// The derivation family is pinned by `mesh::identity`'s vectors; this
-    /// holds palm's side of the joint — root construction — to the same
+    /// holds palm's side of the boundary — root construction — to the same
     /// scheme: deterministic, and distinct per (cluster, host).
     #[test]
     fn roots_are_deterministic_and_scoped() {
@@ -154,7 +154,7 @@ mod tests {
         assert_ne!(a.as_bytes(), secret_root(&seed()).as_bytes());
     }
 
-    /// The compatibility joint: palm's root feeds `mesh::identity`, and the
+    /// The compatibility boundary: palm's root feeds `mesh::identity`, and the
     /// endpoint that falls out is the one the daemon derives from the same
     /// root in its credential.
     #[test]
@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(id, mesh::identity::endpoint_key(&root).public());
     }
 
-    /// The trust channel's joint: what palm renders into every host is
+    /// The trust channel's junction: what palm renders into every host is
     /// exactly what the builder derives from its own credential, and a
     /// cluster naming no builder renders no trust at all.
     #[test]
@@ -185,7 +185,7 @@ mod tests {
         assert!(trusted_keys(&seed(), &lock).is_empty());
     }
 
-    /// The lock the compose gate interprets, so this derivation is held
+    /// The lock the compose check interprets, so this derivation is held
     /// against the same artifact both expressions of the interface read.
     const FIXTURE: &str = include_str!("../tests/fixtures/compose/clusters/fixture/cluster.lock");
 
