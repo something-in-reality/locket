@@ -12,11 +12,12 @@ use anyhow::{Context, Result, bail};
 use builder::proc;
 use protocol::lock::{Image, NixpkgsPin, Provider};
 
+use identity::{Root, Seed};
+
 use crate::resolve::{Pins, Resolved};
-use crate::seed::Seed;
 use crate::{cloud, repo, resolve, secrets};
 
-pub fn run(seed: &Seed, cluster: &Path, images: Option<&Path>) -> Result<()> {
+pub fn run(seed: &Seed<Root>, cluster: &Path, images: Option<&Path>) -> Result<()> {
     let (root, name) = resolve::locate(cluster)?;
 
     // Remote main is truth, so the refusals come before anything

@@ -4,8 +4,8 @@
 //! derivations: the nixpkgs revision, the tree's content hash, and what the
 //! declaration renders to. Everything computable from the seed stays out, as
 //! does anything a module already declares. Topology travels on the log —
-//! `release` derives it and publishes it in `Build`, and compose takes it as
-//! an injected argument beside the lock.
+//! a `Build` fact carries it, and compose takes it as an injected argument
+//! beside the lock.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -449,8 +449,8 @@ impl Lock {
         self.services.object.as_ref().map_or(&[], |s| &s.hosts)
     }
 
-    /// The builder hosts — whose derived signing keys every host trusts, and
-    /// empty while a cluster is being stood up.
+    /// The builder hosts — the ones that run the build task, and empty while
+    /// a cluster is being stood up.
     pub fn builder_hosts(&self) -> &[String] {
         self.services.builder.as_ref().map_or(&[], |s| &s.hosts)
     }

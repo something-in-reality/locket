@@ -7,10 +7,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use belmont_log::Fold;
+use identity::{Root, Seed};
 use protocol::{Lock, Outcome, STATUS, Status};
 
 use crate::dial;
-use crate::seed::Seed;
 
 /// The newest fact per host, by log order.
 type Latest = BTreeMap<String, (u64, Status)>;
@@ -49,15 +49,17 @@ fn brief(detail: &str) -> String {
     }
 }
 
-pub fn run(seed: &Seed, cluster: &Path) -> Result<()> {
+pub fn run(seed: &Seed<Root>, cluster: &Path) -> Result<()> {
     let lock_path = cluster.join("cluster.lock");
     let text = std::fs::read_to_string(&lock_path)
         .with_context(|| format!("reading {}", lock_path.display()))?;
     let lock = Lock::parse(&text).with_context(|| lock_path.display().to_string())?;
 
+    // The cluster the seed mints from here down; nothing below sees the root.
+    let cluster = seed.child(&lock.cluster.parse()?);
     let runtime = tokio::runtime::Runtime::new()?;
     let latest: Latest = runtime.block_on(async {
-        let log = dial::log(seed, &lock).await?;
+        let log = dial::log(&cluster, &lock).await?;
         Fold::new(Latest::new())
             .on::<Status>(STATUS, |latest: &mut Latest, fact| {
                 let slot = latest.entry(fact.message.host.clone()).or_default();

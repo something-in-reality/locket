@@ -304,7 +304,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use belmont_log::{At, ROOT_USER, fixture};
+    use belmont_log::fixture;
     use protocol::Topology;
 
     use super::*;
@@ -350,13 +350,7 @@ mod tests {
     }
 
     async fn scratch(broker: &fixture::Broker) -> Log {
-        Log::open(
-            At::Local(broker.addr.to_string()),
-            ROOT_USER,
-            fixture::Broker::CREDENTIAL,
-        )
-        .await
-        .unwrap()
+        Log::open(broker.at()).await.unwrap()
     }
 
     async fn statuses(log: &Log) -> Vec<Status> {

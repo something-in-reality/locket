@@ -1,6 +1,5 @@
 //! The data repo's git edge: remote main is truth. `apply` commits exactly
-//! what it authored and pushes with the repo's sealed credential; `release`
-//! reads the pushed rev and never a working tree.
+//! what it authored and pushes with the repo's sealed credential.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,10 +7,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use builder::repo::github_slug;
+use identity::{Root, Seed};
 use zeroize::Zeroizing;
 
 use crate::secrets;
-use crate::seed::Seed;
 
 /// The sealed push credential at the repo root: one token, explicit, opened
 /// only for the moment of the push.
@@ -74,7 +73,7 @@ pub fn commit_authored(root: &Path, authored: &[PathBuf]) -> Result<()> {
 /// is an ancestor of what this apply will push. Each is knowable up front, and
 /// a push that fails after the cloud leg leaves a live instance on a lock
 /// revision nobody else has.
-pub fn preflight(seed: &Seed, root: &Path) -> Result<()> {
+pub fn preflight(seed: &Seed<Root>, root: &Path) -> Result<()> {
     token(seed, root)?;
     // No main yet is the repo's first push, which creates it.
     let Some(rev) = remote_main(root)? else {
@@ -98,14 +97,14 @@ pub fn preflight(seed: &Seed, root: &Path) -> Result<()> {
 }
 
 /// The repo's push credential, opened.
-fn token(seed: &Seed, root: &Path) -> Result<Zeroizing<String>> {
+fn token(seed: &Seed<Root>, root: &Path) -> Result<Zeroizing<String>> {
     let sealed = std::fs::read(root.join(REMOTE_SECRET)).with_context(|| {
         format!(
             "reading {REMOTE_SECRET} — seal the push token once: \
              palm secret --path {REMOTE_SECRET} --cluster <cluster> --seed <seed>"
         )
     })?;
-    let token = secrets::open(seed, &sealed).context("opening the push credential")?;
+    let token = secrets::open(seed, root, &sealed).context("opening the push credential")?;
     Ok(Zeroizing::new(
         std::str::from_utf8(&token)
             .context("the push credential is not utf-8")?
@@ -144,7 +143,7 @@ fn asked(root: &Path, args: &[&str]) -> Result<bool> {
 /// credential, by construction: the empty helper clears the ambient list,
 /// the url is https so no ssh agent is consulted, and the token reaches git
 /// through the environment, never argv or disk.
-pub fn push(seed: &Seed, root: &Path) -> Result<()> {
+pub fn push(seed: &Seed<Root>, root: &Path) -> Result<()> {
     let token = token(seed, root)?;
     let url = push_url(root)?;
     let status = Command::new("git")
@@ -170,14 +169,6 @@ pub fn push(seed: &Seed, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Remote main's revision — what `release` publishes.
-pub fn remote_main_rev(root: &Path) -> Result<String> {
-    remote_main(root)?.context(
-        "the remote holds no main branch; release publishes remote main's revision — \
-         run palm apply to push it",
-    )
-}
-
 /// Remote main as the remote reports it, `None` when the remote holds no main
 /// yet — the state before a repo's first push. An unreadable remote is an
 /// error rather than an absent main: reachability is what the push needs.
@@ -188,26 +179,6 @@ fn remote_main(root: &Path) -> Result<Option<String>> {
 }
 
 pub use builder::repo::short;
-
-/// The one remote's url — what release compares against the lock's declared
-/// `repo`, so a fact never names a rev the builder would fetch from
-/// somewhere else.
-pub fn remote_url(root: &Path) -> Result<String> {
-    let remote = remote(root)?;
-    Ok(git(root, &["remote", "get-url", &remote])?
-        .trim()
-        .to_string())
-}
-
-/// Fetch `rev` of the repo's remote to the store — the tree `release` acts
-/// on, so every published fact corresponds to a pushed rev and the working
-/// tree is never a source. The fetch itself is the builder's: the daemon's
-/// build task performs the same one from the declared remote.
-pub fn fetch_rev(root: &Path, rev: &str) -> Result<PathBuf> {
-    let remote = remote(root)?;
-    let url = git(root, &["remote", "get-url", &remote])?;
-    builder::repo::fetch(url.trim(), rev)
-}
 
 /// Remote is truth, so a data repo has exactly one — no choice of truths.
 fn remote(root: &Path) -> Result<String> {

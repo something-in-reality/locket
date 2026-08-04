@@ -22,18 +22,12 @@ impl Drop for Broker {
 }
 
 impl Broker {
-    /// Spawn a broker on its stock root credential and block until it
-    /// answers.
+    /// Spawn a broker under [`Broker::account`] and block until it answers.
+    /// `IGGY_SERVER` names the binary — the broker's own name, since the
+    /// environment is the vendor's; the CI checks and the dev shell both put
+    /// it there.
     pub fn start() -> Self {
-        Self::start_as(Self::CREDENTIAL)
-    }
-
-    /// Spawn a broker whose root account carries `credential` — a cluster's
-    /// broker as `belmont-log-credential` provisions it, so a test can stand
-    /// the derived family against a real one. `IGGY_SERVER` names the binary
-    /// — the broker's own name, since the environment is the vendor's;
-    /// the CI checks and the dev shell both put it there.
-    pub fn start_as(credential: &str) -> Self {
+        let account = Self::account();
         let server =
             std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");
         let data = tempfile::tempdir().unwrap();
@@ -47,8 +41,8 @@ impl Broker {
             .env("IGGY_HTTP_ENABLED", "false")
             .env("IGGY_QUIC_ENABLED", "false")
             .env("IGGY_WEBSOCKET_ENABLED", "false")
-            .env("IGGY_ROOT_USERNAME", crate::ROOT_USER)
-            .env("IGGY_ROOT_PASSWORD", credential)
+            .env("IGGY_ROOT_USERNAME", &account.user)
+            .env("IGGY_ROOT_PASSWORD", account.credential.as_str())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -65,8 +59,17 @@ impl Broker {
         }
     }
 
-    /// The stock root credential a broker nobody provisioned answers to.
-    pub const CREDENTIAL: &'static str = "iggy";
+    /// The account this broker runs under — what a log host's unit generates
+    /// at start, fixed here so a test can present it.
+    pub fn account() -> crate::Account {
+        crate::Account::new("iggy", "fixture")
+    }
+
+    /// The loopback transport for this broker, as a program on its host has
+    /// it.
+    pub fn at(&self) -> crate::At {
+        crate::At::Local(self.addr.to_string(), Self::account())
+    }
 }
 
 fn free_port() -> u16 {

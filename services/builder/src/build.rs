@@ -1,7 +1,7 @@
 //! The build task: fold BUILD, derive what is undone, do it. State is two
 //! facts' worth of derivation — the newest BUILD, and the latest Deploy per
 //! host — so a restarted builder replays and finds nothing due. Per due host
-//! the pass runs one chain — fetch, verify, build, sign, ingest — publishes
+//! the pass runs one chain — fetch, verify, build, ingest — publishes
 //! the closure's facts, waits until every object host holds the closure, then
 //! publishes the Deploy with the topology forwarded verbatim from the BUILD.
 
@@ -15,7 +15,7 @@ use mesh::endpoint::EndpointAddr;
 use protocol::{BUILD, CLOSURE, DEPLOY, Deploy, PathInfo, Topology};
 use tracing::{info, warn};
 
-use crate::{repo, sign, store, verify};
+use crate::{repo, store, verify};
 
 /// This reader's name at the broker. The fold commits no position — its
 /// recovery is the replay — so the name only has to be its own.
@@ -36,7 +36,7 @@ pub struct BuildOutput {
 pub trait Build: Send + Sync {
     /// The hosts `revision`'s verified lock declares.
     fn hosts(&self, revision: &str) -> impl Future<Output = Result<Vec<String>>> + Send;
-    /// One host's closure at `revision`: built, signed, ingested.
+    /// One host's closure at `revision`: built and ingested.
     fn closure(
         &self,
         revision: &str,
@@ -302,23 +302,17 @@ async fn durable<P>(deps: &Deps<P>, topology: &Topology, facts: &[PathInfo]) -> 
 }
 
 /// The real chain: fetch the declared remote at the revision, verify the
-/// fetched lock, build the host's toplevel through the single entry, sign it as
-/// this host's derived key, ingest it into the local store. The nix
+/// fetched lock, build the host's toplevel through the single entry, ingest
+/// it into the local store. The bytes are content-addressed the whole way —
+/// the CLOSURE fact names each path's nar hash and its blob, and a peer's
+/// fetch verifies against them — so nothing here signs anything. The nix
 /// invocations block, so they run under `block_in_place`; the runtime never
 /// hosts a build.
 pub struct Nix {
-    /// Who this builder is, from its credential.
+    /// The cluster whose lock this builder reads, from its credential.
     cluster: String,
-    host: String,
-    host_root: protocol::HostRoot,
     /// The declared remote, rendered from the lock into this builder's config.
     repo: String,
-    /// What every host must trust to realise a closure: each builder host's
-    /// public signing half. Derived from the seed at compose and rendered into
-    /// this builder's config beside the remote — a builder holds only its own
-    /// secret, so the other builders' halves reach it the way the topology
-    /// does: from the config the closure carries.
-    trusted: Vec<String>,
     store: object::Store,
     /// The pass asks for one revision several times — the host list, then
     /// each host's build; fetch and verify (a staging and a hash) run once
@@ -333,20 +327,10 @@ struct Checkout {
 }
 
 impl Nix {
-    pub fn new(
-        cluster: String,
-        host: String,
-        host_root: protocol::HostRoot,
-        repo: String,
-        trusted: Vec<String>,
-        store: object::Store,
-    ) -> Self {
+    pub fn new(cluster: String, repo: String, store: object::Store) -> Self {
         Nix {
             cluster,
-            host,
-            host_root,
             repo,
-            trusted,
             store,
             checkout: std::sync::Mutex::new(None),
         }
@@ -386,13 +370,6 @@ impl Build for Nix {
         topology: &Topology,
         host: &str,
     ) -> Result<BuildOutput> {
-        // Every builder host's key is part of what this pass composes, so a
-        // cluster with several builders renders one closure whichever of them
-        // built it.
-        consistent(
-            &self.trusted,
-            &sign::public_key(&self.host_root, &self.cluster, &self.host),
-        )?;
         let toplevel = tokio::task::block_in_place(|| -> Result<_> {
             let (fetched, lock) = self.checkout(revision)?;
             let (jobs, cores) = lock
@@ -405,12 +382,10 @@ impl Build for Nix {
                 lock: &lock.to_json()?,
                 host,
                 topology,
-                trusted: &self.trusted,
                 jobs,
                 cores,
             }
             .build("toplevel")?;
-            sign::closure(&self.host_root, &self.cluster, &self.host, &toplevel)?;
             Ok(toplevel)
         })?;
         let ingested = object::ingest::closure(&self.store, &toplevel).await?;
@@ -422,40 +397,9 @@ impl Build for Nix {
     }
 }
 
-/// The two derivations of one key, held equal: the seed derived the whole
-/// trusted set at compose and rendered it into this builder's config, and the
-/// builder derives `own` from its own credential. `own` is in the set exactly
-/// when the seed behind the closure is the seed behind the credential.
-fn consistent(trusted: &[String], own: &str) -> Result<()> {
-    if !trusted.iter().any(|key| key == own) {
-        bail!(
-            "this builder signs as `{own}`; the trusted set its closure carries ({}) names \
-             other keys — the set and this host's credential must derive from one seed, so \
-             re-compose the closure with palm apply",
-            trusted.join(", ")
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use protocol::HostRoot;
-
     use super::*;
-
-    /// The joint the guard watches, in the values it really sees: a cluster's
-    /// trusted set is every builder's key, and the builder whose credential
-    /// derives one of them is the one that may compose with it.
-    #[test]
-    fn a_builder_composes_only_with_a_set_holding_its_own_key() {
-        let key = |host| sign::public_key(&HostRoot::new([7u8; 32]), "dev", host);
-        let (mine, other) = (key("metal"), key("worker"));
-
-        assert!(consistent(&[other.clone(), mine.clone()], &mine).is_ok());
-        assert!(consistent(&[other], &mine).is_err());
-        assert!(consistent(&[], &mine).is_err());
-    }
 
     /// The wait's two budgets against the object crate's own constants:
     /// progress is counted in whole blobs, so the stall budget has to clear

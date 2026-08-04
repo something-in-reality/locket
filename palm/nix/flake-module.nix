@@ -21,7 +21,6 @@ in
       {
         lock,
         topology ? null,
-        trusted ? [ ],
       }:
       (import ./compose.nix {
         lib = inputs.nixpkgs.lib;
@@ -29,7 +28,6 @@ in
         inherit
           lock
           topology
-          trusted
           packagesFor
           ;
         belmont = "${inputs.self}";

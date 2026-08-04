@@ -1,13 +1,19 @@
-//! The credential: what a host knows about itself at boot. Image assembly
-//! writes it; systemd hands it to the daemon every boot; nothing derived
-//! from it is ever written to disk.
+//! The credential: what a host knows about itself at boot — the wire form of
+//! its [`Seed<Host>`] plus the log endpoints it bootstraps with. Image
+//! assembly writes it; systemd hands it to the daemon every boot; nothing
+//! minted from it is ever written to disk.
+//!
+//! A credential is decoded, used and discarded. It is never
+//! decode–re-encoded: prost drops the unknown fields a newer writer put
+//! there, so a rewrite would silently shed them. Any rewrite of a credential
+//! is a fresh mint from the seed, which is what `palm build` does.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use iroh_base::EndpointId;
+use identity::{EndpointId, Host, Name, Seed};
 use prost::Message;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -19,61 +25,39 @@ use crate::wire;
 /// its credentials directory.
 pub const CREDENTIAL: &str = "belmont";
 
-/// The host's identity root: the single node all of its protocol keys derive
-/// from — `host_root(cluster, host)` under the seed. Zeroed on drop, and its
-/// `Debug` shows nothing: one leak compromises the host for good, since
-/// nothing here rotates without the seed.
-pub struct HostRoot(Zeroizing<[u8; 32]>);
-
-impl HostRoot {
-    pub fn new(bytes: [u8; 32]) -> Self {
-        HostRoot(Zeroizing::new(bytes))
-    }
-
-    /// The raw root — the input to every key derivation the host performs.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for HostRoot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HostRoot(..)")
-    }
-}
-
-/// What a host knows about itself at boot, parsed: the root is 32 bytes, the
-/// names are non-empty, the endpoints are real endpoint ids. Everything but
-/// `host_root` is a value the host bootstraps with — enough to find the log
-/// the first time, superseded by whatever the latest closure says.
+/// What a host knows about itself at boot, parsed: the seed is 32 bytes, the
+/// names are names, the endpoints are real endpoint ids. Everything but
+/// `seed` is a value the host bootstraps with — enough to know itself and to
+/// find the log the first time, superseded by whatever the latest closure
+/// says.
 ///
 /// The wire shape is `belmont.v1.Credential` (`proto/`): skippable tagged
 /// fields let the credential grow, so a future capability layer is a new
 /// field an old reader skips rather than a new format.
 pub struct Credential {
-    pub host_root: HostRoot,
-    pub cluster: String,
-    pub host: String,
+    /// The host's seed — every key it holds is minted here.
+    pub seed: Seed<Host>,
+    pub cluster: Name,
+    pub host: Name,
     /// The log hosts' endpoints the host bootstraps with — at least one, or
     /// the host could never converge. A list from the start, so multi-host
     /// log costs no format change.
     pub log: Vec<EndpointId>,
 }
 
-/// Every field but the root: the root stays out of `assert_eq!` output and
-/// log lines.
+/// Every field but the seed, whose own `Debug` prints its level alone.
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Credential {
-            host_root,
+            seed,
             cluster,
             host,
             log,
         } = self;
         f.debug_struct("Credential")
-            .field("host_root", host_root)
-            .field("cluster", cluster)
-            .field("host", host)
+            .field("seed", seed)
+            .field("cluster", &cluster.as_str())
+            .field("host", &host.as_str())
             .field("log", log)
             .finish()
     }
@@ -82,10 +66,10 @@ impl fmt::Debug for Credential {
 impl Credential {
     /// The boot read: `$CREDENTIALS_DIRECTORY/belmont`, where a unit's
     /// `LoadCredentialEncrypted=` lays the plaintext. Every program that acts
-    /// as this host reads it here — the daemon, its secrets mode, the log
-    /// broker's credential renderer — so the agreement with systemd has one
-    /// expression. systemd stays quiet about a credential that never arrived,
-    /// so the named failure is this function's whole job.
+    /// as this host reads it here — the daemon and its secrets mode — so the
+    /// agreement with systemd has one expression. systemd stays quiet about a
+    /// credential that never arrived, so the named failure is this function's
+    /// whole job.
     pub fn from_boot() -> Result<Self> {
         Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
     }
@@ -115,22 +99,25 @@ impl Credential {
     /// Parse the wire bytes image assembly wrote.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut wire = wire::Credential::decode(bytes).context("decoding the credential")?;
-        let root: [u8; 32] = wire.host_root.as_slice().try_into().map_err(|_| {
+        let seed: [u8; 32] = wire.seed.as_slice().try_into().map_err(|_| {
             anyhow::anyhow!(
-                "the credential's host_root is {} bytes, not 32 — the credential is \
-                 malformed; re-assemble this host's image with palm build",
-                wire.host_root.len()
+                "the credential's seed is {} bytes, not 32 — the credential is malformed; \
+                 re-assemble this host's image with palm build",
+                wire.seed.len()
             )
         })?;
-        wire.host_root.zeroize();
-        for (field, value) in [("cluster", &wire.cluster), ("host", &wire.host)] {
+        wire.seed.zeroize();
+        let named = |field: &str, value: &str| -> Result<()> {
             if value.is_empty() {
                 bail!(
-                    "the credential names no {field}; image assembly writes both the \
-                     cluster and the host — re-assemble this host's image with palm build"
+                    "the credential names no {field}; image assembly writes both the cluster \
+                     and the host — re-assemble this host's image with palm build"
                 );
             }
-        }
+            Ok(())
+        };
+        named("cluster", &wire.cluster)?;
+        named("host", &wire.host)?;
         if wire.log.is_empty() {
             bail!(
                 "the credential names no log hosts; a host needs at least one endpoint to \
@@ -143,9 +130,9 @@ impl Credential {
             .map(|bytes| endpoint_id(bytes).context("in the credential's log endpoints"))
             .collect::<Result<_>>()?;
         Ok(Credential {
-            host_root: HostRoot::new(root),
-            cluster: wire.cluster,
-            host: wire.host,
+            seed: Seed::<Host>::from_bytes(seed),
+            cluster: wire.cluster.parse().context("the credential's cluster")?,
+            host: wire.host.parse().context("the credential's host")?,
             log,
         })
     }
@@ -153,13 +140,13 @@ impl Credential {
     /// The wire bytes — what image assembly writes into the ESP.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut wire = wire::Credential {
-            host_root: self.host_root.as_bytes().to_vec(),
-            cluster: self.cluster.clone(),
-            host: self.host.clone(),
+            seed: self.seed.as_bytes().to_vec(),
+            cluster: self.cluster.to_string(),
+            host: self.host.to_string(),
             log: self.log.iter().map(|id| id.as_bytes().to_vec()).collect(),
         };
         let bytes = Zeroizing::new(wire.encode_to_vec());
-        wire.host_root.zeroize();
+        wire.seed.zeroize();
         bytes
     }
 }
@@ -169,14 +156,14 @@ mod tests {
     use super::*;
 
     fn endpoint(n: u8) -> EndpointId {
-        iroh_base::SecretKey::from_bytes(&[n; 32]).public()
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn credential() -> Credential {
         Credential {
-            host_root: HostRoot::new([7; 32]),
-            cluster: "dev".into(),
-            host: "dev-3".into(),
+            seed: Seed::<Host>::from_bytes([7; 32]),
+            cluster: "dev".parse().unwrap(),
+            host: "dev-3".parse().unwrap(),
             log: vec![endpoint(1)],
         }
     }
@@ -185,9 +172,9 @@ mod tests {
     fn a_credential_survives_the_wire() {
         let bytes = credential().encode();
         let read = Credential::decode(&bytes).unwrap();
-        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
-        assert_eq!(read.cluster, "dev");
-        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.seed.as_bytes(), &[7; 32]);
+        assert_eq!(read.cluster.as_str(), "dev");
+        assert_eq!(read.host.as_str(), "dev-3");
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
@@ -199,8 +186,8 @@ mod tests {
         let path = dir.path().join(CREDENTIAL);
         std::fs::write(&path, credential().encode().as_slice()).unwrap();
         let read = Credential::load(&path).unwrap();
-        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
-        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.seed.as_bytes(), &[7; 32]);
+        assert_eq!(read.host.as_str(), "dev-3");
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
@@ -211,7 +198,7 @@ mod tests {
     #[test]
     fn the_credential_encodes_under_the_numbers_an_esp_carries() {
         let mut expected = Vec::new();
-        expected.extend_from_slice(&[0x0a, 32]); // 1: host_root
+        expected.extend_from_slice(&[0x0a, 32]); // 1: seed
         expected.extend_from_slice(&[7; 32]);
         expected.extend_from_slice(&[0x12, 3]); // 2: cluster
         expected.extend_from_slice(b"dev");
@@ -231,22 +218,22 @@ mod tests {
         let mut bytes = credential().encode().to_vec();
         bytes.extend_from_slice(&[0x7a, 0x03, b'c', b'a', b'p']);
         let read = Credential::decode(&bytes).unwrap();
-        assert_eq!(read.host, "dev-3");
-        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
+        assert_eq!(read.host.as_str(), "dev-3");
+        assert_eq!(read.seed.as_bytes(), &[7; 32]);
     }
 
     #[test]
-    fn the_debug_of_a_credential_holds_no_root() {
+    fn the_debug_of_a_credential_holds_no_seed() {
         let text = format!("{:?}", credential());
-        assert!(text.contains("HostRoot(..)"), "{text}");
+        assert!(text.contains("Host>(..)"), "{text}");
         assert!(!text.contains(&format!("{:?}", [7u8; 32])), "{text}");
         assert!(text.contains("dev-3"), "{text}");
     }
 
     #[test]
-    fn a_truncated_root_is_refused() {
+    fn a_truncated_seed_is_refused() {
         let wire = wire::Credential {
-            host_root: vec![7; 16],
+            seed: vec![7; 16],
             cluster: "dev".into(),
             host: "dev-3".into(),
             log: vec![],
@@ -258,7 +245,7 @@ mod tests {
     #[test]
     fn a_nameless_credential_is_refused() {
         let wire = wire::Credential {
-            host_root: vec![7; 32],
+            seed: vec![7; 32],
             cluster: "dev".into(),
             host: String::new(),
             log: vec![],
@@ -267,12 +254,30 @@ mod tests {
         assert!(err.to_string().contains("names no host"), "{err}");
     }
 
+    /// The names are the ones a derivation path is built from, so a
+    /// credential carrying anything else is refused at the parse rather than
+    /// minting an identity nothing else agrees with.
+    #[test]
+    fn a_credential_naming_no_label_is_refused() {
+        let wire = wire::Credential {
+            seed: vec![7; 32],
+            cluster: "dev".into(),
+            host: "DEV_3".into(),
+            log: vec![endpoint(1).as_bytes().to_vec()],
+        };
+        let err = format!(
+            "{:#}",
+            Credential::decode(&wire.encode_to_vec()).unwrap_err()
+        );
+        assert!(err.contains("DEV_3"), "{err}");
+    }
+
     /// The bootstrap values exist to find the log; a credential naming none
     /// parses cleanly and can never converge, so it is refused at the parse.
     #[test]
     fn a_logless_credential_is_refused() {
         let wire = wire::Credential {
-            host_root: vec![7; 32],
+            seed: vec![7; 32],
             cluster: "dev".into(),
             host: "dev-3".into(),
             log: vec![],
@@ -298,7 +303,7 @@ mod tests {
         )
         .unwrap();
         let read = Credential::at(Some(dir.path().into())).unwrap();
-        assert_eq!(read.host, "dev-3");
+        assert_eq!(read.host.as_str(), "dev-3");
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 

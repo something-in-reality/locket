@@ -19,7 +19,7 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/belmont.v1.rs"));
 }
 
-pub use credential::{CREDENTIAL, Credential, HostRoot};
+pub use credential::{CREDENTIAL, Credential};
 pub use layout::{ESP, Layout, POOL, Partition};
 pub use lock::Lock;
 pub use message::{

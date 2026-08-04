@@ -1,7 +1,6 @@
-# The log service's build: the foreign broker binary and the credential
-# renderer its module (default.nix) launches, contributed to every host's pkgs
-# — and the broker again as `IGGY_SERVER`, the log node the crate's
-# cross-machine tests spawn on loopback.
+# The log service's build: the foreign broker binary, contributed to every
+# host's pkgs — and the broker again as `IGGY_SERVER`, the log node the
+# crate's cross-machine tests spawn on loopback.
 { ... }:
 {
   perSystem =
@@ -28,14 +27,10 @@
           doCheck = false;
           strictDeps = true;
         };
-
-        # The broker's root credential, rendered on the log host from its
-        # own credential — the unit that runs before the broker.
-        belmont-log-credential = config.workspace.bin "belmont-log-credential" "-p belmont-log --bin belmont-log-credential";
       };
 
       workspace = {
-        hostPackages = { inherit (config.packages) iggy-server belmont-log-credential; };
+        hostPackages = { inherit (config.packages) iggy-server; };
         env.IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
       };
     };

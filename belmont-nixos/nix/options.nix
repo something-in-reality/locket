@@ -51,7 +51,7 @@
           };
         });
       default = null;
-      description = "Where the cluster's services are: endpoint ids, derived at release and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
+      description = "Where the cluster's services are: endpoint ids, minted from the cluster seed by whoever publishes the build and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
     };
     secrets = lib.mkOption {
       type =

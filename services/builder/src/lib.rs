@@ -7,7 +7,6 @@
 pub mod build;
 pub mod proc;
 pub mod repo;
-pub mod sign;
 pub mod store;
 pub mod verify;
 

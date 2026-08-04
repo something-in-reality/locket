@@ -9,17 +9,33 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use builder::store::Compose;
-use protocol::Credential;
+use identity::{Name, Root, Seed};
+use protocol::{Credential, Topology};
 
-use crate::seed::{Seed, host_root, topology, trusted_keys};
-use crate::{check, resolve};
+use crate::check;
+
+/// Where the cluster's services are: each service host's endpoint id, minted
+/// from the cluster seed. `palm build` renders it into a genesis closure and
+/// into the credential's bootstrap values — derived, never stored.
+fn topology(cluster: &Seed<identity::Cluster>, lock: &protocol::Lock) -> Result<Topology> {
+    let ids = |hosts: &[String]| -> Result<Vec<identity::EndpointId>> {
+        hosts
+            .iter()
+            .map(|host| Ok(cluster.child(&host.parse()?).endpoint_id()))
+            .collect()
+    };
+    Ok(Topology::of(
+        &ids(lock.log_hosts())?,
+        &ids(lock.object_hosts())?,
+    ))
+}
 
 /// `<cluster-dir>/<host>`: the path names the cluster and the last segment
 /// the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub cluster: PathBuf,
-    pub host: String,
+    pub host: Name,
 }
 
 impl FromStr for Target {
@@ -34,7 +50,7 @@ impl FromStr for Target {
         match (cluster, host) {
             (Some(cluster), Some(host)) => Ok(Target {
                 cluster: cluster.to_path_buf(),
-                host: host.to_string(),
+                host: host.parse()?,
             }),
             _ => bail!(
                 "`{s}` names no host; build takes <cluster-dir>/<host> — pass e.g. \
@@ -44,7 +60,12 @@ impl FromStr for Target {
     }
 }
 
-pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>) -> Result<()> {
+pub fn run(
+    seed: &Seed<Root>,
+    target: &Target,
+    with_closure: bool,
+    out: Option<&Path>,
+) -> Result<()> {
     if !with_closure {
         bail!(
             "build was asked for a credential-only disk; the UKI's cmdline names this host's \
@@ -53,31 +74,37 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
         );
     }
     let resolved = check::verify(&target.cluster)?;
-    let (_, name) = resolve::locate(&target.cluster)?;
-    let host = resolved.lock.hosts.get(&target.host).with_context(|| {
-        format!(
-            "cluster `{name}` declares no host `{}`; build takes a host the lock names — \
+
+    // The cluster the seed mints from here down; nothing below this line sees
+    // the root.
+    let name: Name = resolved.lock.cluster.parse()?;
+    let cluster = seed.child(&name);
+
+    let host = resolved
+        .lock
+        .hosts
+        .get(target.host.as_str())
+        .with_context(|| {
+            format!(
+                "cluster `{name}` declares no host `{}`; build takes a host the lock names — \
                  declare it in cluster.toml and run palm apply, or name one the lock holds",
-            target.host
-        )
-    })?;
+                target.host
+            )
+        })?;
+    let out = out_path(target.host.as_str(), out)?;
 
-    let out = out_path(&target.host, out)?;
-
-    // What the host knows about itself at boot: its root, and the log
-    // endpoints it bootstraps with — derived here, recorded nowhere.
-    let cluster_name = &resolved.lock.cluster;
-    let topology = topology(seed, &resolved.lock);
+    // What the host knows about itself at boot: its seed, and the log
+    // endpoints it bootstraps with — minted here, recorded nowhere.
+    let topology = topology(&cluster, &resolved.lock)?;
     let credential = Credential {
-        host_root: host_root(seed, cluster_name, &target.host),
-        cluster: cluster_name.clone(),
+        seed: cluster.child(&target.host),
+        cluster: name,
         host: target.host.clone(),
         log: topology.log_endpoints()?,
     };
 
-    // The two derived arguments composition takes beside the lock, and the
+    // The one derived argument composition takes beside the lock, and the
     // knobs its builds run under.
-    let trusted = trusted_keys(seed, &resolved.lock);
     let (jobs, cores) = resolved
         .lock
         .services
@@ -87,9 +114,8 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
     let compose = |jobs, cores| Compose {
         repo: &resolved.root,
         lock: &resolved.lock_json,
-        host: &target.host,
+        host: target.host.as_str(),
         topology: &topology,
-        trusted: &trusted,
         jobs,
         cores,
     };
@@ -97,24 +123,7 @@ pub fn run(seed: &Seed, target: &Target, with_closure: bool, out: Option<&Path>)
     // The pool: the host's closure realised into a finished filesystem by
     // compose (system.build.pool), carrying everything protocol::pool names.
     let pool = with_closure
-        .then(|| -> Result<_> {
-            let pool = compose(jobs, cores).build("pool")?;
-            // Signed as the cluster's builder and not as this host: hosts
-            // trust the builder's derived key alone, so a genesis closure
-            // carries that signature to be substitutable at all. The key
-            // derives here from the seed and there from the builder's
-            // credential — the same bytes by construction.
-            let toplevel = compose(jobs, cores).build("toplevel")?;
-            if let Some(builder_host) = resolved.lock.builder_hosts().first() {
-                builder::sign::closure(
-                    &host_root(seed, cluster_name, builder_host),
-                    cluster_name,
-                    builder_host,
-                    &toplevel,
-                )?;
-            }
-            Ok(pool)
-        })
+        .then(|| compose(jobs, cores).build("pool"))
         .transpose()?;
     let uki = uki_file(&compose(2, 0).build("uki")?)?;
 
@@ -159,7 +168,7 @@ fn uki_file(dir: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Where the image lands. The file carries `host_root`, so the default is
+/// Where the image lands. The file carries the host's seed, so the default is
 /// deliberate: refuse to write one into a git worktree — where it could be
 /// committed — unless `--out` names the destination explicitly.
 fn out_path(host: &str, out: Option<&Path>) -> Result<PathBuf> {
@@ -190,7 +199,7 @@ mod tests {
             "clusters/dev/dev-3".parse::<Target>().unwrap(),
             Target {
                 cluster: PathBuf::from("clusters/dev"),
-                host: "dev-3".into()
+                host: "dev-3".parse().unwrap()
             }
         );
         for bad in ["dev-3", ""] {

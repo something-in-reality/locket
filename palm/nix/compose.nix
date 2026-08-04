@@ -13,11 +13,6 @@
   # never carries an endpoint — and null only where nothing will dial
   # (evaluation gates).
   topology,
-  # The builder hosts' public signing halves, in nix's trusted-public-keys
-  # form. Derived like the topology and injected the same way: palm computes
-  # them from the seed, a builder computes its own from its credential, and
-  # both land the identical bytes — so no key is ever stored.
-  trusted,
   # belmont's own binaries for a system, added to pkgs as an overlay.
   packagesFor,
   # belmont's own source, rendered into a builder host's environment so the
@@ -92,11 +87,6 @@ let
           # Every system the lock names; the module subtracts the host's own.
           systems = lib.unique (lib.mapAttrsToList (_: host: host.system) lock.hosts);
           flake = belmont;
-          # The same set this host's own closure trusts, handed to the builder
-          # so every closure it builds renders it too. Whoever holds the seed
-          # derives the whole set; a builder derives only its own secret, so
-          # the set travels the channel the topology travels.
-          inherit trusted;
         };
       }
     ];
@@ -137,11 +127,6 @@ let
             nixpkgs.hostPlatform = host.system;
             nixpkgs.overlays = [ (_: _: packagesFor host.system) ];
             belmont.topology = topology;
-            # A host realises what the cluster's builder signed, and
-            # nothing else: `extra-` because cache.nixos.org's key is
-            # nixpkgs' own default and the public cache is still where a
-            # public path comes from.
-            nix.settings.extra-trusted-public-keys = trusted;
           }
           (placeModule (host.files or [ ]))
         ]

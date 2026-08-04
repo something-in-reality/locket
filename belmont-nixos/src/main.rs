@@ -1,11 +1,10 @@
 //! belmont-nixos — the NixOS host daemon: one process owning the mesh
 //! endpoint and every task the cluster's facts hand this host. Every boot is
-//! the same boot: read the credential systemd hands over, derive the keys,
+//! the same boot: read the credential systemd hands over, mint the key,
 //! bind the mesh, serve what this host serves, and converge on the deploy
-//! facts. The seed never comes here, and nothing derived is ever written to
-//! disk.
+//! facts. The root seed never comes here, and nothing minted is ever written
+//! to disk.
 
-mod bridge;
 mod config;
 mod converge;
 mod genesis;
@@ -95,7 +94,7 @@ fn main() -> Result<()> {
 /// the runtime exists — it is process work by nature, and nothing async is
 /// alive to starve.
 fn daemon(config: Config) -> Result<()> {
-    // Boot: the credential resolved once, the keys derived from its root —
+    // Boot: the credential resolved once, the keys minted from its seed —
     // this startup and every other. The age pair's secret half belongs to
     // `belmont-secrets` beside this daemon (src/bin/); the public half is safe
     // to say out loud, and is what `.secret` files are sealed to for this host
@@ -124,11 +123,10 @@ fn daemon(config: Config) -> Result<()> {
 /// then does anything ask for the log. A log outage degrades convergence
 /// only; a rebooting host still serves every blob it holds.
 async fn serve(config: Config, credential: Credential) -> Result<()> {
-    let identity = mesh::endpoint_key(&credential.host_root);
-    let recipient = mesh::secret_recipient(&credential.host_root);
-
-    let endpoint = mesh::bind(identity, PORT).await?;
-    info!(host = %credential.host, id = %endpoint.id(), age = %recipient, "joined the mesh");
+    // One identity: the endpoint the mesh dials is the recipient this host's
+    // `.secret` files are sealed to.
+    let endpoint = mesh::bind(credential.seed.endpoint_key(), PORT).await?;
+    info!(host = %credential.host, id = %endpoint.id(), "joined the mesh");
 
     // Roles are presence in lists, never a flag: this host serves the log
     // exactly when its own derived endpoint appears among the log hosts —
@@ -142,16 +140,20 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     let (peers_tx, peers_rx) = tokio::sync::watch::channel(object::Peers::default());
     let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::<EndpointId>::new());
 
+    // The broker's account, where a broker sits beside this daemon: generated
+    // by its credential unit at start and shared through the environment file
+    // that unit writes. It reaches the loopback dial and the mesh front, and
+    // no further — nothing off this host holds it.
+    let account = hosts_log.then(belmont_log::Account::from_env).transpose()?;
+
     // How every task reaches the log: the log hosts the newest fact
     // names, the config the closure carries as the fallback before the first
     // Deploy, one bounded round per request.
     let dialer = log::LogDialer {
         endpoint: endpoint.clone(),
-        local_broker: hosts_log,
+        local: account.clone(),
         fallback: config.log_hosts(&credential),
         fact: log_rx,
-        host: credential.host.clone(),
-        root: protocol::HostRoot::new(*credential.host_root.as_bytes()),
     };
 
     // Every host holds a blob store and serves it. The store stands with
@@ -174,10 +176,10 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // the foreign protocol adapted where it lives. Everyone else uses the service's
     // wire across the mesh; no loopback carry remains anywhere.
     let mut handlers = Handlers::new().route(object::ALPN, store.protocol());
-    if hosts_log {
+    if let Some(account) = account {
         handlers = handlers.route(
             belmont_log::ALPN,
-            bridge::Forward::to(belmont_log::LOCAL.parse()?),
+            belmont_log::Bridge::to(belmont_log::LOCAL.parse()?, account),
         );
         info!(service = "log", addr = %belmont_log::LOCAL, "serving");
     }
@@ -305,17 +307,14 @@ async fn run_tasks(
     if let Some(builder_config) = config.builder() {
         info!(repo = %builder_config.repo, "holding the builder task");
         let repo = builder_config.repo.clone();
-        let trusted = builder_config.trusted.clone();
         let builder_dialer = dialer.clone();
         let store = store.clone();
-        let (cluster, host) = (credential.cluster.clone(), credential.host.clone());
+        let cluster = credential.cluster.to_string();
         let builder_task = tokio::spawn(async move {
             let mut backoff = retry::Backoff::new();
             loop {
                 let started = std::time::Instant::now();
-                if let Err(e) =
-                    build_round(&builder_dialer, &store, &cluster, &host, &repo, &trusted).await
-                {
+                if let Err(e) = build_round(&builder_dialer, &store, &cluster, &repo).await {
                     warn!(
                         error = format!("{e:#}"),
                         "the builder task failed — re-deriving"
@@ -328,7 +327,7 @@ async fn run_tasks(
     }
 
     tokio::select! {
-        result = converge::run(dialer, &switch::Systemd, &credential.host, addresses) => result,
+        result = converge::run(dialer, &switch::Systemd, credential.host.as_str(), addresses) => result,
         e = supervise(tasks) => Err(e),
     }
 }
@@ -339,22 +338,13 @@ async fn build_round(
     dialer: &log::LogDialer,
     store: &object::Store,
     cluster: &str,
-    host: &str,
     repo: &str,
-    trusted: &[String],
 ) -> Result<()> {
     let deps = builder::Deps {
         endpoint: dialer.endpoint.clone(),
         store: store.clone(),
         publisher: dialer.dial().await?,
-        build: builder::Nix::new(
-            cluster.to_owned(),
-            host.to_owned(),
-            protocol::HostRoot::new(*dialer.root.as_bytes()),
-            repo.to_owned(),
-            trusted.to_vec(),
-            store.clone(),
-        ),
+        build: builder::Nix::new(cluster.to_owned(), repo.to_owned(), store.clone()),
         wait: builder::WaitConfig::default(),
     };
     let log = dialer.dial().await?;

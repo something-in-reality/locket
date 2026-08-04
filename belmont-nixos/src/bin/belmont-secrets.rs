@@ -1,8 +1,9 @@
 //! belmont-secrets — open the sealed files a closure carries into tmpfs as the
 //! host they were sealed to, once per activation and before anything that
 //! reads an opened path. The credential systemd hands over carries
-//! `host_root`, `mesh::secret_identity` turns that into the age identity the
-//! `.secret` files were sealed to, and every entry the closure declares is
+//! its seed, whose endpoint key is the identity the `.secret` files were
+//! sealed to — one key per citizen, carried by age's ssh-ed25519 stanza — and
+//! every entry the closure declares is
 //! decrypted to its destination under `/run/belmont-secrets`. The tree is
 //! rebuilt from nothing on every run, and a reboot removes all of it.
 
@@ -12,7 +13,6 @@ use std::fs::{File, Permissions};
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
 use protocol::Credential;
@@ -79,9 +79,7 @@ fn main() -> Result<()> {
     .with_context(|| format!("parsing the secrets manifest {}", manifest.display()))?;
 
     let credential = Credential::from_boot()?;
-    let identity = age::x25519::Identity::from_str(&mesh::secret_identity(&credential.host_root))
-        .map_err(|e| anyhow::anyhow!("deriving this host's age identity: {e}"))?;
-
+    let identity = identity::age_identity(&credential.seed.endpoint_key());
     open_all(&secrets, &identity, Path::new(ROOT))?;
     println!(
         "belmont-secrets: {} sealed file(s) opened under {ROOT}",
@@ -92,7 +90,7 @@ fn main() -> Result<()> {
 
 /// Rebuild `root` from the declarations: the directories each destination
 /// needs, then every file decrypted into place.
-fn open_all(secrets: &[Secret], identity: &age::x25519::Identity, root: &Path) -> Result<()> {
+fn open_all(secrets: &[Secret], identity: &age::ssh::Identity, root: &Path) -> Result<()> {
     match std::fs::remove_dir_all(root) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -151,7 +149,7 @@ fn directories(placed: &[(PathBuf, Owner)], root: &Path) -> Vec<(PathBuf, Option
 /// exists where plaintext sits under a wider mode than [`MODE`].
 fn open(
     secret: &Secret,
-    identity: &age::x25519::Identity,
+    identity: &age::ssh::Identity,
     target: &Path,
     (uid, gid): Owner,
 ) -> Result<()> {

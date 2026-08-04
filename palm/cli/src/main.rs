@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use palm::Seed;
+use identity::{Root, Seed};
 
 #[derive(Parser)]
 #[command(
@@ -18,7 +18,7 @@ use palm::Seed;
     long_about = "palm reads a cluster-data repo and acts on it.\n\n\
         Validate: check                  — seedless; what CI runs.\n\
         Assemble: build <cluster>/<host> — one host's disk image, locally.\n\
-        Ship:     apply, release         — author and push the lock; publish the build fact.\n\
+        Ship:     apply                  — author and push the lock.\n\
         Operate:  status                 — readiness off the log.\n\
         Author:   secret, update         — seal secrets, refresh the pin.\n\
         Maintain: rotate                 — reseal every secret to a new seed.\n\n\
@@ -67,22 +67,12 @@ enum Cmd {
         #[arg(long)]
         seed: PathBuf,
     },
-    /// Publish the build fact for remote main.
-    Release {
-        /// The cluster directory (`<repo>/clusters/<name>`).
-        #[arg(long)]
-        cluster: PathBuf,
-        /// Path to the seed — topology, the dial and the log credential
-        /// derive from it.
-        #[arg(long)]
-        seed: PathBuf,
-    },
     /// Readiness: the latest converge outcome per host, off the log.
     Status {
         /// The cluster directory (`<repo>/clusters/<name>`).
         #[arg(long)]
         cluster: PathBuf,
-        /// Path to the seed — the dial and the log credential derive from it.
+        /// Path to the seed — the cluster's dial identity is minted from it.
         #[arg(long)]
         seed: PathBuf,
     },
@@ -152,7 +142,7 @@ fn main() -> Result<()> {
             reseal,
             seed,
         } => {
-            let seed = Seed::load(&seed)?;
+            let seed = Seed::<Root>::load(&seed)?;
             let (repo, _) = palm::resolve::locate(&cluster)?;
             if path.extension().is_none_or(|x| x != "secret") {
                 bail!(
@@ -197,14 +187,14 @@ fn main() -> Result<()> {
             seed,
             new_seed,
         } => {
-            let old = Seed::load(&seed)?;
-            let new = Seed::load(&new_seed)?;
+            let old = Seed::<Root>::load(&seed)?;
+            let new = Seed::<Root>::load(&new_seed)?;
             let (repo, _) = palm::resolve::locate(&cluster)?;
             let mut count = 0usize;
             for path in palm::secrets::all_secrets(&repo)? {
                 let sealed =
                     std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-                let plain = palm::secrets::open(&old, &sealed).with_context(|| {
+                let plain = palm::secrets::open(&old, &repo, &sealed).with_context(|| {
                     format!("opening {} with the seed being retired", path.display())
                 })?;
                 std::fs::write(&path, palm::secrets::seal(&new, &repo, &path, &plain)?)
@@ -223,7 +213,7 @@ fn main() -> Result<()> {
             out,
             seed,
         } => {
-            let seed = Seed::load(&seed)?;
+            let seed = Seed::<Root>::load(&seed)?;
             let target: palm::build::Target = target.parse()?;
             palm::build::run(&seed, &target, with_closure, out.as_deref())
         }
@@ -232,15 +222,11 @@ fn main() -> Result<()> {
             images,
             seed,
         } => {
-            let seed = Seed::load(&seed)?;
+            let seed = Seed::<Root>::load(&seed)?;
             palm::apply::run(&seed, &cluster, images.as_deref())
         }
-        Cmd::Release { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
-            palm::release::run(&seed, &cluster)
-        }
         Cmd::Status { cluster, seed } => {
-            let seed = Seed::load(&seed)?;
+            let seed = Seed::<Root>::load(&seed)?;
             palm::status::run(&seed, &cluster)
         }
         Cmd::Update { cluster } => palm::apply::update(&cluster),

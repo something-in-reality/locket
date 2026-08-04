@@ -4,24 +4,28 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-age.workspace = true
+# `ssh`: the recipients and identities `identity` hands over are age's
+# ssh-ed25519 forms — one ed25519 key per citizen.
+age = { workspace = true, features = ["ssh"] }
 anyhow.workspace = true
 belmont-log = { path = "../services/log" }
 builder = { path = "../services/builder" }
 flate2.workspace = true
 hex.workspace = true
-hkdf.workspace = true
+identity.workspace = true
 image = { path = "../image" }
-iroh-base.workspace = true
 mesh = { path = "../mesh" }
 protocol.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+# The compose test hashes its own projection to pin the evaluation.
+sha2.workspace = true

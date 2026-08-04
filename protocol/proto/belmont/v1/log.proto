@@ -1,5 +1,5 @@
-// The four log messages — the platform's facts. `palm release` publishes
-// Build; the builder folds it, publishes one PathInfo per store path it
+// The four log messages — the platform's facts. Build names a revision to
+// build; the builder folds it, publishes one PathInfo per store path it
 // ingests and one Deploy per host; every host publishes the Status of acting
 // on its Deploy. The log carries them; everything replays from offset zero.
 //
@@ -14,10 +14,11 @@ syntax = "proto3";
 package belmont.v1;
 
 // Build every host of the cluster at `revision` of the data repo, ingest the
-// closures into the object store, and publish a Deploy per host. Topology
-// is carried in the fact: the endpoints are derived from the seed at release time,
-// and the builder — which holds no seed — renders them into the host configs
-// it builds. The log is cluster-scoped, so the fact names no cluster.
+// closures into the object store, and publish a Deploy per host. Topology is
+// carried in the fact: the endpoints are minted from the cluster seed by
+// whoever publishes it, and the builder — which holds no seed — renders them
+// into the host configs it builds. The log is cluster-scoped, so the fact
+// names no cluster.
 message Build {
   string revision = 1;
   Topology topology = 2;

@@ -1,14 +1,10 @@
-//! The portable mesh: identity, endpoint, dispatch. The NixOS daemon and the
-//! embedded firmware both stand on this crate, so nothing in it touches a
-//! filesystem, spawns a process, or knows what NixOS is.
+//! The portable mesh: bind, dial, route. The NixOS daemon and the embedded
+//! firmware both stand on this crate, so nothing in it touches a filesystem,
+//! spawns a process, or knows what NixOS is. Identity is the `identity`
+//! crate's; this crate carries the keys it is handed.
 
 pub mod dispatch;
 pub mod endpoint;
-pub mod identity;
 
 pub use dispatch::{AcceptError, Handlers, ProtocolHandler, Router};
-pub use endpoint::{Connection, Endpoint, bind, dial};
-pub use identity::{
-    EndpointId, SecretKey, endpoint_id, endpoint_key, log_host_key, log_root_key, nix_signing_key,
-    secret_identity, secret_recipient,
-};
+pub use endpoint::{Connection, Endpoint, EndpointId, SecretKey, bind, dial};

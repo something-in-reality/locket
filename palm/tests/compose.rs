@@ -18,7 +18,6 @@ use sha2::Digest;
 #[derive(Deserialize)]
 struct Rendered {
     topology: Topology,
-    trusted: Vec<String>,
     hosts: BTreeMap<String, Host>,
     log: Log,
     object: Object,
@@ -40,7 +39,6 @@ struct Host {
     daemon: Daemon,
     secrets_unit: SecretsUnit,
     topology_log: Vec<String>,
-    trusted_keys: Vec<String>,
     udp_ports: Vec<u16>,
     substituters: Vec<String>,
     secret_root_rules: Vec<String>,
@@ -96,7 +94,8 @@ struct Log {
     tcp_address: String,
     environment_file: String,
     after: Vec<String>,
-    credential_load: String,
+    daemon_environment_file: String,
+    daemon_after: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +109,6 @@ struct Builder {
     max_jobs: u32,
     cores: u32,
     repo: String,
-    trusted: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -273,9 +271,9 @@ fn every_host_composes_to_its_three_built_attrs() {
 }
 
 // What every host carries, whatever it holds: the daemon and the secrets
-// unit, the log hosts the closure names, the builder's trusted half,
-// and the boot credential read by the document's name — so a units sweep
-// that drops the read or renames it fails here rather than on the machine.
+// unit, the log hosts the closure names, and the boot credential read by the
+// document's name — so a units sweep that drops the read or renames it fails
+// here rather than on the machine.
 
 #[test]
 fn every_host_runs_the_daemon() {
@@ -288,13 +286,6 @@ fn every_host_runs_the_daemon() {
 fn the_topology_reaches_every_hosts_config() {
     for (name, host) in hosts() {
         assert_eq!(host.topology_log, rendered().topology.log, "{name}");
-    }
-}
-
-#[test]
-fn the_trusted_key_reaches_every_hosts_nix() {
-    for (name, host) in hosts() {
-        assert!(host.trusted_keys.contains(&rendered().trusted[0]), "{name}");
     }
 }
 
@@ -315,9 +306,12 @@ fn the_mesh_port_is_open_on_every_host() {
     }
 }
 
+/// The interior substituter, trusted: the daemon beside it serves bytes
+/// verified against the hash a CLOSURE fact names, so nix realises them
+/// without asking for a signature over the same bytes.
 #[test]
-fn every_host_substitutes_through_its_own_cache() {
-    let cache = format!("http://{}", protocol::sockets::CACHE);
+fn every_host_substitutes_through_its_own_trusted_cache() {
+    let cache = format!("http://{}?trusted=true", protocol::sockets::CACHE);
     for (name, host) in hosts() {
         assert!(host.substituters.contains(&cache), "{name}");
     }
@@ -487,7 +481,7 @@ fn the_log_host_runs_the_broker() {
 }
 
 #[test]
-fn the_log_host_renders_the_brokers_credential() {
+fn the_log_host_generates_the_brokers_account() {
     assert!(
         rendered().hosts["metal"]
             .units
@@ -501,8 +495,25 @@ fn the_broker_binds_where_the_client_dials() {
 }
 
 #[test]
-fn the_broker_reads_its_rendered_environment() {
+fn the_broker_reads_its_generated_environment() {
     assert_eq!(rendered().log.environment_file, "/run/belmont-log/env");
+}
+
+/// The account is unit-local and shared: the daemon on the log host reads the
+/// same file, because it dials the broker on loopback and its mesh front logs
+/// every carried stream in.
+#[test]
+fn the_daemon_on_the_log_host_reads_the_same_account() {
+    assert_eq!(
+        rendered().log.daemon_environment_file,
+        rendered().log.environment_file
+    );
+    assert!(
+        rendered()
+            .log
+            .daemon_after
+            .contains(&"belmont-log-credential.service".into())
+    );
 }
 
 #[test]
@@ -513,11 +524,6 @@ fn the_broker_waits_for_its_credential() {
             .after
             .contains(&"belmont-log-credential.service".into())
     );
-}
-
-#[test]
-fn the_credential_unit_reads_the_boot_credential_by_name() {
-    assert_eq!(rendered().log.credential_load, protocol::CREDENTIAL);
 }
 
 // The object host: the lock's retention window rendered, and the blobs no
@@ -564,14 +570,6 @@ fn the_builders_repo_is_the_locks() {
         rendered().builder.repo,
         "https://github.com/012-dev/fixture.git"
     );
-}
-
-// The trusted set reaches the build task whole, by the channel the topology
-// takes: a builder derives only its own secret, so the other builders'
-// public halves come from the config the closure carries.
-#[test]
-fn the_trusted_set_reaches_the_build_task() {
-    assert_eq!(rendered().builder.trusted, rendered().trusted);
 }
 
 #[test]

@@ -41,11 +41,6 @@
       type = lib.types.str;
       description = "The belmont source the builder evaluates composeLock from — the revision that built this daemon, carried in the closure.";
     };
-    trusted = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      example = [ "belmont-dev-metal:ljDbCAkN2tpAHXgsy0xtIZ9N2X1Xx5paSy0kZY7+asU=" ];
-      description = "Every builder host's public signing half, in nix's trusted-public-keys form — derived from the seed at compose (palm/src/seed.rs) and handed on so the builder renders the same set into every closure it builds.";
-    };
   };
 
   config =
@@ -56,8 +51,8 @@
       nix.settings = {
         max-jobs = cfg.jobs;
         cores = cfg.cores;
-        # The builder's every nix invocation — flake prefetch, build --expr,
-        # store sign — is flakes-shaped; the builder host grants that itself
+        # The builder's every nix invocation — flake prefetch, build --expr —
+        # is flakes-shaped; the builder host grants that itself
         # rather than leaning on a settings selection. The fetch of a private
         # data repo uses nix's own `access-tokens`, which the cluster
         # declares as a sealed file activation lands and nix.conf includes; a

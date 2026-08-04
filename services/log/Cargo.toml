@@ -14,6 +14,9 @@ bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 iggy = "0.10"
+# The wire the front speaks on the broker's behalf: the login command and its
+# encoding, the same ones iggy's own client surface is built from.
+iggy_binary_protocol = "0.10"
 # The client trait surface (BinaryTransport, Client, ClientState) that the
 # sdk crate consumes but does not re-export.
 iggy_common = "0.10"
@@ -35,9 +38,3 @@ fixture = ["dep:tempfile"]
 [dev-dependencies]
 belmont-log = { path = ".", features = ["fixture"] }
 tempfile.workspace = true
-
-# The broker's root credential, rendered on the log host: a unit of its own,
-# because systemd reads EnvironmentFile= before the broker's first Exec.
-[[bin]]
-name = "belmont-log-credential"
-path = "src/bin/belmont-log-credential.rs"

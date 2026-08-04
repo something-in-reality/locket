@@ -261,7 +261,7 @@ mod tests {
     use protocol::{BUILD, Build, DEPLOY, Deploy, Outcome, STATUS, Status, content_type};
 
     use super::*;
-    use crate::{At, ROOT_USER, fixture};
+    use crate::fixture;
 
     fn event(topic: &str, offset: u64, payload: Vec<u8>, content_type: &str) -> Event {
         Event {
@@ -413,13 +413,7 @@ mod tests {
     }
 
     async fn scratch(broker: &fixture::Broker) -> Log {
-        Log::open(
-            At::Local(broker.addr.to_string()),
-            ROOT_USER,
-            fixture::Broker::CREDENTIAL,
-        )
-        .await
-        .unwrap()
+        Log::open(broker.at()).await.unwrap()
     }
 
     /// Two topics, one state: what the builder's fold and the store's fold

@@ -27,7 +27,7 @@ pub struct Parts<'a> {
     /// toplevel, so the kernel, the initrd and the closure to boot into are one
     /// signed image and the disk carries the host it was built for.
     pub uki: &'a Path,
-    /// This host's identity: the root every key derives from, and the log
+    /// This host's identity: the seed every key is minted from, and the log
     /// endpoints it bootstraps with. The UKI beside it in the ESP is this
     /// host's too; the pairing is what makes the disk this specific host.
     pub credential: &'a Credential,
@@ -52,7 +52,7 @@ pub fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Image>
     let sized = sizes(layout, parts)?;
     let (placed, total) = disk::place(&sized);
 
-    // The disk holds `host_root`: it is the operator's file and no one
+    // The disk holds the host's seed: it is the operator's file and no one
     // else's, from the moment it exists.
     let file = OpenOptions::new()
         .read(true)
@@ -85,7 +85,10 @@ pub fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Image>
     let digest = Digest::of(out)?;
     Ok(Image {
         path: out.to_path_buf(),
-        name: digest.name(&parts.credential.cluster, &parts.credential.host)?,
+        name: digest.name(
+            parts.credential.cluster.as_str(),
+            parts.credential.host.as_str(),
+        )?,
         digest,
     })
 }
@@ -126,7 +129,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use gpt::partition_types;
-    use protocol::HostRoot;
+    use identity::{Host, Seed};
 
     use super::*;
 
@@ -134,9 +137,9 @@ mod tests {
 
     fn credential(host: &str) -> Credential {
         Credential {
-            host_root: HostRoot::new([7; 32]),
-            cluster: "dev".into(),
-            host: host.into(),
+            seed: Seed::<Host>::from_bytes([7; 32]),
+            cluster: "dev".parse().unwrap(),
+            host: host.parse().unwrap(),
             log: vec![iroh_base::SecretKey::from_bytes(&[1; 32]).public()],
         }
     }
@@ -291,9 +294,9 @@ mod tests {
         assert_eq!(payload, include_bytes!("../tests/belmont"));
 
         let read = Credential::decode(&payload).unwrap();
-        assert_eq!(read.cluster, "dev");
-        assert_eq!(read.host, "dev-3");
-        assert_eq!(read.host_root.as_bytes(), &[7; 32]);
+        assert_eq!(read.cluster.as_str(), "dev");
+        assert_eq!(read.host.as_str(), "dev-3");
+        assert_eq!(read.seed.as_bytes(), &[7; 32]);
         assert_eq!(read.log, credential("dev-3").log);
     }
 
@@ -404,8 +407,8 @@ mod tests {
         );
     }
 
-    /// The disk carries `host_root`, so it is the operator's file from the
-    /// moment it exists.
+    /// The disk carries the host's seed, so it is the operator's file from
+    /// the moment it exists.
     #[test]
     fn an_image_is_the_operators_alone() {
         let dir = tempfile::tempdir().unwrap();

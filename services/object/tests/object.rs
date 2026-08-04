@@ -7,7 +7,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use belmont_log::fixture::Broker;
-use belmont_log::{At, Log, ROOT_USER};
+use belmont_log::{At, Log};
 use iroh::{Endpoint, RelayMode, SecretKey, endpoint::presets};
 use iroh_blobs::Hash;
 use mesh::Handlers;
@@ -27,20 +27,14 @@ async fn endpoint() -> Endpoint {
 }
 
 async fn open(broker: &Broker) -> Log {
-    Log::open(
-        At::Local(broker.addr.to_string()),
-        ROOT_USER,
-        Broker::CREDENTIAL,
-    )
-    .await
-    .unwrap()
+    Log::open(broker.at()).await.unwrap()
 }
 
 /// A store's way to the log: a fresh connection per ask, exactly the
 /// production shape.
 fn dial(broker: &Broker) -> object::Dial {
     let addr = broker.addr;
-    object::dial(move || Log::open(At::Local(addr.to_string()), ROOT_USER, Broker::CREDENTIAL))
+    object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())))
 }
 
 fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {

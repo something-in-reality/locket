@@ -1,6 +1,8 @@
 //! The log's mesh transport: the broker's own wire over one long-lived iroh
-//! bidi stream on [`crate::ALPN`]. The host half of the log wire — the log
-//! host bridges accepted streams to the broker's loopback socket.
+//! bidi stream on [`crate::ALPN`]. The client half of the log wire — the log
+//! host's [`crate::Bridge`] carries an accepted stream to the broker's
+//! loopback socket, and logs in there, so this side presents nothing: the
+//! connection is the credential.
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use iggy_common::{
     BinaryClient, BinaryTransport, Client, ClientState, DiagnosticEvent, IggyDuration, IggyError,
-    IggyErrorDiscriminants, UserClient,
+    IggyErrorDiscriminants,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
@@ -21,7 +23,7 @@ use tracing::error;
 
 /// The request frame prefixes the command code; the length counts it.
 const CODE_LENGTH: usize = 4;
-const RESPONSE_HEADER_LENGTH: usize = 8;
+pub(crate) const RESPONSE_HEADER_LENGTH: usize = 8;
 
 /// The largest response this transport will allocate for. The length is a
 /// `u32` off the wire and the peer is whichever endpoint a Deploy fact named,
@@ -44,12 +46,12 @@ const EXCHANGE: Duration = Duration::from_secs(30);
 
 /// The whole of one reconnect, worst case — every deadline
 /// [`send_raw_with_response`](BinaryTransport::send_raw_with_response) can
-/// spend before it answers: the exchange that failed, the re-dial, the login
-/// the reconnect carries, and the one retry. The client's own bound clears
-/// this ([`crate::client`]), so nothing layered above the transport can cut
-/// a reconnect into a timeout of its own.
+/// spend before it answers: the exchange that failed, the re-dial, and the
+/// one retry. The client's own bound clears this ([`crate::client`]), so
+/// nothing layered above the transport can cut a reconnect into a timeout of
+/// its own.
 pub(crate) const RECONNECT: Duration =
-    Duration::from_secs(EXCHANGE.as_secs() * 3 + CONNECT_TIMEOUT.as_secs());
+    Duration::from_secs(EXCHANGE.as_secs() * 2 + CONNECT_TIMEOUT.as_secs());
 
 /// One connection's exchange path. Requests and responses interleave
 /// strictly: the lock on the containing `Option` serializes whole exchanges.
@@ -65,8 +67,6 @@ struct Stream {
 pub(crate) struct MeshClient {
     endpoint: Endpoint,
     broker: EndpointAddr,
-    user: String,
-    credential: String,
     stream: Arc<Mutex<Option<Stream>>>,
     state: Mutex<ClientState>,
     events: (Sender<DiagnosticEvent>, Receiver<DiagnosticEvent>),
@@ -74,9 +74,8 @@ pub(crate) struct MeshClient {
     /// production; a test wedging a broker shortens them.
     dial: Duration,
     exchange: Duration,
-    /// Held while the one reconnect runs. The reconnect's own login goes
-    /// through `send_raw_with_response` too, so without this flag a broker that
-    /// dials but never answers would recurse reconnects without bound.
+    /// Held while the one reconnect runs: without it a broker that dials but
+    /// never answers would recurse reconnects without bound.
     /// [`Reconnecting`] owns its lifetime.
     reconnecting: AtomicBool,
 }
@@ -102,20 +101,13 @@ impl fmt::Debug for MeshClient {
 }
 
 impl MeshClient {
-    pub(crate) fn new(
-        endpoint: Endpoint,
-        broker: EndpointAddr,
-        user: &str,
-        credential: &str,
-    ) -> Self {
+    pub(crate) fn new(endpoint: Endpoint, broker: EndpointAddr) -> Self {
         let (mut sender, receiver) = broadcast(1000);
         // Diagnostics must never block an exchange: drop the oldest instead.
         sender.set_overflow(true);
         Self {
             endpoint,
             broker,
-            user: user.to_owned(),
-            credential: credential.to_owned(),
             stream: Arc::new(Mutex::new(None)),
             state: Mutex::new(ClientState::Disconnected),
             events: (sender, receiver),
@@ -156,13 +148,11 @@ impl MeshClient {
         self.set_state(ClientState::Connected).await;
         self.publish_event(DiagnosticEvent::Connected).await;
 
-        self.set_state(ClientState::Authenticating).await;
-        // On success `login_user` sets Authenticated and emits SignedIn.
-        if let Err(e) = self.login_user(&self.user, &self.credential).await {
-            self.close(ClientState::Disconnected, DiagnosticEvent::Disconnected)
-                .await;
-            return Err(e);
-        }
+        // The front logged the stream in before it handed it to the broker,
+        // so an accepted stream is an authenticated session: the state the
+        // command surface checks is set here rather than exchanged for.
+        self.set_state(ClientState::Authenticated).await;
+        self.publish_event(DiagnosticEvent::SignedIn).await;
         Ok(())
     }
 
@@ -385,7 +375,7 @@ fn already_exists(status: u32) -> bool {
 
 /// The request frame: length (code + payload), command code, payload — all
 /// little-endian, iggy's TCP framing verbatim.
-fn request(code: u32, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn request(code: u32, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(RESPONSE_HEADER_LENGTH + payload.len());
     frame.extend_from_slice(&((payload.len() + CODE_LENGTH) as u32).to_le_bytes());
     frame.extend_from_slice(&code.to_le_bytes());
@@ -408,7 +398,7 @@ fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> 
 }
 
 /// The response header: status, then payload length, little-endian.
-fn response_header(header: &[u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
+pub(crate) fn response_header(header: &[u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
     let status = u32::from_le_bytes(header[..4].try_into().expect("4 bytes"));
     let length = u32::from_le_bytes(header[4..].try_into().expect("4 bytes"));
     (status, length)
@@ -464,20 +454,25 @@ mod tests {
             .bind()
             .await
             .unwrap();
-        MeshClient::new(host, broker, "user", "credential")
-            .with_deadlines(TEST_DEADLINE, TEST_DEADLINE)
+        MeshClient::new(host, broker).with_deadlines(TEST_DEADLINE, TEST_DEADLINE)
+    }
+
+    /// One exchange against a connected client — what every command the
+    /// blanket impls offer comes down to.
+    async fn exchange(client: &MeshClient) -> Result<Bytes, IggyError> {
+        client.send_raw_with_response(1, Bytes::new()).await
     }
 
     /// The named defect this deadline dissolves: a broker that accepts the
-    /// stream and answers nothing. Every exchange — the login here — costs
-    /// [`EXCHANGE`] (shortened for the test), the connection is failed, the
-    /// one reconnect is tried, and the caller gets an error rather than a
-    /// hang.
+    /// stream and answers nothing. Every exchange costs [`EXCHANGE`]
+    /// (shortened for the test), the connection is failed, the one reconnect
+    /// is tried, and the caller gets an error rather than a hang.
     #[tokio::test]
     async fn an_unresponsive_broker_costs_the_deadline_not_a_hang() {
         let client = client_to(unresponsive_broker().await).await;
+        MeshClient::connect(&client).await.unwrap();
         let started = Instant::now();
-        MeshClient::connect(&client).await.unwrap_err();
+        exchange(&client).await.unwrap_err();
         let elapsed = started.elapsed();
         // One exchange timed out, the reconnect's retry timed out again —
         // and nothing waited past the two deadlines plus slack.
@@ -485,20 +480,18 @@ mod tests {
         assert!(elapsed < Duration::from_secs(10), "hung for {elapsed:?}");
     }
 
-    /// A caller cut mid-reconnect leaves the client able to reconnect. The cut lands
-    /// after
-    /// the login's exchange has failed and the reconnect has raised the
-    /// flag; the drop lowers it, so a later exchange still gets its one
-    /// reconnect instead of meeting a client latched against dialing again.
+    /// A caller cut mid-reconnect leaves the client able to reconnect. The
+    /// cut lands after the first exchange has failed and the reconnect has
+    /// raised the flag; the drop lowers it, so a later exchange still gets
+    /// its one reconnect instead of meeting a client latched against dialing
+    /// again.
     #[tokio::test]
     async fn a_cancelled_reconnect_lowers_the_flag() {
         let client = client_to(unresponsive_broker().await).await;
-        tokio::time::timeout(
-            TEST_DEADLINE + TEST_DEADLINE / 2,
-            MeshClient::connect(&client),
-        )
-        .await
-        .unwrap_err();
+        MeshClient::connect(&client).await.unwrap();
+        tokio::time::timeout(TEST_DEADLINE + TEST_DEADLINE / 2, exchange(&client))
+            .await
+            .unwrap_err();
         assert!(!client.reconnecting.load(Ordering::SeqCst));
     }
 

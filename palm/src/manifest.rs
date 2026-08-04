@@ -9,6 +9,7 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+pub use identity::Name;
 pub use protocol::lock::Placement;
 
 // ---------------------------------------------------------------------------
@@ -64,26 +65,6 @@ macro_rules! name_type {
         }
     };
 }
-
-/// The widest a host name may be. The name is carried by every name derived
-/// from it, and the tightest of those is the broker's: iggy caps a username at
-/// 50 characters and the host's is `belmont-<host>`. An image name carries it
-/// too, beside the cluster and the content hash.
-const HOST_NAME_WIDEST: usize = 42;
-
-name_type!(
-    /// A host's name in the cluster.
-    HostName,
-    |s: &str| lower_kebab(s) && s.len() <= HOST_NAME_WIDEST,
-    |s: &str| if s.len() > HOST_NAME_WIDEST {
-        format!(
-            "at most {HOST_NAME_WIDEST} characters — the broker caps `belmont-<host>` at 50, \
-             and the image name carries the host beside the cluster and the content hash"
-        )
-    } else {
-        "lowercase letters, digits and dashes".to_string()
-    }
-);
 
 name_type!(
     /// An app's name — the same grammar as a host's, its own meaning.
@@ -201,7 +182,7 @@ pub struct AppServices {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceDecl {
-    pub hosts: Vec<HostName>,
+    pub hosts: Vec<Name>,
 }
 
 /// The widest retention window a cluster may state, in days — ten years. The
@@ -216,7 +197,7 @@ const GRACE_DAYS_WIDEST: u32 = 3650;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectDecl {
-    pub hosts: Vec<HostName>,
+    pub hosts: Vec<Name>,
     #[serde(rename = "grace-days")]
     pub grace_days: u32,
 }
@@ -225,7 +206,7 @@ pub struct ObjectDecl {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuilderDecl {
-    pub hosts: Vec<HostName>,
+    pub hosts: Vec<Name>,
     /// nix `--max-jobs`; the default bounds rustc on the smallest host.
     #[serde(default = "default_jobs")]
     pub jobs: u32,
@@ -247,7 +228,7 @@ fn default_cores() -> u32 {
 #[serde(deny_unknown_fields)]
 pub struct Nixos {
     #[serde(default)]
-    pub hosts: BTreeMap<HostName, NixosHost>,
+    pub hosts: BTreeMap<Name, NixosHost>,
 }
 
 /// One NixOS host: how it comes to exist, what it builds for, and its
@@ -273,7 +254,7 @@ pub struct NixosHost {
 #[serde(deny_unknown_fields)]
 pub struct Embedded {
     #[serde(default)]
-    pub hosts: BTreeMap<HostName, EmbeddedHost>,
+    pub hosts: BTreeMap<Name, EmbeddedHost>,
 }
 
 /// One embedded host. `architecture` is free text (`xtensa` has no double to
@@ -291,7 +272,7 @@ pub struct EmbeddedHost {
 pub struct ManifestApp {
     /// A flake ref, e.g. `github:012-dev/app-name`.
     pub source: String,
-    pub hosts: Vec<HostName>,
+    pub hosts: Vec<Name>,
 }
 
 /// The first name that appears twice.
@@ -309,7 +290,7 @@ impl Manifest {
 
     /// Each declared service: its grammar name, its hosts, and whether it
     /// may name more than one host.
-    pub fn declared_services(&self) -> impl Iterator<Item = (&'static str, &[HostName], bool)> {
+    pub fn declared_services(&self) -> impl Iterator<Item = (&'static str, &[Name], bool)> {
         let services = &self.cluster.services;
         [
             ("log", services.log.as_ref().map(|s| &s.hosts), false),
@@ -853,29 +834,26 @@ mod tests {
         }
     }
 
-    /// Every name derived from a host's carries it, and the tightest of them is
-    /// the broker's `belmont-<host>` — a name past the bound fails to join the
-    /// log before a build is ever published, so the declaration refuses it.
+    /// A host's name is the DNS label `identity` holds it to — it becomes the
+    /// host's `networking.hostName` and travels in the image name — so the
+    /// declaration refuses anything else where it is written.
     #[test]
-    fn a_host_name_wider_than_its_derived_names_is_refused() {
-        let name = |width: usize| {
+    fn a_host_name_is_the_label_identity_holds_it_to() {
+        let name = |host: &str| {
             Manifest::parse(&format!(
                 r#"
                 [cluster]
                 nixpkgs = "nixos-unstable"
                 repo = "https://github.com/012-dev/fixture.git"
-                [nixos.hosts.{}]
+                [nixos.hosts.{host}]
                 placement = "metal"
                 architecture = "aarch64"
-                "#,
-                "a".repeat(width)
+                "#
             ))
         };
-        assert!(name(HOST_NAME_WIDEST).is_ok());
-        let err = name(HOST_NAME_WIDEST + 1).unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("at most 42 characters"), "{err}");
-        assert!(err.contains("belmont-<host>"), "{err}");
+        assert!(name(&"a".repeat(63)).is_ok());
+        let err = format!("{:#}", name(&"a".repeat(64)).unwrap_err());
+        assert!(err.contains("DNS label"), "{err}");
     }
 
     // The double is derived; the manifest never writes one down.

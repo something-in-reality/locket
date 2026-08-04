@@ -47,12 +47,6 @@ struct Object {
 pub struct Builder {
     /// The data repo's declared git url — where BUILD revisions are fetched.
     pub repo: String,
-    /// Every builder host's public signing half, in nix's
-    /// `trusted-public-keys` form: the seed's derivation at compose, so a
-    /// closure this task builds trusts the same set whichever builder
-    /// produced it. This host derives its own half from its credential and
-    /// finds it here.
-    pub trusted: Vec<String>,
 }
 
 impl Config {
@@ -106,7 +100,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use protocol::HostRoot;
+    use identity::{Host, Seed};
 
     use super::*;
 
@@ -116,9 +110,9 @@ mod tests {
 
     fn credential() -> Credential {
         Credential {
-            host_root: HostRoot::new([7; 32]),
-            cluster: "dev".into(),
-            host: "dev-3".into(),
+            seed: Seed::<Host>::from_bytes([7; 32]),
+            cluster: "dev".parse().unwrap(),
+            host: "dev-3".parse().unwrap(),
             log: vec![endpoint(1)],
         }
     }
@@ -142,22 +136,17 @@ mod tests {
     }
 
     /// The builder section enables the task: rendered onto builder hosts
-    /// alone, absent everywhere else. It carries the trusted set the seed
-    /// derived, because the task renders that set into every closure it
-    /// builds and can derive only its own half of it.
+    /// alone, absent everywhere else.
     #[test]
     fn the_builder_task_is_gated_by_its_section() {
         let config = load(concat!(
             "[builder]\n",
             "repo = \"https://github.com/012-dev/infra.git\"\n",
-            "trusted = [\"belmont-dev-metal:a=\", \"belmont-dev-worker:b=\"]\n",
         ))
         .unwrap();
-        let builder = config.builder().unwrap();
-        assert_eq!(builder.repo, "https://github.com/012-dev/infra.git");
         assert_eq!(
-            builder.trusted,
-            ["belmont-dev-metal:a=", "belmont-dev-worker:b="]
+            config.builder().unwrap().repo,
+            "https://github.com/012-dev/infra.git"
         );
         assert!(load("").unwrap().builder().is_none());
         assert!(Config::default().builder().is_none());

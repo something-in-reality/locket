@@ -95,7 +95,7 @@ pub fn resolve(cluster: &Path, pins: Pins) -> Result<Resolved> {
     // [embedded.hosts] is reserved: validated by the parse, acted on by
     // nothing — an embedded host composes no closure.
 
-    let names = |hosts: &[crate::manifest::HostName]| -> Vec<String> {
+    let names = |hosts: &[crate::manifest::Name]| -> Vec<String> {
         hosts.iter().map(|h| h.as_str().to_string()).collect()
     };
     let services = &manifest.cluster.services;

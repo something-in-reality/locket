@@ -80,10 +80,10 @@ impl Liveness {
 
 impl State {
     /// Fold one closure fact in, keyed by store hash: the newest wins whole.
-    /// The store hash fixes the path's content but not its narinfo — a
-    /// re-sign under a rotated cluster key publishes the same hash with
-    /// different `Sig` lines, and a host trusting only the new key rejects
-    /// the path if the fold keeps the first set.
+    /// The store hash fixes the path's content but not the rest of its
+    /// narinfo — two ingests of one path can differ in the `Sig` lines the
+    /// upstream cache supplied — so the fold serves what the latest ingest
+    /// read rather than what the first one did.
     fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
         match self.facts.entry(info.store_hash.clone()) {
             Entry::Occupied(mut have) if offset > have.get().offset => {
@@ -426,32 +426,31 @@ mod tests {
     }
 
     /// Reversed, rotated, and every event delivered twice: state and the
-    /// liveness derived from it must not notice. Every path appears twice,
-    /// re-signed under a rotated key the second time, so the fold has two
-    /// different facts per store hash to converge on rather than one fact
-    /// repeated.
+    /// liveness derived from it must not notice. Every path is published
+    /// twice with differing narinfo, so the fold has two different facts per
+    /// store hash to converge on rather than one fact repeated.
     #[test]
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {
             Fact(PathInfo, u64, u64),
             Deploy(Deploy, u64, u64),
         }
-        let signed = |n: u8, key: &str| PathInfo {
-            signatures: vec![format!("{key}:{n}")],
+        let published = |n: u8, ingest: &str| PathInfo {
+            signatures: vec![format!("{ingest}:{n}")],
             ..fact(n, &[(n + 1) % 8])
         };
-        let events: Vec<Ev> = (0..8)
-            .map(|n| Ev::Fact(signed(n, "retired"), u64::from(n), 100 + u64::from(n)))
-            .chain(
-                (0..8)
-                    .map(|n| Ev::Fact(signed(n, "cluster"), 8 + u64::from(n), 200 + u64::from(n))),
-            )
-            .chain([
-                Ev::Deploy(deploy("a", 1), 0, 1000),
-                Ev::Deploy(deploy("a", 3), 1, 2000),
-                Ev::Deploy(deploy("b", 5), 2, 3000),
-            ])
-            .collect();
+        let events: Vec<Ev> =
+            (0..8)
+                .map(|n| Ev::Fact(published(n, "first"), u64::from(n), 100 + u64::from(n)))
+                .chain((0..8).map(|n| {
+                    Ev::Fact(published(n, "second"), 8 + u64::from(n), 200 + u64::from(n))
+                }))
+                .chain([
+                    Ev::Deploy(deploy("a", 1), 0, 1000),
+                    Ev::Deploy(deploy("a", 3), 1, 2000),
+                    Ev::Deploy(deploy("b", 5), 2, 3000),
+                ])
+                .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
             Ev::Fact(info, offset, ts) => state.fact(info.clone(), *offset, *ts),
             Ev::Deploy(d, offset, ts) => state.deploy(d.clone(), *offset, *ts),
@@ -475,11 +474,10 @@ mod tests {
             ordered.liveness(GRACE, 4000),
             shuffled.liveness(GRACE, 4000)
         );
-        // And what converged is the re-signed fact, whatever order it
-        // arrived in: a host trusting only the current key must be served
-        // the current signatures.
+        // And what converged is the later publication, whatever order it
+        // arrived in.
         for state in [&ordered, &shuffled] {
-            assert_eq!(state.info(&hash(3)).unwrap().signatures, ["cluster:3"]);
+            assert_eq!(state.info(&hash(3)).unwrap().signatures, ["second:3"]);
         }
     }
 }

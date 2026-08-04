@@ -1,0 +1,24 @@
+[package]
+name = "identity"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# `ssh`: age's own ssh-ed25519 recipient, which is how one ed25519 key is both
+# the mesh identity and the sealing target.
+age = { workspace = true, features = ["ssh"] }
+anyhow.workspace = true
+# `derive_key`: domain-separated derivation from a context string, the
+# primitive the hierarchy is one call of.
+blake3.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+iroh-base.workspace = true
+# The names are what palm's manifest parses into.
+serde.workspace = true
+ssh-key.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

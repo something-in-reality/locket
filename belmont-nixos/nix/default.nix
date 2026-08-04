@@ -44,11 +44,6 @@ let
   # (services/builder/nix) was — presence in the config enables the task.
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
-  # The builder hosts' public signing halves, derived from the seed at
-  # compose (palm/nix/compose.nix) and carried to the task here: a builder
-  # derives its own secret and no other host's public half, so the set every
-  # closure it builds must trust travels the closure that told it to build.
-  trusted = config.belmont.builder.trusted or [ ];
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, palm/nix/compose.nix). The config file says where the
   # log is — from the config the closure carries, superseding the values the credential
@@ -61,7 +56,7 @@ let
     log = if topology == null then [ ] else topology.log;
   }
   // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
-  // lib.optionalAttrs (repo != null) { builder = { inherit repo trusted; }; };
+  // lib.optionalAttrs (repo != null) { builder = { inherit repo; }; };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
@@ -83,7 +78,12 @@ in
     # `object::cache` binds; http is how nix dials a substituter. The cache's
     # own priority (30, under cache.nixos.org's 40) decides that public paths
     # cost it a 404 and cluster closures never leave the mesh.
-    nix.settings.extra-substituters = [ "http://${machine.cache}" ];
+    #
+    # `trusted=true`: this substituter is the daemon beside it, serving bytes
+    # iroh-blobs verified against the hash the CLOSURE fact names — one trust
+    # domain, and a signature over the same bytes would add nothing. The
+    # upstream cache keeps nix's stock trust, its own key and its own checks.
+    nix.settings.extra-substituters = [ "http://${machine.cache}?trusted=true" ];
 
     # Root, no sandbox: converging is switching the system. No ordering on
     # the broker — the daemon waits out a log that is not up yet.
@@ -109,9 +109,10 @@ in
         # The credential's name, from the document above — where the initrd
         # import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = machine.credential;
-        # The signing secret transits a 0600 tempfile; a private /tmp keeps a
-        # SIGKILL mid-sign from leaving it in the shared namespace, and
-        # systemd collects the private one with the unit.
+        # The build task stages the data repo's three roots through a
+        # temporary directory on every pass; a private /tmp keeps a SIGKILL
+        # mid-build from leaving one in the shared namespace, and systemd
+        # collects the private one with the unit.
         PrivateTmp = true;
         Restart = "on-failure";
         RestartSec = 5;

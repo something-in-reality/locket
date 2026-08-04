@@ -68,7 +68,7 @@ impl Status {
 }
 
 impl Topology {
-    /// The topology `palm release` derives: where the services are, as the
+    /// The topology a build fact carries: where the services are, as the
     /// values every host's config is rendered with.
     pub fn of(log: &[EndpointId], object: &[EndpointId]) -> Self {
         let bytes = |ids: &[EndpointId]| ids.iter().map(|id| id.as_bytes().to_vec()).collect();

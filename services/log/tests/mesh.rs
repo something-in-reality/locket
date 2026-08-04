@@ -1,38 +1,15 @@
 //! The mesh test: the broker's wire over an iroh stream end to end — a
-//! scratch broker, a hand-rolled local-broker bridge, and `Log::open` at
+//! scratch broker, the log host's front in front of it, and `Log::open` at
 //! `At::Mesh` publishing, folding and committing between two in-process
-//! endpoints.
-
-use std::net::SocketAddr;
+//! endpoints. The client presents nothing; the front logs the carried stream
+//! in.
 
 use belmont_log::fixture::Broker;
-use belmont_log::{ALPN, At, Cursor, Fold, Log, ROOT_USER};
+use belmont_log::{ALPN, At, Bridge, Cursor, Fold, Log};
 use futures_util::StreamExt;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
+use mesh::Handlers;
 use protocol::{Outcome, STATUS, Status};
-use tokio::net::TcpStream;
-
-/// The local-broker adapter, hand-rolled: accept the log ALPN and pipe each bidi
-/// stream to the broker's loopback socket.
-async fn bridge(endpoint: Endpoint, broker: SocketAddr) {
-    while let Some(incoming) = endpoint.accept().await {
-        tokio::spawn(async move {
-            let Ok(connection) = incoming.await else {
-                return;
-            };
-            while let Ok((send, recv)) = connection.accept_bi().await {
-                tokio::spawn(async move {
-                    if let Ok(mut tcp) = TcpStream::connect(broker).await {
-                        let mut stream = tokio::io::join(recv, send);
-                        tokio::io::copy_bidirectional(&mut tcp, &mut stream)
-                            .await
-                            .ok();
-                    }
-                });
-            }
-        });
-    }
-}
 
 fn status(host: &str) -> Status {
     Status::of(host, "/nix/store/rev-1-toplevel", Outcome::Switched, "")
@@ -56,15 +33,12 @@ async fn publish_fold_and_commit_across_the_mesh() {
         .await
         .unwrap();
     let to = server.addr();
-    tokio::spawn(bridge(server, broker.addr));
+    let router = Handlers::new()
+        .route(ALPN, Bridge::to(broker.addr, Broker::account()))
+        .serve(server)
+        .unwrap();
 
-    let log = Log::open(
-        At::Mesh(host().await, to.clone()),
-        ROOT_USER,
-        Broker::CREDENTIAL,
-    )
-    .await
-    .unwrap();
+    let log = Log::open(At::Mesh(host().await, to.clone())).await.unwrap();
     for host in ["a", "b"] {
         log.publish(STATUS, &status(host)).await.unwrap();
     }
@@ -87,11 +61,11 @@ async fn publish_fold_and_commit_across_the_mesh() {
     log.commit(consumer, STATUS, first.offset).await.unwrap();
 
     // A fresh mesh connection resumes past the committed offset.
-    let log = Log::open(At::Mesh(host().await, to), ROOT_USER, Broker::CREDENTIAL)
-        .await
-        .unwrap();
+    let log = Log::open(At::Mesh(host().await, to)).await.unwrap();
     let stream = log.consume(consumer, STATUS, Cursor::Resume).unwrap();
     futures_util::pin_mut!(stream);
     let second = stream.next().await.unwrap();
     assert_eq!(second.decode::<Status>().unwrap().host, "b");
+
+    router.shutdown().await.unwrap();
 }

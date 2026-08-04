@@ -1,5 +1,5 @@
-//! Ingest: after build and sign, every store path of a closure enters the
-//! blob store as its NAR and becomes one closure fact. The metadata channel
+//! Ingest: after a build, every store path of a closure enters the blob
+//! store as its NAR and becomes one closure fact. The metadata channel
 //! is the log — no registration protocol exists.
 
 use std::collections::BTreeMap;
@@ -68,13 +68,10 @@ impl Pins {
 /// per store path, publishable as they are — with every blob they name
 /// pinned until the caller publishes them.
 ///
-/// The record is always the fresh `nix path-info` one: it carries the
-/// signatures the sign step just wrote, and republishing an indexed fact
-/// would freeze whoever signed the path first into the index — a builder
-/// since decommissioned and dropped from `trusted-public-keys` makes every
-/// host refuse the path, and no rebuild would fix it. What the index buys
-/// is the dump: a store path's NAR is a function of the path, so a blob this
-/// store already holds under the indexed ref is the same bytes.
+/// The record is always the fresh `nix path-info` one, so a fact states what
+/// this store just read rather than what an earlier ingest recorded. What the
+/// index buys is the dump: a store path's NAR is a function of the path, so a
+/// blob this store already holds under the indexed ref is the same bytes.
 pub async fn closure(store: &Store, toplevel: &Path) -> Result<Ingested> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();

@@ -149,10 +149,10 @@ fn out_link(host: &str, attr: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{host}.{attr}")))
 }
 
-/// One host's composition: the pinned tree, the lock it reads, and the two
-/// derived arguments that accompany it. Both invocations meet in this
-/// type — `palm build` fills it from the seed, the build task from its
-/// credential — so a closure is built through one entry whichever drives it.
+/// One host's composition: the pinned tree, the lock it reads, and the
+/// topology that accompanies it. Both invocations meet in this type — `palm
+/// build` fills it from the seed, the build task from the fact it folded —
+/// so a closure is built through one entry whichever drives it.
 pub struct Compose<'a> {
     /// The data repo whose three roots the tree pin covers.
     pub repo: &'a Path,
@@ -161,10 +161,6 @@ pub struct Compose<'a> {
     pub host: &'a str,
     /// Where the cluster's services are — derived, never stored.
     pub topology: &'a protocol::Topology,
-    /// The builder hosts' public signing halves, in nix's
-    /// `trusted-public-keys` form — derived the same way and stored the same
-    /// nowhere.
-    pub trusted: &'a [String],
     /// nix `--max-jobs` and `--cores`, the lock's declared knobs.
     pub jobs: u32,
     pub cores: u32,
@@ -187,13 +183,11 @@ impl Compose<'_> {
              lock = builtins.fromJSON ''{lock}''; \
              pinned = lock // {{ tree = lock.tree // {{ path = \"{tree}\"; }}; }}; \
              topology = builtins.fromJSON ''{topology}''; \
-             trusted = builtins.fromJSON ''{trusted}''; \
-             in (flake.lib.composeLock {{ lock = pinned; inherit topology trusted; }})\
+             in (flake.lib.composeLock {{ lock = pinned; inherit topology; }})\
                 .\"{host}\".config.system.build.{attr}",
             belmont = belmont_flake(),
             tree = tree_path.display(),
             topology = topology_json(self.topology)?,
-            trusted = serde_json::to_string(self.trusted).context("rendering the trusted keys")?,
             host = self.host,
         );
         let link = out_link(self.host, attr)?;

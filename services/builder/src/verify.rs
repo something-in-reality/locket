@@ -3,7 +3,7 @@
 //! parses strictly (an unknown key refuses), it names the cluster the
 //! credential names, and the tree it pins is the tree the rev holds —
 //! re-derived, never trusted. The grammar half — that the lock is the one
-//! its manifest re-authors — lives with the grammar in palm: `palm release`
+//! its manifest re-authors — lives with the grammar in palm: authoring
 //! holds it against every rev before a BUILD fact naming that rev can enter
 //! the log, and `add_roots` re-checks the pin at the moment of build.
 

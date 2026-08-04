@@ -3,8 +3,8 @@
 //! re-authors. Possible precisely because the lock stores no derived facts:
 //! everything but the nixpkgs resolution re-derives without a seed, and the
 //! resolution is held to its declared branch. `verify` is the shared
-//! implementation — `check` fronts it for CI, and `apply`, `build` and
-//! `release` call it before acting.
+//! implementation — `check` fronts it for CI, and `apply` and `build` call it
+//! before acting.
 
 use std::fs;
 use std::path::Path;

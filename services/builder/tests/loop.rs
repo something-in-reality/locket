@@ -9,8 +9,8 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use belmont_log::Log;
 use belmont_log::fixture::Broker;
-use belmont_log::{At, Log, ROOT_USER};
 use builder::{BuildOutput, Deps, WaitConfig};
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use iroh_blobs::Hash;
@@ -27,20 +27,14 @@ async fn endpoint() -> Endpoint {
 }
 
 async fn open(broker: &Broker) -> Log {
-    Log::open(
-        At::Local(broker.addr.to_string()),
-        ROOT_USER,
-        Broker::CREDENTIAL,
-    )
-    .await
-    .unwrap()
+    Log::open(broker.at()).await.unwrap()
 }
 
 /// A store's way to the log: a fresh connection per ask, exactly the
 /// production shape.
 fn dial(broker: &Broker) -> object::Dial {
     let addr = broker.addr;
-    object::dial(move || Log::open(At::Local(addr.to_string()), ROOT_USER, Broker::CREDENTIAL))
+    object::dial(move || Log::open(belmont_log::At::Local(addr.to_string(), Broker::account())))
 }
 
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
@@ -53,7 +47,7 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 
 /// The chain, faked at its boundary: one path per (host, revision), its NAR
 /// entering the builder's store and its fact handcrafted — what the real
-/// chain's build+sign+ingest results, without nix.
+/// chain's build+ingest results, without nix.
 struct FakeBuild {
     store: Store,
     hosts: Vec<String>,

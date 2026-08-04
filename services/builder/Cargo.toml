@@ -5,7 +5,6 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-base64.workspace = true
 belmont-log = { path = "../log" }
 hex.workspace = true
 iroh-blobs.workspace = true
@@ -17,11 +16,9 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 walkdir.workspace = true
-zeroize.workspace = true
 
 [dev-dependencies]
 # The loop's test stands the build task against a scratch broker, two hosts'
 # stores and relayless loopback endpoints — the object crate's pattern.
 belmont-log = { path = "../log", features = ["fixture"] }
-ed25519-dalek.workspace = true
 iroh.workspace = true

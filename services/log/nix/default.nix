@@ -10,38 +10,54 @@ let
   # client's own constants to it, so this unit and the programs on either end
   # of it cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../../protocol/machine.json);
-  # Where the broker's root account is rendered: tmpfs, root-only, rewritten
-  # at every boot from this host's credential. The manager reads it — never
-  # the broker's dynamic user — so 0400 root is what it needs to be.
+  # Where the broker's account is written: tmpfs, root-only, generated afresh
+  # at every boot. The manager reads it — never the broker's dynamic user —
+  # so 0400 root is what it needs to be.
   env = "/run/belmont-log/env";
+  # The account, generated. It is unit-local: the broker starts under it, the
+  # daemon beside it dials loopback with it, and the daemon's mesh front logs
+  # carried streams in with it. Nothing off this host ever holds it, so it is
+  # drawn from the kernel rather than derived from anything.
+  generate = pkgs.writeShellScript "belmont-log-credential" ''
+    set -eu
+    # The file is created under the umask and narrowed before it is read, so
+    # it never sits at a mode wider than the one it is meant to have.
+    umask 077
+    ${pkgs.coreutils}/bin/printf 'IGGY_ROOT_USERNAME=%s\nIGGY_ROOT_PASSWORD=%s\n' \
+      iggy "$(${pkgs.coreutils}/bin/head -c 32 /dev/urandom \
+              | ${pkgs.coreutils}/bin/od -An -tx1 | ${pkgs.coreutils}/bin/tr -d ' \n')" \
+      > ${env}
+    ${pkgs.coreutils}/bin/chmod 0400 ${env}
+  '';
 in
 {
   # The log is durable truth, so its data directory is the only state here that
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
-  # The broker's root credential, derived from this host's own root: the log
-  # host is the one machine that can compute it, and the seed owner is the
-  # one operator. Its own unit, because systemd reads EnvironmentFile= before
-  # a unit's first Exec — a file the broker rendered could never be a file
-  # the broker reads.
+  # The broker's account, generated at start. Its own unit, because systemd
+  # reads EnvironmentFile= before a unit's first Exec — a file the broker
+  # rendered could never be a file the broker reads, and the same holds for
+  # the daemon beside it.
   systemd.services."belmont-log-credential" = {
-    description = "belmont log: render the broker's root credential";
+    description = "belmont log: generate the broker's account";
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      ExecStart = "${pkgs.belmont-log-credential}/bin/belmont-log-credential ${env}";
-      # The credential's name, from the document above — the same read the
-      # daemon and its secrets mode make.
-      LoadCredentialEncrypted = machine.credential;
+      RuntimeDirectory = "belmont-log";
+      RuntimeDirectoryMode = "0700";
+      # The directory outlives this oneshot: the broker and the daemon read
+      # the file it holds for as long as they run.
+      RuntimeDirectoryPreserve = true;
+      ExecStart = generate;
     };
   };
 
   systemd.services."belmont-log" = {
     description = "belmont log";
     wantedBy = [ "multi-user.target" ];
-    # The broker starts under its rendered account or not at all.
+    # The broker starts under its generated account or not at all.
     requires = [ "belmont-log-credential.service" ];
     after = [ "belmont-log-credential.service" ];
     environment = {
@@ -62,14 +78,20 @@ in
     };
     serviceConfig = {
       ExecStart = "${pkgs.iggy-server}/bin/iggy-server";
-      # The root account, derived: required, because the file is one the
-      # unit above always writes and a broker on its stock credential is one
-      # no host could reach.
       EnvironmentFile = env;
       DynamicUser = true;
       StateDirectory = "belmont-log";
       Restart = "on-failure";
       RestartSec = 5;
     };
+  };
+
+  # The daemon on this host reads the same account: it dials the broker on
+  # loopback and its mesh front logs every carried stream in
+  # (`belmont_log::Account::from_env`).
+  systemd.services."belmont-nixos" = {
+    requires = [ "belmont-log-credential.service" ];
+    after = [ "belmont-log-credential.service" ];
+    serviceConfig.EnvironmentFile = env;
   };
 }

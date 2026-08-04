@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+identity.workspace = true
 iroh-base.workspace = true
 prost.workspace = true
 serde.workspace = true
