@@ -1,0 +1,72 @@
+version = 1
+repo = "https://github.com/012-dev/fixture.git"
+belmont = { version = "0.6.0", rev = "0000000000000000000000000000000000000000" }
+nixpkgs = { rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f", hash = "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=" }
+
+[identity]
+cluster = "46421e78ab5139cff429590c4e853beb0cf4b83cb039957775e590cdd31818c9"
+
+[features.base]
+hash     = "blake3-5ebd033907b1f5b43a0fb66fd3ba3510073ff5a591c11f35881a2720e8d8ff60"
+modules  = ["features/base/firewall.nix", "features/base/openssh.nix"]
+
+[features.shell]
+hash     = "blake3-b22acf00ba75477aec7a383fac935f60e198df4d1ccae812a87d2d233b79b6e0"
+modules  = ["features/shell/tmux.nix", "features/shell/zsh"]
+packages = ["eza", "zsh"]
+files    = [
+  { src = "features/shell/zsh/home/.zshrc", path = "~/.zshrc" },
+]
+
+[settings.tuning]
+hash     = "blake3-48971c5d48cb9210461e11780a66636964f0166541fc0eb1eecf7d3e61c5ce0f"
+modules  = ["settings/tuning"]
+files    = [
+  { src = "settings/tuning/root/etc/issue", path = "/etc/issue" },
+  { src = "settings/tuning/root/var/lib/secrets/token.secret", path = "/var/lib/secrets/token", secret = true },
+]
+
+[users.dyl]
+hash     = "blake3-6669c0bc672bb41eb09e1d0b7c3fabc9b8b07dd4b2abf693c707cbd5ac14436c"
+modules  = ["users/dyl"]
+files    = [
+  { src = "users/dyl/home/.config/git/config", path = "~/.config/git/config" },
+  { src = "users/dyl/home/.config/git/credentials.secret", path = "~/.config/git/credentials", secret = true },
+]
+
+[services.log]
+hosts = ["dev-3"]
+
+[services.object]
+hosts      = ["local-server"]
+grace-days = 30
+
+[services.builder]
+hosts = ["local-server"]
+jobs  = 2
+cores = 4
+
+[hosts.dev-3]
+location = "metal"
+system   = "aarch64-linux"
+features = ["base", "shell"]
+settings = ["tuning"]
+users    = ["dyl"]
+identity = "8d996ab4bda52decacfc6d1b0f867a5ae7683d7c64368206c45add4659338298"
+
+[hosts.local-server]
+location = { cloud = "gcp", disk-gb = "40", machine-type = "e2-small", zone = "us-central1-a" }
+system   = "x86_64-linux"
+features = ["base"]
+settings = ["tuning"]
+identity = "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
+
+[[secrets]]
+src      = "settings/tuning/root/var/lib/secrets/token.secret"
+audience = ["dev-3", "local-server"]
+sealed   = {}
+
+[[secrets]]
+src      = "users/dyl/home/.config/git/credentials.secret"
+audience = ["dev-3"]
+sealed   = {}

@@ -1,0 +1,33 @@
+# The crate's fixture cluster, exercising the grammar end to end: a feature
+# group holding a fragment, an empty fragment naming a package and a leaf
+# subtree with a home placement; a feature leaf that is a package and nothing
+# else; a settings selection carrying a root-owned sealed file; a user with a
+# home tree and a sealed file of their own; every service the grammar names;
+# and both locations, on two hosts — one carrying a user, one carrying none, so
+# a `~` placement's audience is the derived thing it is.
+# lock/tests/lock.rs holds cluster.lock and ../spec/<host>.json to be exactly
+# what authoring writes from this tree (BLESS=1 re-authors them).
+
+[cluster]
+nixpkgs = "nixos-unstable"
+repo    = "https://github.com/012-dev/fixture.git"
+
+[cluster.services]
+log     = { hosts = ["dev-3"] }
+object  = { hosts = ["local-server"], grace-days = 30 }
+builder = { hosts = ["local-server"], jobs = 2, cores = 4 }
+
+[nixos.hosts]
+dev-3 = {
+  location     = "metal",
+  architecture = "aarch64",
+  features     = ["base", "shell"],
+  settings     = ["tuning"],
+  users        = ["dyl"],
+}
+local-server = {
+  location     = { cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a", disk-gb = 40 },
+  architecture = "x86_64",
+  features     = ["base"],
+  settings     = ["tuning"],
+}

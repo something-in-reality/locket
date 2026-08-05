@@ -1,0 +1,282 @@
+//! The spec: one host's composition, the document nix reads. Every derivation
+//! the lock leaves to composition happens here — a `~` expanded for the users
+//! that carry it, ownership and mode from tree position, the home each user
+//! persists, the services this host holds — so compose renders and walks
+//! nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, bail};
+use identity::Name;
+use serde::Serialize;
+
+use crate::host::{Host, ROOT};
+use crate::selection::Placement;
+use crate::{Location, Lock, Root, RootName, Selection, Service};
+
+/// The mode an ancestor directory is created with: one a placement makes under
+/// a user's home is that user's alone, one on the way to an absolute path is
+/// the system's.
+const OWNED: &str = "0700";
+const SYSTEM: &str = "0755";
+
+/// The group a user's files belong to — NixOS' own for ordinary users.
+const USERS: &str = "users";
+
+/// One host's composition.
+#[derive(Debug, Serialize)]
+pub struct Spec<'a> {
+    pub host: &'a Name,
+    pub system: &'a str,
+    pub location: &'a Location,
+    /// The `fetchTree` node the lock's pin is: the one nixpkgs there is,
+    /// resolved. `fetchTree` verifies the hash against what it fetches.
+    pub nixpkgs: Fetch<'a>,
+    pub modules: Vec<&'a str>,
+    /// `pkgs.<name>` for each, named once however many selections declare it.
+    pub packages: BTreeSet<&'a str>,
+    pub files: Vec<File<'a>>,
+    /// What survives a reboot by virtue of a user existing: their home.
+    pub persist: Vec<String>,
+    pub services: Services<'a>,
+}
+
+/// The `fetchTree` node nix resolves the pin through.
+#[derive(Debug, Serialize)]
+pub struct Fetch<'a> {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub owner: &'static str,
+    pub repo: &'static str,
+    pub rev: &'a str,
+    #[serde(rename = "narHash")]
+    pub nar_hash: &'a str,
+}
+
+/// One placed file, resolved: the bytes, the destination, the principal that
+/// owns both, and the ancestors created on the way. Mode follows what the file
+/// is — a placed file is a link into the store, and `belmont-secrets` sets the
+/// mode as it opens a sealed one into tmpfs.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct File<'a> {
+    pub src: &'a str,
+    pub dst: String,
+    pub owner: &'a str,
+    pub group: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<Directory>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// A directory a placement creates on the way to its destination.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Directory {
+    pub path: String,
+    pub mode: &'static str,
+}
+
+/// The services this host runs. Placement selects, so each module composes
+/// unconditionally.
+#[derive(Debug, Serialize)]
+pub struct Services<'a> {
+    pub log: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<Object>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builder: Option<Builder<'a>>,
+}
+
+/// The object store as this host runs it.
+#[derive(Debug, Serialize)]
+pub struct Object {
+    #[serde(rename = "grace-days")]
+    pub grace_days: u32,
+}
+
+/// The builder as this host runs it.
+#[derive(Debug, Serialize)]
+pub struct Builder<'a> {
+    pub jobs: u32,
+    pub cores: u32,
+    /// Where the builder fetches BUILD revisions.
+    pub repo: &'a str,
+    /// Every system the cluster names; the module subtracts the host's own to
+    /// derive what it emulates.
+    pub systems: BTreeSet<&'a str>,
+}
+
+impl Lock {
+    /// The composition `host` builds from. Every host the lock names has one,
+    /// and a host it does not name is a refusal.
+    pub fn spec<'a>(&'a self, host: &'a Name) -> Result<Spec<'a>> {
+        let declared = self.hosts().get(host).with_context(|| {
+            format!("the lock declares no host `{host}`; name one it holds, or run palm lock")
+        })?;
+        let services = self.services();
+        let holds = |service| {
+            services
+                .hosts(service)
+                .is_some_and(|hosts| hosts.contains(host))
+        };
+
+        let mut modules = Vec::new();
+        let mut packages = BTreeSet::new();
+        for (root, name) in declared.selected() {
+            let selection = self.selection(host, root, name)?;
+            modules.extend(selection.modules.iter().map(String::as_str));
+            packages.extend(selection.packages.iter().map(String::as_str));
+        }
+
+        Ok(Spec {
+            host,
+            system: &declared.system,
+            location: &declared.location,
+            nixpkgs: Fetch {
+                kind: "github",
+                owner: "nixos",
+                repo: "nixpkgs",
+                rev: &self.nixpkgs().rev,
+                nar_hash: &self.nixpkgs().hash,
+            },
+            modules,
+            packages,
+            files: self.placed(host, declared)?,
+            persist: declared.carriers().iter().map(|user| home(user)).collect(),
+            services: Services {
+                log: holds(Service::Log),
+                object: services
+                    .object
+                    .as_ref()
+                    .filter(|_| holds(Service::Object))
+                    .map(|object| Object {
+                        grace_days: object.grace_days,
+                    }),
+                builder: services
+                    .builder
+                    .as_ref()
+                    .filter(|_| holds(Service::Builder))
+                    .map(|builder| Builder {
+                        jobs: builder.jobs,
+                        cores: builder.cores,
+                        repo: self.repo(),
+                        systems: self.hosts().values().map(|h| h.system.as_str()).collect(),
+                    }),
+            },
+        })
+    }
+
+    /// The JSON `host` composes from: [`Lock::spec`] as the document nix
+    /// reads.
+    pub fn to_spec(&self, host: &Name) -> Result<String> {
+        serde_json::to_string_pretty(&self.spec(host)?).context("rendering the spec")
+    }
+
+    /// The files a host places, resolved onto it: a `~` expanded for every
+    /// user that carries it, ownership and ancestors from tree position, and
+    /// one source per destination. The lock holds every host to this as it
+    /// validates, so a lock that cannot compose never parses.
+    pub(crate) fn placed<'a>(&'a self, host: &Name, declared: &'a Host) -> Result<Vec<File<'a>>> {
+        let carried = declared.carriers();
+        let mut files = Vec::new();
+        for (root, name) in declared.selected() {
+            let selection = self.selection(host, root, name)?;
+            // A user's own tree is placed for that user alone; any other is
+            // placed for every user the host carries.
+            let own = [name.as_str()];
+            let carriers: &[&str] = match root {
+                Root::Users => &own,
+                _ => &carried,
+            };
+            files.extend(
+                selection
+                    .files
+                    .iter()
+                    .flat_map(|placed| place(placed, carriers)),
+            );
+        }
+
+        let mut taken = BTreeMap::new();
+        for file in &files {
+            if let Some(other) = taken.insert(file.dst.as_str(), file.src) {
+                bail!(
+                    "host `{host}`: `{}` is placed twice, by {other} and {}; a destination \
+                     takes one source — drop one of the two selections in cluster.toml",
+                    file.dst,
+                    file.src
+                );
+            }
+        }
+        Ok(files)
+    }
+
+    /// One of a host's selections, as the walk found it.
+    fn selection(&self, host: &Name, root: Root, name: &RootName) -> Result<&Selection> {
+        self.selections(root).get(name.as_str()).with_context(|| {
+            format!("host `{host}` selects `{name}` and the lock walked no such {root}")
+        })
+    }
+}
+
+impl Host {
+    /// The non-root users a `~` placement outside `users/` is placed for.
+    fn carriers(&self) -> Vec<&str> {
+        self.users
+            .iter()
+            .map(RootName::as_str)
+            .filter(|user| *user != ROOT)
+            .collect()
+    }
+}
+
+/// A user's home — the one place the path is spelled.
+fn home(user: &str) -> String {
+    format!("/home/{user}")
+}
+
+/// Resolve one placement onto the host: a `~` for each carrier, an absolute
+/// path once. Ownership follows the tree — a home file belongs to its user, a
+/// root file to root — and mode follows what the file is.
+fn place<'a>(placed: &'a Placement, carriers: &[&'a str]) -> Vec<File<'a>> {
+    match placed.path.strip_prefix("~/") {
+        Some(sub) => carriers
+            .iter()
+            .map(|user| {
+                let base = home(user);
+                File {
+                    src: &placed.src,
+                    dst: format!("{base}/{sub}"),
+                    owner: user,
+                    group: USERS,
+                    dirs: ancestors(sub)
+                        .map(|dir| Directory {
+                            path: format!("{base}/{dir}"),
+                            mode: OWNED,
+                        })
+                        .collect(),
+                    secret: placed.secret,
+                }
+            })
+            .collect(),
+        None => vec![File {
+            src: &placed.src,
+            dst: placed.path.clone(),
+            owner: ROOT,
+            group: ROOT,
+            dirs: ancestors(placed.path.trim_start_matches('/'))
+                // The top-level directory (/etc, /var, …) pre-exists.
+                .skip(1)
+                .map(|dir| Directory {
+                    path: format!("/{dir}"),
+                    mode: SYSTEM,
+                })
+                .collect(),
+            secret: placed.secret,
+        }],
+    }
+}
+
+/// The proper ancestors of a relative path, shallowest first.
+fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
+    rel.match_indices('/').map(|(at, _)| &rel[..at])
+}

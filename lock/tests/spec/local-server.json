@@ -1,0 +1,64 @@
+{
+  "host": "local-server",
+  "system": "x86_64-linux",
+  "location": {
+    "cloud": "gcp",
+    "disk-gb": "40",
+    "machine-type": "e2-small",
+    "zone": "us-central1-a"
+  },
+  "nixpkgs": {
+    "type": "github",
+    "owner": "nixos",
+    "repo": "nixpkgs",
+    "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+    "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+  },
+  "modules": [
+    "features/base/firewall.nix",
+    "features/base/openssh.nix",
+    "settings/tuning"
+  ],
+  "packages": [],
+  "files": [
+    {
+      "src": "settings/tuning/root/etc/issue",
+      "dst": "/etc/issue",
+      "owner": "root",
+      "group": "root"
+    },
+    {
+      "src": "settings/tuning/root/var/lib/secrets/token.secret",
+      "dst": "/var/lib/secrets/token",
+      "owner": "root",
+      "group": "root",
+      "dirs": [
+        {
+          "path": "/var/lib",
+          "mode": "0755"
+        },
+        {
+          "path": "/var/lib/secrets",
+          "mode": "0755"
+        }
+      ],
+      "secret": true
+    }
+  ],
+  "persist": [],
+  "services": {
+    "log": false,
+    "object": {
+      "grace-days": 30
+    },
+    "builder": {
+      "jobs": 2,
+      "cores": 4,
+      "repo": "https://github.com/012-dev/fixture.git",
+      "systems": [
+        "aarch64-linux",
+        "x86_64-linux"
+      ]
+    }
+  }
+}

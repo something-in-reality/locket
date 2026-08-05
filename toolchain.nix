@@ -82,20 +82,23 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; six sets the build reads
+          # filterCargoSources drops non-Rust files; seven sets the build reads
           # must survive it: the `.proto` schemas protocol's build script
           # compiles, image/tests' ESP credential the flake's credential check
           # puts through systemd, palm/tests' rendered documents and the compose
           # fixture its tests resolve, hash and evaluate — one data repo, `.nix`
           # fragments and sealed files included, under
-          # palm/tests/fixtures/compose/ — protocol/pool.json and
-          # protocol/machine.json — the two documents nix reads and a pinning
-          # test holds the constants to — and every crate's nix/, the tree
-          # palm's compose tests evaluate composeLock from inside the sandbox.
+          # palm/tests/fixtures/compose/ — lock/tests', the data repo the lock
+          # crate authors from and the documents it holds that authoring to —
+          # protocol/pool.json and protocol/machine.json — the two documents nix
+          # reads and a pinning test holds the constants to — and every crate's
+          # nix/, the tree palm's compose tests evaluate composeLock from inside
+          # the sandbox.
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)
             || (lib.hasInfix "/image/tests/" path)
+            || (lib.hasInfix "/lock/tests/" path)
             || (lib.hasInfix "/palm/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
             || (lib.hasSuffix "/protocol/machine.json" path)
@@ -197,6 +200,12 @@
         projectRootFile = "flake.nix";
         programs.nixfmt.enable = true;
         programs.rustfmt.enable = true;
+        # The lock crate's fixture is a data repo, not belmont's source: its
+        # bytes are hashed into the lock committed beside it, so a formatter
+        # that rewrote them would move every hash the fixture pins. Its
+        # fragments are a declaration's, and one of them is deliberately empty
+        # — under features/ an empty fragment is a package and nothing else.
+        settings.global.excludes = [ "lock/tests/fixture/**" ];
       };
     };
 }
