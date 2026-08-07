@@ -1,6 +1,6 @@
 //! identity — the seed hierarchy: a root mints clusters, a cluster mints
 //! hosts, and every seed holds one identity. Each level is a BLAKE3 key
-//! derivation of its parent, so palm mints from the root what a host mints
+//! derivation of its parent, so the operator mints from the root what a host mints
 //! from its credential and the two always agree.
 //!
 //! One identity per citizen: the ed25519 endpoint key is the dial target, the

@@ -9,7 +9,7 @@ pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 
 /// Bind this identity's endpoint at `port` — 0 for an ephemeral socket
-/// (palm's per-invocation dial), fixed where a firewall must name it.
+/// (the operator's per-invocation dial), fixed where a firewall must name it.
 /// Local peers resolve over mDNS where multicast exists; everything else
 /// uses the n0 defaults.
 pub async fn bind(identity: SecretKey, port: u16) -> Result<Endpoint> {

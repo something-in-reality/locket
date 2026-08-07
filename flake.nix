@@ -1,7 +1,7 @@
 # The aggregator: every crate's nix/ contributes its own module, and this
 # file only names them.
 {
-  description = "palm — reads cluster data, produces machines";
+  description = "belmont — declared clusters, a mesh, one log";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -45,7 +45,6 @@
 
         imports = [
           toolchainModule
-          ./palm/nix/flake-module.nix
           ./belmont-nixos/nix/flake-module.nix
           ./services/log/nix/flake-module.nix
           ./services/builder/nix/flake-module.nix

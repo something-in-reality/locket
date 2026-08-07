@@ -14,7 +14,7 @@ blake3.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
-# The names are what palm's manifest parses into.
+# The names are what the manifest parses into.
 serde.workspace = true
 ssh-key.workspace = true
 zeroize.workspace = true
