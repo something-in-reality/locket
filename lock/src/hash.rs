@@ -19,6 +19,12 @@ const PREFIX: &str = "blake3-";
 pub struct Hash([u8; 32]);
 
 impl Hash {
+    /// The content address of `bytes` — what a sealed blob is committed,
+    /// ingested and fetched under.
+    pub fn of(bytes: &[u8]) -> Self {
+        Hash(*blake3::hash(bytes).as_bytes())
+    }
+
     pub(crate) fn blake3(digest: &[u8; 32]) -> Self {
         Hash(*digest)
     }

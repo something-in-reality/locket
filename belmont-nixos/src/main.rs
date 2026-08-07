@@ -95,10 +95,9 @@ fn main() -> Result<()> {
 /// alive to starve.
 fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once, the keys minted from its seed —
-    // this startup and every other. The age pair's secret half belongs to
-    // `belmont-secrets` beside this daemon (src/bin/); the public half is safe
-    // to say out loud, and is what `.secret` files are sealed to for this host
-    // to open them.
+    // this startup and every other. The seed derives both halves of what this
+    // host is: the endpoint key the mesh dials, and the symmetric key the
+    // blobs rewrapped to this host were sealed under.
     let credential = Credential::from_boot()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
@@ -123,8 +122,8 @@ fn daemon(config: Config) -> Result<()> {
 /// then does anything ask for the log. A log outage degrades convergence
 /// only; a rebooting host still serves every blob it holds.
 async fn serve(config: Config, credential: Credential) -> Result<()> {
-    // One identity: the endpoint the mesh dials is the recipient this host's
-    // `.secret` files are sealed to.
+    // One identity: the endpoint the mesh dials is derived from the
+    // credential's seed, and the lock records it as this host's card.
     let endpoint = mesh::bind(credential.seed.endpoint_key(), PORT).await?;
     info!(host = %credential.host, id = %endpoint.id(), "joined the mesh");
 

@@ -9,7 +9,7 @@ use anyhow::Result;
 use identity::{EndpointId, Name, Seed};
 use serde::{Deserialize, Serialize};
 
-use crate::Cluster;
+use crate::{Cluster, Hash};
 
 /// The belmont that authored the lock: the version it reports and the revision
 /// it was built from. Compose evaluates from this revision, so the Rust that
@@ -46,8 +46,8 @@ pub struct Identity {
     pub cluster: EndpointId,
 }
 
-/// Everything [`crate::Lock::build`] cannot derive from the tree: the pins, and
-/// the identity cards.
+/// Everything [`crate::Lock::build`] cannot derive from the tree: the pins,
+/// the identity cards, and the rewrap's hashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolutions {
     pub belmont: Belmont,
@@ -55,12 +55,24 @@ pub struct Resolutions {
     pub identity: Identity,
     /// Each host's card, by name.
     pub hosts: BTreeMap<Name, EndpointId>,
+    /// Each sealed file's blobs, by source path then by host. A seal carries
+    /// a random nonce, so its address is minted by the rewrap and carried
+    /// here — authoring supplies what it sealed, verification lifts what the
+    /// committed lock records, and a source the tree does not place is
+    /// dropped by the build.
+    pub sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
 }
 
 impl Resolutions {
-    /// Mint the cluster's cards from its seed. The seed decides every identity
-    /// in the cluster, so this is the whole of what a lock needs a seed for.
-    pub fn derive(seed: &Seed<identity::Cluster>, cluster: &Cluster, pins: Pins) -> Result<Self> {
+    /// Mint the cluster's cards from its seed and carry `sealed` from the
+    /// rewrap. The seed decides every identity in the cluster, so this is the
+    /// whole of what a lock needs a seed for.
+    pub fn derive(
+        seed: &Seed<identity::Cluster>,
+        cluster: &Cluster,
+        pins: Pins,
+        sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
+    ) -> Result<Self> {
         let manifest = cluster.manifest()?;
         Ok(Resolutions {
             belmont: pins.belmont,
@@ -74,6 +86,7 @@ impl Resolutions {
                 .keys()
                 .map(|host| (host.clone(), seed.child(host).endpoint_id()))
                 .collect(),
+            sealed,
         })
     }
 }

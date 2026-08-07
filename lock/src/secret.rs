@@ -19,18 +19,13 @@ pub const SECRET: &str = "secret";
 
 /// One sealed file in the tree, and who it is for. `audience` is derived — the
 /// hosts whose selections place the file — and `sealed` is the per-host hash
-/// of the rewrapped blob under `clusters/<c>/secrets/`.
+/// of the rewrapped blob under `clusters/<c>/secrets/`, which the parse holds
+/// to the audience exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Secret {
     pub src: String,
     pub audience: Vec<Name>,
-    /// LENIENT PARSE, TEMPORARY: the rewrap engine that fills this is the
-    /// secrets agent's, and until it lands every authored lock writes the
-    /// table empty. Presence is checked, coverage is not — the audience is
-    /// what a rewrap must cover, and holding `sealed` to it is the change that
-    /// hardens this. It is the one lenient parse in the workspace.
-    #[serde(default)]
     pub sealed: BTreeMap<Name, Hash>,
 }
 
@@ -42,10 +37,15 @@ pub(crate) fn places(root: Root, path: &str, users: bool) -> bool {
     root == Root::Users || users || !path.starts_with('~')
 }
 
-/// Every sealed file the cluster places, with the hosts that carry it —
-/// derived from the walk, so a placement change moves the audience and a lock
-/// that no longer matches its seals is a refusal at the next build.
-pub(crate) fn carried(hosts: &BTreeMap<Name, Host>, selections: &Selections) -> Vec<Secret> {
+/// Every sealed file the cluster places, with the hosts that carry it and the
+/// blobs `rewrap` sealed for them — the audience derived from the walk, so a
+/// placement change moves it and a lock that no longer matches its seals is a
+/// refusal at the next build.
+pub(crate) fn carried(
+    hosts: &BTreeMap<Name, Host>,
+    selections: &Selections,
+    rewrapped: &BTreeMap<String, BTreeMap<Name, Hash>>,
+) -> Vec<Secret> {
     hosts
         .iter()
         .flat_map(|(name, host)| sealed(host, selections).map(move |src| (src, name)))
@@ -58,9 +58,9 @@ pub(crate) fn carried(hosts: &BTreeMap<Name, Host>, selections: &Selections) -> 
         )
         .into_iter()
         .map(|(src, audience)| Secret {
+            sealed: rewrapped.get(src).cloned().unwrap_or_default(),
             src: src.to_string(),
             audience: audience.into_iter().collect(),
-            sealed: BTreeMap::new(),
         })
         .collect()
 }

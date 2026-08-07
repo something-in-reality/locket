@@ -5,12 +5,13 @@
 //! a consumer sees. `BLESS=1` re-authors the committed documents after an
 //! intentional change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Seed};
-use lock::{Belmont, Cluster, Lock, Nixpkgs, Pins, Resolutions, Root, RootName};
+use lock::{Belmont, Cluster, Hash, Lock, Nixpkgs, Pins, Resolutions, Root, RootName};
 
 /// The root of trust the fixture is minted from. Fixed, so the cards the
 /// committed lock carries are stable; a seed's one entry is a file, and this
@@ -95,7 +96,55 @@ fn author(cluster: &Cluster) -> Lock {
 
 /// The resolutions authoring mints for the cluster.
 fn resolutions(cluster: &Cluster) -> Resolutions {
-    Resolutions::derive(&seed().child(cluster.name()), cluster, pins()).expect("the resolutions")
+    Resolutions::derive(
+        &seed().child(cluster.name()),
+        cluster,
+        pins(),
+        sealed(cluster),
+    )
+    .expect("the resolutions")
+}
+
+/// The sealed table the cluster's lock carries. A seal carries a random
+/// nonce, so an address is minted once through the real rewrap and lifted
+/// from the committed lock on every run after — `BLESS=1` mints it again,
+/// which is what moves the sealed tables and nothing else. A committed lock
+/// that no longer parses is a regression in the grammar, so it fails here
+/// under its own name rather than reappearing as a fixture that moved.
+fn sealed(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Hash>> {
+    match fs::read_to_string(cluster.lock_path()) {
+        Ok(text) if std::env::var_os("BLESS").is_none() => {
+            Lock::parse(&text)
+                .expect("the committed lock parses")
+                .resolutions()
+                .sealed
+        }
+        _ => rewrap(cluster),
+    }
+}
+
+/// Every `.secret` file the tree holds, rewrapped for the hosts the
+/// declaration places it on — the reading the authoring verb takes, before a
+/// lock exists to state it.
+fn rewrap(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Hash>> {
+    let seed = seed().child(cluster.name());
+    walkdir::WalkDir::new(cluster.repo())
+        .into_iter()
+        .map(|entry| entry.expect("walking the repo").into_path())
+        .filter(|path| path.extension() == Some(OsStr::new(lock::SECRET)))
+        .map(|path| {
+            let src = path
+                .strip_prefix(cluster.repo())
+                .expect("walked under the repo")
+                .to_string_lossy()
+                .into_owned();
+            let audience = cluster.audience(&src).expect("the audience");
+            let intake = fs::read(&path).expect("the intake");
+            let blobs = secrets::rewrap(&seed, &audience, &intake);
+            let sealed = blobs.iter().map(|(h, b)| (h.clone(), b.hash())).collect();
+            (src, sealed)
+        })
+        .collect()
 }
 
 /// The lock and the specs, as authoring writes them — the documents committed
@@ -308,28 +357,63 @@ fn a_secrets_audience_is_its_placement() {
     );
 }
 
-/// The sealed table is authored empty and validated leniently — the rewrap
-/// engine that fills it is the secrets agent's — but a seal outside the
-/// audience is refused, which is the shape that hardens.
+/// The sealed table is the rewrap's, and it covers the audience exactly: a
+/// blob per host that carries the file, opening with that host's seed alone.
+/// A table that names a host outside the audience and one that leaves a host
+/// of it unsealed are both refused.
 #[test]
-fn the_sealed_table_is_authored_empty_and_held_to_its_audience() {
-    let lock = author(&fixture());
-    assert!(lock.secrets().iter().all(|s| s.sealed.is_empty()));
+fn the_sealed_table_covers_its_audience_exactly() {
+    let cluster = fixture();
+    let lock = author(&cluster);
+    let seed = seed().child(cluster.name());
+    for secret in lock.secrets() {
+        assert!(
+            secret.sealed.keys().eq(&secret.audience),
+            "{} seals {:?} for an audience of {:?}",
+            secret.src,
+            secret.sealed.keys().collect::<Vec<_>>(),
+            secret.audience
+        );
+    }
+
+    // The blobs the recorded addresses stand for: rewrapped from the tree,
+    // each opening with the seed of the host it was sealed for and no other.
+    let src = "users/dyl/home/.config/git/credentials.secret";
+    let intake = fs::read(cluster.repo().join(src)).expect("the intake");
+    let audience = cluster.audience(src).expect("the audience");
+    for (host, blob) in secrets::rewrap(&seed, &audience, &intake) {
+        assert_eq!(
+            *secrets::open(&seed.child(&host).secret_key(), blob.as_bytes()).expect("the blob"),
+            intake
+        );
+        assert!(secrets::open(&seed.secret_key(), blob.as_bytes()).is_err());
+    }
 
     let rendered = lock.to_string();
+    let line = rendered
+        .lines()
+        .find(|line| line.starts_with("sealed") && !line.contains("local-server"))
+        .expect("the seal of the file one host carries");
     let hash = format!("blake3-{}", "ab".repeat(32));
-    let covered = rendered.replace(
-        "audience = [\"dev-3\"]\nsealed   = {}",
-        &format!("audience = [\"dev-3\"]\nsealed   = {{ dev-3 = \"{hash}\" }}"),
-    );
-    assert!(Lock::parse(&covered).is_ok(), "a sealed audience parses");
-
-    let outside = rendered.replace(
-        "audience = [\"dev-3\"]\nsealed   = {}",
-        &format!("audience = [\"dev-3\"]\nsealed   = {{ local-server = \"{hash}\" }}"),
-    );
-    let err = format!("{:#}", Lock::parse(&outside).unwrap_err());
-    assert!(err.contains("audience does not name it"), "{err}");
+    for (context, patched) in [
+        (
+            "a host of the audience left unsealed",
+            "sealed   = {}".into(),
+        ),
+        (
+            "a seal outside the audience",
+            format!("sealed   = {{ local-server = \"{hash}\" }}"),
+        ),
+    ] {
+        let err = format!(
+            "{:#}",
+            Lock::parse(&rendered.replace(line, &patched)).expect_err(context)
+        );
+        assert!(
+            err.contains("covers its audience exactly"),
+            "{context}: {err}"
+        );
+    }
 }
 
 /// The spec is the composition: modules and packages in selection order,

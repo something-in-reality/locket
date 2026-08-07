@@ -76,6 +76,7 @@ impl Lock {
             nixpkgs,
             identity,
             hosts: cards,
+            sealed,
         } = resolutions;
 
         // `[nixos.hosts]` is the whole of what the lock states: `[embedded]` is
@@ -108,7 +109,7 @@ impl Lock {
             .collect::<Result<_>>()?;
 
         let mut selections = walk(cluster, &hosts)?;
-        let secrets = secret::carried(&hosts, &selections);
+        let secrets = secret::carried(&hosts, &selections, &sealed);
         let lock = Lock {
             version: VERSION,
             repo: manifest.cluster.repo.clone(),
@@ -167,6 +168,11 @@ impl Lock {
                 .hosts
                 .iter()
                 .map(|(name, host)| (name.clone(), host.identity))
+                .collect(),
+            sealed: self
+                .secrets
+                .iter()
+                .map(|secret| (secret.src.clone(), secret.sealed.clone()))
                 .collect(),
         }
     }
@@ -227,8 +233,8 @@ impl Lock {
     }
 
     /// The relations the grammar cannot state: a service names a host the lock
-    /// holds, a selection a host names is walked, `sealed` covers no host
-    /// outside its audience, and every host composes.
+    /// holds, a selection a host names is walked, `sealed` covers a secret's
+    /// audience exactly, and every host composes.
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
@@ -261,14 +267,15 @@ impl Lock {
             self.placed(name, host)?;
         }
         for secret in &self.secrets {
-            for host in secret.sealed.keys() {
-                if !secret.audience.contains(host) {
-                    bail!(
-                        "`{}` is sealed to `{host}` and its audience does not name it; the \
-                         audience is derived from placement — re-author the lock, then re-run",
-                        secret.src
-                    );
-                }
+            if !secret.sealed.keys().eq(&secret.audience) {
+                bail!(
+                    "`{}` is sealed for [{}] and its audience is [{}]; a seal covers its \
+                     audience exactly, and the audience is derived from placement — re-author \
+                     the lock with the seed, then re-run",
+                    secret.src,
+                    names(secret.sealed.keys()),
+                    names(&secret.audience)
+                );
             }
         }
         Ok(())
@@ -380,6 +387,15 @@ impl fmt::Display for Lock {
         }
         Ok(())
     }
+}
+
+/// Names as a refusal lists them.
+fn names<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
+    names
+        .into_iter()
+        .map(Name::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One row of a table, its key padded to the width the table renders under —

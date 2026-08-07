@@ -64,9 +64,9 @@ identity = "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
 [[secrets]]
 src      = "settings/tuning/root/var/lib/secrets/token.secret"
 audience = ["dev-3", "local-server"]
-sealed   = {}
+sealed   = { dev-3 = "blake3-f8a3bfaec9b7bf6c33d5897b9e223d4196601c1403f7ee75ba0bca54601a4dd7", local-server = "blake3-d3f66e47439da4007479bc10bf2dd5ae0192ca32ce2c456dfe82a51887fff5f5" }
 
 [[secrets]]
 src      = "users/dyl/home/.config/git/credentials.secret"
 audience = ["dev-3"]
-sealed   = {}
+sealed   = { dev-3 = "blake3-fa83e30051d11620d80e01472ba64920faaed7fd1be196f5b77b7aa96e874e64" }
