@@ -1,2 +1,0 @@
-# A leaf with no .nix at all: its name resolves to pkgs.hello, and this
-# home tree fans to every human on the host.

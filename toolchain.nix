@@ -82,24 +82,18 @@
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; seven sets the build reads
+          # filterCargoSources drops non-Rust files; the sets the build reads
           # must survive it: the `.proto` schemas protocol's build script
           # compiles, image/tests' ESP credential the flake's credential check
-          # puts through systemd, palm/tests' rendered documents and the compose
-          # fixture its tests resolve, hash and evaluate — one data repo, `.nix`
-          # fragments and sealed files included, under
-          # palm/tests/fixtures/compose/ — lock/tests', the data repo the lock
-          # crate authors from and the documents it holds that authoring to —
-          # protocol/pool.json and protocol/machine.json — the two documents nix
-          # reads and a pinning test holds the constants to — and every crate's
-          # nix/, the tree palm's compose tests evaluate composeLock from inside
-          # the sandbox.
+          # puts through systemd, lock/tests' data repo and the documents it
+          # holds authoring to, protocol/pool.json and protocol/machine.json —
+          # the two documents nix reads and a pinning test holds the constants
+          # to — and every crate's nix/.
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)
             || (lib.hasInfix "/image/tests/" path)
             || (lib.hasInfix "/lock/tests/" path)
-            || (lib.hasInfix "/palm/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
             || (lib.hasSuffix "/protocol/machine.json" path)
             || (lib.hasInfix "/nix/" path && lib.hasSuffix ".nix" path)
