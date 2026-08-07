@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-# `ssh`: the recipients and identities `identity` hands over are age's
-# ssh-ed25519 forms — one ed25519 key per citizen.
-age = { workspace = true, features = ["ssh"] }
 anyhow.workspace = true
 belmont-log = { path = "../services/log" }
 builder = { path = "../services/builder" }

@@ -213,7 +213,7 @@ pub struct Host {
 
 /// One placed file. `src` is tree-relative (into the pinned roots), `dst`
 /// absolute, `dirs` the ancestors created and owned like the file. A
-/// `secret` file's `src` bytes are age-sealed in the closure: activation
+/// `secret` file's `src` bytes are sealed in the closure: activation
 /// opens it into tmpfs and `dst` links there, so consumers see the same
 /// path either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
