@@ -12,7 +12,7 @@ use identity::Name;
 use serde::Deserialize;
 
 use crate::cluster::MANIFEST;
-use crate::host::{Location, carries_a_user};
+use crate::host::{Location, ROOT};
 use crate::secret::places;
 use crate::service::Service;
 use crate::tree::{self, Root, RootName};
@@ -20,7 +20,7 @@ use crate::tree::{self, Root, RootName};
 /// A machine architecture a NixOS host declares. No OS suffix — the host
 /// category supplies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum Architecture {
+pub(crate) enum Architecture {
     #[serde(rename = "x86_64")]
     X86_64,
     #[serde(rename = "aarch64")]
@@ -30,7 +30,7 @@ pub enum Architecture {
 impl Architecture {
     /// The nix double a `[nixos.hosts]` entry builds for: the architecture on
     /// Linux, derived and never written down.
-    pub fn linux_double(self) -> &'static str {
+    pub(crate) fn linux_double(self) -> &'static str {
         match self {
             Architecture::X86_64 => "x86_64-linux",
             Architecture::Aarch64 => "aarch64-linux",
@@ -40,56 +40,56 @@ impl Architecture {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Manifest {
+pub(crate) struct Manifest {
     /// `[cluster]` — the pin's source and the service tables.
-    pub cluster: Cluster,
+    pub(crate) cluster: Cluster,
     /// `[nixos]` — the hosts that hold a closure.
     #[serde(default)]
-    pub nixos: Nixos,
+    pub(crate) nixos: Nixos,
     /// `[embedded]` — reserved: parsed and validated, acted on by nothing.
     /// The slot exists so adding embedded later is not a grammar change.
     #[serde(default)]
-    pub embedded: Embedded,
+    embedded: Embedded,
     /// `[apps.<name>]` — parsed, and refused until the runtime redesign, the
     /// same slot `[cluster.app-services]` is.
     #[serde(default)]
-    pub apps: Option<toml::Table>,
+    apps: Option<toml::Table>,
 }
 
 /// `[cluster]` — what holds for the whole cluster. There is no defaults level:
 /// every host names what it gets.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Cluster {
+pub(crate) struct Cluster {
     /// The nixpkgs branch the cluster's hosts build from (`nixos-25.11`).
-    /// `palm lock` resolves it to a revision; the lock holds the resolution.
-    pub nixpkgs: String,
+    /// Authoring resolves it to a revision; the lock holds the resolution.
+    pub(crate) nixpkgs: String,
     /// The data repo's git url — where the cluster's declaration lives, and
     /// where the builder fetches BUILD revisions from. The lock carries it
     /// verbatim.
-    pub repo: String,
+    pub(crate) repo: String,
     /// `[cluster.services]` — what the cluster is.
     #[serde(default)]
-    pub services: Services,
+    pub(crate) services: Services,
     /// `[cluster.app-services]` — parsed, and refused until the runtime
     /// redesign: an app-service backs an app, and apps are refused above.
     #[serde(default, rename = "app-services")]
-    pub app_services: Option<toml::Table>,
+    app_services: Option<toml::Table>,
     /// The cluster's own relay, reserved: the key parses and `validate`
     /// refuses it by name, so a declaration reaching for it reads "not
     /// implemented".
     #[serde(default)]
-    pub relay: Option<String>,
+    relay: Option<String>,
 }
 
 /// `[cluster.services]` — every service names its hosts the same way; services
 /// with knobs extend that, none escape it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Services {
-    pub log: Option<ServiceDecl>,
-    pub object: Option<ObjectDecl>,
-    pub builder: Option<BuilderDecl>,
+pub(crate) struct Services {
+    pub(crate) log: Option<ServiceDecl>,
+    pub(crate) object: Option<ObjectDecl>,
+    pub(crate) builder: Option<BuilderDecl>,
 }
 
 impl Services {
@@ -107,8 +107,8 @@ impl Services {
 /// A service's placement: the hosts that run it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ServiceDecl {
-    pub hosts: Vec<Name>,
+pub(crate) struct ServiceDecl {
+    pub(crate) hosts: Vec<Name>,
 }
 
 /// The widest retention window a cluster may state, in days — ten years. The
@@ -122,23 +122,23 @@ const GRACE_DAYS_WIDEST: u32 = 3650;
 /// declaration is where it is written and the only place it lives.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ObjectDecl {
-    pub hosts: Vec<Name>,
+pub(crate) struct ObjectDecl {
+    pub(crate) hosts: Vec<Name>,
     #[serde(rename = "grace-days")]
-    pub grace_days: u32,
+    pub(crate) grace_days: u32,
 }
 
 /// `builder = { hosts, jobs, cores }`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BuilderDecl {
-    pub hosts: Vec<Name>,
+pub(crate) struct BuilderDecl {
+    pub(crate) hosts: Vec<Name>,
     /// nix `--max-jobs`; the default bounds rustc on the smallest host.
     #[serde(default = "default_jobs")]
-    pub jobs: u32,
+    pub(crate) jobs: u32,
     /// nix `--cores`; 0 gives each job the whole machine.
     #[serde(default = "default_cores")]
-    pub cores: u32,
+    pub(crate) cores: u32,
 }
 
 fn default_jobs() -> u32 {
@@ -152,9 +152,9 @@ fn default_cores() -> u32 {
 /// `[nixos]` — the NixOS host category.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Nixos {
+pub(crate) struct Nixos {
     #[serde(default)]
-    pub hosts: BTreeMap<Name, NixosHost>,
+    pub(crate) hosts: BTreeMap<Name, NixosHost>,
 }
 
 /// One NixOS host: where it exists, what it builds for, and its selections
@@ -162,28 +162,42 @@ pub struct Nixos {
 /// every module declares its own.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NixosHost {
-    pub location: Location,
-    pub architecture: Architecture,
+pub(crate) struct NixosHost {
+    pub(crate) location: Location,
+    pub(crate) architecture: Architecture,
     #[serde(default)]
-    pub features: Vec<RootName>,
+    pub(crate) features: Vec<RootName>,
     #[serde(default)]
-    pub settings: Vec<RootName>,
+    pub(crate) settings: Vec<RootName>,
     #[serde(default)]
-    pub users: Vec<RootName>,
+    pub(crate) users: Vec<RootName>,
 }
 
 impl NixosHost {
-    /// What the host selects, each name with the root it comes from.
-    pub fn selected(&self) -> impl Iterator<Item = (Root, &RootName)> {
-        tree::selected(&self.features, &self.settings, &self.users)
+    /// The names the host selects from `root`.
+    fn names(&self, root: Root) -> &[RootName] {
+        match root {
+            Root::Features => &self.features,
+            Root::Settings => &self.settings,
+            Root::Users => &self.users,
+        }
+    }
+
+    /// What the host selects, each name with the root it comes from, in
+    /// placement order.
+    fn selected(&self) -> impl Iterator<Item = (Root, &RootName)> {
+        Root::ALL
+            .into_iter()
+            .flat_map(|root| self.names(root).iter().map(move |name| (root, name)))
     }
 
     /// Whether the host's selections place a tree-relative `src` on it. Pure
     /// in the declaration and the path, so it answers for a file being sealed
     /// for the first time — before any lock has walked it.
-    pub fn places(&self, src: &Path) -> bool {
-        let users = carries_a_user(&self.users);
+    pub(crate) fn places(&self, src: &Path) -> bool {
+        // A `~` placement outside `users/` belongs to a principal, and every
+        // user a host declares is one: `root` is refused at the parse.
+        let users = !self.users.is_empty();
         self.selected().any(|(root, name)| {
             let unit = Path::new(root.as_str()).join(name.as_str());
             match tree::tree_of(&unit, src) {
@@ -200,9 +214,9 @@ impl NixosHost {
 /// because it has no NixOS to configure.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Embedded {
+struct Embedded {
     #[serde(default)]
-    pub hosts: BTreeMap<Name, EmbeddedHost>,
+    hosts: BTreeMap<Name, EmbeddedHost>,
 }
 
 /// One embedded host. `architecture` is free text (`xtensa` has no double to
@@ -214,9 +228,9 @@ pub struct Embedded {
 )]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EmbeddedHost {
-    pub location: Location,
-    pub architecture: String,
+struct EmbeddedHost {
+    location: Location,
+    architecture: String,
 }
 
 /// The first name that appears twice.
@@ -227,14 +241,14 @@ fn first_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a s
 
 impl Manifest {
     /// The declaration in `dir`, the cluster directory.
-    pub fn read(dir: &Path) -> Result<Self> {
+    pub(crate) fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(MANIFEST);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         Manifest::parse(&text).with_context(|| path.display().to_string())
     }
 
-    pub fn parse(text: &str) -> Result<Self> {
+    fn parse(text: &str) -> Result<Self> {
         let manifest: Manifest = toml::from_str(text).context("parsing cluster manifest")?;
         manifest.validate()?;
         Ok(manifest)
@@ -242,7 +256,7 @@ impl Manifest {
 
     /// The nixpkgs branch the cluster declares — the one manifest value a
     /// resolution is made from, read by the verb that resolves it.
-    pub fn nixpkgs(&self) -> &str {
+    pub(crate) fn nixpkgs(&self) -> &str {
         &self.cluster.nixpkgs
     }
 
@@ -258,19 +272,19 @@ impl Manifest {
         if self.apps.is_some() {
             bail!(
                 "cluster.toml declares [apps]; apps: not implemented — remove the section, \
-                 then run palm check"
+                 then re-run"
             );
         }
         if self.cluster.app_services.is_some() {
             bail!(
                 "cluster.toml declares [cluster.app-services]; app-services back apps, and \
-                 apps: not implemented — remove the section, then run palm check"
+                 apps: not implemented — remove the section, then re-run"
             );
         }
         if self.cluster.relay.is_some() {
             bail!(
                 "cluster.toml names a relay; relay: not implemented and the mesh uses n0's \
-                 default relays — remove the key, then run palm check"
+                 default relays — remove the key, then re-run"
             );
         }
         if self.cluster.nixpkgs.trim().is_empty() {
@@ -301,14 +315,14 @@ impl Manifest {
                 bail!(
                     "[cluster.services.object] declares `grace-days = 0`; the builder's \
                      durability wait is bounded by the grace window and a zero window deadlocks \
-                     it — declare at least 1, then run palm check"
+                     it — declare at least 1, then re-run"
                 );
             }
             if object.grace_days > GRACE_DAYS_WIDEST {
                 bail!(
                     "[cluster.services.object] declares `grace-days = {}`; the collector holds \
                      the window in microseconds and a wider one wraps to a window shorter than \
-                     the one declared — declare at most {GRACE_DAYS_WIDEST}, then run palm check",
+                     the one declared — declare at most {GRACE_DAYS_WIDEST}, then re-run",
                     object.grace_days
                 );
             }
@@ -340,14 +354,16 @@ impl Manifest {
             }
         }
         for (host, decl) in &self.nixos.hosts {
-            for (root, names) in [
-                ("features", &decl.features),
-                ("settings", &decl.settings),
-                ("users", &decl.users),
-            ] {
-                if let Some(dup) = first_duplicate(names.iter().map(|n| n.as_str())) {
+            for root in Root::ALL {
+                if let Some(dup) = first_duplicate(decl.names(root).iter().map(RootName::as_str)) {
                     bail!("host `{host}`: {root} lists `{dup}` twice — list each name once");
                 }
+            }
+            if decl.users.iter().any(|user| user.as_str() == ROOT) {
+                bail!(
+                    "host `{host}`: `{ROOT}` is not a user — root-owned files are placed by \
+                     absolute path; remove it from `users`, then re-run"
+                );
             }
         }
         Ok(())
@@ -581,6 +597,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("features"), "{err:#}");
+    }
+
+    /// `root` is no user: a root-owned file is placed by absolute path, which
+    /// renders with root's own ownership, so the declaration refuses the name
+    /// where it is written.
+    #[test]
+    fn root_is_no_user_a_host_declares() {
+        let err = format!(
+            "{:#}",
+            Manifest::parse(
+                r#"
+                [cluster]
+                nixpkgs = "nixos-unstable"
+                repo = "https://github.com/012-dev/fixture.git"
+                [nixos.hosts.a]
+                location = "metal"
+                architecture = "aarch64"
+                users = ["root"]
+                "#
+            )
+            .unwrap_err()
+        );
+        assert!(err.contains("`root` is not a user"), "{err}");
     }
 
     #[test]

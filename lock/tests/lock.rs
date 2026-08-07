@@ -218,7 +218,7 @@ fn a_selections_hash_is_its_content() {
         "a selection's hash covers that selection"
     );
     let err = format!("{:#}", Lock::verify(&cluster).unwrap_err());
-    assert!(err.contains("run palm lock"), "{err}");
+    assert!(err.contains("re-author the lock"), "{err}");
 }
 
 /// The cards are the seed's own, and the topology is derived from them: what
@@ -243,9 +243,9 @@ fn the_cards_are_the_seeds_and_the_topology_is_the_cards() {
 }
 
 /// A host declared after the lock was authored has no card to build with, and
-/// the refusal names the verb that mints one.
+/// the refusal names the seed the cards are minted from.
 #[test]
-fn a_host_without_a_card_names_the_verb_that_mints_one() {
+fn a_host_without_a_card_names_the_seed_that_mints_one() {
     let repo = scratch();
     let cluster = open(&repo.path().join("clusters/dev"));
     let resolutions = author(&cluster).resolutions();
@@ -261,7 +261,7 @@ fn a_host_without_a_card_names_the_verb_that_mints_one() {
 
     let err = format!("{:#}", Lock::build(&cluster, resolutions).unwrap_err());
     assert!(err.contains("dev-4"), "{err}");
-    assert!(err.contains("palm lock"), "{err}");
+    assert!(err.contains("cluster seed"), "{err}");
 }
 
 /// A sealed file's audience is its placement: the hosts whose selections carry

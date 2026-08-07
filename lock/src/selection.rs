@@ -39,7 +39,7 @@ pub struct Selection {
 pub struct Placement {
     pub src: String,
     pub path: String,
-    /// A sealed file: its `src` bytes are age-sealed in the closure, and
+    /// A sealed file: its `src` bytes are sealed in the closure, and
     /// activation opens them into tmpfs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
