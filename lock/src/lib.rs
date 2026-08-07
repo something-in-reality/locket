@@ -36,8 +36,8 @@ pub use service::{Builder, Object, Service, ServiceHosts, Services, Topology};
 pub use spec::Spec;
 pub use tree::{Root, RootName};
 
-/// The grammar this palm authors and reads. A lock declaring another version
-/// is refused, naming the palm that wrote it.
+/// The grammar this belmont authors and reads. A lock declaring another
+/// version is refused, naming both.
 pub const VERSION: u32 = 1;
 
 /// The whole lock. A key this grammar does not name is drift or a hand edit,
@@ -87,8 +87,9 @@ impl Lock {
             .map(|(name, declared)| {
                 let identity = cards.get(name).copied().with_context(|| {
                     format!(
-                        "cluster `{}` declares host `{name}` and holds no identity for it — run \
-                         palm lock, which mints the cards from the cluster seed",
+                        "cluster `{}` declares host `{name}` and holds no identity for it; the \
+                         cards are minted from the cluster seed — re-author the lock with the \
+                         seed, then re-run",
                         cluster.name()
                     )
                 })?;
@@ -134,21 +135,21 @@ impl Lock {
 
     /// The cluster's committed lock, verified: it parses, and it is the lock
     /// this declaration and this tree build under its own resolutions. The one
-    /// verification there is — `palm check` is this call, and so is the
-    /// builder's reading of a fetched revision.
+    /// verification there is — checking a working tree is this call, and so is
+    /// the builder's reading of a fetched revision.
     pub fn verify(cluster: &Cluster) -> Result<Self> {
         let path = cluster.lock_path();
         let committed = std::fs::read_to_string(&path).with_context(|| {
             format!(
-                "reading {}; every verb reads the committed lock — run palm lock to author it",
+                "reading {}; every verb reads the committed lock — author it, then re-run",
                 path.display()
             )
         })?;
         let lock = Lock::parse(&committed).with_context(|| path.display().to_string())?;
         if Lock::build(cluster, lock.resolutions())? != lock {
             bail!(
-                "{} is not the lock this declaration and tree author — run palm lock to \
-                 re-author it",
+                "{} is not the lock this declaration and tree author — re-author the lock, then \
+                 re-run",
                 path.display()
             );
         }
@@ -231,8 +232,8 @@ impl Lock {
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
-                "cluster.lock declares version {}; this palm authors version {VERSION} — run \
-                 the palm that wrote it, or run palm lock to author this grammar",
+                "cluster.lock declares version {}; this belmont authors version {VERSION} — \
+                 re-author the lock in this grammar, then re-run",
                 self.version
             );
         }
@@ -241,7 +242,7 @@ impl Lock {
                 if !self.hosts.contains_key(host.as_str()) {
                     bail!(
                         "the lock places service `{service}` on `{host}` and names no such \
-                         host — run palm lock"
+                         host — re-author the lock, then re-run"
                     );
                 }
             }
@@ -251,7 +252,7 @@ impl Lock {
                 if !self.selections(root).contains_key(selection.as_str()) {
                     bail!(
                         "host `{name}` selects `{selection}` and the lock holds no {root} of \
-                         that name — run palm lock"
+                         that name — re-author the lock, then re-run"
                     );
                 }
             }
@@ -264,7 +265,7 @@ impl Lock {
                 if !secret.audience.contains(host) {
                     bail!(
                         "`{}` is sealed to `{host}` and its audience does not name it; the \
-                         audience is derived from placement — run palm lock",
+                         audience is derived from placement — re-author the lock, then re-run",
                         secret.src
                     );
                 }
@@ -361,13 +362,10 @@ impl fmt::Display for Lock {
             writeln!(f, "\n[hosts.{name}]")?;
             row(f, WIDTH, "location", &value(&host.location)?)?;
             row(f, WIDTH, "system", &value(&host.system)?)?;
-            for (key, list) in [
-                ("features", &host.features),
-                ("settings", &host.settings),
-                ("users", &host.users),
-            ] {
-                if !list.is_empty() {
-                    row(f, WIDTH, key, &value(list)?)?;
+            for root in Root::ALL {
+                let names = host.names(root);
+                if !names.is_empty() {
+                    row(f, WIDTH, root.as_str(), &value(names)?)?;
                 }
             }
             row(f, WIDTH, "identity", &value(&host.identity)?)?;
@@ -393,7 +391,7 @@ fn row(f: &mut fmt::Formatter<'_>, width: usize, key: &str, rendered: &str) -> f
 
 /// One TOML value, inline — the rendering the grammar is written in. A value
 /// the serializer refuses is a formatting failure, not a panic.
-pub(crate) fn value<T: Serialize>(v: &T) -> Result<String, fmt::Error> {
+pub(crate) fn value<T: Serialize + ?Sized>(v: &T) -> Result<String, fmt::Error> {
     let mut out = String::new();
     v.serialize(toml::ser::ValueSerializer::new(&mut out))
         .map_err(|_| fmt::Error)?;

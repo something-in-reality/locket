@@ -3,6 +3,7 @@
 //! files it places, and a content hash over the whole of it. The walk is done
 //! once and in Rust, so nix reads the result and walks nothing.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -36,10 +37,11 @@ impl Root {
         }
     }
 
-    /// Whether a leaf under this root names a package. The convention is
-    /// `features/`' own: `pkgs.<name>` joins the host's environment.
-    fn names_packages(self) -> bool {
-        self == Root::Features
+    /// The package a leaf under this root names — the one place an
+    /// [`Item::Package`] is made. The convention is `features/`' own:
+    /// `pkgs.<name>` joins the host's environment.
+    fn package(self, name: &str) -> Option<Item> {
+        (self == Root::Features).then(|| Item::Package(name.to_string()))
     }
 }
 
@@ -75,10 +77,13 @@ impl TryFrom<String> for RootName {
             bail!(
                 "`{s}` is no selection: selection is top-level only — a nested path composes an \
                  unnamed set; make a named group in the tree whose default.nix imports what it \
-                 wants"
+                 wants, then re-run"
             )
         } else {
-            bail!("`{s}` is no selection: lowercase letters, digits and dashes");
+            bail!(
+                "`{s}` is no selection: a selection name is lowercase letters, digits and \
+                 dashes — fix the name where it is written, then re-run"
+            );
         }
     }
 }
@@ -106,25 +111,15 @@ impl std::borrow::Borrow<str> for RootName {
     }
 }
 
-/// A host's selections, each with the root that names it. The declaration and
-/// the lock both hold the three lists, and every reader wants the one sequence.
-pub(crate) fn selected<'a>(
-    features: &'a [RootName],
-    settings: &'a [RootName],
-    users: &'a [RootName],
-) -> impl Iterator<Item = (Root, &'a RootName)> {
-    [
-        (Root::Features, features),
-        (Root::Settings, settings),
-        (Root::Users, users),
-    ]
-    .into_iter()
-    .flat_map(|(root, names)| names.iter().map(move |name| (root, name)))
-}
-
 /// The placement trees a selection may carry at any depth. Everything else it
 /// holds is module or implementation.
 const TREES: [&str; 2] = ["home", "root"];
+
+/// The extension `import` resolves a fragment by.
+const NIX: &str = ".nix";
+
+/// The fragment `import <dir>` resolves a directory through.
+const DEFAULT: &str = "default.nix";
 
 /// The derivation context of a selection's content hash. A hash moves when the
 /// selection's bytes or paths move, and never otherwise.
@@ -142,7 +137,13 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
              select a name that exists"
         );
     }
-    let Fragments { modules, packages } = fragments(repo, &dir, name.as_str(), root)?;
+    let (mut modules, mut packages) = (Vec::new(), Vec::new());
+    for item in items(repo, &dir, name.as_str(), root)? {
+        match item {
+            Item::Module(path) => modules.push(path),
+            Item::Package(name) => packages.push(name),
+        }
+    }
     Ok(Selection {
         hash: content(repo, &dir)?,
         modules,
@@ -151,123 +152,94 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
     })
 }
 
-/// What a directory contributes to its selection: the fragments nix imports,
-/// and the packages the leaf convention names.
-#[derive(Default)]
-struct Fragments {
-    modules: Vec<String>,
-    packages: Vec<String>,
+/// What the walk classifies a selection's tree to: a module nix imports,
+/// tree-relative, or a package name nix resolves against `pkgs`. A
+/// [`Selection`]'s two lists are these, partitioned.
+enum Item {
+    Module(String),
+    Package(String),
 }
 
-impl FromIterator<Fragments> for Fragments {
-    fn from_iter<I: IntoIterator<Item = Fragments>>(parts: I) -> Self {
-        parts
-            .into_iter()
-            .fold(Fragments::default(), |mut all, part| {
-                all.modules.extend(part.modules);
-                all.packages.extend(part.packages);
-                all
-            })
-    }
-}
-
-/// The structural rule, held at any depth: a directory whose only `.nix` is
+/// Classify `dir` and everything below it nix reads, in walk order. The
+/// structural rule, held at any depth: a directory whose only `.nix` is
 /// `default.nix` (or none at all) is a leaf and takes its own name; one
 /// holding several is a group, importing every fragment it holds and walking
 /// every subdirectory. A leaf's subdirectories are implementation, its
 /// `default.nix` importing what it wants. `home/` and `root/` are placement
 /// wherever they sit.
-///
-/// Under `features/` a leaf's name is a package: `pkgs.<name>` is added to the
-/// host's environment. An empty `.nix` names one too — it declares the package
-/// and nothing else, so there is nothing to import.
-fn fragments(repo: &Path, dir: &Path, name: &str, root: Root) -> Result<Fragments> {
-    let Entries { nix, subdirs } = Entries::read(dir)?;
-    let leaf = nix.iter().all(|fragment| fragment.name == "default.nix");
+fn items(repo: &Path, dir: &Path, name: &str, root: Root) -> Result<Vec<Item>> {
+    let (fragments, subdirs) = read(dir)?;
+    let leaf = fragments.iter().all(|path| named(path) == DEFAULT);
 
-    let mut here = Fragments::default();
-    for fragment in &nix {
-        if empty(&fragment.path)? {
-            // An empty fragment imports to nothing. Under features/ it is the
-            // package declaration; anywhere else it declares nothing at all.
-            if root.names_packages() && fragment.name != "default.nix" {
-                here.packages
-                    .push(fragment.name.trim_end_matches(".nix").to_string());
+    let mut found = Vec::new();
+    for path in &fragments {
+        if empty(path)? {
+            // An empty fragment imports to nothing. Under features/ a named
+            // one is the package declaration and the whole of what it holds.
+            let fragment = named(path);
+            if fragment != DEFAULT {
+                found.extend(root.package(fragment.trim_end_matches(NIX)));
             }
         } else if leaf {
             // The directory is what nix imports: `import <dir>` resolves the
             // `default.nix` this is.
-            here.modules.push(relative(repo, dir)?);
+            found.push(Item::Module(relative(repo, dir)?));
         } else {
-            here.modules.push(relative(repo, &fragment.path)?);
+            found.push(Item::Module(relative(repo, path)?));
         }
     }
     if leaf {
-        if root.names_packages() {
-            here.packages.push(name.to_string());
-        }
-        return Ok(here);
+        found.extend(root.package(name));
+        return Ok(found);
     }
-    let below: Fragments = subdirs
-        .iter()
-        .map(|subdir| fragments(repo, &subdir.path, &subdir.name, root))
-        .collect::<Result<_>>()?;
-    Ok([here, below].into_iter().collect())
-}
-
-/// One directory entry the walk reads: its name, and its path.
-struct Entry {
-    name: String,
-    path: PathBuf,
-}
-
-/// A directory as the walk reads it: the `.nix` fragments it holds and the
-/// subdirectories below it, each sorted by name. Placement trees and whatever
-/// nix does not read are left out.
-struct Entries {
-    nix: Vec<Entry>,
-    subdirs: Vec<Entry>,
-}
-
-impl Entries {
-    /// Read `dir`. A link is a fragment exactly when it is named `.nix` —
-    /// `import` resolves it — and refused by name otherwise.
-    fn read(dir: &Path) -> Result<Self> {
-        let mut read: Vec<_> = std::fs::read_dir(dir)
-            .with_context(|| format!("reading {}", dir.display()))?
-            .collect::<std::io::Result<_>>()
-            .with_context(|| format!("reading {}", dir.display()))?;
-        read.sort_by_key(std::fs::DirEntry::file_name);
-
-        let mut entries = Entries {
-            nix: Vec::new(),
-            subdirs: Vec::new(),
-        };
-        for entry in read {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let placement = TREES.contains(&name.as_str());
-            let kind = entry
-                .file_type()
-                .with_context(|| format!("reading {}", path.display()))?;
-            if kind.is_symlink() && !name.ends_with(".nix") && !placement {
-                bail!(
-                    "{}: `{name}` is a link — a fragment is named `.nix` and a subtree is a \
-                     directory, and nix reads neither through a link",
-                    dir.display()
-                );
-            }
-            if placement {
-                continue;
-            }
-            if name.ends_with(".nix") {
-                entries.nix.push(Entry { name, path });
-            } else if path.is_dir() {
-                entries.subdirs.push(Entry { name, path });
-            }
-        }
-        Ok(entries)
+    for subdir in &subdirs {
+        found.extend(items(repo, subdir, &named(subdir), root)?);
     }
+    Ok(found)
+}
+
+/// The `.nix` fragments and the subdirectories `dir` holds, each sorted by
+/// name. A link is a fragment exactly when it is named `.nix` — `import`
+/// resolves it — and refused by name otherwise.
+fn read(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<_>>()
+        .with_context(|| format!("reading {}", dir.display()))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+
+    let (mut fragments, mut subdirs) = (Vec::new(), Vec::new());
+    for entry in entries {
+        let path = entry.path();
+        let name = named(&path);
+        let placement = TREES.contains(&&*name);
+        let fragment = name.ends_with(NIX);
+        let kind = entry
+            .file_type()
+            .with_context(|| format!("reading {}", path.display()))?;
+        if kind.is_symlink() && !fragment && !placement {
+            bail!(
+                "{}: `{name}` is a link; a fragment is named `.nix` and a subtree is a \
+                 directory, and nix reads neither through a link — replace the link with what \
+                 it names, then re-run",
+                dir.display()
+            );
+        }
+        if placement {
+            continue;
+        }
+        if fragment {
+            fragments.push(path);
+        } else if path.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    Ok((fragments, subdirs))
+}
+
+/// A path's final component, as the walk names it.
+fn named(path: &Path) -> Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// Whether a `.nix` fragment holds nothing to import.

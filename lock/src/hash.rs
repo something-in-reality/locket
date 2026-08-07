@@ -5,7 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// The algorithm every hash in the grammar is written under, and the separator
@@ -33,12 +33,13 @@ impl FromStr for Hash {
     type Err = anyhow::Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        let digest = text.strip_prefix(PREFIX).with_context(|| {
-            format!("`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters")
-        })?;
         let mut bytes = [0u8; 32];
+        let digest = text.strip_prefix(PREFIX).unwrap_or_default();
         if hex::decode_to_slice(digest, &mut bytes).is_err() {
-            bail!("`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters");
+            bail!(
+                "`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters — re-author \
+                 the lock, then re-run"
+            );
         }
         Ok(Hash(bytes))
     }

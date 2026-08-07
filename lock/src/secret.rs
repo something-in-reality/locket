@@ -68,7 +68,9 @@ pub(crate) fn carried(hosts: &BTreeMap<Name, Host>, selections: &Selections) -> 
 /// The sealed files one host carries: the placements of its selections that
 /// land on it.
 fn sealed<'a>(host: &'a Host, selections: &'a Selections) -> impl Iterator<Item = &'a str> {
-    let users = host.carries_a_user();
+    // A `~` placement outside `users/` belongs to a principal, and every user
+    // a host declares is one: `root` is refused at the parse.
+    let users = !host.users.is_empty();
     host.selected()
         .filter_map(|(root, name)| Some((root, selections.get(&root)?.get(name.as_str())?)))
         .flat_map(move |(root, walked)| {

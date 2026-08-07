@@ -55,8 +55,8 @@ pub struct Fetch<'a> {
 
 /// One placed file, resolved: the bytes, the destination, the principal that
 /// owns both, and the ancestors created on the way. Mode follows what the file
-/// is — a placed file is a link into the store, and `belmont-secrets` sets the
-/// mode as it opens a sealed one into tmpfs.
+/// is — a placed file is a link into the store, and the daemon sets the mode
+/// as it opens a sealed one into tmpfs.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct File<'a> {
     pub src: &'a str,
@@ -111,7 +111,10 @@ impl Lock {
     /// and a host it does not name is a refusal.
     pub fn spec<'a>(&'a self, host: &'a Name) -> Result<Spec<'a>> {
         let declared = self.hosts().get(host).with_context(|| {
-            format!("the lock declares no host `{host}`; name one it holds, or run palm lock")
+            format!(
+                "the lock declares no host `{host}` — name a host the lock holds, or declare \
+                 `{host}` in cluster.toml and re-author the lock, then re-run"
+            )
         })?;
         let services = self.services();
         let holds = |service| {
@@ -142,7 +145,11 @@ impl Lock {
             modules,
             packages,
             files: self.placed(host, declared)?,
-            persist: declared.carriers().iter().map(|user| home(user)).collect(),
+            persist: declared
+                .users
+                .iter()
+                .map(|user| home(user.as_str()))
+                .collect(),
             services: Services {
                 log: holds(Service::Log),
                 object: services
@@ -177,16 +184,14 @@ impl Lock {
     /// one source per destination. The lock holds every host to this as it
     /// validates, so a lock that cannot compose never parses.
     pub(crate) fn placed<'a>(&'a self, host: &Name, declared: &'a Host) -> Result<Vec<File<'a>>> {
-        let carried = declared.carriers();
         let mut files = Vec::new();
         for (root, name) in declared.selected() {
             let selection = self.selection(host, root, name)?;
             // A user's own tree is placed for that user alone; any other is
             // placed for every user the host carries.
-            let own = [name.as_str()];
-            let carriers: &[&str] = match root {
-                Root::Users => &own,
-                _ => &carried,
+            let carriers: &[RootName] = match root {
+                Root::Users => std::slice::from_ref(name),
+                _ => &declared.users,
             };
             files.extend(
                 selection
@@ -213,19 +218,11 @@ impl Lock {
     /// One of a host's selections, as the walk found it.
     fn selection(&self, host: &Name, root: Root, name: &RootName) -> Result<&Selection> {
         self.selections(root).get(name.as_str()).with_context(|| {
-            format!("host `{host}` selects `{name}` and the lock walked no such {root}")
+            format!(
+                "host `{host}` selects `{name}` and the lock walked no such {root} — re-author \
+                 the lock, then re-run"
+            )
         })
-    }
-}
-
-impl Host {
-    /// The non-root users a `~` placement outside `users/` is placed for.
-    fn carriers(&self) -> Vec<&str> {
-        self.users
-            .iter()
-            .map(RootName::as_str)
-            .filter(|user| *user != ROOT)
-            .collect()
     }
 }
 
@@ -237,11 +234,12 @@ fn home(user: &str) -> String {
 /// Resolve one placement onto the host: a `~` for each carrier, an absolute
 /// path once. Ownership follows the tree — a home file belongs to its user, a
 /// root file to root — and mode follows what the file is.
-fn place<'a>(placed: &'a Placement, carriers: &[&'a str]) -> Vec<File<'a>> {
+fn place<'a>(placed: &'a Placement, carriers: &'a [RootName]) -> Vec<File<'a>> {
     match placed.path.strip_prefix("~/") {
         Some(sub) => carriers
             .iter()
             .map(|user| {
+                let user = user.as_str();
                 let base = home(user);
                 File {
                     src: &placed.src,

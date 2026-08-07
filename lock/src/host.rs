@@ -9,10 +9,10 @@ use std::fmt;
 use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
-use crate::tree::{self, Root, RootName};
+use crate::tree::{Root, RootName};
 
-/// The superuser: the owner of an absolute placement, and the one `users`
-/// entry that carries no home of its own.
+/// The superuser: the owner of an absolute placement, and the name a host's
+/// `users` refuses.
 pub(crate) const ROOT: &str = "root";
 
 /// A host as the lock states it: where it is, what it builds for, what it
@@ -28,8 +28,8 @@ pub struct Host {
     pub features: Vec<RootName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<RootName>,
-    /// The non-root users on the host. Each carries a persisted home, which
-    /// the spec derives from this list.
+    /// The users on the host. Each carries a persisted home, which the spec
+    /// derives from this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<RootName>,
     /// The host's card: its endpoint id, minted from the cluster seed.
@@ -37,22 +37,22 @@ pub struct Host {
 }
 
 impl Host {
-    /// What the host selects, each name with the root it comes from.
+    /// The names the host selects from `root`.
+    pub fn names(&self, root: Root) -> &[RootName] {
+        match root {
+            Root::Features => &self.features,
+            Root::Settings => &self.settings,
+            Root::Users => &self.users,
+        }
+    }
+
+    /// What the host selects, each name with the root it comes from, in
+    /// placement order.
     pub fn selected(&self) -> impl Iterator<Item = (Root, &RootName)> {
-        tree::selected(&self.features, &self.settings, &self.users)
+        Root::ALL
+            .into_iter()
+            .flat_map(|root| self.names(root).iter().map(move |name| (root, name)))
     }
-
-    /// Whether the host carries a non-root user — the principal a `~`
-    /// placement outside `users/` belongs to.
-    pub fn carries_a_user(&self) -> bool {
-        carries_a_user(&self.users)
-    }
-}
-
-/// Whether a `users` list names a principal a `~` placement outside `users/`
-/// belongs to. The declaration and the lock both hold such a list.
-pub(crate) fn carries_a_user(users: &[RootName]) -> bool {
-    users.iter().any(|user| user.as_str() != ROOT)
 }
 
 /// Where a host exists: a machine whose disk belmont writes, or an instance
@@ -86,7 +86,7 @@ impl std::str::FromStr for Provider {
             GCP => Ok(Provider::Gcp),
             other => anyhow::bail!(
                 "a location names cloud `{other}`; `{GCP}` is the one provider belmont names — \
-                 fix the location in cluster.toml, then run palm lock"
+                 fix the location in cluster.toml, then re-run"
             ),
         }
     }
@@ -173,7 +173,7 @@ impl<'de> Deserialize<'de> for Location {
                 Err(E::custom(format!(
                     "location = \"{value}\"; the one bare location is \"{METAL}\" and a cloud \
                      host is a table tagged `{CLOUD}` — fix the location in cluster.toml, then \
-                     run palm lock"
+                     re-run"
                 )))
             }
 
@@ -193,7 +193,7 @@ impl<'de> Deserialize<'de> for Location {
                 let provider = provider.ok_or_else(|| {
                     serde::de::Error::custom(format!(
                         "a location table names no `{CLOUD}`; a cloud host tags its table \
-                         `{CLOUD} = \"<provider>\"` — fix cluster.toml, then run palm lock"
+                         `{CLOUD} = \"<provider>\"` — fix cluster.toml, then re-run"
                     ))
                 })?;
                 Ok(Location::Cloud { provider, fields })
