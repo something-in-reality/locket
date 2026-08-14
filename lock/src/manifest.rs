@@ -12,7 +12,7 @@ use identity::Name;
 use serde::Deserialize;
 
 use crate::cluster::MANIFEST;
-use crate::host::{Location, ROOT};
+use crate::host::{Location, Selects, UserName};
 use crate::secret::places;
 use crate::service::Service;
 use crate::tree::{self, Root, RootName};
@@ -170,41 +170,32 @@ pub(crate) struct NixosHost {
     #[serde(default)]
     pub(crate) settings: Vec<RootName>,
     #[serde(default)]
-    pub(crate) users: Vec<RootName>,
+    pub(crate) users: Vec<UserName>,
+}
+
+impl Selects for NixosHost {
+    fn features(&self) -> &[RootName] {
+        &self.features
+    }
+
+    fn settings(&self) -> &[RootName] {
+        &self.settings
+    }
+
+    fn users(&self) -> &[UserName] {
+        &self.users
+    }
 }
 
 impl NixosHost {
-    /// The names the host selects from `root`.
-    fn names(&self, root: Root) -> &[RootName] {
-        match root {
-            Root::Features => &self.features,
-            Root::Settings => &self.settings,
-            Root::Users => &self.users,
-        }
-    }
-
-    /// What the host selects, each name with the root it comes from, in
-    /// placement order.
-    fn selected(&self) -> impl Iterator<Item = (Root, &RootName)> {
-        Root::ALL
-            .into_iter()
-            .flat_map(|root| self.names(root).iter().map(move |name| (root, name)))
-    }
-
     /// Whether the host's selections place a tree-relative `src` on it. Pure
     /// in the declaration and the path, so it answers for a file being sealed
     /// for the first time — before any lock has walked it.
     pub(crate) fn places(&self, src: &Path) -> bool {
-        // A `~` placement outside `users/` belongs to a principal, and every
-        // user a host declares is one: `root` is refused at the parse.
-        let users = !self.users.is_empty();
-        self.selected().any(|(root, name)| {
-            let unit = Path::new(root.as_str()).join(name.as_str());
-            match tree::tree_of(&unit, src) {
-                Some(("home", _)) => places(root, "~", users),
-                Some(_) => true,
-                None => false,
-            }
+        self.selected().any(|selected| {
+            let unit = Path::new(selected.root.as_str()).join(selected.name.as_str());
+            tree::tree_of(&unit, src)
+                .is_some_and(|(tree, _)| places(selected.root, tree, !selected.carriers.is_empty()))
         })
     }
 }
@@ -288,15 +279,15 @@ impl Manifest {
             );
         }
         if self.cluster.nixpkgs.trim().is_empty() {
-            bail!("[cluster] nixpkgs is empty — name the branch the hosts build from");
+            bail!("[cluster] nixpkgs is empty — name the branch the hosts build from, then re-run");
         }
         if self.cluster.repo.trim().is_empty() {
-            bail!("[cluster] repo is empty — name the data repo's git url");
+            bail!("[cluster] repo is empty — name the data repo's git url, then re-run");
         }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
             bail!(
                 "cluster.toml declares no hosts; a cluster is the hosts it names — add a \
-                 [nixos.hosts.<name>] table"
+                 [nixos.hosts.<name>] table, then re-run"
             );
         }
         if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
@@ -307,7 +298,7 @@ impl Manifest {
         }) {
             bail!(
                 "`{name}` is declared in both [nixos.hosts] and [embedded.hosts]; a host \
-                 belongs to one — drop the declaration that does not apply"
+                 belongs to one — drop the declaration that does not apply, then re-run"
             );
         }
         if let Some(object) = &self.cluster.services.object {
@@ -331,39 +322,36 @@ impl Manifest {
             if hosts.is_empty() {
                 bail!(
                     "service `{service}` names no host; a declared service runs somewhere — \
-                     name a host, or drop the service"
+                     name a host, or drop the service, then re-run"
                 );
             }
             if !service.replicated() && hosts.len() > 1 {
                 bail!(
                     "service `{service}` names {} hosts; multiple hosts for {service}: not \
-                     implemented — name exactly one",
+                     implemented — name exactly one, then re-run",
                     hosts.len()
                 );
             }
             if let Some(dup) = first_duplicate(hosts.iter().map(|h| h.as_str())) {
-                bail!("service `{service}` names `{dup}` twice — list each host once");
+                bail!("service `{service}` names `{dup}` twice — list each host once, then re-run");
             }
             for host in hosts {
                 if !self.nixos.hosts.contains_key(host.as_str()) {
                     bail!(
                         "service `{service}` names host `{host}` and [nixos.hosts] declares no \
-                         such host — declare it, or name one that is declared"
+                         such host — declare it, or name one that is declared, then re-run"
                     );
                 }
             }
         }
         for (host, decl) in &self.nixos.hosts {
             for root in Root::ALL {
-                if let Some(dup) = first_duplicate(decl.names(root).iter().map(RootName::as_str)) {
-                    bail!("host `{host}`: {root} lists `{dup}` twice — list each name once");
+                if let Some(dup) = first_duplicate(decl.names(root).map(RootName::as_str)) {
+                    bail!(
+                        "host `{host}`: {root} lists `{dup}` twice — list each name once, then \
+                         re-run"
+                    );
                 }
-            }
-            if decl.users.iter().any(|user| user.as_str() == ROOT) {
-                bail!(
-                    "host `{host}`: `{ROOT}` is not a user — root-owned files are placed by \
-                     absolute path; remove it from `users`, then re-run"
-                );
             }
         }
         Ok(())

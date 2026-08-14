@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Name;
 
+use crate::Hash;
 use crate::manifest::Manifest;
 
 /// The file a cluster's lock is written to.
@@ -16,6 +17,8 @@ const LOCK: &str = "cluster.lock";
 pub(crate) const MANIFEST: &str = "cluster.toml";
 /// The directory a data repo holds its clusters in.
 const CLUSTERS: &str = "clusters";
+/// The directory a cluster commits its rewrapped blobs to.
+const SECRETS: &str = "secrets";
 
 /// A cluster, opened: the data repo it sits in, its name, and its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +39,7 @@ impl Cluster {
         if !dir.join(MANIFEST).is_file() {
             bail!(
                 "{} holds no {MANIFEST}; every verb takes a cluster directory — pass \
-                 --cluster <repo>/{CLUSTERS}/<name>",
+                 --cluster <repo>/{CLUSTERS}/<name>, then re-run",
                 dir.display()
             );
         }
@@ -46,7 +49,7 @@ impl Cluster {
             .ok_or_else(|| {
                 anyhow!(
                     "{} has no final path component to name the cluster — pass \
-                     --cluster <repo>/{CLUSTERS}/<name>",
+                     --cluster <repo>/{CLUSTERS}/<name>, then re-run",
                     dir.display()
                 )
             })?
@@ -58,7 +61,7 @@ impl Cluster {
             (Some(c), Some(repo)) if c == CLUSTERS => repo.to_path_buf(),
             _ => bail!(
                 "{} does not sit under {CLUSTERS}/; a cluster is <repo>/{CLUSTERS}/<name> — pass \
-                 a directory inside the data repo",
+                 a directory inside the data repo, then re-run",
                 dir.display()
             ),
         };
@@ -100,6 +103,13 @@ impl Cluster {
         self.dir.join(LOCK)
     }
 
+    /// Where the cluster commits a sealed blob: `<dir>/secrets/<hash>`. The
+    /// one spelling of the layout the lock's hashes address and the builder
+    /// ingests from.
+    pub fn secret_path(&self, hash: Hash) -> PathBuf {
+        self.dir.join(SECRETS).join(hash.to_string())
+    }
+
     /// The nixpkgs branch the declaration names — the one value a pin is
     /// resolved from, and the only reason a verb reads the declaration.
     pub fn nixpkgs(&self) -> Result<String> {
@@ -123,5 +133,30 @@ impl Cluster {
     /// The cluster's declaration. The crate's one reader of it.
     pub(crate) fn manifest(&self) -> Result<Manifest> {
         Manifest::read(&self.dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layout is one spelling: a cluster commits a blob at
+    /// `clusters/<name>/secrets/<hash>`, which the lock's hashes address and
+    /// the builder ingests from.
+    #[test]
+    fn a_blob_is_committed_under_its_clusters_secrets() {
+        let repo = tempfile::tempdir().expect("tempdir");
+        let dir = repo.path().join("clusters/dev");
+        std::fs::create_dir_all(&dir).expect("the cluster directory");
+        std::fs::write(dir.join(MANIFEST), "").expect("the declaration");
+        let cluster = Cluster::open(&dir).expect("the cluster");
+        let hash = Hash::of(b"a sealed blob");
+        assert!(
+            cluster
+                .secret_path(hash)
+                .ends_with(format!("clusters/dev/secrets/{hash}")),
+            "{}",
+            cluster.secret_path(hash).display()
+        );
     }
 }

@@ -10,8 +10,8 @@ use anyhow::{Context, Result, bail};
 use identity::Name;
 use serde::Serialize;
 
-use crate::host::{Host, ROOT};
-use crate::selection::Placement;
+use crate::host::{Host, ROOT, Selects, UserName};
+use crate::selection::{Destination, Placement};
 use crate::{Location, Lock, Root, RootName, Selection, Service};
 
 /// The mode an ancestor directory is created with: one a placement makes under
@@ -125,8 +125,8 @@ impl Lock {
 
         let mut modules = Vec::new();
         let mut packages = BTreeSet::new();
-        for (root, name) in declared.selected() {
-            let selection = self.selection(host, root, name)?;
+        for selected in declared.selected() {
+            let selection = self.selection(host, selected.root, selected.name)?;
             modules.extend(selection.modules.iter().map(String::as_str));
             packages.extend(selection.packages.iter().map(String::as_str));
         }
@@ -145,11 +145,7 @@ impl Lock {
             modules,
             packages,
             files: self.placed(host, declared)?,
-            persist: declared
-                .users
-                .iter()
-                .map(|user| home(user.as_str()))
-                .collect(),
+            persist: declared.users.iter().map(home).collect(),
             services: Services {
                 log: holds(Service::Log),
                 object: services
@@ -185,19 +181,13 @@ impl Lock {
     /// validates, so a lock that cannot compose never parses.
     pub(crate) fn placed<'a>(&'a self, host: &Name, declared: &'a Host) -> Result<Vec<File<'a>>> {
         let mut files = Vec::new();
-        for (root, name) in declared.selected() {
-            let selection = self.selection(host, root, name)?;
-            // A user's own tree is placed for that user alone; any other is
-            // placed for every user the host carries.
-            let carriers: &[RootName] = match root {
-                Root::Users => std::slice::from_ref(name),
-                _ => &declared.users,
-            };
+        for selected in declared.selected() {
+            let selection = self.selection(host, selected.root, selected.name)?;
             files.extend(
                 selection
                     .files
                     .iter()
-                    .flat_map(|placed| place(placed, carriers)),
+                    .flat_map(|placed| place(placed, selected.carriers)),
             );
         }
 
@@ -206,7 +196,8 @@ impl Lock {
             if let Some(other) = taken.insert(file.dst.as_str(), file.src) {
                 bail!(
                     "host `{host}`: `{}` is placed twice, by {other} and {}; a destination \
-                     takes one source — drop one of the two selections in cluster.toml",
+                     takes one source — drop one of the two selections in cluster.toml, then \
+                     re-run",
                     file.dst,
                     file.src
                 );
@@ -227,24 +218,23 @@ impl Lock {
 }
 
 /// A user's home — the one place the path is spelled.
-fn home(user: &str) -> String {
+fn home(user: &UserName) -> String {
     format!("/home/{user}")
 }
 
-/// Resolve one placement onto the host: a `~` for each carrier, an absolute
-/// path once. Ownership follows the tree — a home file belongs to its user, a
-/// root file to root — and mode follows what the file is.
-fn place<'a>(placed: &'a Placement, carriers: &'a [RootName]) -> Vec<File<'a>> {
-    match placed.path.strip_prefix("~/") {
-        Some(sub) => carriers
+/// Resolve one placement onto the host: a home destination for each carrier,
+/// an absolute one once. Ownership follows the tree — a home file belongs to
+/// its user, a root file to root — and mode follows what the file is.
+fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
+    match &placed.path {
+        Destination::Home(sub) => carriers
             .iter()
             .map(|user| {
-                let user = user.as_str();
                 let base = home(user);
                 File {
                     src: &placed.src,
                     dst: format!("{base}/{sub}"),
-                    owner: user,
+                    owner: user.as_str(),
                     group: USERS,
                     dirs: ancestors(sub)
                         .map(|dir| Directory {
@@ -256,12 +246,12 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [RootName]) -> Vec<File<'a>> {
                 }
             })
             .collect(),
-        None => vec![File {
+        Destination::Root(sub) => vec![File {
             src: &placed.src,
-            dst: placed.path.clone(),
+            dst: format!("/{sub}"),
             owner: ROOT,
             group: ROOT,
-            dirs: ancestors(placed.path.trim_start_matches('/'))
+            dirs: ancestors(sub)
                 // The top-level directory (/etc, /var, …) pre-exists.
                 .skip(1)
                 .map(|dir| Directory {

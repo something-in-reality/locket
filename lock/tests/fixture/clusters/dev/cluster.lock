@@ -19,7 +19,7 @@ files    = [
 ]
 
 [settings.tuning]
-hash     = "blake3-48971c5d48cb9210461e11780a66636964f0166541fc0eb1eecf7d3e61c5ce0f"
+hash     = "blake3-7c301e9d6288064603210acc598ed20dcee4b3f728d5c0fe9197a5d1083b001c"
 modules  = ["settings/tuning"]
 files    = [
   { src = "settings/tuning/root/etc/issue", path = "/etc/issue" },
@@ -27,7 +27,7 @@ files    = [
 ]
 
 [users.dyl]
-hash     = "blake3-6669c0bc672bb41eb09e1d0b7c3fabc9b8b07dd4b2abf693c707cbd5ac14436c"
+hash     = "blake3-f8f81549e713b2ee1d365cc14735113acfdb217ad6ad21e9f04ac3a62195fc4e"
 modules  = ["users/dyl"]
 files    = [
   { src = "users/dyl/home/.config/git/config", path = "~/.config/git/config" },
@@ -64,9 +64,9 @@ identity = "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
 [[secrets]]
 src      = "settings/tuning/root/var/lib/secrets/token.secret"
 audience = ["dev-3", "local-server"]
-sealed   = { dev-3 = "blake3-f8a3bfaec9b7bf6c33d5897b9e223d4196601c1403f7ee75ba0bca54601a4dd7", local-server = "blake3-d3f66e47439da4007479bc10bf2dd5ae0192ca32ce2c456dfe82a51887fff5f5" }
+sealed   = { dev-3 = "blake3-05c4f7f7853a115779c452290af7447ab34ba5f4cb6846fc9061070b33a862af", local-server = "blake3-bccb5a6b3ee00ed6cacb5d74885e30729ee57a8526fb1d75dd41dccae6e63907" }
 
 [[secrets]]
 src      = "users/dyl/home/.config/git/credentials.secret"
 audience = ["dev-3"]
-sealed   = { dev-3 = "blake3-fa83e30051d11620d80e01472ba64920faaed7fd1be196f5b77b7aa96e874e64" }
+sealed   = { dev-3 = "blake3-68d423dc5aad8b231d177f22df5677c182a344bd30502266bcc2a063c9ca0b25" }

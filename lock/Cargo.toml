@@ -17,7 +17,4 @@ toml.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-# The fixture's sealed table is minted through the real rewrap, so the suite
-# authors it the way the verb does.
-secrets.workspace = true
 tempfile.workspace = true

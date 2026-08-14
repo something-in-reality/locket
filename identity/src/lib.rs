@@ -159,7 +159,8 @@ impl Seed<Root> {
             bail!(
                 "no seed at {p}; every verb but check takes the 32-byte hex root of trust — \
                  generate it once:\n  \
-                 (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > {p})",
+                 (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > {p})\n\
+                 then re-run",
                 p = path.display()
             );
         }
@@ -169,14 +170,15 @@ impl Seed<Root> {
         let bytes: [u8; 32] = hex::decode(text.trim())
             .with_context(|| {
                 format!(
-                    "{} is not hex; the seed is 64 hex characters — generate a new one",
+                    "{} is not hex; the seed is 64 hex characters — generate a new one, then \
+                     re-run",
                     path.display()
                 )
             })?
             .try_into()
             .map_err(|b: Vec<u8>| {
                 anyhow!(
-                    "{} decodes to {} bytes; the seed is 32 — generate a new one",
+                    "{} decodes to {} bytes; the seed is 32 — generate a new one, then re-run",
                     path.display(),
                     b.len()
                 )

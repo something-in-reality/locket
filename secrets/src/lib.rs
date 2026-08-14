@@ -16,4 +16,4 @@ mod rewrap;
 
 pub use cache::Cache;
 pub use envelope::{open, seal};
-pub use rewrap::{Blob, path, rewrap};
+pub use rewrap::{Blob, rewrap};
