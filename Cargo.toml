@@ -6,6 +6,7 @@ members = [
   "secrets",
   "protocol",
   "mesh",
+  "proc",
   "image",
   "services/log",
   "services/object",
@@ -26,6 +27,7 @@ name = "belmont"
 builder = { path = "services/builder" }
 identity = { path = "identity" }
 lock = { path = "lock" }
+proc = { path = "proc" }
 protocol = { path = "protocol" }
 secrets = { path = "secrets" }
 serde = { version = "1", features = ["derive"] }
