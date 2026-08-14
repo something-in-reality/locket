@@ -68,13 +68,9 @@
         overlays = [ rust-overlay.overlays.default ];
       };
 
-      toolchain = pkgs.rust-bin.stable."1.96.0".minimal.override {
-        extensions = [
-          "rustfmt"
-          "clippy"
-          "rust-analyzer"
-        ];
-      };
+      # The toolchain is rust-toolchain.toml's, the one spelling rustup reads
+      # too: a bare cargo outside this shell resolves the same rustc.
+      toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
       # One arg set feeds the dep cache, the packages, and the checks, so
@@ -131,11 +127,6 @@
             toolchain
             pkgs.cargo-nextest
             pkgs.sccache
-            # The cloud module shells out to it, the way it shells out to nix.
-            pkgs.opentofu
-            # `gcloud auth application-default login` is what puts the ADC
-            # credential where the cloud module's REST calls read it.
-            pkgs.google-cloud-sdk
           ]
           ++ config.workspace.tools;
           # One warm compiler cache under every checkout; targets stay per-worktree.

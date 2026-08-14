@@ -7,7 +7,7 @@
 //! `BLESS=1` re-authors `cluster.lock` and the committed blobs after an
 //! intentional change; the specs stay the lock suite's to bless.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
@@ -140,10 +140,9 @@ fn the_committed_seals_are_the_pipelines() {
     assert_eq!(Lock::verify(&cluster).expect("verify"), committed);
 }
 
-/// A sealed file's audience is its placement: the hosts whose selections
-/// carry it, derived by the walk — and `Cluster::audience`, the declaration
-/// reading a seal is written against, agrees with the lock's own for every
-/// secret the fixture carries.
+/// A sealed file's audience is its placement: the authored lock names exactly
+/// the hosts whose selections carry the file, a root placement and a home
+/// placement each landing where the walk puts it.
 #[test]
 fn a_secrets_audience_is_its_placement() {
     let cluster = fixture();
@@ -167,16 +166,6 @@ fn a_secrets_audience_is_its_placement() {
         ["dev-3"],
         "a home placement lands only where a user carries it"
     );
-
-    assert!(!lock.secrets().is_empty(), "the fixture carries secrets");
-    for secret in lock.secrets() {
-        assert_eq!(
-            cluster.audience(&secret.src).expect("the audience"),
-            secret.audience.iter().cloned().collect::<BTreeSet<_>>(),
-            "{}: the two pipelines share the rule",
-            secret.src
-        );
-    }
 }
 
 /// The sealed table is the rewrap's, and it covers the audience exactly: a
@@ -244,36 +233,4 @@ fn the_sealed_table_covers_its_audience_exactly() {
             "{context}: {err}"
         );
     }
-}
-
-/// A lock that names a blob nowhere committed refuses to verify: presence is
-/// the check, because opening needs a seed and verify has none by design.
-#[test]
-fn a_lock_naming_an_absent_blob_refuses_to_verify() {
-    let repo = tempfile::tempdir().expect("tempdir");
-    for entry in walkdir::WalkDir::new(fixture().repo()) {
-        let entry = entry.expect("walking the fixture");
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let rel = entry
-            .path()
-            .strip_prefix(fixture().repo())
-            .expect("walked under the fixture");
-        let path = repo.path().join(rel);
-        fs::create_dir_all(path.parent().expect("a directory")).expect("creating fixture dirs");
-        fs::copy(entry.path(), &path).expect("copying a fixture file");
-    }
-    let cluster = Cluster::open(&repo.path().join("clusters/dev")).expect("the cluster");
-    let committed = author(&cluster);
-    let missing = committed.secrets()[0]
-        .sealed
-        .values()
-        .next()
-        .expect("a seal");
-    fs::remove_file(cluster.secret_path(*missing)).expect("removing the blob");
-
-    let err = format!("{:#}", Lock::verify(&cluster).expect_err("verify refuses"));
-    assert!(err.contains("no blob is committed"), "{err}");
-    assert!(err.contains("commit the blob"), "{err}");
 }

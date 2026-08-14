@@ -447,7 +447,7 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
 name = "belmont-log"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "async-broadcast",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "belmont-log",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "builder"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "belmont-log",
@@ -2559,7 +2559,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "image"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3299,7 +3299,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "lock"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3467,7 +3467,7 @@ checksum = "6b947ae49db0d222b1dbc6b113ce7248a3fc3a6ca21b696717bfc000ba4484d8"
 
 [[package]]
 name = "mesh"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "iroh",
@@ -4004,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "belmont-log",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "identity",
@@ -5241,7 +5241,7 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "anyhow",
  "blake3",
