@@ -1,17 +1,17 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
 //! lock and specs authoring writes from it are committed beside it. Every test
 //! here goes through the public surface — `Cluster`, build, parse, `Display`,
-//! `Eq`, `spec`/`to_spec`, `topology`, `audience` — which is the whole of what
-//! a consumer sees. `BLESS=1` re-authors the committed documents after an
-//! intentional change.
+//! `Eq`, `spec`/`to_spec`, `topology`, `audience`, `verify` — which is the
+//! whole of what a consumer sees. `BLESS=1` re-authors the committed specs;
+//! `cluster.lock` and the blobs beside it are the secrets suite's to write,
+//! because the sealed table is derived from the tree with a seed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Seed};
-use lock::{Belmont, Cluster, Hash, Lock, Nixpkgs, Pins, Resolutions, Root, RootName};
+use lock::{Belmont, Cluster, Destination, Hash, Lock, Nixpkgs, Pins, Resolutions, Root, RootName};
 
 /// The root of trust the fixture is minted from. Fixed, so the cards the
 /// committed lock carries are stable; a seed's one entry is a file, and this
@@ -105,64 +105,32 @@ fn resolutions(cluster: &Cluster) -> Resolutions {
     .expect("the resolutions")
 }
 
-/// The sealed table the cluster's lock carries. A seal carries a random
-/// nonce, so an address is minted once through the real rewrap and lifted
-/// from the committed lock on every run after — `BLESS=1` mints it again,
-/// which is what moves the sealed tables and nothing else. A committed lock
-/// that no longer parses is a regression in the grammar, so it fails here
-/// under its own name rather than reappearing as a fixture that moved.
+/// The sealed table the cluster's lock carries: the carried resolutions,
+/// lifted from the committed lock. The seal is deterministic, so the table
+/// moves only when a `.secret`'s bytes or audience move — the secrets suite
+/// blesses it through the real rewrap, and this suite carries it. A committed
+/// lock that no longer parses is a regression in the grammar, so it fails
+/// here under its own name rather than reappearing as a fixture that moved.
 fn sealed(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Hash>> {
-    match fs::read_to_string(cluster.lock_path()) {
-        Ok(text) if std::env::var_os("BLESS").is_none() => {
-            Lock::parse(&text)
-                .expect("the committed lock parses")
-                .resolutions()
-                .sealed
-        }
-        _ => rewrap(cluster),
-    }
+    let text = fs::read_to_string(cluster.lock_path()).expect("the committed lock");
+    Lock::parse(&text)
+        .expect("the committed lock parses")
+        .resolutions()
+        .sealed
 }
 
-/// Every `.secret` file the tree holds, rewrapped for the hosts the
-/// declaration places it on — the reading the authoring verb takes, before a
-/// lock exists to state it.
-fn rewrap(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Hash>> {
-    let seed = seed().child(cluster.name());
-    walkdir::WalkDir::new(cluster.repo())
-        .into_iter()
-        .map(|entry| entry.expect("walking the repo").into_path())
-        .filter(|path| path.extension() == Some(OsStr::new(lock::SECRET)))
-        .map(|path| {
-            let src = path
-                .strip_prefix(cluster.repo())
-                .expect("walked under the repo")
-                .to_string_lossy()
-                .into_owned();
-            let audience = cluster.audience(&src).expect("the audience");
-            let intake = fs::read(&path).expect("the intake");
-            let blobs = secrets::rewrap(&seed, &audience, &intake);
-            let sealed = blobs.iter().map(|(h, b)| (h.clone(), b.hash())).collect();
-            (src, sealed)
-        })
-        .collect()
-}
-
-/// The lock and the specs, as authoring writes them — the documents committed
-/// beside the fixture — and verification against them, which is the same call
-/// with the seed left out. `BLESS=1` writes them; every run holds them.
+/// The specs, as authoring writes them — the documents this suite commits
+/// beside the fixture, which `BLESS=1` writes — and the committed lock held to
+/// the same authoring and re-built by verification, which is the same call with
+/// the seed left out.
 #[test]
 fn the_committed_documents_are_what_authoring_writes() {
     let cluster = fixture();
     let lock = author(&cluster);
 
-    let mut documents = vec![(cluster.lock_path(), lock.to_string())];
     for host in lock.hosts().keys() {
-        documents.push((
-            tests().join("spec").join(format!("{host}.json")),
-            lock.to_spec(host).expect("the host's spec") + "\n",
-        ));
-    }
-    for (path, authored) in documents {
+        let path = tests().join("spec").join(format!("{host}.json"));
+        let authored = lock.to_spec(host).expect("the host's spec") + "\n";
         if std::env::var_os("BLESS").is_some() {
             fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
             fs::write(&path, &authored).expect("blessing");
@@ -222,7 +190,7 @@ fn the_lock_states_the_walk() {
     );
     assert_eq!(shell.packages, ["eza", "zsh"]);
     assert_eq!(shell.files.len(), 1);
-    assert_eq!(shell.files[0].path, "~/.zshrc");
+    assert_eq!(shell.files[0].path.to_string(), "~/.zshrc");
     assert!(!shell.files[0].secret);
 
     // The convention is features/' own, and a placement's suffix comes off
@@ -239,7 +207,12 @@ fn the_lock_states_the_walk() {
         sealed.src,
         "settings/tuning/root/var/lib/secrets/token.secret"
     );
-    assert_eq!(sealed.path, "/var/lib/secrets/token");
+    assert_eq!(sealed.path.to_string(), "/var/lib/secrets/token");
+    // A destination reads back from the string it renders to.
+    assert_eq!(
+        sealed.path,
+        "/var/lib/secrets/token".parse::<Destination>().unwrap()
+    );
 }
 
 /// A selection's hash is its content: a byte moved anywhere under it moves the
@@ -268,6 +241,46 @@ fn a_selections_hash_is_its_content() {
     );
     let err = format!("{:#}", Lock::verify(&cluster).unwrap_err());
     assert!(err.contains("re-author the lock"), "{err}");
+}
+
+/// A sealed file's audience is its placement, and the declaration reads it the
+/// way the walk does: `Cluster::audience` agrees with the committed lock for
+/// every secret the fixture carries. No seed enters — an audience is derived
+/// from the tree, never from a seal.
+#[test]
+fn the_committed_audience_is_the_declarations() {
+    let cluster = fixture();
+    let lock = Lock::parse(&fs::read_to_string(cluster.lock_path()).expect("the lock"))
+        .expect("the committed lock parses");
+    assert!(!lock.secrets().is_empty(), "the fixture carries secrets");
+    for secret in lock.secrets() {
+        assert_eq!(
+            cluster.audience(&secret.src).expect("the audience"),
+            secret.audience.iter().cloned().collect::<BTreeSet<_>>(),
+            "{}: the two pipelines share the rule",
+            secret.src
+        );
+    }
+}
+
+/// A lock that names a blob nowhere committed refuses to verify: presence is
+/// the check, because opening a blob needs a seed and verify has none by
+/// design.
+#[test]
+fn a_lock_naming_an_absent_blob_refuses_to_verify() {
+    let repo = scratch();
+    let cluster = open(&repo.path().join("clusters/dev"));
+    let blob = fs::read_dir(repo.path().join("clusters/dev/secrets"))
+        .expect("the committed blobs")
+        .next()
+        .expect("a committed blob")
+        .expect("a blob entry")
+        .path();
+    fs::remove_file(&blob).expect("removing the blob");
+
+    let err = format!("{:#}", Lock::verify(&cluster).expect_err("verify refuses"));
+    assert!(err.contains("no blob is committed"), "{err}");
+    assert!(err.contains("commit the blob"), "{err}");
 }
 
 /// The cards are the seed's own, and the topology is derived from them: what
@@ -311,109 +324,6 @@ fn a_host_without_a_card_names_the_seed_that_mints_one() {
     let err = format!("{:#}", Lock::build(&cluster, resolutions).unwrap_err());
     assert!(err.contains("dev-4"), "{err}");
     assert!(err.contains("cluster seed"), "{err}");
-}
-
-/// A sealed file's audience is its placement: the hosts whose selections carry
-/// it, derived by the walk. A `~` placement needs a user to carry it, so the
-/// host that declares none is outside it — and the repo-wide reading a seal is
-/// written against agrees with the lock's own.
-#[test]
-fn a_secrets_audience_is_its_placement() {
-    let lock = author(&fixture());
-    let audience = |src: &str| -> Vec<String> {
-        lock.secrets()
-            .iter()
-            .find(|s| s.src == src)
-            .unwrap_or_else(|| panic!("the lock names no secret {src}"))
-            .audience
-            .iter()
-            .map(Name::to_string)
-            .collect()
-    };
-    assert_eq!(
-        audience("settings/tuning/root/var/lib/secrets/token.secret"),
-        ["dev-3", "local-server"]
-    );
-    assert_eq!(
-        audience("users/dyl/home/.config/git/credentials.secret"),
-        ["dev-3"],
-        "a home placement lands only where a user carries it"
-    );
-
-    let repo = Cluster::all(&tests().join("fixture")).expect("the repo's clusters");
-    let dev = repo
-        .iter()
-        .find(|c| c.name() == &name("dev"))
-        .expect("the dev cluster");
-    assert_eq!(
-        dev.audience("users/dyl/home/.config/git/credentials.secret")
-            .unwrap(),
-        BTreeSet::from([name("dev-3")])
-    );
-    assert_eq!(
-        dev.audience("settings/tuning/root/var/lib/secrets/token.secret")
-            .unwrap(),
-        BTreeSet::from([name("dev-3"), name("local-server")])
-    );
-}
-
-/// The sealed table is the rewrap's, and it covers the audience exactly: a
-/// blob per host that carries the file, opening with that host's seed alone.
-/// A table that names a host outside the audience and one that leaves a host
-/// of it unsealed are both refused.
-#[test]
-fn the_sealed_table_covers_its_audience_exactly() {
-    let cluster = fixture();
-    let lock = author(&cluster);
-    let seed = seed().child(cluster.name());
-    for secret in lock.secrets() {
-        assert!(
-            secret.sealed.keys().eq(&secret.audience),
-            "{} seals {:?} for an audience of {:?}",
-            secret.src,
-            secret.sealed.keys().collect::<Vec<_>>(),
-            secret.audience
-        );
-    }
-
-    // The blobs the recorded addresses stand for: rewrapped from the tree,
-    // each opening with the seed of the host it was sealed for and no other.
-    let src = "users/dyl/home/.config/git/credentials.secret";
-    let intake = fs::read(cluster.repo().join(src)).expect("the intake");
-    let audience = cluster.audience(src).expect("the audience");
-    for (host, blob) in secrets::rewrap(&seed, &audience, &intake) {
-        assert_eq!(
-            *secrets::open(&seed.child(&host).secret_key(), blob.as_bytes()).expect("the blob"),
-            intake
-        );
-        assert!(secrets::open(&seed.secret_key(), blob.as_bytes()).is_err());
-    }
-
-    let rendered = lock.to_string();
-    let line = rendered
-        .lines()
-        .find(|line| line.starts_with("sealed") && !line.contains("local-server"))
-        .expect("the seal of the file one host carries");
-    let hash = format!("blake3-{}", "ab".repeat(32));
-    for (context, patched) in [
-        (
-            "a host of the audience left unsealed",
-            "sealed   = {}".into(),
-        ),
-        (
-            "a seal outside the audience",
-            format!("sealed   = {{ local-server = \"{hash}\" }}"),
-        ),
-    ] {
-        let err = format!(
-            "{:#}",
-            Lock::parse(&rendered.replace(line, &patched)).expect_err(context)
-        );
-        assert!(
-            err.contains("covers its audience exactly"),
-            "{context}: {err}"
-        );
-    }
 }
 
 /// The spec is the composition: modules and packages in selection order,
@@ -564,29 +474,39 @@ fn a_selection_no_root_holds_is_refused() {
 #[test]
 fn the_parse_refuses_what_the_grammar_does_not_name() {
     let rendered = author(&fixture()).to_string();
-    for (context, patched) in [
+    for (context, patched, named) in [
         (
             "an unknown key",
             format!("{rendered}\ntree = \"sha256-0\"\n"),
+            "tree",
         ),
         (
             "an unknown host key",
             rendered.replace("[hosts.dev-3]", "[hosts.dev-3]\nimage = \"belmont-dev-3\""),
+            "image",
         ),
         (
             "an unknown selection key",
             rendered.replace("[features.shell]", "[features.shell]\nmode = \"0644\""),
+            "mode",
         ),
         (
             "another version",
             rendered.replace("version = 1", "version = 2"),
+            "version 2",
         ),
         (
             "a service on no host the lock names",
             rendered.replace("hosts = [\"dev-3\"]", "hosts = [\"ghost\"]"),
+            "ghost",
+        ),
+        (
+            "root as a user",
+            rendered.replace("users    = [\"dyl\"]", "users    = [\"root\"]"),
+            "is not a user",
         ),
     ] {
-        let err = Lock::parse(&patched).expect_err(context);
-        assert!(!format!("{err:#}").is_empty(), "{context}");
+        let err = format!("{:#}", Lock::parse(&patched).expect_err(context));
+        assert!(err.contains(named), "{context}: {err}");
     }
 }

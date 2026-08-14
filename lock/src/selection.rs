@@ -3,11 +3,13 @@
 //! hash of everything it holds.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::Hash;
-use crate::tree::{Root, RootName};
+use crate::tree::{Root, RootName, Tree};
 
 /// Every selection a build walks, by the root that names it — what a lock
 /// splits into its three tables.
@@ -32,15 +34,77 @@ pub struct Selection {
 }
 
 /// One placed file: the bytes in the tree, and where the tree says they go.
-/// `~` is the carrying user's home, resolved at composition from the host's
-/// `users`. Ownership and mode derive from the same tree position.
+/// A home destination is resolved onto the carrying users at composition;
+/// ownership and mode derive from the same tree position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
     pub src: String,
-    pub path: String,
+    pub path: Destination,
     /// A sealed file: its `src` bytes are sealed in the closure, and
     /// activation opens them into tmpfs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+}
+
+/// A placement's destination, one case per placement tree: below each
+/// carrying user's home (`~/<path>`), or at an absolute path (`/<path>`).
+/// Serialized as the string the grammar writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Destination {
+    /// `~/<path>`: resolved onto every user that carries the placement.
+    Home(String),
+    /// `/<path>`: one absolute path, owned by root.
+    Root(String),
+}
+
+impl Destination {
+    /// The placement tree the destination came from.
+    pub(crate) fn tree(&self) -> Tree {
+        match self {
+            Destination::Home(_) => Tree::Home,
+            Destination::Root(_) => Tree::Root,
+        }
+    }
+}
+
+impl TryFrom<String> for Destination {
+    type Error = anyhow::Error;
+
+    fn try_from(text: String) -> Result<Self> {
+        if let Some(sub) = text.strip_prefix("~/") {
+            Ok(Destination::Home(sub.to_string()))
+        } else if let Some(sub) = text.strip_prefix('/') {
+            Ok(Destination::Root(sub.to_string()))
+        } else {
+            bail!(
+                "`{text}` is no destination; a placement lands below a home (`~/<path>`) or at \
+                 an absolute path (`/<path>`) — re-author the lock, then re-run"
+            );
+        }
+    }
+}
+
+impl std::str::FromStr for Destination {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Destination::try_from(s.to_owned())
+    }
+}
+
+impl From<Destination> for String {
+    fn from(destination: Destination) -> String {
+        destination.to_string()
+    }
+}
+
+impl fmt::Display for Destination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Destination::Home(sub) => write!(f, "~/{sub}"),
+            Destination::Root(sub) => write!(f, "/{sub}"),
+        }
+    }
 }

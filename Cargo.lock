@@ -3305,7 +3305,6 @@ dependencies = [
  "blake3",
  "hex",
  "identity",
- "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -5245,10 +5244,12 @@ name = "secrets"
 version = "0.10.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "chacha20poly1305",
  "identity",
  "lock",
  "tempfile",
+ "walkdir",
  "zeroize",
 ]
 

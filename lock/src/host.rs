@@ -6,14 +6,125 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use anyhow::{Result, bail};
 use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
 use crate::tree::{Root, RootName};
 
-/// The superuser: the owner of an absolute placement, and the name a host's
-/// `users` refuses.
+/// The superuser: the owner of an absolute placement, and the name
+/// [`UserName`] refuses.
 pub(crate) const ROOT: &str = "root";
+
+/// A user a host declares: a selection into `users/`, held to the same
+/// grammar as [`RootName`] and refusing `root` — root-owned files are placed
+/// by absolute path, so the superuser is not a user anywhere the type
+/// reaches.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct UserName(RootName);
+
+impl UserName {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<String> for UserName {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> Result<Self> {
+        let name = RootName::try_from(s)?;
+        if name.as_str() == ROOT {
+            bail!(
+                "`{ROOT}` is not a user — root-owned files are placed by absolute path; remove \
+                 it from `users`, then re-run"
+            );
+        }
+        Ok(UserName(name))
+    }
+}
+
+impl std::str::FromStr for UserName {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        UserName::try_from(s.to_owned())
+    }
+}
+
+impl fmt::Display for UserName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `pad`, not `write_str`, so width and alignment flags apply.
+        f.pad(self.as_str())
+    }
+}
+
+// `Ord` orders as the inner `str`, so a `BTreeMap<UserName, _>` can be
+// indexed by `&str` without allocating.
+impl std::borrow::Borrow<str> for UserName {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// The selection name a user is: what indexes the lock's `users` table.
+impl AsRef<RootName> for UserName {
+    fn as_ref(&self) -> &RootName {
+        &self.0
+    }
+}
+
+/// One of a host's selections, resolved onto it: the root that names it, its
+/// name, and the users that carry its home placements — a `users/` selection
+/// is carried by its own user alone, every other by every user the host
+/// declares.
+pub(crate) struct Selected<'a> {
+    pub(crate) root: Root,
+    pub(crate) name: &'a RootName,
+    pub(crate) carriers: &'a [UserName],
+}
+
+/// Selections from the three roots — the shape a declared host and a locked
+/// host share. An implementation states its three fields; the iteration over
+/// them is written once here.
+pub(crate) trait Selects {
+    fn features(&self) -> &[RootName];
+    fn settings(&self) -> &[RootName];
+    fn users(&self) -> &[UserName];
+
+    /// Every selection, each with the root that names it and the users that
+    /// carry it, in placement order.
+    fn selected(&self) -> impl Iterator<Item = Selected<'_>> {
+        Root::ALL.into_iter().flat_map(move |root| {
+            let (plain, own): (&[RootName], &[UserName]) = match root {
+                Root::Features => (self.features(), &[]),
+                Root::Settings => (self.settings(), &[]),
+                Root::Users => (&[], self.users()),
+            };
+            let carriers = self.users();
+            plain
+                .iter()
+                .map(move |name| Selected {
+                    root,
+                    name,
+                    carriers,
+                })
+                .chain(own.iter().map(move |user| Selected {
+                    root,
+                    name: user.as_ref(),
+                    carriers: std::slice::from_ref(user),
+                }))
+        })
+    }
+
+    /// The names selected from `root`.
+    fn names(&self, root: Root) -> impl Iterator<Item = &RootName> {
+        self.selected()
+            .filter(move |selected| selected.root == root)
+            .map(|selected| selected.name)
+    }
+}
 
 /// A host as the lock states it: where it is, what it builds for, what it
 /// selects, and its card.
@@ -31,27 +142,22 @@ pub struct Host {
     /// The users on the host. Each carries a persisted home, which the spec
     /// derives from this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub users: Vec<RootName>,
+    pub users: Vec<UserName>,
     /// The host's card: its endpoint id, minted from the cluster seed.
     pub identity: EndpointId,
 }
 
-impl Host {
-    /// The names the host selects from `root`.
-    pub fn names(&self, root: Root) -> &[RootName] {
-        match root {
-            Root::Features => &self.features,
-            Root::Settings => &self.settings,
-            Root::Users => &self.users,
-        }
+impl Selects for Host {
+    fn features(&self) -> &[RootName] {
+        &self.features
     }
 
-    /// What the host selects, each name with the root it comes from, in
-    /// placement order.
-    pub fn selected(&self) -> impl Iterator<Item = (Root, &RootName)> {
-        Root::ALL
-            .into_iter()
-            .flat_map(|root| self.names(root).iter().map(move |name| (root, name)))
+    fn settings(&self) -> &[RootName] {
+        &self.settings
+    }
+
+    fn users(&self) -> &[UserName] {
+        &self.users
     }
 }
 

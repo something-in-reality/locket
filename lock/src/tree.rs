@@ -4,6 +4,7 @@
 //! once and in Rust, so nix reads the result and walks nothing.
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,7 @@ use walkdir::WalkDir;
 
 use crate::Hash;
 use crate::secret::SECRET;
-use crate::selection::{Placement, Selection};
+use crate::selection::{Destination, Placement, Selection};
 
 /// One of the data repo's three roots. A selection names a directory at the
 /// top level of one of them, and the root decides what the selection means.
@@ -111,9 +112,35 @@ impl std::borrow::Borrow<str> for RootName {
     }
 }
 
-/// The placement trees a selection may carry at any depth. Everything else it
-/// holds is module or implementation.
-const TREES: [&str; 2] = ["home", "root"];
+/// A placement tree, carried by a selection at any depth: a `home/` tree
+/// places below each carrying user's home, a `root/` tree at the filesystem
+/// root. Everything else a selection holds is module or implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tree {
+    Home,
+    Root,
+}
+
+impl Tree {
+    /// Both trees, in the grammar's order.
+    pub(crate) const ALL: [Tree; 2] = [Tree::Home, Tree::Root];
+
+    /// The directory name that marks the tree.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Tree::Home => "home",
+            Tree::Root => "root",
+        }
+    }
+
+    /// The tree a path component marks — the one reading of a component as a
+    /// tree, taken by the walk and by [`tree_of`].
+    pub(crate) fn from_name(name: &OsStr) -> Option<Tree> {
+        Tree::ALL
+            .into_iter()
+            .find(|tree| name == OsStr::new(tree.as_str()))
+    }
+}
 
 /// The extension `import` resolves a fragment by.
 const NIX: &str = ".nix";
@@ -134,7 +161,7 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
         bail!(
             "cluster.toml selects `{name}` and {root}/ holds no directory of that name; a \
              selection names a directory at the top level of its root — add {root}/{name}/, or \
-             select a name that exists"
+             select a name that exists, then re-run"
         );
     }
     let (mut modules, mut packages) = (Vec::new(), Vec::new());
@@ -144,11 +171,14 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
             Item::Package(name) => packages.push(name),
         }
     }
+    // The selection's files, walked once: the content hash and the placements
+    // both read this list.
+    let files = files_under(&dir)?;
     Ok(Selection {
-        hash: content(repo, &dir)?,
+        hash: content(repo, &files)?,
         modules,
         packages,
-        files: placements(repo, &dir)?,
+        files: placements(repo, &dir, &files)?,
     })
 }
 
@@ -212,7 +242,7 @@ fn read(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     for entry in entries {
         let path = entry.path();
         let name = named(&path);
-        let placement = TREES.contains(&&*name);
+        let placement = Tree::from_name(path.file_name().unwrap_or_default()).is_some();
         let fragment = name.ends_with(NIX);
         let kind = entry
             .file_type()
@@ -252,19 +282,21 @@ fn empty(path: &Path) -> Result<bool> {
 /// Every file the selection places, in walk order: a `home/` tree at `~`, a
 /// `root/` tree at `/`. Which users a `~` is expanded for is the host's, so
 /// the placement carries the destination the tree states and nothing else.
-fn placements(repo: &Path, dir: &Path) -> Result<Vec<Placement>> {
-    files_under(dir)?
-        .into_iter()
-        .filter_map(|path| tree_of(dir, &path).map(|(tree, sub)| (path, tree, sub)))
+fn placements(repo: &Path, dir: &Path, files: &[PathBuf]) -> Result<Vec<Placement>> {
+    files
+        .iter()
+        .filter_map(|path| tree_of(dir, path).map(|(tree, sub)| (path, tree, sub)))
         .map(|(path, tree, sub)| {
             let secret = path.extension().is_some_and(|x| x == SECRET);
-            let placed = sub.strip_suffix(&format!(".{SECRET}")).unwrap_or(&sub);
+            let placed = sub
+                .strip_suffix(&format!(".{SECRET}"))
+                .unwrap_or(&sub)
+                .to_string();
             Ok(Placement {
-                src: relative(repo, &path)?,
+                src: relative(repo, path)?,
                 path: match tree {
-                    "home" => format!("~/{placed}"),
-                    // `tree_of` names one of two trees; the other is `root`.
-                    _ => format!("/{placed}"),
+                    Tree::Home => Destination::Home(placed),
+                    Tree::Root => Destination::Root(placed),
                 },
                 secret,
             })
@@ -276,23 +308,23 @@ fn placements(repo: &Path, dir: &Path) -> Result<Vec<Placement>> {
 /// files outside any tree (modules, and whatever else a selection carries).
 /// Components before the tree are grouping (`git/home/…`), skipped. Pure in
 /// the paths, so it answers for a file that does not exist yet.
-pub(crate) fn tree_of(dir: &Path, path: &Path) -> Option<(&'static str, String)> {
+pub(crate) fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     let rel = path.strip_prefix(dir).ok()?;
     let mut comps = rel.components();
     let tree = comps
         .by_ref()
-        .find_map(|c| TREES.iter().copied().find(|&t| c.as_os_str() == t))?;
+        .find_map(|c| Tree::from_name(c.as_os_str()))?;
     Some((tree, comps.as_path().to_string_lossy().into_owned()))
 }
 
 /// The selection's content hash: BLAKE3 over every file it holds, each path
 /// and its bytes, in sorted order. Pure Rust and pure in the tree — authoring
 /// computes it without nix, and the verifier recomputes it identically.
-fn content(repo: &Path, dir: &Path) -> Result<Hash> {
+fn content(repo: &Path, files: &[PathBuf]) -> Result<Hash> {
     let mut hasher = blake3::Hasher::new_derive_key(SELECTION);
-    for path in files_under(dir)? {
-        let bytes = std::fs::read(&path).with_context(|| format!("hashing {}", path.display()))?;
-        let rel = relative(repo, &path)?;
+    for path in files {
+        let bytes = std::fs::read(path).with_context(|| format!("hashing {}", path.display()))?;
+        let rel = relative(repo, path)?;
         // Each field is length-prefixed, so no pair of trees hashes alike by
         // running a path into the bytes that follow it.
         hasher.update(&(rel.len() as u64).to_le_bytes());
@@ -362,7 +394,7 @@ mod tests {
         // a package by its own name.
         assert_eq!(shell.packages, ["eza", "zsh"]);
         assert_eq!(shell.files.len(), 1);
-        assert_eq!(shell.files[0].path, "~/.zshrc");
+        assert_eq!(shell.files[0].path.to_string(), "~/.zshrc");
     }
 
     /// A selection with no `.nix` at all is a leaf: under features/ it is the
@@ -414,19 +446,23 @@ mod tests {
             "sealed\n",
         );
         let base = walk(repo.path(), Root::Settings, "base").unwrap();
-        let placed: Vec<(&str, &str, bool)> = base
+        let placed: Vec<(&str, String, bool)> = base
             .files
             .iter()
-            .map(|f| (f.src.as_str(), f.path.as_str(), f.secret))
+            .map(|f| (f.src.as_str(), f.path.to_string(), f.secret))
             .collect();
         assert_eq!(
             placed,
             [
-                ("settings/base/git/home/.gitconfig", "~/.gitconfig", false),
-                ("settings/base/root/etc/issue", "/etc/issue", false),
+                (
+                    "settings/base/git/home/.gitconfig",
+                    "~/.gitconfig".into(),
+                    false
+                ),
+                ("settings/base/root/etc/issue", "/etc/issue".into(), false),
                 (
                     "settings/base/root/var/lib/secrets/token.secret",
-                    "/var/lib/secrets/token",
+                    "/var/lib/secrets/token".into(),
                     true
                 ),
             ]

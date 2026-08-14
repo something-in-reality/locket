@@ -27,11 +27,12 @@ use serde::{Deserialize, Serialize};
 
 pub use cluster::Cluster;
 pub use hash::Hash;
-pub use host::{Host, Location, Provider};
+use host::Selects;
+pub use host::{Host, Location, Provider, UserName};
 pub use resolutions::{Belmont, Identity, Nixpkgs, Pins, Resolutions};
 pub use secret::{SECRET, Secret};
 use selection::Selections;
-pub use selection::{Placement, Selection};
+pub use selection::{Destination, Placement, Selection};
 pub use service::{Builder, Object, Service, ServiceHosts, Services, Topology};
 pub use spec::Spec;
 pub use tree::{Root, RootName};
@@ -154,6 +155,22 @@ impl Lock {
                 path.display()
             );
         }
+        // Presence, not content: opening a blob needs a seed, and verify has
+        // none by design. The hashes address the bytes wherever they travel.
+        for secret in &lock.secrets {
+            for (host, hash) in &secret.sealed {
+                let blob = cluster.secret_path(*hash);
+                if !blob.is_file() {
+                    bail!(
+                        "the lock seals `{}` for `{host}` at {} and no blob is committed \
+                         there — commit the blob, or re-author the lock with the seed, then \
+                         re-run",
+                        secret.src,
+                        blob.display()
+                    );
+                }
+            }
+        }
         Ok(lock)
     }
 
@@ -254,7 +271,8 @@ impl Lock {
             }
         }
         for (name, host) in &self.hosts {
-            for (root, selection) in host.selected() {
+            for selected in host.selected() {
+                let (root, selection) = (selected.root, selected.name);
                 if !self.selections(root).contains_key(selection.as_str()) {
                     bail!(
                         "host `{name}` selects `{selection}` and the lock holds no {root} of \
@@ -290,7 +308,7 @@ fn walk(cluster: &Cluster, hosts: &BTreeMap<Name, Host>) -> Result<Selections> {
         .iter()
         .flat_map(|(name, host)| {
             host.selected()
-                .map(move |(root, selection)| ((root, selection.clone()), name))
+                .map(move |selected| ((selected.root, selected.name.clone()), name))
         })
         .fold(BTreeMap::new(), |mut selected, (key, host)| {
             selected.entry(key).or_insert(host);
@@ -370,9 +388,9 @@ impl fmt::Display for Lock {
             row(f, WIDTH, "location", &value(&host.location)?)?;
             row(f, WIDTH, "system", &value(&host.system)?)?;
             for root in Root::ALL {
-                let names = host.names(root);
+                let names: Vec<&RootName> = host.names(root).collect();
                 if !names.is_empty() {
-                    row(f, WIDTH, root.as_str(), &value(names)?)?;
+                    row(f, WIDTH, root.as_str(), &value(&names)?)?;
                 }
             }
             row(f, WIDTH, "identity", &value(&host.identity)?)?;

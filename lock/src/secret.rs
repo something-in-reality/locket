@@ -9,9 +9,9 @@ use identity::Name;
 use serde::{Deserialize, Serialize};
 
 use crate::Hash;
-use crate::host::Host;
+use crate::host::{Host, Selects};
 use crate::selection::Selections;
-use crate::tree::Root;
+use crate::tree::{Root, Tree};
 
 /// The suffix that marks a sealed file. It marks the file, never its
 /// destination, so it comes off the placed path.
@@ -29,12 +29,12 @@ pub struct Secret {
     pub sealed: BTreeMap<Name, Hash>,
 }
 
-/// Whether a selection's placement lands on a host: a `~` placement outside
-/// `users/` needs a user to carry it, and everything else lands wherever the
-/// selection is selected. The one rule, read by the lock's own audience and by
-/// the cluster-wide reading a seal is written against.
-pub(crate) fn places(root: Root, path: &str, users: bool) -> bool {
-    root == Root::Users || users || !path.starts_with('~')
+/// Whether a selection's placement lands on a host: a `home/` placement
+/// outside `users/` needs a user to carry it, and a `root/` placement lands
+/// wherever the selection is selected. The one rule, read by the lock's own
+/// audience and by the cluster-wide reading a seal is written against.
+pub(crate) fn places(root: Root, tree: Tree, users: bool) -> bool {
+    root == Root::Users || users || tree == Tree::Root
 }
 
 /// Every sealed file the cluster places, with the hosts that carry it and the
@@ -68,16 +68,18 @@ pub(crate) fn carried(
 /// The sealed files one host carries: the placements of its selections that
 /// land on it.
 fn sealed<'a>(host: &'a Host, selections: &'a Selections) -> impl Iterator<Item = &'a str> {
-    // A `~` placement outside `users/` belongs to a principal, and every user
-    // a host declares is one: `root` is refused at the parse.
-    let users = !host.users.is_empty();
     host.selected()
-        .filter_map(|(root, name)| Some((root, selections.get(&root)?.get(name.as_str())?)))
-        .flat_map(move |(root, walked)| {
+        .filter_map(|selected| {
+            let walked = selections
+                .get(&selected.root)?
+                .get(selected.name.as_str())?;
+            Some((selected.root, !selected.carriers.is_empty(), walked))
+        })
+        .flat_map(|(root, carried, walked)| {
             walked
                 .files
                 .iter()
-                .filter(move |file| file.secret && places(root, &file.path, users))
+                .filter(move |file| file.secret && places(root, file.path.tree(), carried))
                 .map(|file| file.src.as_str())
         })
 }

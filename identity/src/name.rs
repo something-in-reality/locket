@@ -40,7 +40,8 @@ impl FromStr for Name {
         } else {
             bail!(
                 "`{s}` is no name; a name is a DNS label — a lowercase letter, then lowercase \
-                 letters, digits and dashes, at most {WIDEST} characters"
+                 letters, digits and dashes, at most {WIDEST} characters; fix the name where it \
+                 is written, then re-run"
             );
         }
     }
