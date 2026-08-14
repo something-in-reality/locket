@@ -53,19 +53,5 @@
       default = null;
       description = "Where the cluster's services are: endpoint ids, minted from the cluster seed by whoever publishes the build and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
     };
-    secrets = lib.mkOption {
-      type =
-        with lib.types;
-        listOf (submodule {
-          options = {
-            source = lib.mkOption { type = path; };
-            target = lib.mkOption { type = str; };
-            owner = lib.mkOption { type = str; };
-            group = lib.mkOption { type = str; };
-          };
-        });
-      default = [ ];
-      description = "Sealed files in the closure, and where activation opens each into tmpfs (under /run/belmont-secrets) — the declarations `belmont-secrets` acts on.";
-    };
   };
 }
