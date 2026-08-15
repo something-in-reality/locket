@@ -658,6 +658,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "build"
+version = "0.13.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "base64",
+ "fatfs",
+ "gpt",
+ "hex",
+ "identity",
+ "lock",
+ "proc",
+ "protocol",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "walkdir",
+]
+
+[[package]]
 name = "builder"
 version = "0.13.0"
 dependencies = [
@@ -3623,24 +3645,6 @@ dependencies = [
  "tungstenite 0.29.0",
  "twox-hash",
  "ulid",
- "uuid",
-]
-
-[[package]]
-name = "image"
-version = "0.13.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "base64",
- "fatfs",
- "gpt",
- "hex",
- "identity",
- "iroh-base",
- "protocol",
- "sha2 0.10.9",
- "tempfile",
  "uuid",
 ]
 

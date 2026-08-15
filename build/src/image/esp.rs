@@ -1,19 +1,20 @@
-//! The ESP: the partition the firmware reads. It carries the UKI at the path
-//! a machine boots with no boot entry to read, and the host's credential
-//! where systemd-stub finds it — the two files that are the whole of a
-//! belmont machine before it has converged once.
+//! The ESP: the partition the firmware reads. It carries the generic UKI at
+//! the path a machine boots with no boot entry to read, and the host's
+//! credential where systemd-stub finds it — the two files that are the whole
+//! of a belmont machine before it has converged once, and the credential is
+//! the only one of them that is this host's.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use fatfs::{FatType, FileSystem, FormatVolumeOptions, FsOptions, ReadWriteSeek};
 
 use protocol::{CREDENTIAL, Credential, Partition};
 
-use crate::disk::{self, Region};
-use crate::encrypted;
+use crate::Uki;
+use crate::image::disk::{self, Region};
+use crate::image::encrypted;
 
 /// What the firmware runs when nothing tells it otherwise — and what the
 /// first converge installs the host's own loader from.
@@ -39,7 +40,7 @@ pub fn size(section: &Partition) -> Result<u64> {
 pub fn write(
     region: &mut Region<'_>,
     section: &Partition,
-    uki: &Path,
+    uki: &Uki,
     credential: &Credential,
 ) -> Result<()> {
     if section.format != "vfat" {
@@ -48,6 +49,7 @@ pub fn write(
             section.format
         );
     }
+    let uki = uki.path();
     let mut source =
         File::open(uki).with_context(|| format!("opening the UKI {}", uki.display()))?;
     let boot = machine(&mut source).with_context(|| format!("the UKI {}", uki.display()))?;

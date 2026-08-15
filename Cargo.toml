@@ -7,7 +7,7 @@ members = [
   "protocol",
   "mesh",
   "proc",
-  "image",
+  "build",
   "services/log",
   "services/object",
   "services/builder",
@@ -24,6 +24,7 @@ version = "0.13.0"
 name = "belmont"
 
 [workspace.dependencies]
+build = { path = "build" }
 builder = { path = "services/builder" }
 identity = { path = "identity" }
 lock = { path = "lock" }

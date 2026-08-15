@@ -1,6 +1,6 @@
-# The host options: the typed surface modules write into and palm's composer
-# reads. Defined beside the daemon that consumes it; compose imports it into
-# every host.
+# The host options: the typed surface modules write into and the composition
+# reads. Defined beside the daemon that consumes it; build/nix/generic.nix
+# imports it into every host.
 { lib, ... }:
 {
   options.belmont = {

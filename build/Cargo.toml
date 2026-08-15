@@ -1,12 +1,12 @@
 [package]
-name = "image"
+name = "build"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
 # The one cipher systemd's encrypted credential is defined in. `getrandom` is
 # off with the rest of the defaults: the IV is derived from what it covers, so
-# that one host assembles to one image.
+# one credential encrypts to one file.
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 anyhow.workspace = true
 base64.workspace = true
@@ -23,14 +23,20 @@ fatfs = { version = "0.3", default-features = false, features = [
 # `tracing` because the workspace has one subscriber, and it is not `log`'s.
 gpt = { version = "4", features = ["tracing"] }
 hex.workspace = true
+identity.workspace = true
+lock.workspace = true
+proc.workspace = true
 protocol.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
+# The closure staged into the pool: every store path under it, links kept as
+# links.
+walkdir.workspace = true
 # GUIDs derived from the host rather than drawn at random (v5): assembling one
-# host twice must produce one image, or its content name names two.
+# host twice must produce one image.
 uuid = { version = "1", features = ["v5"] }
 
 [dev-dependencies]
-# The seed and the endpoints a fixture credential names.
-identity.workspace = true
-iroh-base.workspace = true
-tempfile.workspace = true
+# The async tests: the crate itself names no runtime.
+tokio.workspace = true

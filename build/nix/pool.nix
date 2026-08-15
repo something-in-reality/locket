@@ -3,9 +3,9 @@
 # persist set — belmont.persist, contributed by the module that owns each
 # path, never declared by a host. Everything else starts empty.
 #
-# One image format, so one pool: a machine whose disk palm writes and a machine
-# stood up from an image palm uploaded mount the same layout the same way,
-# and the boot module beside this one carries the whole of what differs.
+# One image format, so one pool: a machine whose disk was written directly and
+# a machine stood up from an uploaded image mount the same layout the same
+# way, and the boot module beside this one is one contract for both.
 #
 # repart runs in the initrd on every boot with the same layout: it grows
 # the pool into the machine's disk, and on a disk whose image carried no
@@ -25,7 +25,7 @@
   ...
 }:
 let
-  # The layout comes from the lock — the one copy image assembly also reads,
+  # The layout is protocol's declared one — the copy disk assembly also reads,
   # so the disk that was written and the disk being mounted cannot drift.
   byLabel =
     label:
@@ -35,7 +35,7 @@ let
   device = label: "/dev/disk/by-partlabel/${(byLabel label).Label}";
 
   # Where the pool lands — protocol/pool.json's path, the same one the
-  # daemon's genesis converge reads paths under.
+  # daemon's first converge reads paths under.
   mount = contract.mount;
 
   # Where what survives a reboot lives, bound out of the pool: one name for
