@@ -6,7 +6,7 @@
 #   1. Image assembly writes ESP:/loader/credentials/belmont.cred — the
 #      belmont.v1.Credential bytes encrypted as
 #      `systemd-creds encrypt --with-key=null --name=belmont` produces them,
-#      written in-tree by image/src/encrypted.rs. Null-key mode is systemd's
+#      written in-tree by build/src/image/encrypted.rs. Null-key mode is systemd's
 #      own TPM2-absent encryption: the payload is plaintext, and the encryption
 #      is only what lets the chain below accept it. The file is base64, as
 #      every encrypted credential systemd reads is.
@@ -45,7 +45,7 @@ let
   grace = config.belmont.object.grace-days or null;
   repo = config.belmont.builder.repo or null;
   # Where the cluster's services are, from the one option composition writes
-  # (`belmont.topology`, palm/nix/compose.nix). The config file says where the
+  # (`belmont.topology`, build/nix/compose.nix). The config file says where the
   # log is — from the config the closure carries, superseding the values the credential
   # bootstraps with, so a relocated log reaches this host as an ordinary
   # deploy. Object placement is carried in each Deploy fact instead, which is where the

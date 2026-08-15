@@ -1,8 +1,7 @@
-//! The disk layout, declared once: `image/` assembles the disk from it, palm
-//! renders it into the lock, and the module that mounts `/pool` and grows it
-//! on first boot reads it from there — neither side owns it, so neither can
-//! drift. This is the one place a second copy means a host that does not
-//! boot.
+//! The disk layout, declared once: disk assembly writes the partitions from
+//! it, and the module that mounts `/pool` and grows it on first boot reads
+//! the same declaration — neither side owns it, so neither can drift. This is
+//! the one place a second copy means a host that does not boot.
 //!
 //! Sections serialize under systemd-repart's own key spellings, so what lands
 //! in the lock is repart.d sections either side feeds through without

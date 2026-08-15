@@ -18,7 +18,8 @@
 
     crane.url = "github:ipetkov/crane";
 
-    # A pass-through: pool.nix consumes it, handed down through composeLock.
+    # A pass-through: build's pool expression consumes it, reached through
+    # this flake's own inputs at composition.
     impermanence.url = "github:nix-community/impermanence";
 
     treefmt-nix = {
@@ -46,9 +47,9 @@
         imports = [
           toolchainModule
           ./belmont-nixos/nix/flake-module.nix
+          ./build/nix/flake-module.nix
           ./services/log/nix/flake-module.nix
           ./services/builder/nix/flake-module.nix
-          ./image/nix/flake-module.nix
         ];
 
         # The operator's declared linux builder (services/builder/nix/darwin.nix)
