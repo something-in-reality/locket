@@ -30,30 +30,59 @@ fn pins() -> Pins {
     Pins {
         belmont: Belmont {
             version: "0.6.0".into(),
-            rev: "0000000000000000000000000000000000000000".into(),
+            rev: "0000000000000000000000000000000000000000"
+                .parse()
+                .expect("a revision"),
         },
         nixpkgs: Nixpkgs {
-            rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+            rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f"
+                .parse()
+                .expect("a revision"),
             hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
         },
     }
 }
 
+/// The lock crate's fixture repo.
+fn repo() -> PathBuf {
+    [env!("CARGO_MANIFEST_DIR"), "..", "lock", "tests", "fixture"]
+        .iter()
+        .collect()
+}
+
 /// The lock crate's committed fixture, reached in place: the fixture and its
 /// documents live with the lock suite.
 fn fixture() -> Cluster {
-    let dir: PathBuf = [
-        env!("CARGO_MANIFEST_DIR"),
-        "..",
-        "lock",
-        "tests",
-        "fixture",
-        "clusters",
-        "dev",
-    ]
-    .iter()
-    .collect();
-    Cluster::open(&dir).expect("the cluster")
+    Cluster::open(&repo().join("clusters/dev")).expect("the cluster")
+}
+
+/// The fixture copied into a tempdir, for the tests that move a document.
+fn scratch() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for entry in walkdir::WalkDir::new(repo()) {
+        let entry = entry.expect("walking the fixture");
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(repo())
+            .expect("under the fixture");
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().expect("a directory")).expect("creating fixture dirs");
+        fs::copy(entry.path(), &path).expect("copying a fixture file");
+    }
+    dir
+}
+
+/// A scratch repo whose `cluster.lock` is `text`, read back through the one
+/// verification — the only way into a `Lock` that authoring did not write.
+fn reread(text: &str) -> anyhow::Result<Lock> {
+    let repo = scratch();
+    fs::write(repo.path().join("clusters/dev/cluster.lock"), text).expect("the patched lock");
+    Cluster::open(&repo.path().join("clusters/dev"))
+        .expect("the cluster")
+        .lock()
 }
 
 /// Every `.secret` intake the tree holds, opened with the root-derived intake
@@ -122,8 +151,7 @@ fn the_committed_seals_are_the_pipelines() {
         }
     }
 
-    let committed = Lock::parse(&fs::read_to_string(cluster.lock_path()).expect("the lock"))
-        .expect("the committed lock parses");
+    let committed = cluster.lock().expect("the committed lock verifies");
     assert_eq!(
         committed.resolutions().sealed,
         lock.resolutions().sealed,
@@ -132,12 +160,12 @@ fn the_committed_seals_are_the_pipelines() {
     );
     for (src, blobs) in rewrapped(&cluster) {
         for (host, blob) in blobs {
-            let bytes = fs::read(cluster.secret_path(blob.hash()))
-                .unwrap_or_else(|e| panic!("{src} for {host}: reading the committed blob: {e}"));
+            let bytes = cluster
+                .sealed(blob.hash())
+                .unwrap_or_else(|e| panic!("{src} for {host}: {e:#}"));
             assert_eq!(bytes, blob.as_bytes(), "{src} for {host}");
         }
     }
-    assert_eq!(Lock::verify(&cluster).expect("verify"), committed);
 }
 
 /// A sealed file's audience is its placement: the authored lock names exactly
@@ -226,7 +254,7 @@ fn the_sealed_table_covers_its_audience_exactly() {
     ] {
         let err = format!(
             "{:#}",
-            Lock::parse(&rendered.replace(line, &patched)).expect_err(context)
+            reread(&rendered.replace(line, &patched)).expect_err(context)
         );
         assert!(
             err.contains("covers its audience exactly"),

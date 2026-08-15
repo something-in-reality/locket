@@ -10,9 +10,10 @@ use anyhow::{Context, Result, bail};
 use identity::Name;
 use serde::Serialize;
 
+use crate::hash::field;
 use crate::host::{Host, ROOT, Selects, UserName};
 use crate::selection::{Destination, Placement};
-use crate::{Location, Lock, Root, RootName, Selection, Service};
+use crate::{Hash, Location, Lock, Rev, Root, RootName, Selection, Service};
 
 /// The mode an ancestor directory is created with: one a placement makes under
 /// a user's home is that user's alone, one on the way to an absolute path is
@@ -22,6 +23,10 @@ const SYSTEM: &str = "0755";
 
 /// The group a user's files belong to — NixOS' own for ordinary users.
 const USERS: &str = "users";
+
+/// The derivation context of a host's build input. A digest moves when what
+/// the host builds from moves, and never otherwise.
+const DIGEST: &str = "belmont lock v1 digest";
 
 /// One host's composition.
 #[derive(Debug, Serialize)]
@@ -48,7 +53,7 @@ pub struct Fetch<'a> {
     pub kind: &'static str,
     pub owner: &'static str,
     pub repo: &'static str,
-    pub rev: &'a str,
+    pub rev: &'a Rev,
     #[serde(rename = "narHash")]
     pub nar_hash: &'a str,
 }
@@ -110,12 +115,7 @@ impl Lock {
     /// The composition `host` builds from. Every host the lock names has one,
     /// and a host it does not name is a refusal.
     pub fn spec<'a>(&'a self, host: &'a Name) -> Result<Spec<'a>> {
-        let declared = self.hosts().get(host).with_context(|| {
-            format!(
-                "the lock declares no host `{host}` — name a host the lock holds, or declare \
-                 `{host}` in cluster.toml and re-author the lock, then re-run"
-            )
-        })?;
+        let declared = self.declared(host)?;
         let services = self.services();
         let holds = |service| {
             services
@@ -173,6 +173,38 @@ impl Lock {
     /// reads.
     pub fn to_spec(&self, host: &Name) -> Result<String> {
         serde_json::to_string_pretty(&self.spec(host)?).context("rendering the spec")
+    }
+
+    /// The build input `host` composes from: the belmont revision that
+    /// evaluates it, the spec nix reads, then the content hash of every
+    /// selection the host names, in placement order. The pin carries the
+    /// evaluator, the spec carries the composition, the hashes carry the bytes
+    /// below them, so two revisions whose digests agree for a host build that
+    /// host identically — the builder compares digests and walks no trees. Two
+    /// facts the lock records are deliberate non-inputs: an identity card,
+    /// because a card is dialled and never enters the closure, and a sealed
+    /// blob's address, because opening a secret is the daemon's and resealing
+    /// rebuilds nothing.
+    pub fn digest(&self, host: &Name) -> Result<Hash> {
+        let declared = self.declared(host)?;
+        let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
+        field(&mut hasher, self.belmont().rev.as_str().as_bytes());
+        field(&mut hasher, self.to_spec(host)?.as_bytes());
+        for selected in declared.selected() {
+            let selection = self.selection(host, selected.root, selected.name)?;
+            field(&mut hasher, selection.hash.as_bytes());
+        }
+        Ok(Hash::blake3(hasher.finalize().as_bytes()))
+    }
+
+    /// The host the lock states, or the refusal that names it.
+    fn declared(&self, host: &Name) -> Result<&Host> {
+        self.hosts().get(host).with_context(|| {
+            format!(
+                "the lock declares no host `{host}` — name a host the lock holds, or declare \
+                 `{host}` in cluster.toml and re-author the lock, then re-run"
+            )
+        })
     }
 
     /// The files a host places, resolved onto it: a `~` expanded for every

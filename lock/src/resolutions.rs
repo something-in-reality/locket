@@ -9,7 +9,7 @@ use anyhow::Result;
 use identity::{EndpointId, Name, Seed};
 use serde::{Deserialize, Serialize};
 
-use crate::{Cluster, Hash};
+use crate::{Cluster, Hash, Rev};
 
 /// The belmont that authored the lock: the version it reports and the revision
 /// it was built from. Compose evaluates from this revision, so the Rust that
@@ -18,7 +18,7 @@ use crate::{Cluster, Hash};
 #[serde(deny_unknown_fields)]
 pub struct Belmont {
     pub version: String,
-    pub rev: String,
+    pub rev: Rev,
 }
 
 /// The locked nixpkgs. The one nixpkgs there is, so only the resolution is
@@ -27,7 +27,7 @@ pub struct Belmont {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nixpkgs {
-    pub rev: String,
+    pub rev: Rev,
     pub hash: String,
 }
 
