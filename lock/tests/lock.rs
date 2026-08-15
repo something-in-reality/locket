@@ -1,17 +1,20 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
 //! lock and specs authoring writes from it are committed beside it. Every test
-//! here goes through the public surface — `Cluster`, build, parse, `Display`,
-//! `Eq`, `spec`/`to_spec`, `topology`, `audience`, `verify` — which is the
-//! whole of what a consumer sees. `BLESS=1` re-authors the committed specs;
-//! `cluster.lock` and the blobs beside it are the secrets suite's to write,
-//! because the sealed table is derived from the tree with a seed.
+//! here goes through the public surface — `Cluster`, build, `Cluster::lock`,
+//! `Cluster::sealed`, `Display`, `Eq`, `spec`/`to_spec`, `digest`, `topology`,
+//! `audience` — which is the whole of what a consumer sees. `BLESS=1`
+//! re-authors the committed specs; `cluster.lock` and the blobs beside it are
+//! the secrets suite's to write, because the sealed table is derived from the
+//! tree with a seed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Seed};
-use lock::{Belmont, Cluster, Destination, Hash, Lock, Nixpkgs, Pins, Resolutions, Root, RootName};
+use lock::{
+    Belmont, Cluster, Destination, Hash, Lock, Nixpkgs, Pins, Resolutions, Rev, Root, RootName,
+};
 
 /// The root of trust the fixture is minted from. Fixed, so the cards the
 /// committed lock carries are stable; a seed's one entry is a file, and this
@@ -30,13 +33,17 @@ fn pins() -> Pins {
     Pins {
         belmont: Belmont {
             version: "0.6.0".into(),
-            rev: "0000000000000000000000000000000000000000".into(),
+            rev: rev("0000000000000000000000000000000000000000"),
         },
         nixpkgs: Nixpkgs {
-            rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".into(),
+            rev: rev("e4bae1bd10c9c57b2cf517953ab70060a828ee6f"),
             hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
         },
     }
+}
+
+fn rev(text: &str) -> Rev {
+    text.parse().expect("a revision")
 }
 
 fn tests() -> PathBuf {
@@ -96,27 +103,31 @@ fn author(cluster: &Cluster) -> Lock {
 
 /// The resolutions authoring mints for the cluster.
 fn resolutions(cluster: &Cluster) -> Resolutions {
-    Resolutions::derive(
-        &seed().child(cluster.name()),
-        cluster,
-        pins(),
-        sealed(cluster),
-    )
-    .expect("the resolutions")
+    Resolutions::derive(&seed().child(cluster.name()), cluster, pins(), sealed())
+        .expect("the resolutions")
 }
 
-/// The sealed table the cluster's lock carries: the carried resolutions,
-/// lifted from the committed lock. The seal is deterministic, so the table
-/// moves only when a `.secret`'s bytes or audience move — the secrets suite
-/// blesses it through the real rewrap, and this suite carries it. A committed
-/// lock that no longer parses is a regression in the grammar, so it fails
-/// here under its own name rather than reappearing as a fixture that moved.
-fn sealed(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Hash>> {
-    let text = fs::read_to_string(cluster.lock_path()).expect("the committed lock");
-    Lock::parse(&text)
-        .expect("the committed lock parses")
+/// The sealed table the fixture's lock carries, lifted from the committed
+/// document through the one verification. The seal is deterministic, so the
+/// table moves only when a `.secret`'s bytes or audience move — the secrets
+/// suite blesses it through the real rewrap, and this suite carries it. A
+/// committed lock that no longer verifies is a regression in the grammar, so
+/// it fails here under its own name rather than reappearing as a fixture that
+/// moved.
+fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
+    fixture()
+        .lock()
+        .expect("the committed lock verifies")
         .resolutions()
         .sealed
+}
+
+/// A scratch repo whose `cluster.lock` is `text`, read back through the one
+/// verification — the only way into a `Lock` that authoring did not write.
+fn reread(text: &str) -> anyhow::Result<Lock> {
+    let repo = scratch();
+    write(repo.path(), "clusters/dev/cluster.lock", text.as_bytes());
+    open(&repo.path().join("clusters/dev")).lock()
 }
 
 /// The specs, as authoring writes them — the documents this suite commits
@@ -147,22 +158,21 @@ fn the_committed_documents_are_what_authoring_writes() {
 
     // Verification lifts the resolutions from the committed lock and builds
     // again — no seed enters, and `Eq` is the whole of the check.
-    let committed = Lock::parse(&fs::read_to_string(cluster.lock_path()).expect("the lock"))
-        .expect("the committed lock parses");
+    let committed = cluster.lock().expect("the committed lock verifies");
     assert_eq!(committed, lock);
     assert_eq!(
         Lock::build(&cluster, committed.resolutions()).expect("build"),
         committed
     );
-    assert_eq!(Lock::verify(&cluster).expect("verify"), committed);
 }
 
-/// The rendering is the grammar, and it parses back to the lock that wrote it.
+/// The rendering is the grammar, and it reads back through the committed
+/// document to the lock that wrote it.
 #[test]
 fn the_lock_survives_its_own_rendering() {
     let lock = author(&fixture());
     let rendered = lock.to_string();
-    assert_eq!(Lock::parse(&rendered).expect("the rendering parses"), lock);
+    assert_eq!(reread(&rendered).expect("the rendering reads back"), lock);
     for line in [
         "version = 1",
         "belmont = { version = \"0.6.0\", rev = \"0000000000000000000000000000000000000000\" }",
@@ -239,8 +249,76 @@ fn a_selections_hash_is_its_content() {
         hash(&after, Root::Settings, "tuning"),
         "a selection's hash covers that selection"
     );
-    let err = format!("{:#}", Lock::verify(&cluster).unwrap_err());
+    let err = format!("{:#}", cluster.lock().unwrap_err());
     assert!(err.contains("re-author the lock"), "{err}");
+}
+
+/// The digest is what a host builds from: the spec it composes and the content
+/// of every selection it names. A byte moved in a selection moves the digest
+/// of the hosts that name it and holds every other host's. The pins ride the
+/// spec, so a moved pin lands in the same field and needs no case of its own.
+#[test]
+fn a_moved_byte_moves_the_digest_of_the_hosts_that_name_it() {
+    let repo = scratch();
+    let cluster = open(&repo.path().join("clusters/dev"));
+    let before = author(&cluster);
+    write(
+        repo.path(),
+        "features/shell/zsh/home/.zshrc",
+        b"export EDITOR=vi\n",
+    );
+    let after = author(&cluster);
+
+    let digest = |lock: &Lock, host: &str| lock.digest(&name(host)).expect("the digest");
+    assert_ne!(digest(&before, "dev-3"), digest(&after, "dev-3"));
+    assert_eq!(
+        digest(&before, "local-server"),
+        digest(&after, "local-server"),
+        "a host's digest covers what that host builds from"
+    );
+    assert!(before.digest(&name("ghost")).is_err());
+}
+
+/// The belmont pin is a build input of every host: compose evaluates from that
+/// revision, so a bump moves the whole cluster's digests and the builder
+/// rebuilds under the new evaluator.
+#[test]
+fn a_moved_belmont_pin_moves_every_hosts_digest() {
+    let cluster = fixture();
+    let before = author(&cluster);
+    let mut bumped = resolutions(&cluster);
+    bumped.belmont.rev = rev("1111111111111111111111111111111111111111");
+    let after = Lock::build(&cluster, bumped).expect("build");
+
+    for host in before.hosts().keys() {
+        assert_ne!(
+            before.digest(host).expect("the digest"),
+            after.digest(host).expect("the digest"),
+            "{host}"
+        );
+    }
+}
+
+/// The fixture's build inputs, pinned: the digest is a value the builder
+/// compares revisions by, so what enters it is stated here.
+#[test]
+fn the_fixture_states_the_build_input_of_each_host() {
+    let lock = author(&fixture());
+    for (host, digest) in [
+        (
+            "dev-3",
+            "blake3-1c261284e9d270171eddadb9916617ed4408aeccfbe34f5b9718dff8808ce3bc",
+        ),
+        (
+            "local-server",
+            "blake3-d119ead0a504e75ce82671da6df2bee9d3c5763bf3cc4e7b2d7e1ba5ee6ae0d0",
+        ),
+    ] {
+        assert_eq!(
+            lock.digest(&name(host)).expect("the digest").to_string(),
+            digest
+        );
+    }
 }
 
 /// A sealed file's audience is its placement, and the declaration reads it the
@@ -250,8 +328,7 @@ fn a_selections_hash_is_its_content() {
 #[test]
 fn the_committed_audience_is_the_declarations() {
     let cluster = fixture();
-    let lock = Lock::parse(&fs::read_to_string(cluster.lock_path()).expect("the lock"))
-        .expect("the committed lock parses");
+    let lock = cluster.lock().expect("the committed lock verifies");
     assert!(!lock.secrets().is_empty(), "the fixture carries secrets");
     for secret in lock.secrets() {
         assert_eq!(
@@ -263,23 +340,56 @@ fn the_committed_audience_is_the_declarations() {
     }
 }
 
-/// A lock that names a blob nowhere committed refuses to verify: presence is
-/// the check, because opening a blob needs a seed and verify has none by
-/// design.
+/// A lock that names a blob nowhere committed refuses to verify, and so does
+/// one whose blob no longer hashes to the address it is committed under: the
+/// bytes are the check, because opening a blob needs a seed and verification
+/// has none by design.
 #[test]
-fn a_lock_naming_an_absent_blob_refuses_to_verify() {
-    let repo = scratch();
-    let cluster = open(&repo.path().join("clusters/dev"));
-    let blob = fs::read_dir(repo.path().join("clusters/dev/secrets"))
-        .expect("the committed blobs")
-        .next()
-        .expect("a committed blob")
-        .expect("a blob entry")
-        .path();
-    fs::remove_file(&blob).expect("removing the blob");
+fn a_lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
+    for (context, damage, named) in [
+        (
+            "an absent blob",
+            (|path: &Path| fs::remove_file(path).expect("removing the blob")) as fn(&Path),
+            "no blob is committed",
+        ),
+        (
+            "a damaged blob",
+            |path: &Path| fs::write(path, b"not the sealed bytes").expect("damaging the blob"),
+            "is addressed as",
+        ),
+    ] {
+        let repo = scratch();
+        let cluster = open(&repo.path().join("clusters/dev"));
+        let blob = fs::read_dir(repo.path().join("clusters/dev/secrets"))
+            .expect("the committed blobs")
+            .next()
+            .expect("a committed blob")
+            .expect("a blob entry")
+            .path();
+        damage(&blob);
 
-    let err = format!("{:#}", Lock::verify(&cluster).expect_err("verify refuses"));
-    assert!(err.contains("no blob is committed"), "{err}");
+        let err = format!("{:#}", cluster.lock().expect_err(context));
+        assert!(err.contains(named), "{context}: {err}");
+        assert!(err.contains("the lock seals"), "{context}: {err}");
+    }
+}
+
+/// `sealed` is the one reading of a committed blob: it answers with the bytes
+/// the address stands for, and refuses anything else.
+#[test]
+fn a_blob_reads_back_by_its_address() {
+    let cluster = fixture();
+    for secret in cluster
+        .lock()
+        .expect("the committed lock verifies")
+        .secrets()
+    {
+        for hash in secret.sealed.values() {
+            let bytes = cluster.sealed(*hash).expect("the committed blob");
+            assert_eq!(Hash::of(&bytes), *hash, "{}", secret.src);
+        }
+    }
+    let err = format!("{:#}", cluster.sealed(Hash::of(b"nothing")).unwrap_err());
     assert!(err.contains("commit the blob"), "{err}");
 }
 
@@ -338,7 +448,7 @@ fn the_spec_is_the_composition() {
     assert_eq!(spec["system"], "aarch64-linux");
     assert_eq!(spec["location"], "metal");
     assert_eq!(spec["nixpkgs"]["type"], "github");
-    assert_eq!(spec["nixpkgs"]["rev"], pins().nixpkgs.rev);
+    assert_eq!(spec["nixpkgs"]["rev"], pins().nixpkgs.rev.as_str());
     assert_eq!(
         spec["modules"],
         serde_json::json!([
@@ -416,7 +526,7 @@ fn the_spec_is_a_value_the_consumer_reads() {
     let spec = lock.spec(&host).expect("the host's spec");
     assert_eq!(spec.host, &host);
     assert_eq!(spec.system, "aarch64-linux");
-    assert_eq!(spec.nixpkgs.rev, pins().nixpkgs.rev);
+    assert_eq!(*spec.nixpkgs.rev, pins().nixpkgs.rev);
     assert!(spec.packages.contains("zsh"));
     assert_eq!(spec.persist, ["/home/dyl"]);
     assert_eq!(
@@ -472,7 +582,7 @@ fn a_selection_no_root_holds_is_refused() {
 /// A key the grammar does not name is drift or a hand edit, and both refuse;
 /// so does a lock another grammar version wrote.
 #[test]
-fn the_parse_refuses_what_the_grammar_does_not_name() {
+fn the_grammar_refuses_what_it_does_not_name() {
     let rendered = author(&fixture()).to_string();
     for (context, patched, named) in [
         (
@@ -506,7 +616,7 @@ fn the_parse_refuses_what_the_grammar_does_not_name() {
             "is not a user",
         ),
     ] {
-        let err = format!("{:#}", Lock::parse(&patched).expect_err(context));
+        let err = format!("{:#}", reread(&patched).expect_err(context));
         assert!(err.contains(named), "{context}: {err}");
     }
 }

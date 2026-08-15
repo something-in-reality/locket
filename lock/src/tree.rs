@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::Hash;
+use crate::hash::field;
 use crate::secret::SECRET;
 use crate::selection::{Destination, Placement, Selection};
 
@@ -325,12 +326,8 @@ fn content(repo: &Path, files: &[PathBuf]) -> Result<Hash> {
     for path in files {
         let bytes = std::fs::read(path).with_context(|| format!("hashing {}", path.display()))?;
         let rel = relative(repo, path)?;
-        // Each field is length-prefixed, so no pair of trees hashes alike by
-        // running a path into the bytes that follow it.
-        hasher.update(&(rel.len() as u64).to_le_bytes());
-        hasher.update(rel.as_bytes());
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        field(&mut hasher, rel.as_bytes());
+        field(&mut hasher, &bytes);
     }
     Ok(Hash::blake3(hasher.finalize().as_bytes()))
 }

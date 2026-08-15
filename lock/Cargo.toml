@@ -8,6 +8,8 @@ anyhow.workspace = true
 # The selection hash: one call over the selection's paths and bytes, under a
 # derivation context of its own.
 blake3.workspace = true
+# `Remote::head`: the remote's refs over `ls-refs`, no local repository.
+gix.workspace = true
 hex.workspace = true
 identity.workspace = true
 serde.workspace = true

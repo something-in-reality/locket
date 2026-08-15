@@ -35,6 +35,14 @@ impl Hash {
     }
 }
 
+/// One length-prefixed field of a hash, under the prefix a content hash is
+/// written with, so no pair of inputs hashes alike by running one field into
+/// the next. The one spelling every hash in the crate is composed from.
+pub(crate) fn field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
 impl FromStr for Hash {
     type Err = anyhow::Error;
 

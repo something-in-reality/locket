@@ -1,17 +1,24 @@
 //! lock — `clusters/<c>/cluster.lock`, TOML and strict: a declaration, its
 //! resolutions, and what its tree walks to. Every verb takes a [`Cluster`]:
 //! authoring mints the identity cards from a `Seed<identity::Cluster>` and
-//! calls [`Lock::build`], and verification lifts the resolutions from the
-//! committed lock, builds again and compares by `Eq`. [`Selection`] carries
-//! the modules nix imports, the packages it resolves by name and the files it
-//! places, so nix reads a [`Spec`] and walks nothing. This crate is the
-//! workspace's one reader of `cluster.toml`, and no type it exports names one.
+//! calls [`Lock::build`], and [`Cluster::lock`] lifts the resolutions from the
+//! committed lock, builds again and compares by `Eq` — the two public paths to
+//! a `Lock`, so one in hand is authored or proven. That proof is correctness
+//! against the tree: the seed backs only what [`Resolutions::derive`] mints,
+//! and git with content addressing is what holds a revision to its bytes.
+//! [`Selection`] carries the
+//! modules nix imports, the packages it resolves by name and the files it
+//! places, so nix reads a [`Spec`] and walks nothing. A [`Remote`] reaches the
+//! same clusters over a git url. This crate is the workspace's one reader of
+//! `cluster.toml`, and no type it exports names one.
 
 mod cluster;
 mod hash;
 mod host;
 mod manifest;
+mod remote;
 mod resolutions;
+mod rev;
 mod secret;
 mod selection;
 mod service;
@@ -29,7 +36,9 @@ pub use cluster::Cluster;
 pub use hash::Hash;
 use host::Selects;
 pub use host::{Host, Location, Provider, UserName};
+pub use remote::Remote;
 pub use resolutions::{Belmont, Identity, Nixpkgs, Pins, Resolutions};
+pub use rev::Rev;
 pub use secret::{SECRET, Secret};
 use selection::Selections;
 pub use selection::{Destination, Placement, Selection};
@@ -42,14 +51,39 @@ pub use tree::{Root, RootName};
 pub const VERSION: u32 = 1;
 
 /// The whole lock. A key this grammar does not name is drift or a hand edit,
-/// and the parse refuses both.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// and the parse refuses both. The type carries no `Deserialize`, so a
+/// document reaches a `Lock` only through the validating parse:
+///
+/// ```compile_fail,E0277
+/// fn deserializes<T: for<'de> serde::Deserialize<'de>>() {}
+/// deserializes::<lock::Lock>();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     version: u32,
     /// The data repo's git url, verbatim from `[cluster] repo` — where the
     /// builder fetches BUILD revisions. The declaration states it and the lock
     /// carries it.
+    repo: String,
+    belmont: Belmont,
+    nixpkgs: Nixpkgs,
+    identity: Identity,
+    features: BTreeMap<RootName, Selection>,
+    settings: BTreeMap<RootName, Selection>,
+    users: BTreeMap<RootName, Selection>,
+    services: Services,
+    hosts: BTreeMap<Name, Host>,
+    secrets: Vec<Secret>,
+}
+
+/// The lock as serde reads it: [`Lock`]'s field list, mirrored, so
+/// deserialization lands in [`Lock::parse`] and nowhere else. The mirror is
+/// held to the remote type field for field, and drift either way is a compile
+/// error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, remote = "Lock")]
+struct Document {
+    version: u32,
     repo: String,
     belmont: Belmont,
     nixpkgs: Nixpkgs,
@@ -128,49 +162,15 @@ impl Lock {
         Ok(lock)
     }
 
-    /// Parse a committed lock.
-    pub fn parse(text: &str) -> Result<Self> {
-        let lock: Lock = toml::from_str(text).context("parsing the lock")?;
+    /// Parse a committed lock, through the grammar's one deserialization and
+    /// the validation behind it. Interior to the crate: the public paths to a
+    /// [`Lock`] are [`Lock::build`] and [`Cluster::lock`], so one in hand is
+    /// authored or proven.
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        let lock = toml::Deserializer::parse(text)
+            .and_then(Document::deserialize)
+            .context("parsing the lock")?;
         lock.validate()?;
-        Ok(lock)
-    }
-
-    /// The cluster's committed lock, verified: it parses, and it is the lock
-    /// this declaration and this tree build under its own resolutions. The one
-    /// verification there is — checking a working tree is this call, and so is
-    /// the builder's reading of a fetched revision.
-    pub fn verify(cluster: &Cluster) -> Result<Self> {
-        let path = cluster.lock_path();
-        let committed = std::fs::read_to_string(&path).with_context(|| {
-            format!(
-                "reading {}; every verb reads the committed lock — author it, then re-run",
-                path.display()
-            )
-        })?;
-        let lock = Lock::parse(&committed).with_context(|| path.display().to_string())?;
-        if Lock::build(cluster, lock.resolutions())? != lock {
-            bail!(
-                "{} is not the lock this declaration and tree author — re-author the lock, then \
-                 re-run",
-                path.display()
-            );
-        }
-        // Presence, not content: opening a blob needs a seed, and verify has
-        // none by design. The hashes address the bytes wherever they travel.
-        for secret in &lock.secrets {
-            for (host, hash) in &secret.sealed {
-                let blob = cluster.secret_path(*hash);
-                if !blob.is_file() {
-                    bail!(
-                        "the lock seals `{}` for `{host}` at {} and no blob is committed \
-                         there — commit the blob, or re-author the lock with the seed, then \
-                         re-run",
-                        secret.src,
-                        blob.display()
-                    );
-                }
-            }
-        }
         Ok(lock)
     }
 

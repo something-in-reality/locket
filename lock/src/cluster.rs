@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use identity::Name;
 
-use crate::Hash;
 use crate::manifest::Manifest;
+use crate::{Hash, Lock};
 
 /// The file a cluster's lock is written to.
 const LOCK: &str = "cluster.lock";
@@ -98,16 +98,72 @@ impl Cluster {
         &self.dir
     }
 
-    /// Where the cluster's lock is written.
+    /// Where the cluster's lock is written — the path a verb that authors one
+    /// writes to.
     pub fn lock_path(&self) -> PathBuf {
         self.dir.join(LOCK)
     }
 
     /// Where the cluster commits a sealed blob: `<dir>/secrets/<hash>`. The
-    /// one spelling of the layout the lock's hashes address and the builder
-    /// ingests from.
+    /// one spelling of the layout the lock's hashes address — a verb that
+    /// seals writes here, and [`Cluster::sealed`] reads.
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
         self.dir.join(SECRETS).join(hash.to_string())
+    }
+
+    /// The cluster's committed lock, verified: it parses, it is the lock this
+    /// declaration and this tree build under its own resolutions, and every
+    /// blob it names is committed at the address it names. The one
+    /// verification there is — checking a working tree is this call, and so is
+    /// the builder's reading of a fetched revision.
+    pub fn lock(&self) -> Result<Lock> {
+        let path = self.lock_path();
+        let committed = std::fs::read_to_string(&path).with_context(|| {
+            format!(
+                "reading {}; every verb reads the committed lock — author it, then re-run",
+                path.display()
+            )
+        })?;
+        let lock = Lock::parse(&committed).with_context(|| path.display().to_string())?;
+        if Lock::build(self, lock.resolutions())? != lock {
+            bail!(
+                "{} is not the lock this declaration and tree author — re-author the lock, then \
+                 re-run",
+                path.display()
+            );
+        }
+        // The bytes, not the plaintext: opening a blob needs a seed and
+        // verification has none by design, so the address is the whole check.
+        for secret in lock.secrets() {
+            for (host, hash) in &secret.sealed {
+                self.sealed(*hash)
+                    .with_context(|| format!("the lock seals `{}` for `{host}`", secret.src))?;
+            }
+        }
+        Ok(lock)
+    }
+
+    /// The sealed blob `hash` addresses, as the cluster commits it. The bytes
+    /// are held to the address, so a blob that travelled or was edited is a
+    /// refusal here — the one public reading of sealed bytes.
+    pub fn sealed(&self, hash: Hash) -> Result<Vec<u8>> {
+        let path = self.secret_path(hash);
+        let bytes = std::fs::read(&path).with_context(|| {
+            format!(
+                "no blob is committed at {} — commit the blob, or re-author the lock with the \
+                 seed, then re-run",
+                path.display()
+            )
+        })?;
+        let found = Hash::of(&bytes);
+        if found != hash {
+            bail!(
+                "{} holds {found} and is addressed as {hash}; a blob is addressed by its bytes — \
+                 restore the blob, or re-author the lock with the seed, then re-run",
+                path.display()
+            );
+        }
+        Ok(bytes)
     }
 
     /// The nixpkgs branch the declaration names — the one value a pin is
