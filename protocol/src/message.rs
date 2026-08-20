@@ -57,13 +57,21 @@ pub(crate) fn content_type_for(full_name: &str) -> String {
     format!("application/x-protobuf; type={full_name}")
 }
 
-/// [`content_type_for`] read backwards: the message a content type names, or
-/// `None` when it names none. The name ends where the media type's next
-/// parameter begins, so a content type carrying further parameters still
-/// names its message.
+/// The message a content type names, or
+/// `None` when it names none.
+///
+/// The media type's parameters are parsed, and the one named exactly `type`
+/// carries the name. Every other parameter is tolerated wherever it sits, so a
+/// producer that adds its own still names its message, and a parameter whose
+/// name merely ends in `type` — or one whose value spells `type=` — names
+/// nothing.
 pub fn message_name(content_type: &str) -> Option<&str> {
-    let name = content_type.split_once("type=")?.1;
-    Some(name.split_once(';').map_or(name, |(head, _)| head).trim())
+    content_type
+        .split(';')
+        .skip(1)
+        .filter_map(|parameter| parameter.split_once('='))
+        .find(|(name, _)| name.trim() == "type")
+        .map(|(_, name)| name.trim())
 }
 
 impl From<Head> for Event {
@@ -445,5 +453,39 @@ mod tests {
             Some("belmont.v1.Event")
         );
         assert_eq!(message_name("application/json"), None);
+    }
+
+    /// The type is one media-type parameter among others, so a name that
+    /// merely ends in `type` and a `type=` inside another parameter's quoted
+    /// value both read as what they are. A content type is the one check
+    /// between a topic and its message, and a crafted one must not walk a
+    /// foreign message past it.
+    #[test]
+    fn a_crafted_content_type_names_the_message_its_type_parameter_names() {
+        // A parameter whose name merely ends in `type`.
+        assert_eq!(
+            message_name(
+                "application/x-protobuf; subtype=belmont.v1.Head; type=belmont.v1.PathInfo"
+            ),
+            Some("belmont.v1.PathInfo")
+        );
+        // A `type=` inside an earlier parameter's quoted value.
+        assert_eq!(
+            message_name(
+                "application/x-protobuf; note=\"type=belmont.v1.Head; x\"; type=belmont.v1.PathInfo"
+            ),
+            Some("belmont.v1.PathInfo")
+        );
+        // A content type carrying no `type` parameter at all names no message,
+        // however much of the word it spells.
+        assert_eq!(
+            message_name("application/x-protobuf; contenttype=belmont.v1.Head"),
+            None
+        );
+        // Other parameters are tolerated on either side of the type.
+        assert_eq!(
+            message_name("application/x-protobuf; charset=utf-8; type=belmont.v1.Event"),
+            Some("belmont.v1.Event")
+        );
     }
 }

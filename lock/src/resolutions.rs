@@ -55,11 +55,11 @@ pub struct Resolutions {
     pub identity: Identity,
     /// Each host's card, by name.
     pub hosts: BTreeMap<Name, EndpointId>,
-    /// Each sealed file's blobs, by source path then by host. A seal carries
-    /// a random nonce, so its address is minted by the rewrap and carried
-    /// here — authoring supplies what it sealed, verification lifts what the
-    /// committed lock records, and a source the tree does not place is
-    /// dropped by the build.
+    /// Each sealed file's blobs, by source path then by host. Sealing is a
+    /// seed moment and verification holds no seed, so the addresses are
+    /// carried rather than re-derived: authoring supplies what it sealed,
+    /// verification lifts what the committed lock records, and a source the
+    /// tree does not place is dropped by the build.
     pub sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
 }
 

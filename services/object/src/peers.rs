@@ -2,7 +2,8 @@
 //! from the topology its closure was rendered with and holds them as a value.
 
 use anyhow::Result;
-use mesh::{EndpointId, endpoint::EndpointAddr};
+use identity::EndpointId;
+use mesh::EndpointAddr;
 use protocol::Topology;
 
 /// Where blobs come from, in the order to ask, and whether this host is one
@@ -59,7 +60,7 @@ mod tests {
     use super::*;
 
     fn endpoint(n: u8) -> EndpointId {
-        mesh::SecretKey::from_bytes(&[n; 32]).public()
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     /// The two questions one list answers: who to ask, and whether we are

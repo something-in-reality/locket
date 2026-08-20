@@ -17,7 +17,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
-use mesh::{EndpointId, Handlers};
+use identity::EndpointId;
+use mesh::Handlers;
 use protocol::Credential;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
@@ -307,12 +308,7 @@ async fn run_tasks(
         info!(repo = %section.repo, "holding the builder task");
         let builder = builder::Builder::new(
             credential.cluster.clone(),
-            builder::Config {
-                repo: section.repo.clone(),
-                jobs: section.jobs,
-                cores: section.cores,
-                ..Default::default()
-            },
+            builder::Config::new(section.repo.clone(), section.jobs, section.cores),
             store.clone(),
         );
         let builder_dialer = dialer.clone();

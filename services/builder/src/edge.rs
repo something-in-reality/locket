@@ -27,6 +27,20 @@ pub(crate) struct Resolved {
     pub(crate) lock: Lock,
 }
 
+/// Why a revision did not resolve.
+///
+/// The two halves are paced differently. A fetch reaches the network, nix and
+/// a store write, so a failure there says nothing about the declaration and
+/// the next tick fetches again. A declaration that names no such cluster, or
+/// whose lock does not verify, is broken until the repo moves.
+#[derive(Debug)]
+pub(crate) enum Unresolved {
+    /// The revision's tree was not fetched.
+    Fetch(anyhow::Error),
+    /// The revision's declaration does not answer for this cluster.
+    Declaration(anyhow::Error),
+}
+
 /// What a build realised: the store path nix printed, and the root holding
 /// it until the blobs that carry it are rooted.
 pub(crate) struct Realised {
@@ -42,7 +56,7 @@ pub(crate) trait Edge: Send + Sync {
 
     /// This builder's cluster at `rev`, opened over the fetched tree and
     /// verified.
-    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>>;
+    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>>;
 
     /// Build `host`'s closure, sending every item nix produces to `items` as
     /// it arrives.
@@ -137,25 +151,20 @@ impl Edge for Nix {
         Box::pin(async move { block_in_place(|| self.remote.head()) })
     }
 
-    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>> {
+    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>> {
         // The fetch runs nix and the verification walks the tree; both block,
         // so both are announced to the runtime.
         Box::pin(async move {
             block_in_place(|| {
-                let cluster = self
-                    .remote
-                    .fetch(rev)?
+                let clusters = self.remote.fetch(rev).map_err(Unresolved::Fetch)?;
+                let cluster = clusters
                     .into_iter()
                     .find(|cluster| cluster.name() == &self.cluster)
                     .with_context(|| {
-                        format!(
-                            "revision {rev} declares no cluster `{}`; a builder serves the \
-                             cluster its credential names — declare it in the data repo, then \
-                             push",
-                            self.cluster
-                        )
-                    })?;
-                let lock = cluster.lock()?;
+                        format!("expected a cluster `{}` at {rev}, found none", self.cluster)
+                    })
+                    .map_err(Unresolved::Declaration)?;
+                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: rev.clone(),
                     cluster,
@@ -179,7 +188,7 @@ impl Edge for Nix {
             // Taken before the build so a build that fails part way releases
             // whatever nix did link.
             let root = Root::held(link);
-            let artifact = Register::of(&at.lock, host)
+            let artifact = Register::of(&at.lock, host)?
                 .build(&at.lock, &at.cluster, host, &options)
                 .await?;
             Ok(Realised {

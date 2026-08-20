@@ -35,7 +35,7 @@ message Build {
     OUTCOME_UNSPECIFIED = 0;
     OUTCOME_BUILT       = 1;   // nix built it
     OUTCOME_FAILED      = 2;   // nix ran and said no
-    OUTCOME_REFUSED     = 3;   // this host never locked; nix never ran
+    OUTCOME_REFUSED     = 3;   // nix never started
   }
   bytes   endpoint = 1;   // the host this generation is for
   string  rev      = 2;   // the revision that occasioned it

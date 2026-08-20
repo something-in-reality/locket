@@ -116,6 +116,12 @@ impl Cluster {
     /// blob it names is committed at the address it names. The one
     /// verification there is — checking a working tree is this call, and so is
     /// the builder's reading of a fetched revision.
+    ///
+    /// Verification is seedless by design, so the carried resolutions — the
+    /// pins and the identity cards — are lifted as written and compared to
+    /// themselves. A substituted card that is a well-formed endpoint id
+    /// verifies clean and moves no digest; only the seed holder's re-authoring
+    /// derives the cards afresh and shows the substitution as a difference.
     pub fn lock(&self) -> Result<Lock> {
         let path = self.lock_path();
         let committed = std::fs::read_to_string(&path).with_context(|| {
@@ -164,6 +170,35 @@ impl Cluster {
             );
         }
         Ok(bytes)
+    }
+
+    /// Every sealed blob `host` carries: where each lands, and the bytes
+    /// committed for it. The one join between a host's spec, the lock's
+    /// `[[secrets]]` and the blobs on disk.
+    ///
+    /// Placement decides the audience, so a host's own spec is the whole of
+    /// what it is sealed. Against a lock [`Cluster::lock`] verified, neither
+    /// refusal below can fire: the walk derives `[[secrets]]` from the same
+    /// placements the spec renders, and validation holds every seal to its
+    /// audience exactly.
+    pub fn sealed_for(&self, lock: &Lock, host: &Name) -> Result<Vec<(String, Vec<u8>)>> {
+        let spec = lock.spec(host)?;
+        spec.files
+            .iter()
+            .filter(|file| file.secret)
+            .map(|file| {
+                let sealed = lock
+                    .secrets()
+                    .iter()
+                    .find(|secret| secret.src == file.src)
+                    .with_context(|| format!("the lock seals no `{}`", file.src))?;
+                let hash = *sealed
+                    .sealed
+                    .get(host)
+                    .with_context(|| format!("`{}` is not sealed for `{host}`", file.src))?;
+                Ok((file.dst.clone(), self.sealed(hash)?))
+            })
+            .collect()
     }
 
     /// The nixpkgs branch the declaration names — the one value a pin is

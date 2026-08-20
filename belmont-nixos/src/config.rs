@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use mesh::EndpointId;
+use identity::EndpointId;
 use object::Retention;
 use protocol::Credential;
 use serde::Deserialize;
@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn endpoint(n: u8) -> EndpointId {
-        mesh::SecretKey::from_bytes(&[n; 32]).public()
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn credential() -> Credential {

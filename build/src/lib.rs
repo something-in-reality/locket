@@ -16,7 +16,7 @@ mod nixos;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use identity::Name;
 use lock::{Cluster, Lock};
 
@@ -52,12 +52,18 @@ pub enum Register {
 
 impl Register {
     /// The register `lock` declares `host` under.
-    pub fn of(lock: &Lock, host: &Name) -> Self {
+    ///
+    /// A name the lock does not declare is refused as one: the grammar has no
+    /// embedded register yet, so a typo'd or retired host would otherwise be
+    /// refused as a kind of host the declaration cannot express.
+    pub fn of(lock: &Lock, host: &Name) -> Result<Self> {
         if lock.hosts().contains_key(host) {
-            Register::Nixos
-        } else {
-            Register::Embedded
+            return Ok(Register::Nixos);
         }
+        bail!(
+            "the lock declares no host `{host}` — name a host the lock holds, or declare \
+             `{host}` in cluster.toml and re-author the lock, then re-run"
+        )
     }
 }
 
@@ -73,6 +79,30 @@ impl Build for Register {
             Register::Nixos => Nixos.build(lock, cluster, host, options).await,
             Register::Embedded => Embedded.build(lock, cluster, host, options).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The register is the lock's declaration read back, and a name it does
+    /// not declare is refused by that name — never as a register the grammar
+    /// has no table for.
+    #[test]
+    fn a_host_the_lock_does_not_declare_is_refused_by_name() {
+        let cluster = fixture::cluster();
+        let lock = fixture::lock(&cluster);
+        let declared: Name = "dev-3".parse().unwrap();
+        assert!(matches!(
+            Register::of(&lock, &declared),
+            Ok(Register::Nixos)
+        ));
+
+        let typo: Name = "dev-33".parse().unwrap();
+        let err = Register::of(&lock, &typo).unwrap_err().to_string();
+        assert!(err.contains("declares no host `dev-33`"), "{err}");
+        assert!(err.contains("cluster.toml"), "{err}");
     }
 }
 

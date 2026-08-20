@@ -1,8 +1,10 @@
 //! The client: one connection to the broker — loopback on a log host, the
 //! same wire over the mesh anywhere else — carrying the write path and the
-//! two reads a [`Fold`](crate::Fold) is built from.
+//! two reads a [`Fold`](crate::Fold) is built from: the bounded drain and
+//! the tail that continues it.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -131,19 +133,11 @@ pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
         .is_some_and(|package| package == M::PACKAGE)
 }
 
-/// Where a read begins: the consumer's committed offset, or an explicit
-/// offset. A fold replays from zero and continues at the head it reached;
-/// only a consumer that commits resumes.
-#[derive(Clone, Copy, Debug)]
-pub enum Cursor {
-    Resume,
-    At(u64),
-}
-
 /// A handle to the log — one connection, loopback or mesh, behind one API.
 /// Cloning shares the connection and the topic cache; the connection
 /// serialises every exchange on it, so concurrent users — a tailing poll
 /// beside a publish — each need a handle opened of their own, never a clone.
+/// [`shares`](Log::shares) is how a caller taking two holds them to that.
 ///
 /// The last handle's drop shuts the client down. Connections are dialed at
 /// the moment of use — a sweep's mark, a follow loop's round — and the
@@ -191,6 +185,22 @@ const CREDENTIAL: &str = "IGGY_ROOT_PASSWORD";
 pub struct Account {
     pub user: String,
     pub credential: Zeroizing<String>,
+}
+
+/// The user and a redacted credential. `Zeroizing` forwards `Debug` to the
+/// string it holds, so a derived one would print the broker's root password
+/// into every `tracing::debug!(?account)`.
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Account {
+            user,
+            credential: _,
+        } = self;
+        f.debug_struct("Account")
+            .field("user", user)
+            .field("credential", &format_args!(".."))
+            .finish()
+    }
 }
 
 impl Account {
@@ -265,6 +275,14 @@ impl Log {
         Ok(Self::with(client))
     }
 
+    /// Whether `other` reaches the broker through this handle's connection —
+    /// true of a clone, false of a second [`open`](Log::open). A caller that
+    /// needs two concurrent readers of the log refuses on it, because one
+    /// connection serialises every exchange on it.
+    pub fn shares(&self, other: &Log) -> bool {
+        Arc::ptr_eq(&self.client, &other.client)
+    }
+
     fn with(client: Arc<dyn Client>) -> Self {
         Self {
             client: client.clone(),
@@ -276,39 +294,30 @@ impl Log {
     /// Append a message to the topic its type binds — the write path. The
     /// topic is created on first use.
     pub async fn publish<M: Payload>(&self, message: &M) -> Result<()> {
-        self.publish_raw(
-            M::TOPIC,
-            message.encode_to_vec(),
-            Some(&content_type::<M>()),
-        )
-        .await
+        self.publish_all([message]).await
     }
 
-    /// Append raw bytes; [`publish`](Log::publish) is the typed front.
-    pub(crate) async fn publish_raw(
+    /// Append every message to the topic their type binds, as one exchange —
+    /// what a closure's thousands of facts are published through. An empty
+    /// batch appends nothing and creates no topic.
+    pub async fn publish_all<'a, M: Payload + 'a>(
         &self,
-        topic: &str,
-        payload: Vec<u8>,
-        content_type: Option<&str>,
+        messages: impl IntoIterator<Item = &'a M>,
     ) -> Result<()> {
-        self.ensure(topic).await?;
-        let builder = IggyMessage::builder().payload(payload.into());
-        let message = match content_type {
-            Some(ct) => {
-                let mut user = BTreeMap::new();
-                user.insert(
-                    HeaderKey::from_str(CONTENT_TYPE)?,
-                    HeaderValue::from_str(ct)?,
-                );
-                builder.user_headers(user).build()?
-            }
-            None => builder.build()?,
-        };
+        let content_type = content_type::<M>();
+        let mut batch = messages
+            .into_iter()
+            .map(|message| envelope(message.encode_to_vec(), &content_type))
+            .collect::<Result<Vec<_>>>()?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.ensure(M::TOPIC).await?;
         deadline(self.client.send_messages(
             &Identifier::named(STREAM)?,
-            &Identifier::named(topic)?,
+            &Identifier::named(M::TOPIC)?,
             &Partitioning::balanced(),
-            &mut [message],
+            &mut batch,
         ))
         .await
         .context("publish")?;
@@ -364,28 +373,20 @@ impl Log {
         Ok(())
     }
 
-    /// Read `M`'s topic from `from`, then tail it. Resilient by design, which
-    /// the item type states: a topic with no producer yet, or a transient poll
-    /// error, reads as "nothing yet" — a consumer may start before its
-    /// producer, and nothing but a drop ends the stream. `consumer` names the
-    /// broker-side position [`Cursor::Resume`] reads and
-    /// [`commit`](Log::commit) writes.
-    pub fn consume<M: Payload>(
-        &self,
-        consumer: &str,
-        from: Cursor,
-    ) -> Result<impl Stream<Item = Record>> {
-        self.tail(consumer, M::TOPIC, from)
-    }
-
-    /// [`consume`](Log::consume) over a topic named rather than typed — the
-    /// untyped seam a [`Fold`](crate::Fold) reads its registered topics
-    /// through, since its registrations are erased over their message types.
+    /// Read `topic` from offset `from`, then tail it — the untyped seam a
+    /// [`Fold`](crate::Fold) reads its registered topics through, since its
+    /// registrations are erased over their message types. `consumer` names
+    /// this reader at the broker.
+    ///
+    /// Resilient by design, which the item type states: a topic with no
+    /// producer yet, or a transient poll error, reads as "nothing yet" — a
+    /// reader may start before its producer, and nothing but a drop ends the
+    /// stream.
     pub(crate) fn tail(
         &self,
         consumer: &str,
         topic: &str,
-        from: Cursor,
+        from: u64,
     ) -> Result<impl Stream<Item = Record>> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
@@ -396,11 +397,11 @@ impl Log {
 
         // Hand-rolled over IggyConsumer, whose contract differs: it wants the
         // topic to exist up front, it surfaces poll errors to the caller, and
-        // it auto-commits on receipt — before the effect, which is not the
-        // at-least-once `commit` states. Here a topic may be younger than its
-        // consumer, retries are handled inside the stream, and only `commit` commits.
+        // it commits a position on receipt. Here a topic may be younger than
+        // its reader, retries are handled inside the stream, and the offset is
+        // the caller's — nothing on the log commits a position.
         Ok(stream! {
-            let mut next = start_offset(client.as_ref(), &consumer, &stream_id, &topic_id, from).await;
+            let mut next = from;
             loop {
                 // The poll itself uses the transport's deadlines; the outer
                 // bound catches an unresponsive broker, and ends the tail rather
@@ -495,31 +496,33 @@ impl Log {
         }
     }
 
-    /// Every record `M`'s topic holds right now, oldest first — the bounded
-    /// read a test asserts a producer's output with. Production readers are
-    /// folds; [`Fold`](crate::Fold) is the read they use.
+    /// Every record `M`'s topic holds right now, oldest first, parsed as the
+    /// message the topic carries — the bounded read a test asserts a
+    /// producer's output with. Production readers are folds;
+    /// [`Fold`](crate::Fold) is the read they use.
     #[cfg(feature = "fixture")]
-    pub async fn replay<M: Payload>(&self) -> Result<Vec<Record>> {
-        Ok(self.drain(M::TOPIC).await?.0)
+    pub async fn replay<M: Payload>(&self) -> Result<Vec<Record<M>>> {
+        self.drain(M::TOPIC)
+            .await?
+            .0
+            .into_iter()
+            .map(Record::parse::<M>)
+            .collect()
     }
+}
 
-    /// Record a consumer's progress on `M`'s topic: a later
-    /// [`Cursor::Resume`] continues past `offset`. At-least-once delivery is
-    /// the contract — commit after the effect, and make the effect
-    /// idempotent.
-    pub async fn commit<M: Payload>(&self, consumer: &str, offset: u64) -> Result<()> {
-        let consumer = Consumer::new(Identifier::named(consumer)?);
-        deadline(self.client.store_consumer_offset(
-            &consumer,
-            &Identifier::named(STREAM)?,
-            &Identifier::named(M::TOPIC)?,
-            Some(PARTITION_ID),
-            offset,
-        ))
-        .await
-        .context("commit consumer offset")?;
-        Ok(())
-    }
+/// One message on the broker's wire: the encoded payload, and the header
+/// naming the message it carries.
+fn envelope(payload: Vec<u8>, content_type: &str) -> Result<IggyMessage> {
+    let mut headers = BTreeMap::new();
+    headers.insert(
+        HeaderKey::from_str(CONTENT_TYPE)?,
+        HeaderValue::from_str(content_type)?,
+    );
+    Ok(IggyMessage::builder()
+        .payload(payload.into())
+        .user_headers(headers)
+        .build()?)
 }
 
 /// Reject an all-digit topic: the broker parses it as a numeric id, which
@@ -532,27 +535,6 @@ fn named(topic: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-async fn start_offset(
-    client: &dyn Client,
-    consumer: &Consumer,
-    stream: &Identifier,
-    topic: &Identifier,
-    from: Cursor,
-) -> u64 {
-    match from {
-        Cursor::At(offset) => offset,
-        // A consumer with no committed offset is fresh: start at 0.
-        Cursor::Resume => {
-            match deadline(client.get_consumer_offset(consumer, stream, topic, Some(PARTITION_ID)))
-                .await
-            {
-                Ok(Some(committed)) => committed.stored_offset + 1,
-                _ => 0,
-            }
-        }
-    }
 }
 
 fn record(topic: &str, m: IggyMessage) -> Record {
@@ -580,7 +562,6 @@ mod tests {
     use std::sync::Mutex as SyncMutex;
 
     use bytes::{BufMut, Bytes, BytesMut};
-    use futures_util::StreamExt;
     use iggy_common::{
         BinaryClient, BinaryTransport, Client, ClientState, DiagnosticEvent, IggyDuration,
         IggyError, IggyMessage, IggyMessageHeader,
@@ -659,6 +640,16 @@ mod tests {
             err,
             "expected `belmont.v1.Event` on `event`, found none at offset 3"
         );
+    }
+
+    /// The account prints its user and withholds its credential: `Zeroizing`
+    /// forwards `Debug` to the string it holds, so a derived one would carry
+    /// the broker's root password into every log line that names an account.
+    #[test]
+    fn an_accounts_debug_withholds_its_credential() {
+        let printed = format!("{:?}", Account::new("iggy", "the-root-password"));
+        assert!(printed.contains("iggy"), "{printed}");
+        assert!(!printed.contains("the-root-password"), "{printed}");
     }
 
     /// The check costs no allocation: prost carries the package and the name
@@ -779,6 +770,15 @@ mod tests {
         out.freeze()
     }
 
+    /// A clone is one connection with two names; two opens are two
+    /// connections — the property a caller taking both handles refuses on.
+    #[test]
+    fn a_clone_shares_its_connection_and_a_second_open_does_not() {
+        let log = Scripted::log([]);
+        assert!(log.shares(&log.clone()));
+        assert!(!log.shares(&Scripted::log([])));
+    }
+
     /// The unrecoverable move: a read that failed mid-flight handed on as a
     /// complete, shorter log.
     #[tokio::test]
@@ -827,26 +827,50 @@ mod tests {
         Log::open(broker.at()).await.unwrap()
     }
 
-    /// A committed position is where a fresh consumer resumes: the second
-    /// read starts past the first record rather than at zero.
+    /// The log's one read: a fold replays a topic from zero and sees every
+    /// record it holds, in the order the broker wrote them.
     #[tokio::test]
-    async fn a_committed_consumer_resumes_past_what_it_read() {
-        let consumer = "resumer";
+    async fn a_fold_replays_every_record_in_log_order() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         for endpoint in [1, 2] {
             log.publish(&switched(endpoint)).await.unwrap();
         }
 
-        let stream = log.consume::<Event>(consumer, Cursor::Resume).unwrap();
-        futures_util::pin_mut!(stream);
-        let first = stream.next().await.unwrap();
-        log.commit::<Event>(consumer, first.offset).await.unwrap();
+        let seen = crate::Fold::new(Vec::new())
+            .on::<Event>(|seen: &mut Vec<Event>, record| seen.push(record.payload))
+            .replay(&log)
+            .await
+            .unwrap();
+        assert_eq!(seen, [switched(1), switched(2)]);
+    }
 
-        let stream = log.consume::<Event>(consumer, Cursor::Resume).unwrap();
-        futures_util::pin_mut!(stream);
-        let second = stream.next().await.unwrap();
-        assert_eq!(second.parse::<Event>().unwrap().payload, switched(2));
+    /// A batch is one exchange and one record per message, each on its own
+    /// offset — the closure's thousands of facts, published as the broker's
+    /// own API takes them. An empty batch appends nothing and creates no
+    /// topic.
+    #[tokio::test]
+    async fn a_batch_publishes_one_record_per_message() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+
+        let none: [&Event; 0] = [];
+        log.publish_all(none).await.unwrap();
+        let (records, next) = log.drain(Event::TOPIC).await.unwrap();
+        assert!(records.is_empty());
+        assert_eq!(next, 0);
+
+        let batch = [switched(1), switched(2), switched(3)];
+        log.publish_all(&batch).await.unwrap();
+        let (records, next) = log.drain(Event::TOPIC).await.unwrap();
+        assert_eq!(next, 3);
+        assert_eq!(
+            records
+                .into_iter()
+                .map(|record| record.parse::<Event>().unwrap().payload)
+                .collect::<Vec<_>>(),
+            batch
+        );
     }
 
     /// The write path and the bounded read against a real broker: what was

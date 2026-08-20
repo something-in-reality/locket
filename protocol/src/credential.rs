@@ -122,13 +122,15 @@ impl Credential {
                 Self::VERSION
             );
         }
-        let seed: [u8; 32] = wire.seed.as_slice().try_into().map_err(|_| {
+        // Zeroizing from the moment the bytes are lifted: every refusal below
+        // drops the seed rather than leaving it on the stack.
+        let seed = Zeroizing::new(<[u8; 32]>::try_from(wire.seed.as_slice()).map_err(|_| {
             anyhow::anyhow!(
                 "the credential's seed is {} bytes, not 32 — the credential is malformed; \
                  re-assemble this host's image",
                 wire.seed.len()
             )
-        })?;
+        })?);
         wire.seed.zeroize();
         let named = |field: &str, value: &str| -> Result<()> {
             if value.is_empty() {
@@ -154,7 +156,7 @@ impl Credential {
             .map(|bytes| endpoint_id(bytes).context("in the credential's log endpoints"))
             .collect::<Result<_>>()?;
         Ok(Credential {
-            seed: Seed::<Host>::from_bytes(seed),
+            seed: Seed::<Host>::from_bytes(*seed),
             cluster: wire.cluster.parse().context("the credential's cluster")?,
             host: wire.host.parse().context("the credential's host")?,
             log,

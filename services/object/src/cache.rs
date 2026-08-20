@@ -17,7 +17,7 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
-use mesh::{Endpoint, endpoint::EndpointAddr};
+use mesh::{Endpoint, EndpointAddr};
 use protocol::PathInfo;
 use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;

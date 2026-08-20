@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use anyhow::{Context, Result, bail};
 use fatfs::{FatType, FileSystem, FormatVolumeOptions, FsOptions, ReadWriteSeek};
 
-use protocol::{CREDENTIAL, Credential, Partition};
+use protocol::{CREDENTIAL, Credential, Format, Partition};
 
 use crate::Uki;
 use crate::image::disk::{self, Region};
@@ -43,7 +43,7 @@ pub fn write(
     uki: &Uki,
     credential: &Credential,
 ) -> Result<()> {
-    if section.format != "vfat" {
+    if section.format != Format::Vfat {
         bail!(
             "the layout formats the esp `{}`; the firmware reads FAT — declare `vfat`",
             section.format
@@ -60,7 +60,7 @@ pub fn write(
         &mut *region,
         FormatVolumeOptions::new()
             .fat_type(FatType::Fat32)
-            .volume_label(volume_label(&section.label)),
+            .volume_label(volume_label(section.label.as_str())),
     )
     .context("formatting the esp")?;
     let fs = FileSystem::new(&mut *region, FsOptions::new()).context("opening the esp")?;

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use lock::Hash;
 
-use crate::Closure;
+use crate::{Closure, Options};
 
 /// The attribute the UKI is realised from.
 const UKI: &str = "uki";
@@ -24,9 +24,11 @@ pub struct Uki {
 }
 
 impl Uki {
-    /// Build the UKI for `closure`'s system double.
-    pub async fn build(closure: &Closure) -> Result<Self> {
-        Self::read(efi(closure.attribute(UKI).await?.path())?)
+    /// Build the UKI for `closure`'s system double, under the `options` the
+    /// closure itself was realised with — the same evaluation, so the cmdline
+    /// names that closure's toplevel.
+    pub async fn build(closure: &Closure, options: &Options) -> Result<Self> {
+        Self::read(efi(closure.attribute(UKI, options).await?.path())?)
     }
 
     /// The UKI at `path`, addressed by its bytes.
@@ -53,21 +55,21 @@ impl Uki {
 /// The UKI inside the realised attribute: `system.build.uki` is a directory
 /// holding exactly one `.efi`, named by nixpkgs.
 fn efi(dir: &Path) -> Result<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+    let found: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("reading the uki {}", dir.display()))?
         .map(|entry| Ok(entry?.path()))
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .filter(|path| path.extension().is_some_and(|ext| ext == "efi"))
         .collect();
-    match (found.pop(), found.is_empty()) {
-        (Some(uki), true) => Ok(uki),
-        _ => bail!(
+    let [uki] = found.as_slice() else {
+        bail!(
             "{} holds no single .efi; system.build.uki holds exactly one — check the nixpkgs \
              revision the lock pins",
             dir.display()
-        ),
-    }
+        )
+    };
+    Ok(uki.clone())
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use iroh_blobs::Hash;
-use mesh::{Endpoint, endpoint::EndpointAddr};
+use mesh::{Endpoint, EndpointAddr};
 use tracing::{info, warn};
 
 use crate::{ALPN, Peers, Store, gc};

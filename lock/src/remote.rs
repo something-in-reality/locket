@@ -5,11 +5,10 @@
 //! store and yields the read-only clusters it holds.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use gix::protocol::transport::client::TransportWithoutIO;
 use gix::protocol::transport::client::blocking_io::{connect, http};
 use serde::Deserialize;
@@ -26,6 +25,12 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// round trip, so a request still unfinished here is a server that accepted
 /// and stopped answering — and a builder's poll is due again shortly after.
 const LISTING: Duration = Duration::from_secs(20);
+
+/// How long a prefetch waits for nix. The fetcher clones the repository and
+/// content-addresses the tree, so the bound is generous; what it refuses is a
+/// git server that accepted and stopped answering, which would otherwise hold
+/// the caller forever.
+const PREFETCH: Duration = Duration::from_secs(10 * 60);
 
 /// The agent belmont identifies itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
@@ -125,7 +130,8 @@ impl Remote {
         }
 
         let flakeref = format!("{GIT}{}?rev={rev}", self.url);
-        let printed = nix(&["flake", "prefetch", "--json", &flakeref])?;
+        let printed = nix(&["flake", "prefetch", "--json", &flakeref])
+            .with_context(|| format!("fetching {flakeref} with `nix flake prefetch`"))?;
         let prefetched: Prefetched = serde_json::from_slice(&printed).with_context(|| {
             format!("reading what `nix flake prefetch --json {flakeref}` printed")
         })?;
@@ -163,22 +169,22 @@ fn listing(url: &str) -> String {
     )
 }
 
-/// Run `nix` with `args` and return its stdout. The crate's one subprocess of
-/// its own — gix runs `git credential fill` through its credential helper on an
-/// authenticated remote.
+/// Run `nix` with `args` under [`PREFETCH`] and return its stdout. The crate's
+/// one subprocess of its own — gix runs `git credential fill` through its
+/// credential helper on an authenticated remote.
 fn nix(args: &[&str]) -> Result<Vec<u8>> {
-    let printed = Command::new("nix")
+    proc::Command::new("nix")
         .args(args)
-        .output()
-        .context("running `nix`; the fetcher is nix — install nix, then re-run")?;
-    if !printed.status.success() {
-        bail!(
-            "`nix {}` failed:\n{}",
-            args.join(" "),
-            String::from_utf8_lossy(&printed.stderr).trim()
-        );
-    }
-    Ok(printed.stdout)
+        .output_blocking(PREFETCH)
+        .map_err(|e| match e {
+            // The one refusal with a fix to name: nix is the fetcher, and a
+            // host without it fetches nothing. Every other refusal is nix's
+            // own words.
+            proc::Error::Spawn { .. } => {
+                anyhow::Error::new(e).context("the fetcher is nix — install nix, then re-run")
+            }
+            e => anyhow::Error::new(e),
+        })
 }
 
 #[cfg(test)]

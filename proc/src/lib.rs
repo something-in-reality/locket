@@ -1,16 +1,20 @@
-//! The subprocess edge: every program the workspace runs starts here. A
-//! command is a program and its arguments — there is no shell — and what a
-//! child writes passes through verbatim, never parsed for control flow. A
-//! child is killed when its handle drops, so no subprocess outlives its
-//! caller.
+//! The subprocess edge: nix, as `build` realises with it and as `lock`
+//! fetches with it. A command is a program and its arguments — there is no
+//! shell — and what a child writes passes through verbatim, never parsed for
+//! control flow. A child is killed when its handle drops, so no subprocess
+//! outlives its caller. `services/object/src/ingest.rs` and
+//! `belmont-nixos/src/switch.rs` run their own `std::process::Command`: each
+//! wants stdio this crate does not offer — an inherited stderr, and a file on
+//! stdin.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader, Split};
 use tokio::process::{Child, ChildStderr, ChildStdout};
 
 /// The result of running a program.
@@ -83,6 +87,40 @@ impl Command {
         }
     }
 
+    /// [`output`](Command::output) from a caller that is not asynchronous,
+    /// bounded by `within`: past the deadline the child is killed and the run
+    /// is [`Error::Timeout`].
+    ///
+    /// The run is driven by a runtime of its own on a thread of its own, so a
+    /// caller already inside a runtime — under `block_in_place`, say — blocks
+    /// here safely.
+    pub fn output_blocking(&mut self, within: Duration) -> Result<Vec<u8>> {
+        let command = self.describe();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|source| Error::Io {
+                        command: command.clone(),
+                        source,
+                    })?;
+                // The timeout drops the run, which drops the child, which
+                // kills it: the deadline is what the bound is made of. The
+                // bound is built inside `block_on`, where the timer it reads
+                // is running.
+                runtime
+                    .block_on(async { tokio::time::timeout(within, self.output()).await })
+                    .map_err(|_| Error::Timeout {
+                        command: command.clone(),
+                        within,
+                    })?
+            });
+            run.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+
     /// Start the program and read its output as it arrives.
     pub fn stream(&mut self) -> Result<Run> {
         let command = self.describe();
@@ -95,8 +133,14 @@ impl Command {
                 command: command.clone(),
                 source,
             })?;
-        let stdout = child.stdout.take().map(|out| BufReader::new(out).lines());
-        let stderr = child.stderr.take().map(|err| BufReader::new(err).lines());
+        let stdout = child
+            .stdout
+            .take()
+            .map(|out| BufReader::new(out).split(b'\n'));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|err| BufReader::new(err).split(b'\n'));
         Ok(Run {
             command,
             child: Some(child),
@@ -125,8 +169,8 @@ impl Command {
 pub struct Run {
     command: String,
     child: Option<Child>,
-    stdout: Option<Lines<BufReader<ChildStdout>>>,
-    stderr: Option<Lines<BufReader<ChildStderr>>>,
+    stdout: Option<Split<BufReader<ChildStdout>>>,
+    stderr: Option<Split<BufReader<ChildStderr>>>,
 }
 
 impl Run {
@@ -170,24 +214,31 @@ impl Run {
     }
 }
 
-/// The next line of a stream, retiring the stream once it ends or fails to
-/// read. A line that is not UTF-8 costs that line; the stream reads on. A
-/// retired stream never resolves, so `select!` waits on the other one.
-async fn next_line<R>(lines: &mut Option<Lines<BufReader<R>>>) -> Option<io::Result<String>>
+/// The next line of a stream, decoded lossily and stripped of its terminator,
+/// retiring the stream once it ends or fails to read. A retired stream never
+/// resolves, so `select!` waits on the other one.
+///
+/// Splitting on the byte rather than reading `String` lines is what makes an
+/// `Err` here a genuine I/O failure: a child's bytes are its own and are never
+/// required to be UTF-8.
+async fn next_line<R>(lines: &mut Option<Split<BufReader<R>>>) -> Option<io::Result<String>>
 where
     R: AsyncRead + Unpin,
 {
     let Some(reader) = lines else {
         return std::future::pending().await;
     };
-    match reader.next_line().await {
-        Ok(Some(text)) => Some(Ok(text)),
+    match reader.next_segment().await {
+        Ok(Some(mut bytes)) => {
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            Some(Ok(String::from_utf8_lossy(&bytes).into_owned()))
+        }
         Ok(None) => {
             *lines = None;
             None
         }
-        // A line that is not UTF-8 costs that line; the stream reads on.
-        Err(err) if err.kind() == io::ErrorKind::InvalidData => Some(Err(err)),
         Err(err) => {
             *lines = None;
             Some(Err(err))
@@ -199,7 +250,8 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     /// One line, without its terminator, tagged with the stream it arrived
-    /// on.
+    /// on. Bytes that are not UTF-8 decode as replacement characters, so a
+    /// line always carries text.
     Line { stream: Stream, text: String },
     /// The status the child exited with.
     Exit(ExitStatus),
@@ -233,8 +285,11 @@ pub enum Error {
         status: ExitStatus,
         stderr: Vec<u8>,
     },
-    /// The child's output or its status could not be read.
+    /// The child's output or its status could not be read — an I/O failure,
+    /// never a decode.
     Io { command: String, source: io::Error },
+    /// The program ran past a blocking caller's deadline and was killed.
+    Timeout { command: String, within: Duration },
 }
 
 impl fmt::Display for Error {
@@ -256,6 +311,12 @@ impl fmt::Display for Error {
                 }
             }
             Self::Io { command, source } => write!(f, "reading from `{command}`: {source}"),
+            Self::Timeout { command, within } => {
+                write!(
+                    f,
+                    "`{command}` did not finish within {within:?} and was killed"
+                )
+            }
         }
     }
 }
@@ -264,7 +325,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Spawn { source, .. } | Self::Io { source, .. } => Some(source),
-            Self::Exit { .. } => None,
+            Self::Exit { .. } | Self::Timeout { .. } => None,
         }
     }
 }

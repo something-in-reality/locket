@@ -8,8 +8,8 @@
 
 use anyhow::{Context, Result, anyhow};
 use belmont_log::{Account, At, Log};
-use mesh::endpoint::EndpointAddr;
-use mesh::{Endpoint, EndpointId};
+use identity::EndpointId;
+use mesh::{Endpoint, EndpointAddr};
 
 /// One handle to everything a dial needs. Cloning gives a task its own copy.
 #[derive(Clone)]
