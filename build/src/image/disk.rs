@@ -31,15 +31,17 @@ const NAMESPACE: Uuid = Uuid::from_bytes([
 ]);
 
 /// One of the layout's partitions, and the bytes of the disk it occupies.
-pub struct Placed<'a> {
+#[derive(Debug)]
+pub(super) struct Placed<'a> {
     pub section: &'a Partition,
     pub start: u64,
     pub size: u64,
 }
 
-/// Lay the sized partitions out in the order given, each aligned, and answer
-/// them with the disk that holds them — the backup table's room included.
-pub fn place<'a>(sized: &[(&'a Partition, u64)]) -> (Vec<Placed<'a>>, u64) {
+/// Lays the sized partitions out in the order given, each aligned, and
+/// returns them with the size of the disk that holds them — the backup
+/// table's room included.
+pub(super) fn place<'a>(sized: &[(&'a Partition, u64)]) -> (Vec<Placed<'a>>, u64) {
     let mut at = ALIGNMENT;
     let placed = sized
         .iter()
@@ -56,11 +58,12 @@ pub fn place<'a>(sized: &[(&'a Partition, u64)]) -> (Vec<Placed<'a>>, u64) {
     (placed, at + aligned(BACKUP))
 }
 
-/// Write the protective MBR and both partition tables. `host` is the machine
-/// the disk is for: every GUID derives from it, so one host assembled twice
-/// is one image and a content-addressed name names one thing. systemd-repart
-/// derives its own from a seed for the same reason.
-pub fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()> {
+/// Writes the protective MBR and both partition tables.
+///
+/// `host` is the machine the disk is for: every GUID derives from it, so one
+/// host assembled twice is one image and a content-addressed name names one
+/// thing. systemd-repart derives its own from a seed for the same reason.
+pub(super) fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()> {
     let blocks = file.metadata().context("measuring the disk")?.len() / SECTOR;
     let mut device = file;
     ProtectiveMBR::with_lb_size(u32::try_from(blocks - 1).unwrap_or(u32::MAX))
@@ -96,8 +99,11 @@ pub fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()> {
     Ok(())
 }
 
-/// A repart size, in systemd's spelling: `1G` is 1024³ bytes.
-pub fn bytes(size: &str) -> Result<u64> {
+/// Returns a repart size in bytes, read in systemd's spelling: `1G` is
+/// 1024³ bytes.
+pub(super) fn bytes(size: &str) -> Result<u64> {
+    let refused =
+        || format!("expected a repart size such as `4096`, `512M` or `1G`, found `{size}`");
     let scale = |unit: char| match unit.to_ascii_uppercase() {
         'B' => Some(1),
         'K' => Some(1u64 << 10),
@@ -107,26 +113,22 @@ pub fn bytes(size: &str) -> Result<u64> {
         _ => None,
     };
     let (count, scale) = match size.chars().next_back() {
-        Some(unit) if unit.is_ascii_alphabetic() => (
-            &size[..size.len() - 1],
-            scale(unit).with_context(|| {
-                format!("`{size}` is no repart size; systemd spells them `4096`, `512M`, `1G`")
-            })?,
-        ),
+        Some(unit) if unit.is_ascii_alphabetic() => {
+            (&size[..size.len() - 1], scale(unit).with_context(refused)?)
+        }
         _ => (size, 1),
     };
     count
         .parse::<u64>()
         .ok()
         .and_then(|count| count.checked_mul(scale))
-        .with_context(|| {
-            format!("`{size}` is no repart size; systemd spells them `4096`, `512M`, `1G`")
-        })
+        .with_context(refused)
 }
 
 /// A window on the disk: one partition's bytes, addressed from zero and
 /// bounded, so a filesystem written into it cannot reach past its partition.
-pub struct Region<'a> {
+#[derive(Debug)]
+pub(super) struct Region<'a> {
     file: &'a File,
     start: u64,
     size: u64,
@@ -134,7 +136,8 @@ pub struct Region<'a> {
 }
 
 impl<'a> Region<'a> {
-    pub fn new(file: &'a File, start: u64, size: u64) -> Self {
+    /// Returns the window of `size` bytes starting at `start` of `file`.
+    pub(super) fn new(file: &'a File, start: u64, size: u64) -> Self {
         Region {
             file,
             start,
@@ -143,6 +146,7 @@ impl<'a> Region<'a> {
         }
     }
 
+    /// Returns the bytes left between the cursor and the end of the window.
     fn room(&self) -> usize {
         usize::try_from(self.size.saturating_sub(self.at)).unwrap_or(usize::MAX)
     }
@@ -190,22 +194,21 @@ impl Seek for Region<'_> {
     }
 }
 
+/// Returns `bytes` rounded up to the next alignment boundary.
 fn aligned(bytes: u64) -> u64 {
     bytes.div_ceil(ALIGNMENT) * ALIGNMENT
 }
 
-/// repart's type name as the type GUID the firmware reads.
+/// Returns repart's type `name` as the type GUID the firmware reads.
 fn kind(name: &str) -> Result<partition_types::Type> {
     Ok(match name {
         "esp" => partition_types::EFI,
         "linux-generic" => partition_types::LINUX_FS,
-        other => bail!(
-            "the layout gives a partition the type `{other}`; assembly writes `esp` and \
-             `linux-generic`"
-        ),
+        other => bail!("expected the partition type `esp` or `linux-generic`, found `{other}`"),
     })
 }
 
+/// Returns the GUID `part` of `host` derives to (RFC 9562 v5).
 fn guid(host: &str, part: &str) -> Uuid {
     Uuid::new_v5(&NAMESPACE, format!("{host}/{part}").as_bytes())
 }
@@ -216,6 +219,7 @@ mod tests {
 
     use super::*;
 
+    /// Returns a layout section carrying `label`.
     fn section(label: Label) -> Partition {
         Partition {
             r#type: "linux-generic".into(),

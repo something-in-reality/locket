@@ -30,9 +30,9 @@ pub use uki::Uki;
 /// wherever one is stored.
 const PREFIX: &str = "belmont";
 
-/// The widest a name may be: the tightest shape any store imposes, and the
+/// The longest a name may be: the tightest shape any store imposes, and the
 /// one a GCE resource takes.
-const WIDEST: usize = 63;
+const MAX_LEN: usize = 63;
 
 /// How much of the UKI's address the name carries. The cluster and host
 /// already separate one machine's images from another's, so this says which
@@ -41,6 +41,7 @@ const WIDEST: usize = 63;
 const NAMED: usize = 8;
 
 /// What a disk is assembled from.
+#[derive(Debug)]
 pub struct Parts<'a> {
     /// The generic UKI: its cmdline names the generic toplevel, and every
     /// host of its system double carries these same bytes.
@@ -63,13 +64,12 @@ pub struct Image {
 }
 
 impl Image {
-    /// Assemble `parts` into a disk at `out`, shaped by `layout`.
+    /// Assembles `parts` into a disk at `out`, shaped by `layout`.
     pub async fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Self> {
         let section = layout.partition(Label::Pool);
         if parts.closure.is_some() && section.is_none() {
             bail!(
-                "a closure was handed over and the layout declares no `{}` partition to \
-                 carry it — add one to the layout, or assemble without a closure",
+                "expected a `{}` partition to carry the closure, found none",
                 Label::Pool
             );
         }
@@ -80,7 +80,7 @@ impl Image {
         write(
             layout,
             parts,
-            prepared.as_ref().map(|file| file.path()),
+            prepared.as_ref().map(tempfile::NamedTempFile::path),
             out,
         )?;
 
@@ -94,20 +94,22 @@ impl Image {
         })
     }
 
-    /// The assembled disk.
+    /// Returns the assembled disk.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// What this image is called wherever it is stored.
+    /// Returns what this image is called wherever it is stored.
     pub fn name(&self) -> &str {
         &self.name
     }
 }
 
-/// Write the disk at `out`: the layout's partitions sized to what they carry,
-/// each one's region written, and the table naming them. `pool` is the
-/// filesystem preparation made, absent for a host that converges from the log.
+/// Writes the disk at `out`: the layout's partitions sized to what they
+/// carry, each one's region written, and the table naming them.
+///
+/// `pool` is the filesystem preparation made, absent for a host that
+/// converges from the log.
 fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) -> Result<()> {
     let sized = sizes(layout, pool)?;
     let (placed, total) = disk::place(&sized);
@@ -142,27 +144,30 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
         .with_context(|| format!("flushing {}", out.display()))
 }
 
-/// The name an image is stored under: the cluster and host it carries the
-/// credential of, and the generic system it boots. Two hosts of one system
-/// double share the last field, which is the generic property made visible.
+/// Returns the name an image is stored under: the cluster and host it
+/// carries the credential of, and the generic system it boots.
+///
+/// Two hosts of one system double share the last field, which is the generic
+/// property made visible.
 fn name(uki: Hash, cluster: &str, host: &str) -> Result<String> {
     let name = format!(
         "{PREFIX}-{cluster}-{host}-{}",
         hex::encode(&uki.as_bytes()[..NAMED])
     );
-    if name.len() > WIDEST {
+    if name.len() > MAX_LEN {
         bail!(
-            "the image would be named `{name}`, past the {WIDEST} characters a store allows — \
-             shorten `{cluster}` and `{host}` in cluster.toml to {} together",
-            WIDEST - (name.len() - cluster.len() - host.len())
+            "expected an image name of at most {MAX_LEN} characters, found {} in `{name}`",
+            name.len()
         );
     }
     Ok(name)
 }
 
-/// How much of the disk each of the layout's partitions takes, in the order
-/// the layout declares them. A partition with nothing to carry is left out
-/// entirely: the machine's first boot instantiates it from the same layout.
+/// Returns how much of the disk each of the layout's partitions takes, in
+/// the order the layout declares them.
+///
+/// A partition with nothing to carry is left out entirely: the machine's
+/// first boot instantiates it from the same layout.
 fn sizes<'a>(layout: &'a Layout, pool: Option<&Path>) -> Result<Vec<(&'a Partition, u64)>> {
     let mut sized = Vec::new();
     for section in layout.partitions.values() {
@@ -228,7 +233,7 @@ mod tests {
             .collect()
     }
 
-    /// Read a file out of the assembled ESP, the way the firmware does:
+    /// Reads a file out of the assembled ESP, the way the firmware does:
     /// through the filesystem, at the path it looks for.
     fn in_esp(image: &Path, path: &str) -> Vec<u8> {
         let part = table(image)
@@ -568,7 +573,7 @@ mod tests {
         layout
             .partitions
             .retain(|_, section| section.label == Label::Esp);
-        let closure = Artifact::realised(PathBuf::from("/nix/store/aaa-nixos-system"));
+        let closure = Artifact::new(PathBuf::from("/nix/store/aaa-nixos-system"));
         let err = Image::assemble(
             &layout,
             &Parts {
@@ -581,7 +586,7 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        assert!(err.contains("no `pool`"), "{err}");
+        assert!(err.contains("`pool` partition"), "{err}");
     }
 
     /// A cluster and host wide enough to overflow the budget are refused by
@@ -591,7 +596,7 @@ mod tests {
         let digest = Hash::of(b"a uki");
         let named = name(digest, "dev", "cloud-1").unwrap();
         assert!(named.starts_with("belmont-dev-cloud-1-"), "{named}");
-        assert!(named.len() <= WIDEST, "{named}");
+        assert!(named.len() <= MAX_LEN, "{named}");
         assert!(
             named
                 .chars()

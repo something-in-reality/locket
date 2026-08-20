@@ -50,15 +50,15 @@ pub(crate) struct Realised {
 
 /// The edge itself.
 pub(crate) trait Edge: Send + Sync {
-    /// The tip of the data repo's default branch — the sensor a pass reads
-    /// main with.
+    /// Returns the tip of the data repo's default branch — the sensor a pass
+    /// reads main with.
     fn head(&self) -> BoxFuture<'_, Result<Rev>>;
 
-    /// This builder's cluster at `rev`, opened over the fetched tree and
-    /// verified.
+    /// Returns this builder's cluster at `rev`, opened over the fetched tree
+    /// and verified.
     fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>>;
 
-    /// Build `host`'s closure, sending every item nix produces to `items` as
+    /// Builds `host`'s closure, sending every item nix produces to `items` as
     /// it arrives.
     fn build<'a>(
         &'a self,
@@ -67,15 +67,15 @@ pub(crate) trait Edge: Send + Sync {
         items: Sender<Item>,
     ) -> BoxFuture<'a, Result<Realised>>;
 
-    /// Ingest `toplevel`'s closure into the store this host serves, pinned in
-    /// `pins`, and answer the facts it produced.
+    /// Ingests `toplevel`'s closure into the store this host serves, pinned
+    /// in `pins`, and returns the facts it produced.
     fn ingest<'a>(
         &'a self,
         pins: &'a mut Pins,
         toplevel: &'a Path,
     ) -> BoxFuture<'a, Result<Vec<PathInfo>>>;
 
-    /// Release the out-links of hosts `lock` does not declare.
+    /// Releases the out-links of hosts `lock` does not declare.
     ///
     /// A link is a gc root, so one left behind by a host dropped from the lock
     /// holds its last generation in the store forever.
@@ -92,7 +92,7 @@ pub(crate) trait Edge: Send + Sync {
 pub(crate) struct Root(Option<PathBuf>);
 
 impl Root {
-    /// The root a build's out-link is.
+    /// Returns the root a build's out-link is.
     fn held(link: PathBuf) -> Self {
         Root(Some(link))
     }
@@ -125,6 +125,8 @@ pub(crate) struct Nix {
 }
 
 impl Nix {
+    /// Returns the edge that serves `cluster` out of `remote`, building into
+    /// `store` and linking under `roots`.
     pub(crate) fn new(
         cluster: Name,
         remote: Remote,
@@ -164,7 +166,7 @@ impl Edge for Nix {
                         format!("expected a cluster `{}` at {rev}, found none", self.cluster)
                     })
                     .map_err(Unresolved::Declaration)?;
-                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
+                let lock = cluster.read_lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: rev.clone(),
                     cluster,
@@ -188,7 +190,7 @@ impl Edge for Nix {
             // Taken before the build so a build that fails part way releases
             // whatever nix did link.
             let root = Root::held(link);
-            let artifact = Register::of(&at.lock, host)?
+            let artifact = Register::new(&at.lock, host)?
                 .build(&at.lock, &at.cluster, host, &options)
                 .await?;
             Ok(Realised {
@@ -211,8 +213,8 @@ impl Edge for Nix {
     }
 }
 
-/// One host's build: the out-link nix writes its result to, and the options
-/// that name it.
+/// Returns one host's build: the out-link nix writes its result to, and the
+/// options that name it.
 ///
 /// Both come from the one join, so the root this pass holds and the link nix
 /// writes cannot drift.
@@ -234,8 +236,8 @@ fn options(
     (link, options)
 }
 
-/// Every out-link under `roots` naming a host `lock` does not declare,
-/// removed.
+/// Removes every out-link under `roots` naming a host `lock` does not
+/// declare.
 ///
 /// A directory that does not exist yet holds no roots; the first build makes
 /// it.
@@ -271,8 +273,8 @@ mod tests {
 
     use super::*;
 
-    /// The lock crate's committed data repo, read as the workspace's authored
-    /// ground truth.
+    /// Returns the lock crate's committed data repo, read as the workspace's
+    /// authored ground truth.
     ///
     /// Nothing here writes to it.
     fn locked() -> Lock {
@@ -280,10 +282,11 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lock/tests/fixture/clusters/dev");
         Cluster::open(&dir)
             .expect("the fixture cluster opens")
-            .lock()
+            .read_lock()
             .expect("the fixture lock verifies")
     }
 
+    /// Returns `name` as a host name.
     fn host(name: &str) -> Name {
         name.parse().expect("a host name")
     }

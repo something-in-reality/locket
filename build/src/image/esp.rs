@@ -26,18 +26,18 @@ const BOOT: &str = "EFI/BOOT";
 /// checks the two against.
 const CREDENTIALS: &str = "loader/credentials";
 
-/// The ESP's size: the minimum the layout puts under it, which is what first
-/// boot would grow it to in any case.
-pub fn size(section: &Partition) -> Result<u64> {
+/// Returns the ESP's size: the minimum the layout puts under it, which is
+/// what first boot would grow it to in any case.
+pub(super) fn size(section: &Partition) -> Result<u64> {
     let declared = section
         .size_min_bytes
         .as_deref()
-        .context("the layout gives the esp no minimum size; declare one on the esp partition")?;
+        .context("the layout gives the esp no minimum size")?;
     disk::bytes(declared).context("the esp's size")
 }
 
-/// Format the ESP and write what a machine boots from into it.
-pub fn write(
+/// Formats the ESP and writes what a machine boots from into it.
+pub(super) fn write(
     region: &mut Region<'_>,
     section: &Partition,
     uki: &Uki,
@@ -45,7 +45,7 @@ pub fn write(
 ) -> Result<()> {
     if section.format != Format::Vfat {
         bail!(
-            "the layout formats the esp `{}`; the firmware reads FAT — declare `vfat`",
+            "expected the esp formatted `vfat`, found `{}`",
             section.format
         );
     }
@@ -90,15 +90,15 @@ pub fn write(
     Ok(())
 }
 
-/// The removable-media file name the firmware runs, read out of the UKI's own
-/// PE header: an image cannot carry a boot file naming a machine its kernel
-/// was not built for.
+/// Returns the removable-media file name the firmware runs, read out of the
+/// UKI's own PE header: an image cannot carry a boot file naming a machine
+/// its kernel was not built for.
 fn machine(uki: &mut File) -> Result<&'static str> {
     let mut dos = [0u8; 64];
     uki.read_exact(&mut dos)
         .context("is smaller than a PE header")?;
     if &dos[..2] != b"MZ" {
-        bail!("is no PE binary; the firmware runs a UKI");
+        bail!("is no PE binary");
     }
     let header = u32::from_le_bytes(dos[0x3c..0x40].try_into().expect("four bytes"));
     uki.seek(SeekFrom::Start(u64::from(header)))
@@ -111,11 +111,12 @@ fn machine(uki: &mut File) -> Result<&'static str> {
     match u16::from_le_bytes([coff[4], coff[5]]) {
         0x8664 => Ok("BOOTX64.EFI"),
         0xaa64 => Ok("BOOTAA64.EFI"),
-        other => bail!("is built for machine {other:#06x}; belmont builds x86_64 and aarch64"),
+        other => bail!("expected an x86_64 or aarch64 machine, found {other:#06x}"),
     }
 }
 
-/// Open `path`, creating the directories along it — FAT has no `mkdir -p`.
+/// Opens `path` under `root`, creating the directories along it — FAT has no
+/// `mkdir -p`.
 fn directory<'a, T: ReadWriteSeek>(
     root: &fatfs::Dir<'a, T>,
     path: &str,
@@ -132,7 +133,8 @@ fn directory<'a, T: ReadWriteSeek>(
     Ok(dir)
 }
 
-/// A FAT volume label: eleven upper-case bytes, padded with spaces.
+/// Returns `label` as a FAT volume label: eleven upper-case bytes, padded
+/// with spaces.
 fn volume_label(label: &str) -> [u8; 11] {
     let mut name = [b' '; 11];
     for (slot, byte) in name.iter_mut().zip(label.bytes()) {

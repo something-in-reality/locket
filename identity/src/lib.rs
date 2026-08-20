@@ -14,6 +14,22 @@
 //! gets them. [`Host`] terminates the chain by holding no [`Parent`] impl —
 //! the fence is the absence of a trait, not a bespoke method set. Adding a
 //! level is a marker enum, a label and a `Child` line.
+//!
+//! # Examples
+//!
+//! A root mints a cluster, a cluster mints a host, and every seed answers with
+//! the endpoint id the lock records:
+//!
+//! ```
+//! use identity::{Cluster, Host, Name, Root, Seed};
+//!
+//! let root = Seed::<Root>::generate();
+//! let cluster: Seed<Cluster> = root.child(&"dev".parse::<Name>()?);
+//! let host: Seed<Host> = cluster.child(&"dev-3".parse()?);
+//!
+//! assert_ne!(cluster.endpoint_id(), host.endpoint_id());
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 
 mod name;
 
@@ -39,14 +55,18 @@ pub trait Level: sealed::Sealed {
 /// A level that mints another. A terminal level holds no impl, which is the
 /// whole of the fence.
 pub trait Parent: Level {
+    /// The level this one mints.
     type Child: Level;
 }
 
 /// The root of trust: the 32 bytes an operator keeps.
+#[derive(Debug)]
 pub enum Root {}
 /// A cluster: the operator's identity in it, and the hosts it mints.
+#[derive(Debug)]
 pub enum Cluster {}
 /// A host: the identity a machine binds with and opens its secrets with.
+#[derive(Debug)]
 pub enum Host {}
 
 impl Level for Root {
@@ -90,7 +110,7 @@ pub struct Seed<L: Level> {
     level: PhantomData<L>,
 }
 
-/// The level and nothing else: a seed never reaches a log line.
+/// Prints the level and nothing else: a seed never reaches a log line.
 impl<L: Level> fmt::Debug for Seed<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Seed<{}>(..)", std::any::type_name::<L>())
@@ -105,16 +125,20 @@ impl<L: Level> Seed<L> {
         }
     }
 
-    /// 32 bytes from the operating system — what mints a seed nothing
+    /// Returns 32 bytes from the operating system — what mints a seed nothing
     /// derives.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operating system's entropy source is unavailable.
     fn random() -> Self {
         let mut bytes = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *bytes).expect("the operating system's entropy source");
         Self::new(bytes)
     }
 
-    /// The one identity this seed holds: the ed25519 key it speaks, seals to
-    /// and opens with.
+    /// Returns the one identity this seed holds: the ed25519 key it speaks,
+    /// seals to and opens with.
     pub fn endpoint_key(&self) -> SecretKey {
         SecretKey::from_bytes(&Zeroizing::new(blake3::derive_key(
             ENDPOINT,
@@ -122,26 +146,32 @@ impl<L: Level> Seed<L> {
         )))
     }
 
-    /// The address the network dials and the lock records: the public half of
-    /// [`Self::endpoint_key`]. Pure in the seed, so a cluster's topology is
-    /// computed, never asked.
+    /// Returns the address the network dials and the lock records: the public
+    /// half of [`Self::endpoint_key`].
+    ///
+    /// Pure in the seed, so a cluster's topology is computed, never asked.
     pub fn endpoint_id(&self) -> EndpointId {
         self.endpoint_key().public()
     }
 
-    /// The symmetric key this seed seals with, domain-separated from the
-    /// endpoint key by its own context label. Sealing has no public half, so
-    /// a blob opens for the seed that sealed it and for its holders alone —
-    /// a root seals an intake, a host's seed opens what was rewrapped to it.
+    /// Returns the symmetric key this seed seals with, domain-separated from
+    /// the endpoint key by its own context label.
+    ///
+    /// Sealing has no public half, so a blob opens for the seed that sealed it
+    /// and for its holders alone — a root seals an intake, a host's seed opens
+    /// what was rewrapped to it.
     pub fn secret_key(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(blake3::derive_key(SECRET, self.bytes.as_slice()))
     }
 }
 
 impl<L: Parent> Seed<L> {
-    /// Mint the child named `name`. The context is the child level's label
-    /// and the key material is this seed followed by the name — the seed is
-    /// a fixed 32 bytes, so the two never run together.
+    /// Mints the child named `name`.
+    ///
+    /// The context is the child level's label and the key material is this
+    /// seed followed by the name — the seed is a fixed 32 bytes, so the two
+    /// never run together.
+    #[must_use]
     pub fn child(&self, name: &Name) -> Seed<L::Child> {
         let mut hasher = blake3::Hasher::new_derive_key(L::Child::LABEL);
         hasher.update(self.bytes.as_slice());
@@ -151,34 +181,23 @@ impl<L: Parent> Seed<L> {
 }
 
 impl Seed<Root> {
-    /// Load the root of trust from `path`: 64 hex characters. The location is
-    /// the caller's to supply — the seed lives wherever its owner keeps it,
-    /// never a path baked into the tool.
+    /// Loads the root of trust from `path`: 64 hex characters.
+    ///
+    /// The location is the caller's to supply — the seed lives wherever its
+    /// owner keeps it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
-            bail!(
-                "no seed at {p}; every verb but check takes the 32-byte hex root of trust — \
-                 generate it once:\n  \
-                 (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > {p})\n\
-                 then re-run",
-                p = path.display()
-            );
+            bail!("no seed at {}", path.display());
         }
         let text = Zeroizing::new(
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
         );
         let bytes: [u8; 32] = hex::decode(text.trim())
-            .with_context(|| {
-                format!(
-                    "{} is not hex; the seed is 64 hex characters — generate a new one, then \
-                     re-run",
-                    path.display()
-                )
-            })?
+            .with_context(|| format!("the seed at {} is 64 hex characters", path.display()))?
             .try_into()
             .map_err(|b: Vec<u8>| {
                 anyhow!(
-                    "{} decodes to {} bytes; the seed is 32 — generate a new one, then re-run",
+                    "expected a 32-byte seed at {}, found {} bytes",
                     path.display(),
                     b.len()
                 )
@@ -186,29 +205,42 @@ impl Seed<Root> {
         Ok(Seed::new(Zeroizing::new(bytes)))
     }
 
-    /// A fresh root of trust.
+    /// Returns a fresh root of trust.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operating system's entropy source is unavailable.
+    #[must_use]
     pub fn generate() -> Self {
         Self::random()
     }
 }
 
 impl Seed<Cluster> {
-    /// A cluster minted from nothing — an independent cluster, whose seed no
-    /// root reaches. The same type as a minted one, and indistinguishable
-    /// downstream.
+    /// Returns a cluster minted from nothing — an independent cluster, whose
+    /// seed no root reaches.
+    ///
+    /// The same type as a minted one, and indistinguishable downstream.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the operating system's entropy source is unavailable.
+    #[must_use]
     pub fn generate() -> Self {
         Self::random()
     }
 }
 
 impl Seed<Host> {
-    /// The wire form: the credential carries these 32 bytes, and this is the
-    /// one way back from them to a seed.
+    /// Returns the seed the credential's 32 bytes name.
+    ///
+    /// The one way back from the wire form to a seed.
+    #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Seed::new(Zeroizing::new(bytes))
     }
 
-    /// The bytes a credential is written from.
+    /// Returns the bytes a credential is written from.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
     }

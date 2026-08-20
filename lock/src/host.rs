@@ -20,11 +20,12 @@ pub(crate) const ROOT: &str = "root";
 /// grammar as [`RootName`] and refusing `root` — root-owned files are placed
 /// by absolute path, so the superuser is not a user anywhere the type
 /// reaches.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct UserName(RootName);
 
 impl UserName {
+    /// Returns the user's name as the declaration spells it.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -36,10 +37,7 @@ impl TryFrom<String> for UserName {
     fn try_from(s: String) -> Result<Self> {
         let name = RootName::try_from(s)?;
         if name.as_str() == ROOT {
-            bail!(
-                "`{ROOT}` is not a user — root-owned files are placed by absolute path; remove \
-                 it from `users`, then re-run"
-            );
+            bail!("`{ROOT}` is not a user; root-owned files are placed by absolute path");
         }
         Ok(UserName(name))
     }
@@ -68,7 +66,8 @@ impl std::borrow::Borrow<str> for UserName {
     }
 }
 
-/// The selection name a user is: what indexes the lock's `users` table.
+/// Borrows the selection name a user is: what indexes the lock's `users`
+/// table.
 impl AsRef<RootName> for UserName {
     fn as_ref(&self) -> &RootName {
         &self.0
@@ -79,6 +78,7 @@ impl AsRef<RootName> for UserName {
 /// name, and the users that carry its home placements — a `users/` selection
 /// is carried by its own user alone, every other by every user the host
 /// declares.
+#[derive(Debug)]
 pub(crate) struct Selected<'a> {
     pub(crate) root: Root,
     pub(crate) name: &'a RootName,
@@ -89,12 +89,15 @@ pub(crate) struct Selected<'a> {
 /// host share. An implementation states its three fields; the iteration over
 /// them is written once here.
 pub(crate) trait Selects {
+    /// Returns the names selected from `features/`.
     fn features(&self) -> &[RootName];
+    /// Returns the names selected from `settings/`.
     fn settings(&self) -> &[RootName];
+    /// Returns the users the host declares.
     fn users(&self) -> &[UserName];
 
-    /// Every selection, each with the root that names it and the users that
-    /// carry it, in placement order.
+    /// Returns every selection, each with the root that names it and the users
+    /// that carry it, in placement order.
     fn selected(&self) -> impl Iterator<Item = Selected<'_>> {
         Root::ALL.into_iter().flat_map(move |root| {
             let (plain, own): (&[RootName], &[UserName]) = match root {
@@ -118,7 +121,7 @@ pub(crate) trait Selects {
         })
     }
 
-    /// The names selected from `root`.
+    /// Returns the names selected from `root`.
     fn names(&self, root: Root) -> impl Iterator<Item = &RootName> {
         self.selected()
             .filter(move |selected| selected.root == root)
@@ -131,12 +134,15 @@ pub(crate) trait Selects {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
+    /// Where the host exists.
     pub location: Location,
     /// The nix double, derived from the declared architecture — nix consumes
     /// the double and the manifest never writes one down.
     pub system: String,
+    /// The names the host selects from `features/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<RootName>,
+    /// The names the host selects from `settings/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<RootName>,
     /// The users on the host. Each carries a persisted home, which the spec
@@ -167,9 +173,13 @@ impl Selects for Host {
 /// gives a key its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
+    /// A machine whose disk belmont writes.
     Metal,
+    /// An instance under a named provider.
     Cloud {
+        /// The provider that runs the instance.
         provider: Provider,
+        /// The provider's own keys, each carried as the string it renders to.
         fields: BTreeMap<String, String>,
     },
 }
@@ -178,6 +188,7 @@ pub enum Location {
 /// refused at the parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Provider {
+    /// Google Cloud.
     Gcp,
 }
 
@@ -187,12 +198,11 @@ const GCP: &str = "gcp";
 impl std::str::FromStr for Provider {
     type Err = anyhow::Error;
 
-    fn from_str(name: &str) -> anyhow::Result<Self> {
+    fn from_str(name: &str) -> Result<Self> {
         match name {
             GCP => Ok(Provider::Gcp),
             other => anyhow::bail!(
-                "a location names cloud `{other}`; `{GCP}` is the one provider belmont names — \
-                 fix the location in cluster.toml, then re-run"
+                "a location names cloud `{other}`; `{GCP}` is the one provider belmont names"
             ),
         }
     }
@@ -230,6 +240,7 @@ impl Serialize for Location {
 /// One location field's value: a string, an integer or a boolean, each carried
 /// as the string the provider's reader parses. A location is flat, so a nested
 /// array or table is refused at the parse.
+#[derive(Debug)]
 struct Value(String);
 
 impl<'de> Deserialize<'de> for Value {
@@ -237,6 +248,9 @@ impl<'de> Deserialize<'de> for Value {
         struct ValueVisitor;
 
         impl serde::de::Visitor<'_> for ValueVisitor {
+            // `self::` separates serde's associated type from this module's
+            // struct; unqualified, the line reads as a cycle.
+            #[allow(unused_qualifications)]
             type Value = self::Value;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -278,8 +292,7 @@ impl<'de> Deserialize<'de> for Location {
                 }
                 Err(E::custom(format!(
                     "location = \"{value}\"; the one bare location is \"{METAL}\" and a cloud \
-                     host is a table tagged `{CLOUD}` — fix the location in cluster.toml, then \
-                     re-run"
+                     host is a table tagged `{CLOUD}`"
                 )))
             }
 
@@ -299,7 +312,7 @@ impl<'de> Deserialize<'de> for Location {
                 let provider = provider.ok_or_else(|| {
                     serde::de::Error::custom(format!(
                         "a location table names no `{CLOUD}`; a cloud host tags its table \
-                         `{CLOUD} = \"<provider>\"` — fix cluster.toml, then re-run"
+                         `{CLOUD} = \"<provider>\"`"
                     ))
                 })?;
                 Ok(Location::Cloud { provider, fields })

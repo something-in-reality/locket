@@ -9,10 +9,11 @@ use iroh::endpoint::presets;
 pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use iroh::{Endpoint, EndpointAddr};
 
-/// Bind this identity's endpoint at `port` — 0 for an ephemeral socket
+/// Binds this identity's endpoint at `port` — 0 for an ephemeral socket
 /// (the operator's per-invocation dial), fixed where a firewall must name it.
-/// Local peers resolve over mDNS where multicast exists; everything else
-/// uses the n0 defaults.
+///
+/// Local peers resolve over mDNS where multicast exists; everything else uses
+/// the n0 defaults.
 pub async fn bind(identity: SecretKey, port: u16) -> Result<Endpoint> {
     let builder = || -> Result<_> {
         Endpoint::builder(presets::N0)
@@ -33,8 +34,9 @@ pub async fn bind(identity: SecretKey, port: u16) -> Result<Endpoint> {
     }
 }
 
-/// Dial `id` on `alpn`. The address is the id alone; lookup and the relay
-/// do the finding.
+/// Dials `id` on `alpn`.
+///
+/// The address is the id alone; lookup and the relay do the finding.
 pub async fn dial(endpoint: &Endpoint, id: EndpointId, alpn: &[u8]) -> Result<Connection> {
     endpoint
         .connect(id, alpn)

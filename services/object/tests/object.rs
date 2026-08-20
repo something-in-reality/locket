@@ -16,8 +16,8 @@ use protocol::{Deploy, Event, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// A relayless endpoint on the loopback: the tests exercise the service, not
-/// reachability.
+/// Returns a relayless endpoint on the loopback: the tests exercise the
+/// service, not reachability.
 async fn endpoint() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -26,17 +26,19 @@ async fn endpoint() -> Endpoint {
         .unwrap()
 }
 
+/// Returns a handle on `broker`.
 async fn open(broker: &Broker) -> Log {
     Log::open(broker.at()).await.unwrap()
 }
 
-/// A store's way to the log: a fresh connection per ask, exactly the
+/// Returns a store's way to the log: a fresh connection per ask, exactly the
 /// production shape.
 fn dial(broker: &Broker) -> object::Dial {
     let addr = broker.addr;
     object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())))
 }
 
+/// Returns the path fact naming `blob` for `store_hash`.
 fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     PathInfo {
         store_path: format!("/nix/store/{store_hash}-hello-1.0"),
@@ -50,6 +52,7 @@ fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     }
 }
 
+/// Returns a Deploy event placing `host` on `system`.
 fn deploy(host: u8, system: &str) -> Event {
     Deploy {
         endpoint: SecretKey::from_bytes(&[host; 32])
@@ -66,8 +69,8 @@ fn deploy(host: u8, system: &str) -> Event {
     .into()
 }
 
-/// One HTTP/1.0 GET: connection-close framing, so the body is read-to-EOF —
-/// no chunked parsing in the test.
+/// Returns the answer to one HTTP/1.0 GET: connection-close framing, so the
+/// body is read-to-EOF — no chunked parsing in the test.
 async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream
@@ -90,7 +93,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     (status, raw[head_end + 4..].to_vec())
 }
 
-/// Block until `ready` holds, or fail the test.
+/// Blocks until `ready` holds, or fails the test.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready().await {
@@ -401,12 +404,13 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     );
 }
 
-/// The ingest race, run rather than argued. iroh calls the protect callback
-/// and reads its roots only afterwards, so a sweep whose replay finished
-/// before a build's facts were published sees a tag for a blob no fact names.
-/// Those bytes exist nowhere else until the facts land: the sweep must keep
-/// them. This drives the real GC loop — the protect callback, the mark, the
-/// tag reconcile and the sweep itself.
+/// The ingest race, run rather than argued.
+///
+/// iroh calls the protect callback and reads its roots only afterwards, so a
+/// sweep whose replay finished before a build's facts were published sees a
+/// tag for a blob no fact names. Those bytes exist nowhere else until the
+/// facts land: the sweep must keep them. This drives the real GC loop — the
+/// protect callback, the mark, the tag reconcile and the sweep itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
     let broker = Broker::start();

@@ -22,10 +22,7 @@ impl Build for Embedded {
         host: &Name,
         _options: &Options,
     ) -> Result<Artifact> {
-        bail!(
-            "embedded: not implemented — belmont builds no artifact for `{host}`; declare the \
-             host under [nixos.hosts] in cluster.toml, re-author the lock, then re-run"
-        )
+        bail!("the embedded register is not implemented; it builds no artifact for `{host}`")
     }
 }
 
@@ -33,8 +30,8 @@ impl Build for Embedded {
 mod tests {
     use super::*;
 
-    /// The refusal names the register, the host and the fix — reaching it
-    /// compiles, and says so out loud.
+    /// The refusal names the register, that it is not implemented, and the
+    /// host — reaching it compiles, and says so out loud.
     #[tokio::test]
     async fn an_embedded_host_refuses_by_name() {
         let cluster = crate::fixture::cluster();
@@ -50,8 +47,8 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("embedded: not implemented"), "{err}");
+        assert!(err.contains("embedded register"), "{err}");
+        assert!(err.contains("not implemented"), "{err}");
         assert!(err.contains("dev-3"), "{err}");
-        assert!(err.contains("[nixos.hosts]"), "{err}");
     }
 }

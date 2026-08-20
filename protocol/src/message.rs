@@ -20,6 +20,7 @@ pub use crate::wire::{
 /// Sealed: the set of payloads is closed to extension from outside, so a
 /// topic has exactly one message type in the whole workspace.
 pub trait Payload: sealed::Sealed + prost::Message + prost::Name + Default {
+    /// The topic that carries this message type.
     const TOPIC: &'static str;
 }
 
@@ -46,19 +47,30 @@ impl Payload for Output {
     const TOPIC: &'static str = "output";
 }
 
-/// The content type an `M` is carried under.
+/// Returns the content type an `M` is carried under.
+///
+/// # Examples
+///
+/// ```
+/// use protocol::{Event, content_type, message_name};
+///
+/// let carried = content_type::<Event>();
+/// assert_eq!(carried, "application/x-protobuf; type=belmont.v1.Event");
+/// assert_eq!(message_name(&carried), Some("belmont.v1.Event"));
+/// ```
+#[must_use]
 pub fn content_type<M: prost::Name>() -> String {
     content_type_for(&M::full_name())
 }
 
-/// The payload encoding on the log: the content type names the protobuf
-/// message. [`content_type`] is the typed front.
+/// Returns the content type naming the protobuf message `full_name`.
+///
+/// [`content_type`] is the typed front.
 pub(crate) fn content_type_for(full_name: &str) -> String {
     format!("application/x-protobuf; type={full_name}")
 }
 
-/// The message a content type names, or
-/// `None` when it names none.
+/// Returns the message a content type names, or `None` when it names none.
 ///
 /// The media type's parameters are parsed, and the one named exactly `type`
 /// carries the name. Every other parameter is tolerated wherever it sits, so a
@@ -115,24 +127,26 @@ impl From<Refusal> for Event {
 }
 
 impl Build {
-    /// The host this generation is for.
+    /// Returns the host this generation is for.
     pub fn endpoint(&self) -> Result<EndpointId> {
         endpoint_id(&self.endpoint)
     }
 }
 
 impl Deploy {
-    /// The host this desired state is for.
+    /// Returns the host this desired state is for.
     pub fn endpoint(&self) -> Result<EndpointId> {
         endpoint_id(&self.endpoint)
     }
 }
 
 impl Status {
-    /// The fact that `endpoint` acted on the Deploy `digest` names — the
-    /// constructor is how an outcome is never published as
+    /// Returns the fact that `endpoint` acted on the Deploy `digest` names.
+    ///
+    /// Taking the outcome as an [`Outcome`] is how one is never published as
     /// `OUTCOME_UNSPECIFIED`.
-    pub fn of(
+    #[must_use]
+    pub fn new(
         endpoint: &EndpointId,
         digest: impl Into<Vec<u8>>,
         outcome: Outcome,
@@ -146,16 +160,17 @@ impl Status {
         }
     }
 
-    /// The host this reports for.
+    /// Returns the host this reports for.
     pub fn endpoint(&self) -> Result<EndpointId> {
         endpoint_id(&self.endpoint)
     }
 }
 
 impl Topology {
-    /// The topology a Deploy carries: where the services are, as the values
-    /// every host's config is rendered with.
-    pub fn of(log: &[EndpointId], object: &[EndpointId]) -> Self {
+    /// Returns the topology a Deploy carries: where the services are, as the
+    /// values every host's config is rendered with.
+    #[must_use]
+    pub fn new(log: &[EndpointId], object: &[EndpointId]) -> Self {
         let bytes = |ids: &[EndpointId]| ids.iter().map(|id| id.as_bytes().to_vec()).collect();
         Topology {
             log: bytes(log),
@@ -163,12 +178,12 @@ impl Topology {
         }
     }
 
-    /// The log hosts' endpoints, parsed.
+    /// Returns the log hosts' endpoints, parsed.
     pub fn log_endpoints(&self) -> Result<Vec<EndpointId>> {
         endpoints("log", &self.log)
     }
 
-    /// The object replicas' endpoints, parsed.
+    /// Returns the object replicas' endpoints, parsed.
     pub fn object_endpoints(&self) -> Result<Vec<EndpointId>> {
         endpoints("object", &self.object)
     }
@@ -180,8 +195,10 @@ fn endpoints(field: &str, raw: &[Vec<u8>]) -> Result<Vec<EndpointId>> {
         .collect()
 }
 
-/// An endpoint id off the wire: 32 bytes that are an ed25519 public key. The
-/// one reading of every `endpoint` field the log carries.
+/// Returns an endpoint id off the wire: 32 bytes that are an ed25519 public
+/// key.
+///
+/// The one reading of every `endpoint` field the log carries.
 pub(crate) fn endpoint_id(bytes: &[u8]) -> Result<EndpointId> {
     let bytes: &[u8; 32] = bytes
         .try_into()
@@ -214,7 +231,7 @@ mod tests {
                 path: "/etc/token".into(),
                 blob: vec![0xbb; 4],
             }],
-            topology: Some(Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)])),
+            topology: Some(Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)])),
         };
         let event = Event::from(deploy.clone());
         let decoded = Event::decode(event.encode_to_vec().as_slice()).unwrap();
@@ -301,7 +318,7 @@ mod tests {
     /// raw bytes, so a renumbering cannot move one into the other.
     #[test]
     fn a_status_pins_its_field_numbers() {
-        let status = Status::of(&endpoint(1), vec![0xcd; 2], Outcome::Switched, "switched");
+        let status = Status::new(&endpoint(1), vec![0xcd; 2], Outcome::Switched, "switched");
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
         expected.extend_from_slice(endpoint(1).as_bytes());
@@ -430,7 +447,7 @@ mod tests {
     fn an_outcome_from_the_future_reads_as_unspecified() {
         let status = Status {
             outcome: 7,
-            ..Status::of(&endpoint(1), vec![], Outcome::Failed, "")
+            ..Status::new(&endpoint(1), vec![], Outcome::Failed, "")
         };
         let decoded = Status::decode(status.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded.outcome(), Outcome::Unspecified);

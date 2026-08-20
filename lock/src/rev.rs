@@ -13,12 +13,12 @@ const LEN: usize = 40;
 
 /// A git object id, as `git rev-parse` prints one: forty lowercase hex
 /// characters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Rev(String);
 
 impl Rev {
-    /// The revision as the lock writes it.
+    /// Returns the revision as the lock writes it.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -30,10 +30,7 @@ impl FromStr for Rev {
     fn from_str(text: &str) -> Result<Self> {
         let hex = text.len() == LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         if !hex {
-            bail!(
-                "`{text}` is no revision; a revision is {LEN} lowercase hex characters — pass \
-                 the id `git rev-parse HEAD` prints, then re-run"
-            );
+            bail!("`{text}` is no revision; a revision is {LEN} lowercase hex characters");
         }
         Ok(Rev(text.to_owned()))
     }
@@ -86,7 +83,7 @@ mod tests {
             "",
         ] {
             let err = bad.parse::<Rev>().unwrap_err().to_string();
-            assert!(err.contains("then re-run"), "{bad}: {err}");
+            assert!(err.contains("is no revision"), "{bad}: {err}");
         }
     }
 }

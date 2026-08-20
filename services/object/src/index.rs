@@ -21,6 +21,8 @@ pub type Index = Arc<RwLock<State>>;
 /// recovery is the replay — so the name only has to be its own.
 const CONSUMER: &str = "object";
 
+/// What the two topics fold to: the newest fact per store path, and every
+/// deploy per host.
 #[derive(Debug, Default, PartialEq)]
 pub struct State {
     /// The path-info topic by store hash, newest fact per hash.
@@ -62,14 +64,18 @@ pub struct Liveness {
 /// One deploy the fold cannot yet resolve against the facts.
 #[derive(Debug, PartialEq)]
 pub struct Held {
+    /// The host the deploy names.
     pub endpoint: EndpointId,
+    /// The toplevel it names.
     pub system: String,
+    /// The store hashes no fact has arrived for yet.
     pub missing: Vec<String>,
 }
 
 impl Liveness {
-    /// The one merge rule for the grace map: a hash reached by several routes
-    /// keeps the latest deadline any of them asks for.
+    /// Holds `hash` to `deadline` — the one merge rule for the grace map: a
+    /// hash reached by several routes keeps the latest deadline any of them
+    /// asks for.
     fn hold(&mut self, hash: String, deadline: u64) {
         let slot = self.grace.entry(hash).or_default();
         *slot = (*slot).max(deadline);
@@ -78,6 +84,7 @@ impl Liveness {
 
 impl State {
     /// Folds one path fact in, keyed by store hash: the newest wins whole.
+    ///
     /// The store hash fixes the path's content but not the rest of its
     /// narinfo — two ingests of one path can differ in the `Sig` lines the
     /// upstream cache supplied — so the fold serves what the latest ingest
@@ -89,9 +96,10 @@ impl State {
             .observe(offset, Fact { info, ts });
     }
 
-    /// Folds one deploy in, keyed by the endpoint it names. The offset totally
-    /// orders a host's deploys on the one event topic, so insertion order
-    /// cannot matter.
+    /// Folds one deploy in, keyed by the endpoint it names.
+    ///
+    /// The offset totally orders a host's deploys on the one event topic, so
+    /// insertion order cannot matter.
     fn deploy(&mut self, endpoint: EndpointId, system: String, offset: u64, ts: u64) {
         self.deploys
             .entry(endpoint)
@@ -99,7 +107,7 @@ impl State {
             .insert(offset, Target { system, ts });
     }
 
-    /// The fact for a store hash, as the cache and ingest read it.
+    /// Returns the fact for a store hash, as the cache and ingest read it.
     pub fn info(&self, store_hash: &str) -> Option<&PathInfo> {
         self.facts
             .get(store_hash)
@@ -107,7 +115,9 @@ impl State {
             .map(|fact| &fact.info)
     }
 
-    /// Every blob a fact names — the blobs this fold is entitled to judge.
+    /// Returns every blob a fact names — the blobs this fold is entitled to
+    /// judge.
+    ///
     /// A blob outside it is one the log has said nothing about, which a
     /// replay cannot tell from one whose facts have not landed yet.
     pub fn blobs(&self) -> impl Iterator<Item = &str> {
@@ -117,19 +127,22 @@ impl State {
             .map(|fact| fact.info.blob_hash.as_str())
     }
 
-    /// The rooted set alone: what an object host must hold, whatever it
-    /// keeps besides. Read at a time past every deadline with no window
-    /// open, because no clock enters rooting — fact time decides it.
+    /// Returns the rooted set alone: what an object host must hold, whatever
+    /// it keeps besides.
+    ///
+    /// Read at a time past every deadline with no window open, because no
+    /// clock enters rooting — fact time decides it.
     pub fn rooted(&self) -> BTreeSet<String> {
         self.liveness(0, u64::MAX).rooted
     }
 
-    /// Derive liveness: the newest Deploy per host roots its closure —
-    /// the transitive closure over the references graph. A superseded
-    /// closure stays in grace until `grace` (μs) after the fact time of the
-    /// deploy that superseded it; a never-deployed path until `grace` after
-    /// its newest publication. All comparisons are fact-time against
-    /// fact-time; `now` enters only to ask "has grace elapsed" — the
+    /// Derives liveness: the newest Deploy per host roots its closure — the
+    /// transitive closure over the references graph.
+    ///
+    /// A superseded closure stays in grace until `grace` (μs) after the fact
+    /// time of the deploy that superseded it; a never-deployed path until
+    /// `grace` after its newest publication. All comparisons are fact-time
+    /// against fact-time; `now` enters only to ask "has grace elapsed" — the
     /// caller's one honest clock read.
     pub fn liveness(&self, grace: u64, now: u64) -> Liveness {
         let mut live = Liveness::default();
@@ -165,7 +178,7 @@ impl State {
         live
     }
 
-    /// One closure walk from `toplevel` over the references graph, into the
+    /// Walks one closure from `toplevel` over the references graph, into the
     /// rooted set (`deadline` none) or the grace map.
     fn walk(
         &self,
@@ -212,7 +225,8 @@ impl State {
     }
 }
 
-/// The 32-character store hash of a base name or full `/nix/store` path.
+/// Returns the 32-character store hash of a base name or full `/nix/store`
+/// path.
 pub fn store_hash(name: &str) -> Option<String> {
     let base = name.strip_prefix("/nix/store/").unwrap_or(name);
     match base.split_once('-') {
@@ -221,23 +235,25 @@ pub fn store_hash(name: &str) -> Option<String> {
     }
 }
 
-/// The blob a fact's ref names — the one reading of `blob_hash`, which is a
-/// bare string off the wire. `Hash::from_str` decodes into a fixed 32-byte
-/// buffer and its decoder *panics* rather than erring when the input cannot
-/// fill it, so the two lengths that can are checked first: 64 hex characters,
-/// which is what `Hash` renders itself as, or 52 base32.
+/// Returns the blob a fact's ref names — the one reading of `blob_hash`,
+/// which is a bare string off the wire.
+///
+/// `Hash::from_str` decodes into a fixed 32-byte buffer and its decoder
+/// *panics* rather than erring when the input cannot fill it, so the two
+/// lengths that can are checked first: 64 hex characters, which is what
+/// `Hash` renders itself as, or 52 base32.
 pub fn blob_ref(blob_hash: &str) -> Result<Hash> {
     if !matches!(blob_hash.len(), 52 | 64) {
         bail!(
-            "a blob ref is 64 hex or 52 base32 characters, not {} (`{blob_hash}`)",
+            "expected a blob ref of 64 hex or 52 base32 characters, found {} in `{blob_hash}`",
             blob_hash.len()
         );
     }
     Hash::from_str(blob_hash).map_err(|e| anyhow!("blob ref `{blob_hash}`: {e}"))
 }
 
-/// The service's one read of the log: the path facts, and the deploys that
-/// root them.
+/// Returns the service's one read of the log: the path facts, and the
+/// deploys that root them.
 fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
         .on::<PathInfo>(|index: &mut Index, record| {
@@ -276,16 +292,18 @@ fn reduce(index: Index) -> Fold<Index> {
         })
 }
 
-/// Replay both topics into `index`, then keep folding, forever. No position
-/// is committed anywhere: a restarted fold replays and re-derives.
+/// Replays both topics into `index`, then keeps folding, forever.
+///
+/// No position is committed anywhere: a restarted fold replays and
+/// re-derives.
 pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
     reduce(index)
         .follow(log, CONSUMER, None, async |_: &mut Index, _| Ok(()))
         .await
 }
 
-/// A bounded replay into an index of its own — the read GC marks against, so
-/// a sweep never judges a live fold caught mid-batch.
+/// Returns a bounded replay into an index of its own — the read GC marks
+/// against, so a sweep never judges a live fold caught mid-batch.
 pub(crate) async fn replay(log: &Log) -> Result<Index> {
     reduce(Index::default()).replay(log).await
 }
@@ -478,7 +496,7 @@ mod tests {
         let apply = |state: &mut State, ev: &Ev| match ev {
             Ev::Fact(info, offset, ts) => state.fact(info.clone(), *offset, *ts),
             Ev::Deploy(endpoint, system, offset, ts) => {
-                state.deploy(*endpoint, system.clone(), *offset, *ts)
+                state.deploy(*endpoint, system.clone(), *offset, *ts);
             }
         };
 

@@ -65,7 +65,7 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Copy every file under `from` into `to`, keeping the layout.
+/// Copies every file under `from` into `to`, keeping the layout.
 fn copy(from: &Path, to: &Path) {
     for entry in walkdir::WalkDir::new(from) {
         let entry = entry.expect("walking the fixture");
@@ -78,7 +78,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Run git in `dir` and return its stdout, trimmed.
+/// Runs git in `dir` and returns its stdout, trimmed.
 fn printed(dir: &Path, args: &[&str]) -> String {
     let printed = Command::new("git")
         .args(["-C", &display(dir)])
@@ -128,7 +128,7 @@ fn a_fetched_revision_is_the_clusters_it_declares() {
     let names: Vec<String> = clusters.iter().map(|c| c.name().to_string()).collect();
     assert_eq!(names, ["dev"]);
 
-    let lock = clusters[0].lock().expect("the fetched lock verifies");
+    let lock = clusters[0].read_lock().expect("the fetched lock verifies");
     assert_eq!(lock.repo(), "https://github.com/012-dev/fixture.git");
     let host: Name = "dev-3".parse().expect("a name");
     assert!(lock.digest(&host).is_ok());

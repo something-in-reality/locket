@@ -28,7 +28,7 @@ const EXPRESSIONS: [(&str, &str); 5] = [
 pub(crate) struct Expressions(tempfile::TempDir);
 
 impl Expressions {
-    /// Write the embedded expressions out.
+    /// Writes the embedded expressions out.
     pub(crate) fn open() -> Result<Self> {
         let dir = tempfile::tempdir().context("a directory for the nix expressions")?;
         for (name, source) in EXPRESSIONS {
@@ -38,13 +38,15 @@ impl Expressions {
         Ok(Expressions(dir))
     }
 
-    /// The path an expression is imported by.
+    /// Returns the path an expression is imported by.
     pub(crate) fn at(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
 
-    /// Write `args` beside the expressions and answer the path they read it
-    /// from. Every argument travels in this one document rather than as
+    /// Writes `args` beside the expressions and returns the path they read
+    /// it from.
+    ///
+    /// Every argument travels in this one document rather than as
     /// interpolated text, so nothing an argument holds can be read as nix
     /// syntax.
     pub(crate) fn document(&self, name: &str, args: &Value) -> Result<PathBuf> {
@@ -70,44 +72,55 @@ pub struct Options {
 }
 
 impl Options {
-    /// Run at most `jobs` derivations at once — nix's `--max-jobs`. Unset,
-    /// nix's own setting decides.
+    /// Runs at most `jobs` derivations at once — nix's `--max-jobs`.
+    ///
+    /// Unset, nix's own setting decides.
+    #[must_use]
     pub fn jobs(mut self, jobs: u32) -> Self {
         self.jobs = Some(jobs);
         self
     }
 
-    /// Give each derivation `cores` cores — nix's `--cores`, where 0 is the
-    /// machine. Unset, nix's own setting decides.
+    /// Gives each derivation `cores` cores — nix's `--cores`, where 0 is the
+    /// machine.
+    ///
+    /// Unset, nix's own setting decides.
+    #[must_use]
     pub fn cores(mut self, cores: u32) -> Self {
         self.cores = Some(cores);
         self
     }
 
-    /// Link what nix realises at `link`, so nix's own collector cannot take
-    /// it. Unset, the build links nothing and roots nothing.
+    /// Links what nix realises at `link`, so nix's own collector cannot take
+    /// it.
+    ///
+    /// Unset, the build links nothing and roots nothing.
+    #[must_use]
     pub fn root(mut self, link: impl Into<PathBuf>) -> Self {
         self.root = Some(link.into());
         self
     }
 
-    /// Evaluate the composition from the belmont `rev` names — the revision
-    /// a cluster's lock pins, which is what makes a cluster's declared
+    /// Evaluates the composition from the belmont `rev` names.
+    ///
+    /// The revision a cluster's lock pins is what makes a cluster's declared
     /// belmont the one that builds it. Unset, the ambient reference answers
     /// whatever it names.
+    #[must_use]
     pub fn belmont(mut self, rev: &Rev) -> Self {
         self.belmont = Some(rev.clone());
         self
     }
 
-    /// Send every item the run produces to `items` as it arrives.
+    /// Sends every item the run produces to `items` as it arrives.
+    #[must_use]
     pub fn items(mut self, items: Sender<Item>) -> Self {
         self.items = Some(items);
         self
     }
 
-    /// The flake reference the composition evaluates belmont from, held to
-    /// the revision [`Options::belmont`] names.
+    /// Returns the flake reference the composition evaluates belmont from,
+    /// held to the revision [`Options::belmont`] names.
     pub fn flake(&self) -> Result<String> {
         match &self.belmont {
             Some(rev) => pinned(&source(), rev),
@@ -116,14 +129,16 @@ impl Options {
     }
 }
 
-/// The belmont a composition evaluates from — the one spelling of the
-/// reference in the workspace, with no revision held, which is what a builder
-/// host is handed so the generation it builds pins the belmont its own lock
-/// declares rather than the one that built its daemon. `BELMONT_FLAKE` is the
-/// flake ref this binary was built with: a release build pins it at compile
-/// time and a builder host carries it in the daemon's environment. Absent, the
-/// workspace answers as a git flake, so a development build composes from the
-/// tree it was compiled in and the source filter is git's.
+/// Returns the belmont a composition evaluates from — the one spelling of
+/// the reference in the workspace, with no revision held.
+///
+/// A builder host is handed this, so the generation it builds pins the
+/// belmont its own lock declares rather than the one that built its daemon.
+/// `BELMONT_FLAKE` is the flake ref this binary was built with: a release
+/// build pins it at compile time and a builder host carries it in the
+/// daemon's environment. Absent, the workspace answers as a git flake, so a
+/// development build composes from the tree it was compiled in and the source
+/// filter is git's.
 pub(crate) fn source() -> String {
     match option_env!("BELMONT_FLAKE")
         .map(str::to_owned)
@@ -142,20 +157,19 @@ pub(crate) fn source() -> String {
     }
 }
 
-/// `source` held to one revision through nix's own `rev` flake-ref parameter,
-/// replacing whatever revision the reference already carries: nix reads the
-/// first `rev` and drops the rest, so a second would leave the incoming one
-/// in force.
+/// Holds `source` to one revision through nix's own `rev` flake-ref
+/// parameter, replacing whatever revision the reference already carries.
 ///
-/// A `path:` source refuses. nix accepts `rev` on a path flake and echoes the
-/// claimed revision back having verified it against nothing, so the pin would
-/// name a revision without holding the source to it.
+/// nix reads the first `rev` and drops the rest, so a second would leave the
+/// incoming one in force. A `path:` source refuses: nix accepts `rev` on a
+/// path flake and echoes the claimed revision back having verified it against
+/// nothing, so the pin would name a revision without holding the source to
+/// it.
 fn pinned(source: &str, rev: &Rev) -> Result<String> {
     if source.starts_with("path:") {
         bail!(
-            "`{source}` is a path flake, which carries no revision to hold it to; a pinned \
-             belmont is fetched from a repository — set BELMONT_FLAKE to a git flake reference \
-             such as `git+file:///srv/belmont` or `github:012-dev/belmont`, then re-run"
+            "expected BELMONT_FLAKE to name a git flake reference, found the path flake \
+             `{source}`"
         );
     }
     let (base, query) = source.split_once('?').unwrap_or((source, ""));
@@ -168,16 +182,17 @@ fn pinned(source: &str, rev: &Rev) -> Result<String> {
     Ok(format!("{base}?{}", params.join("&")))
 }
 
-/// The declared disk layout as the expressions read it. protocol owns the one
-/// copy, and both the pool the system mounts and the disk assembly writes are
-/// shaped by it.
+/// Returns the declared disk layout as the expressions read it.
+///
+/// protocol owns the one copy, and both the pool the system mounts and the
+/// disk assembly writes are shaped by it.
 pub(crate) fn layout() -> Result<Value> {
     serde_json::to_value(Layout::declared()).context("rendering the layout")
 }
 
-/// The lock's nixpkgs pin as the `fetchTree` node nix resolves it through —
-/// the same node the spec renders, so the generic system and a host's system
-/// fetch one nixpkgs.
+/// Returns the lock's nixpkgs `pin` as the `fetchTree` node nix resolves it
+/// through — the same node the spec renders, so the generic system and a
+/// host's system fetch one nixpkgs.
 pub(crate) fn nixpkgs(pin: &Nixpkgs) -> Result<Value> {
     serde_json::to_value(Fetch {
         kind: "github",
@@ -189,7 +204,8 @@ pub(crate) fn nixpkgs(pin: &Nixpkgs) -> Result<Value> {
     .context("rendering the nixpkgs pin")
 }
 
-/// Realise `expr` under `options` and answer the artifact nix printed.
+/// Realises `expr` under `options` and returns the artifact nix printed.
+///
 /// `--impure` because the expression reads the data repo and the belmont
 /// flake by path; the run is streamed, so every line nix writes reaches
 /// [`Options::items`] while the build is still going.
@@ -249,10 +265,9 @@ pub(crate) async fn realise(options: &Options, expr: &str) -> Result<Artifact> {
         None => bail!("expected an exit status from `nix build`, found none"),
     }
     match printed.as_slice() {
-        [path] => Ok(Artifact::realised(PathBuf::from(path))),
+        [path] => Ok(Artifact::new(PathBuf::from(path))),
         paths => bail!(
-            "nix realised {} paths for one attribute; a build answers with exactly one — check \
-             the belmont revision the lock pins",
+            "expected one store path from `nix build`, found {}",
             paths.len()
         ),
     }
@@ -340,10 +355,9 @@ mod tests {
         );
     }
 
-    /// A path flake refuses to be pinned, by name and with the fix: nix
-    /// echoes a claimed revision back on one without holding the source to
-    /// it, and a pin that names a revision it does not hold is worse than
-    /// none.
+    /// A path flake refuses to be pinned, by name: nix echoes a claimed
+    /// revision back on one without holding the source to it, and a pin that
+    /// names a revision it does not hold is worse than none.
     #[test]
     fn a_path_source_refuses_to_be_pinned() {
         let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();

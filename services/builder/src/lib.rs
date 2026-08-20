@@ -11,6 +11,20 @@
 //! everything it knows. It is scoped to the one cluster its credential names,
 //! and it dials nothing it was not handed — the bytes it built are served from
 //! its own store, and object hosts pull by folding the facts it publishes.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use belmont_log::Log;
+//! use builder::{Builder, Config};
+//! use identity::Name;
+//!
+//! # async fn watch(cluster: Name, store: object::Store, facts: &Log, publisher: Log)
+//! # -> anyhow::Result<()> {
+//! let builder = Builder::new(cluster, Config::new("https://example.invalid/infra", 4, 0), store);
+//! builder.follow(facts, publisher).await
+//! # }
+//! ```
 
 mod edge;
 mod pass;
@@ -74,9 +88,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// The builder as the lock declares it. `state` is [`STATE`], where a
-    /// builder host keeps what it builds and the daemon's unit is rendered
-    /// against — the one value that is not the lock's.
+    /// Returns the builder as the lock declares it.
+    ///
+    /// `state` is [`STATE`], where a builder host keeps what it builds and
+    /// the daemon's unit is rendered against — the one value that is not the
+    /// lock's.
     pub fn new(repo: impl Into<String>, jobs: u32, cores: u32) -> Self {
         Config {
             repo: repo.into(),
@@ -86,7 +102,8 @@ impl Config {
         }
     }
 
-    /// The state directory in [`STATE`]'s place.
+    /// Puts the state directory in [`STATE`]'s place.
+    #[must_use]
     pub fn state(self, path: impl Into<PathBuf>) -> Self {
         Config {
             state: path.into(),
@@ -105,9 +122,34 @@ pub struct Builder {
     edge: Arc<dyn Edge>,
 }
 
+/// Prints the store: the edge is a boxed trait object, which carries no
+/// `Debug`.
+impl std::fmt::Debug for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder")
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Spells the lending shape rustc's higher-ranked `Send` inference needs.
+///
+/// An async closure borrowing the builder trips that inference, and the
+/// daemon spawns [`Builder::follow`] as a task; the future this constrains
+/// owns everything but the state it folds.
+fn constrain<F>(f: F) -> F
+where
+    F: for<'a> FnMut(
+        &'a mut State,
+        Trigger,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
+{
+    f
+}
+
 impl Builder {
-    /// The builder for `cluster`, watching the repo `config` names and
-    /// building into `store`.
+    /// Returns the builder for `cluster`, watching the repo `config` names
+    /// and building into `store`.
     pub fn new(cluster: Name, config: Config, store: object::Store) -> Self {
         let edge = Nix::new(
             cluster,
@@ -123,14 +165,14 @@ impl Builder {
         }
     }
 
-    /// The builder with `edge` in nix's place — the crate's tests stand the
-    /// loop against a scripted one.
+    /// Returns the builder with `edge` in nix's place — the crate's tests
+    /// stand the loop against a scripted one.
     #[cfg(test)]
     pub(crate) fn with(store: object::Store, edge: Arc<dyn Edge>) -> Self {
         Builder { store, edge }
     }
 
-    /// Fold the event topic from offset zero and run a pass per trigger,
+    /// Folds the event topic from offset zero and runs a pass per trigger,
     /// forever.
     ///
     /// `log` is this fold's own connection and `publisher` is the one every
@@ -142,22 +184,9 @@ impl Builder {
             bail!("expected two connections, found one");
         }
         // The derive is a plain closure returning a boxed future over its own
-        // handles: an async closure borrowing the builder trips rustc's
-        // higher-ranked `Send` inference, and the daemon spawns this call as
-        // a task. `constrain` spells the lending shape the inference needs,
-        // and the future owns everything but the state it folds — a builder
-        // clone shares the store and the edge, and a publisher clone shares
-        // the one connection the caller handed over, which the pass alone
-        // uses.
-        fn constrain<F>(f: F) -> F
-        where
-            F: for<'a> FnMut(
-                &'a mut State,
-                Trigger,
-            ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
-        {
-            f
-        }
+        // handles: a builder clone shares the store and the edge, and a
+        // publisher clone shares the one connection the caller handed over,
+        // which the pass alone uses.
         let builder = self.clone();
         state::reduce()
             .follow(

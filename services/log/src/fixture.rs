@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 /// How long the broker gets to bind its port before the test gives up.
 const BIND_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A running scratch broker, torn down on drop.
+#[derive(Debug)]
 pub struct Broker {
     child: Child,
+    /// The loopback address the broker bound.
     pub addr: SocketAddr,
     _data: tempfile::TempDir,
 }
@@ -22,10 +25,17 @@ impl Drop for Broker {
 }
 
 impl Broker {
-    /// Spawn a broker under [`Broker::account`] and block until it answers.
+    /// Spawns a broker under [`Broker::account`] and blocks until it
+    /// answers.
+    ///
     /// `IGGY_SERVER` names the binary — the broker's own name, since the
     /// environment is the vendor's; the CI checks and the dev shell both put
     /// it there.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `IGGY_SERVER` names a broker binary that binds its port
+    /// within [`BIND_TIMEOUT`].
     pub fn start() -> Self {
         let account = Self::account();
         let server =
@@ -59,19 +69,22 @@ impl Broker {
         }
     }
 
-    /// The account this broker runs under — what a log host's unit generates
-    /// at start, fixed here so a test can present it.
+    /// Returns the account this broker runs under — what a log host's unit
+    /// generates at start, fixed here so a test can present it.
+    #[must_use]
     pub fn account() -> crate::Account {
         crate::Account::new("iggy", "fixture")
     }
 
-    /// The loopback transport for this broker, as a program on its host has
-    /// it.
+    /// Returns the loopback transport for this broker, as a program on its
+    /// host has it.
+    #[must_use]
     pub fn at(&self) -> crate::At {
         crate::At::Local(self.addr.to_string(), Self::account())
     }
 }
 
+/// Returns a port the operating system has just confirmed is free.
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()

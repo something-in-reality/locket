@@ -3,6 +3,9 @@ name = "identity"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 # `derive_key`: domain-separated derivation from a context string, the

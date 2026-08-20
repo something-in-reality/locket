@@ -15,11 +15,13 @@ pub struct Handlers {
 }
 
 impl Handlers {
+    /// Returns an empty handler table.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Serve `handler` on `alpn`.
+    /// Serves `handler` on `alpn`.
+    #[must_use]
     pub fn route(
         mut self,
         alpn: impl Into<Vec<u8>>,
@@ -29,15 +31,16 @@ impl Handlers {
         self
     }
 
-    /// Mount the table on `endpoint` and start the accept loop. Two handlers
-    /// claiming one ALPN is a construction error, refused here rather than
-    /// resolved by table order.
+    /// Mounts the table on `endpoint` and starts the accept loop.
+    ///
+    /// Two handlers claiming one ALPN is a construction error, refused here
+    /// rather than resolved by table order.
     pub fn serve(self, endpoint: Endpoint) -> Result<Router> {
         let mut seen = std::collections::BTreeSet::new();
         for (alpn, _) in &self.entries {
             if !seen.insert(alpn.clone()) {
                 bail!(
-                    "two handlers claim alpn `{}`; one alpn takes one handler — drop a route",
+                    "two handlers claim the alpn `{}`",
                     String::from_utf8_lossy(alpn)
                 );
             }
@@ -76,8 +79,8 @@ mod tests {
         }
     }
 
-    /// A relayless endpoint on loopback: the test exercises dispatch, not
-    /// reachability.
+    /// Returns a relayless endpoint on loopback: the test exercises
+    /// dispatch, not reachability.
     async fn local_endpoint() -> Result<Endpoint> {
         Ok(Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)

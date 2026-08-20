@@ -7,6 +7,22 @@
 //! The nix expressions ship embedded in the binary: nix receives a rendered
 //! [`lock::Spec`] and the cluster's topology and reads neither the lock nor
 //! the tree, and every invocation goes out through [`proc::Command`].
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use build::{Build, Options, Register};
+//! use identity::Name;
+//! use lock::{Cluster, Lock};
+//!
+//! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> anyhow::Result<()> {
+//! let artifact = Register::new(lock, host)?
+//!     .build(lock, cluster, host, &Options::default())
+//!     .await?;
+//! println!("{}", artifact.path().display());
+//! # Ok(())
+//! # }
+//! ```
 
 mod embedded;
 mod image;
@@ -28,7 +44,7 @@ pub use nixos::{Closure, Nixos};
 /// What a host is built into. Each register composes its own kind of subject,
 /// and every one of them answers with an [`Artifact`].
 pub trait Build {
-    /// Build `host` of `cluster` as `lock` declares it, under `options`.
+    /// Builds `host` of `cluster` as `lock` declares it, under `options`.
     fn build(
         &self,
         lock: &Lock,
@@ -46,24 +62,23 @@ pub trait Build {
 /// a caller choosing one.
 #[derive(Debug, Clone, Copy)]
 pub enum Register {
+    /// A host declared under `[nixos.hosts]`, built into a closure.
     Nixos,
+    /// A host declared under `[embedded]`, which composes no closure.
     Embedded,
 }
 
 impl Register {
-    /// The register `lock` declares `host` under.
+    /// Returns the register `lock` declares `host` under.
     ///
     /// A name the lock does not declare is refused as one: the grammar has no
     /// embedded register yet, so a typo'd or retired host would otherwise be
     /// refused as a kind of host the declaration cannot express.
-    pub fn of(lock: &Lock, host: &Name) -> Result<Self> {
+    pub fn new(lock: &Lock, host: &Name) -> Result<Self> {
         if lock.hosts().contains_key(host) {
             return Ok(Register::Nixos);
         }
-        bail!(
-            "the lock declares no host `{host}` — name a host the lock holds, or declare \
-             `{host}` in cluster.toml and re-author the lock, then re-run"
-        )
+        bail!("the lock declares no host `{host}`")
     }
 }
 
@@ -95,14 +110,13 @@ mod tests {
         let lock = fixture::lock(&cluster);
         let declared: Name = "dev-3".parse().unwrap();
         assert!(matches!(
-            Register::of(&lock, &declared),
+            Register::new(&lock, &declared),
             Ok(Register::Nixos)
         ));
 
         let typo: Name = "dev-33".parse().unwrap();
-        let err = Register::of(&lock, &typo).unwrap_err().to_string();
+        let err = Register::new(&lock, &typo).unwrap_err().to_string();
         assert!(err.contains("declares no host `dev-33`"), "{err}");
-        assert!(err.contains("cluster.toml"), "{err}");
     }
 }
 
@@ -113,12 +127,12 @@ pub struct Artifact {
 }
 
 impl Artifact {
-    /// The artifact nix realised at `path`.
-    pub(crate) fn realised(path: PathBuf) -> Self {
+    /// Returns the artifact nix realised at `path`.
+    pub(crate) fn new(path: PathBuf) -> Self {
         Artifact { path }
     }
 
-    /// Where the artifact is in the store.
+    /// Returns the store path nix realised.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -135,7 +149,7 @@ pub(crate) mod fixture {
 
     use lock::{Cluster, Lock};
 
-    /// The `dev` cluster of the fixture repo.
+    /// Returns the `dev` cluster of the fixture repo.
     pub(crate) fn cluster() -> Cluster {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -144,8 +158,8 @@ pub(crate) mod fixture {
         Cluster::open(&dir).expect("the fixture cluster opens")
     }
 
-    /// Its committed lock, through the one verification.
+    /// Returns its committed lock, through the one verification.
     pub(crate) fn lock(cluster: &Cluster) -> Lock {
-        cluster.lock().expect("the fixture lock verifies")
+        cluster.read_lock().expect("the fixture lock verifies")
     }
 }

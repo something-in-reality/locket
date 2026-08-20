@@ -30,22 +30,23 @@ const MAGIC: (u64, [u8; 2]) = (0x438, [0x53, 0xef]);
 /// partition into the machine's disk.
 const SLACK: u64 = 512 << 20;
 
-/// Prepare a filesystem carrying `closure`, shaped by the layout's `section`.
+/// Prepares a filesystem carrying `closure`, shaped by the layout's
+/// `section`.
+///
 /// The file is temporary: assembly copies it into the disk and the disk is
 /// the artifact.
-pub async fn prepare(closure: &Artifact, section: &Partition) -> Result<tempfile::NamedTempFile> {
+pub(super) async fn prepare(
+    closure: &Artifact,
+    section: &Partition,
+) -> Result<tempfile::NamedTempFile> {
     if section.format != Format::Ext4 {
         bail!(
-            "the layout formats the pool `{}`; preparation makes ext4 — declare `ext4`",
+            "expected the pool formatted `ext4`, found `{}`",
             section.format
         );
     }
     if section.make_directories.is_empty() {
-        bail!(
-            "the layout's `pool` partition declares no MakeDirectories; a pool with no \
-             directories to make carries neither the store nor the persist root the system \
-             binds — declare them on the pool partition"
-        );
+        bail!("the layout's `pool` partition declares no MakeDirectories");
     }
 
     let staged = tempfile::tempdir().context("a directory to stage the pool in")?;
@@ -59,9 +60,9 @@ pub async fn prepare(closure: &Artifact, section: &Partition) -> Result<tempfile
     Ok(file)
 }
 
-/// Lay the closure out under `root` and answer the bytes it takes: the store
-/// paths under `nix/store`, the registration that makes them valid to nix,
-/// the pointer naming the toplevel, and the layout's own directories.
+/// Lays the closure out under `root` and returns the bytes it takes: the
+/// store paths under `nix/store`, the registration that makes them valid to
+/// nix, the pointer naming the toplevel, and the layout's own directories.
 async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u64> {
     for dir in &section.make_directories {
         let dir = root.join(dir.trim_start_matches('/'));
@@ -87,7 +88,7 @@ async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u
     Ok(bytes)
 }
 
-/// Every store path the closure reaches, the toplevel included.
+/// Returns every store path the closure reaches, the toplevel included.
 async fn requisites(closure: &Artifact) -> Result<Vec<PathBuf>> {
     let out = proc::Command::new("nix")
         .args(["path-info", "--recursive"])
@@ -98,8 +99,8 @@ async fn requisites(closure: &Artifact) -> Result<Vec<PathBuf>> {
     Ok(printed.split_whitespace().map(PathBuf::from).collect())
 }
 
-/// `nix-store --load-db` material for the closure, which the first switch
-/// reads to make the shipped store paths valid.
+/// Returns the `nix-store --load-db` material for the closure, which the
+/// first switch reads to make the shipped store paths valid.
 async fn registration(closure: &Artifact) -> Result<Vec<u8>> {
     let paths = requisites(closure).await?;
     Ok(proc::Command::new("nix-store")
@@ -109,8 +110,10 @@ async fn registration(closure: &Artifact) -> Result<Vec<u8>> {
         .await?)
 }
 
-/// Format `file` as ext4 populated from `root`. mke2fs writes the tree in
-/// without a loop device and without mounting anything.
+/// Formats `file` as ext4 populated from `root`.
+///
+/// mke2fs writes the tree in without a loop device and without mounting
+/// anything.
 async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
     proc::Command::new("mkfs.ext4")
         .args(["-F", "-L", label.as_str(), "-d"])
@@ -121,9 +124,9 @@ async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copy `src` to `dst`, links kept as links and modes carried: a store path
-/// is bytes, permissions and link structure, and the machine that boots it
-/// hashes none of that back.
+/// Copies `src` to `dst`, links kept as links and modes carried: a store
+/// path is bytes, permissions and link structure, and the machine that boots
+/// it hashes none of that back.
 fn copy(src: &Path, dst: &Path) -> Result<u64> {
     let mut bytes = 0;
     for entry in WalkDir::new(src).sort_by_file_name() {
@@ -144,11 +147,11 @@ fn copy(src: &Path, dst: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
-/// The size of the filesystem at `path`, refused unless it is the filesystem
-/// the layout declares.
-pub fn size(path: &Path, format: Format) -> Result<u64> {
+/// Returns the size of the filesystem at `path`, refused unless it is the
+/// filesystem the layout declares.
+pub(super) fn size(path: &Path, format: Format) -> Result<u64> {
     if format != Format::Ext4 {
-        bail!("the layout formats the pool `{format}`; assembly places ext4 — declare `ext4`");
+        bail!("expected the pool formatted `ext4`, found `{format}`");
     }
     let file = File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
     let mut magic = [0u8; 2];
@@ -156,16 +159,15 @@ pub fn size(path: &Path, format: Format) -> Result<u64> {
         .with_context(|| format!("reading the pool {}", path.display()))?;
     if magic != MAGIC.1 {
         bail!(
-            "{} is no ext4 filesystem; the pool is prepared from the closure that was realised \
-             for this host — re-run the build",
+            "expected an ext4 superblock in {}, found none",
             path.display()
         );
     }
     Ok(file.metadata().context("measuring the pool")?.len())
 }
 
-/// Copy the filesystem into its partition, byte for byte.
-pub fn write(path: &Path, region: &mut Region<'_>) -> Result<()> {
+/// Copies the filesystem into its partition, byte for byte.
+pub(super) fn write(path: &Path, region: &mut Region<'_>) -> Result<()> {
     let mut source =
         File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
     io::copy(&mut source, region)
@@ -173,13 +175,14 @@ pub fn write(path: &Path, region: &mut Region<'_>) -> Result<()> {
     Ok(())
 }
 
-/// A filesystem of `bytes` carrying the superblock magic: the file
+/// Returns a filesystem of `bytes` carrying the superblock magic: the file
 /// preparation hands assembly, made without mke2fs.
 #[cfg(test)]
 pub(super) fn ext4(bytes: usize) -> tempfile::NamedTempFile {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut image = vec![0u8; bytes];
-    image[MAGIC.0 as usize..][..2].copy_from_slice(&MAGIC.1);
+    let magic = usize::try_from(MAGIC.0).expect("the superblock offset fits a usize");
+    image[magic..][..2].copy_from_slice(&MAGIC.1);
     std::fs::write(file.path(), &image).unwrap();
     file
 }
@@ -200,14 +203,14 @@ mod tests {
     fn anything_that_is_not_the_declared_filesystem_is_refused() {
         let pool = ext4(4096);
         let err = size(pool.path(), Format::Vfat).unwrap_err().to_string();
-        assert!(err.contains("assembly places ext4"), "{err}");
+        assert!(err.contains("found `vfat`"), "{err}");
 
         let mut store_path = tempfile::NamedTempFile::new().unwrap();
         store_path.write_all(&vec![0u8; 8192]).unwrap();
         let err = size(store_path.path(), Format::Ext4)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("no ext4 filesystem"), "{err}");
+        assert!(err.contains("ext4 superblock"), "{err}");
     }
 
     /// A pool is placed as it was prepared: the region takes the filesystem's

@@ -10,23 +10,33 @@ use std::time::Duration;
 const MIN_BACKOFF: Duration = Duration::from_secs(5);
 
 /// The longest wait between rounds, however long the outage.
-const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
+const MAX_BACKOFF: Duration = Duration::from_mins(5);
 
 /// A round that held this long was doing real work: its exit starts the
 /// backoff over from the minimum.
-const HELD: Duration = Duration::from_secs(60);
+const HELD: Duration = Duration::from_mins(1);
 
-pub struct Backoff {
+/// The wait a task loop takes between rounds.
+#[derive(Debug)]
+pub(crate) struct Backoff {
     wait: Duration,
 }
 
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Backoff {
-    pub fn new() -> Self {
+    /// Returns the backoff a fresh task loop starts on.
+    pub(crate) fn new() -> Self {
         Self { wait: MIN_BACKOFF }
     }
 
-    /// The wait before the next round, given how long the last one held.
-    pub fn after(&mut self, held: Duration) -> Duration {
+    /// Returns the wait before the next round, given how long the last one
+    /// held.
+    pub(crate) fn after(&mut self, held: Duration) -> Duration {
         if held >= HELD {
             self.wait = MIN_BACKOFF;
         }

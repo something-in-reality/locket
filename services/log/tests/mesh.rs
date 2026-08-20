@@ -10,16 +10,18 @@ use iroh::{Endpoint, RelayMode, endpoint::presets};
 use mesh::Handlers;
 use protocol::{Event, Outcome, Status, event};
 
+/// Returns the endpoint id derived from the one-byte key `n`.
 fn endpoint(n: u8) -> EndpointId {
     iroh::SecretKey::from_bytes(&[n; 32]).public()
 }
 
+/// Returns a Status event reporting `host` switched.
 fn switched(host: u8) -> Event {
-    Status::of(&endpoint(host), vec![host; 32], Outcome::Switched, "").into()
+    Status::new(&endpoint(host), vec![host; 32], Outcome::Switched, "").into()
 }
 
-/// The endpoint a record's Status names, or `None` when the event carries
-/// another family.
+/// Returns the endpoint a record's Status names, or `None` when the event
+/// carries another family.
 fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
     match &record.payload.kind {
         Some(event::Kind::Status(status)) => status.endpoint().ok(),
@@ -28,11 +30,12 @@ fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
             | event::Kind::Build(_)
             | event::Kind::Deploy(_)
             | event::Kind::Refusal(_),
-        ) => None,
-        None => None,
+        )
+        | None => None,
     }
 }
 
+/// Returns a relayless endpoint on loopback.
 async fn host() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -41,7 +44,8 @@ async fn host() -> Endpoint {
         .unwrap()
 }
 
-/// The endpoints every Status on the log names, folded out of a replay.
+/// Returns the endpoints every Status on the log names, folded out of a
+/// replay.
 async fn folded(log: &Log) -> Vec<EndpointId> {
     Fold::new(Vec::new())
         .on::<Event>(|seen: &mut Vec<EndpointId>, record| seen.extend(reported(&record)))
@@ -61,7 +65,7 @@ async fn publish_and_fold_across_the_mesh() {
         .unwrap();
     let to = server.addr();
     let router = Handlers::new()
-        .route(ALPN, Bridge::to(broker.addr, Broker::account()))
+        .route(ALPN, Bridge::new(broker.addr, Broker::account()))
         .serve(server)
         .unwrap();
 

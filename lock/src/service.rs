@@ -13,8 +13,11 @@ use crate::manifest;
 /// grammar names no others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Service {
+    /// The log: the single source of truth in motion.
     Log,
+    /// The object store: content-addressed bytes, replicated.
     Object,
+    /// The builder: watches remote main and builds what is due.
     Builder,
 }
 
@@ -22,7 +25,7 @@ impl Service {
     /// Every service, in the order the grammar writes them.
     pub const ALL: [Service; 3] = [Service::Log, Service::Object, Service::Builder];
 
-    /// The service's name, as the declaration and the lock spell it.
+    /// Returns the service's name, as the declaration and the lock spell it.
     pub fn as_str(self) -> &'static str {
         match self {
             Service::Log => "log",
@@ -31,8 +34,8 @@ impl Service {
         }
     }
 
-    /// Whether the service runs on more than one host: the object store keeps
-    /// replicas, and the log and the builder are one host each.
+    /// Returns whether the service runs on more than one host: the object
+    /// store keeps replicas, and the log and the builder are one host each.
     pub(crate) fn replicated(self) -> bool {
         matches!(self, Service::Object)
     }
@@ -49,17 +52,20 @@ impl fmt::Display for Service {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Services {
+    /// `[services.log]`, where the cluster runs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<ServiceHosts>,
+    /// `[services.object]`, where the cluster runs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<Object>,
+    /// `[services.builder]`, where the cluster runs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder>,
 }
 
 impl Services {
-    /// The hosts a service runs on, or `None` where the cluster does not run
-    /// it.
+    /// Returns the hosts a service runs on, or `None` where the cluster does
+    /// not run it.
     pub fn hosts(&self, service: Service) -> Option<&[Name]> {
         match service {
             Service::Log => self.log.as_ref().map(|s| s.hosts.as_slice()),
@@ -68,7 +74,7 @@ impl Services {
         }
     }
 
-    /// Each service the cluster runs, with its hosts.
+    /// Returns each service the cluster runs, with its hosts.
     pub fn declared(&self) -> impl Iterator<Item = (Service, &[Name])> {
         Service::ALL
             .into_iter()
@@ -90,6 +96,7 @@ impl From<&manifest::Services> for Services {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceHosts {
+    /// The hosts that run the service.
     pub hosts: Vec<Name>,
 }
 
@@ -105,6 +112,7 @@ impl From<&manifest::ServiceDecl> for ServiceHosts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
+    /// The replicas that hold the store.
     pub hosts: Vec<Name>,
     /// Kebab, as the declaration writes it and as the nix module reads it: one
     /// spelling from `cluster.toml` through the lock to `nix/`.
@@ -125,6 +133,7 @@ impl From<&manifest::ObjectDecl> for Object {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builder {
+    /// The host that runs the builder.
     pub hosts: Vec<Name>,
     /// nix `--max-jobs`: concurrent derivations.
     pub jobs: u32,
@@ -146,6 +155,8 @@ impl From<&manifest::BuilderDecl> for Builder {
 /// what a host is told at boot and what an operator dials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
+    /// The log hosts' endpoint ids.
     pub log: Vec<EndpointId>,
+    /// The object replicas' endpoint ids.
     pub object: Vec<EndpointId>,
 }

@@ -20,6 +20,7 @@ pub(crate) type Selections = BTreeMap<Root, BTreeMap<RootName, Selection>>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
+    /// The content hash over every file the selection holds.
     pub hash: Hash,
     /// The selection's `.nix` fragments, tree-relative. A leaf is its
     /// directory: `import` resolves the `default.nix`.
@@ -29,6 +30,7 @@ pub struct Selection {
     /// `features/` alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
+    /// The files the selection places, in walk order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Placement>,
 }
@@ -39,7 +41,9 @@ pub struct Selection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placement {
+    /// The file's path in the data repo.
     pub src: String,
+    /// Where the tree says the bytes go.
     pub path: Destination,
     /// A sealed file: its `src` bytes are sealed in the closure, and
     /// activation opens them into tmpfs.
@@ -60,7 +64,7 @@ pub enum Destination {
 }
 
 impl Destination {
-    /// The placement tree the destination came from.
+    /// Returns the placement tree the destination came from.
     pub(crate) fn tree(&self) -> Tree {
         match self {
             Destination::Home(_) => Tree::Home,
@@ -80,7 +84,7 @@ impl TryFrom<String> for Destination {
         } else {
             bail!(
                 "`{text}` is no destination; a placement lands below a home (`~/<path>`) or at \
-                 an absolute path (`/<path>`) — re-author the lock, then re-run"
+                 an absolute path (`/<path>`)"
             );
         }
     }

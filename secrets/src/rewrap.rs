@@ -20,25 +20,25 @@ pub struct Blob {
 }
 
 impl Blob {
-    /// The blob's content address.
+    /// Returns the blob's content address.
     pub fn hash(&self) -> Hash {
         self.hash
     }
 
-    /// The sealed bytes.
+    /// Returns the sealed bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// The sealed bytes, consuming the blob — what a verb commits and what
-    /// the cache writes.
+    /// Returns the sealed bytes, consuming the blob — what a verb commits and
+    /// what the cache writes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
 }
 
-/// Bytes address themselves, so a blob is minted from them and never from a
-/// hash a caller carries.
+/// Mints a blob from its bytes: bytes address themselves, so a blob never
+/// takes a hash a caller carries.
 impl From<Vec<u8>> for Blob {
     fn from(bytes: Vec<u8>) -> Self {
         let hash = Hash::of(&bytes);
@@ -52,11 +52,13 @@ impl AsRef<[u8]> for Blob {
     }
 }
 
-/// Seal `plaintext` for every host in `audience`, each under the key its own
-/// seed derives, each authenticating `src` — the tree path the lock records
-/// for the secret. One blob, one opener: no blob names its audience, a host
-/// that was not sealed for holds nothing that opens, and a blob presented
-/// under another source opens for none.
+/// Seals `plaintext` for every host in `audience`, each under the key its own
+/// seed derives, each authenticating `src` — the tree path the lock records for
+/// the secret.
+///
+/// One blob, one opener: no blob names its audience, a host that was not sealed
+/// for holds nothing that opens, and a blob presented under another source
+/// opens for none.
 pub fn rewrap<'a>(
     cluster: &Seed<identity::Cluster>,
     src: &str,

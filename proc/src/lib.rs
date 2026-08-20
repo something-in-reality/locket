@@ -6,6 +6,36 @@
 //! `belmont-nixos/src/switch.rs` run their own `std::process::Command`: each
 //! wants stdio this crate does not offer — an inherited stderr, and a file on
 //! stdin.
+//!
+//! # Examples
+//!
+//! Running a program to completion, and reading one as it writes:
+//!
+//! ```
+//! use proc::{Command, Item, Stream};
+//!
+//! # tokio_test_block(async {
+//! let out = Command::new("echo").arg("hi").output().await?;
+//! assert_eq!(out, b"hi\n");
+//!
+//! let mut run = Command::new("echo").arg("hi").stream()?;
+//! while let Some(item) = run.next().await {
+//!     match item? {
+//!         Item::Line { stream, text } => assert_eq!((stream, &*text), (Stream::Stdout, "hi")),
+//!         Item::Exit(status) => assert!(status.success()),
+//!     }
+//! }
+//! # Ok::<(), proc::Error>(())
+//! # });
+//! # fn tokio_test_block<F: std::future::Future<Output = Result<(), proc::Error>>>(f: F) {
+//! #     tokio::runtime::Builder::new_current_thread()
+//! #         .enable_all()
+//! #         .build()
+//! #         .unwrap()
+//! #         .block_on(f)
+//! #         .unwrap();
+//! # }
+//! ```
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -27,40 +57,46 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub struct Command(tokio::process::Command);
 
 impl Command {
-    /// A command running `program`, whose child is killed if its handle
-    /// drops.
+    /// Returns a command running `program`, whose child is killed if its
+    /// handle drops.
+    #[must_use]
     pub fn new(program: impl AsRef<OsStr>) -> Self {
         let mut inner = tokio::process::Command::new(program);
         inner.stdin(Stdio::null()).kill_on_drop(true);
         Self(inner)
     }
 
-    /// Append one argument, passed to the child exactly as given.
+    /// Appends one argument, passed to the child exactly as given.
     pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
         self.0.arg(arg);
         self
     }
 
-    /// Append several arguments, in order.
+    /// Appends several arguments, in order.
     pub fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Self {
         self.0.args(args);
         self
     }
 
-    /// Set an environment variable for the child.
+    /// Sets an environment variable for the child.
     pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
         self.0.env(key, value);
         self
     }
 
-    /// Set the child's working directory.
+    /// Sets the child's working directory.
     pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
         self.0.current_dir(dir);
         self
     }
 
-    /// Run to completion, capturing both streams, and return stdout. A
-    /// nonzero exit is [`Error::Exit`], carrying the program's own stderr.
+    /// Runs to completion, capturing both streams, and returns stdout.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Spawn`] when the program does not start, [`Error::Exit`] when
+    /// it exits nonzero — carrying the program's own stderr — and
+    /// [`Error::Io`] when its output cannot be read.
     pub async fn output(&mut self) -> Result<Vec<u8>> {
         let command = self.describe();
         let child = self
@@ -87,13 +123,18 @@ impl Command {
         }
     }
 
-    /// [`output`](Command::output) from a caller that is not asynchronous,
-    /// bounded by `within`: past the deadline the child is killed and the run
-    /// is [`Error::Timeout`].
+    /// Runs [`output`](Command::output) from a caller that is not
+    /// asynchronous, bounded by `within`.
     ///
     /// The run is driven by a runtime of its own on a thread of its own, so a
     /// caller already inside a runtime — under `block_in_place`, say — blocks
     /// here safely.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Timeout`] when the child is still running at the deadline and
+    /// is killed, and whatever [`output`](Command::output) refuses with
+    /// otherwise.
     pub fn output_blocking(&mut self, within: Duration) -> Result<Vec<u8>> {
         let command = self.describe();
         std::thread::scope(|scope| {
@@ -121,7 +162,11 @@ impl Command {
         })
     }
 
-    /// Start the program and read its output as it arrives.
+    /// Starts the program and reads its output as it arrives.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Spawn`] when the program does not start.
     pub fn stream(&mut self) -> Result<Run> {
         let command = self.describe();
         let mut child = self
@@ -149,9 +194,11 @@ impl Command {
         })
     }
 
-    /// The program and its arguments as one line, for an error to name. Each
-    /// part is quoted, so an argument holding spaces or a semicolon reads as
-    /// one argument.
+    /// Returns the program and its arguments as one line, for an error to
+    /// name.
+    ///
+    /// Each part is quoted, so an argument holding spaces or a semicolon reads
+    /// as one argument.
     fn describe(&self) -> String {
         let cmd = self.0.as_std();
         std::iter::once(cmd.get_program())
@@ -174,13 +221,18 @@ pub struct Run {
 }
 
 impl Run {
-    /// The command line, as an [`Error`] names it: the program and its
+    /// Returns the command line, as an [`Error`] names it: the program and its
     /// arguments, each quoted.
     pub fn command(&self) -> &str {
         &self.command
     }
 
-    /// The next item, or `None` once the exit status has been delivered.
+    /// Returns the next item, or `None` once the exit status has been
+    /// delivered.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when a stream or the child's status cannot be read.
     pub async fn next(&mut self) -> Option<Result<Item>> {
         loop {
             if self.stdout.is_none() && self.stderr.is_none() {
@@ -208,15 +260,16 @@ impl Run {
                         source,
                     }));
                 }
-                None => continue,
+                None => (),
             }
         }
     }
 }
 
-/// The next line of a stream, decoded lossily and stripped of its terminator,
-/// retiring the stream once it ends or fails to read. A retired stream never
-/// resolves, so `select!` waits on the other one.
+/// Returns the next line of a stream, decoded lossily and stripped of its
+/// terminator, retiring the stream once it ends or fails to read.
+///
+/// A retired stream never resolves, so `select!` waits on the other one.
 ///
 /// Splitting on the byte rather than reading `String` lines is what makes an
 /// `Err` here a genuine I/O failure: a child's bytes are its own and are never
@@ -252,7 +305,12 @@ pub enum Item {
     /// One line, without its terminator, tagged with the stream it arrived
     /// on. Bytes that are not UTF-8 decode as replacement characters, so a
     /// line always carries text.
-    Line { stream: Stream, text: String },
+    Line {
+        /// The stream the line arrived on.
+        stream: Stream,
+        /// The line's text, without its terminator.
+        text: String,
+    },
     /// The status the child exited with.
     Exit(ExitStatus),
 }
@@ -260,7 +318,9 @@ pub enum Item {
 /// One of a child's two output streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Stream {
+    /// The child's standard output.
     Stdout,
+    /// The child's standard error.
     Stderr,
 }
 
@@ -278,18 +338,36 @@ impl fmt::Display for Stream {
 #[derive(Debug)]
 pub enum Error {
     /// The program did not start.
-    Spawn { command: String, source: io::Error },
+    Spawn {
+        /// The command line, each part quoted.
+        command: String,
+        /// What the spawn failed with.
+        source: io::Error,
+    },
     /// The program ran and exited nonzero, with the stderr it wrote.
     Exit {
+        /// The command line, each part quoted.
         command: String,
+        /// The status the child exited with.
         status: ExitStatus,
+        /// The bytes the child wrote to stderr.
         stderr: Vec<u8>,
     },
     /// The child's output or its status could not be read — an I/O failure,
     /// never a decode.
-    Io { command: String, source: io::Error },
+    Io {
+        /// The command line, each part quoted.
+        command: String,
+        /// What the read failed with.
+        source: io::Error,
+    },
     /// The program ran past a blocking caller's deadline and was killed.
-    Timeout { command: String, within: Duration },
+    Timeout {
+        /// The command line, each part quoted.
+        command: String,
+        /// The deadline the run was bounded by.
+        within: Duration,
+    },
 }
 
 impl fmt::Display for Error {

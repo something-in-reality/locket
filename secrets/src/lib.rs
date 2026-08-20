@@ -9,6 +9,29 @@
 //! content-addressed [`Blob`], and the pool [`Cache`] a host holds its
 //! fetched blobs in. Reading files, committing blobs and folding the log
 //! belong to the verbs and the daemon that call these.
+//!
+//! # Examples
+//!
+//! Rewrapping one intake for its audience, and the host opening its own blob:
+//!
+//! ```
+//! use std::collections::BTreeSet;
+//!
+//! use identity::{Cluster, Name, Seed};
+//! use secrets::{open, rewrap};
+//!
+//! const SRC: &str = "users/dyl/home/.netrc.secret";
+//!
+//! let cluster = Seed::<Cluster>::generate();
+//! let audience = BTreeSet::from(["dev-3".parse::<Name>()?]);
+//! let blobs = rewrap(&cluster, SRC, &audience, b"hunter2");
+//!
+//! let host = audience.first().unwrap();
+//! let key = cluster.child(host).secret_key();
+//! let plaintext = open(&key, SRC.as_bytes(), blobs[host].as_bytes())?;
+//! assert_eq!(plaintext.as_slice(), b"hunter2");
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 
 mod cache;
 mod envelope;

@@ -6,6 +6,21 @@
 //! A library the daemon composes. Nothing here dials a name it was not
 //! handed: the transport is an argument, the provider half is a handler the
 //! daemon routes on [`ALPN`], and the other object hosts arrive as [`Peers`].
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use object::{Policy, Retention, Store};
+//!
+//! # async fn open(dial: object::Dial) -> anyhow::Result<()> {
+//! let store = Store::open(Path::new(object::STATE), Policy::new(dial, Retention::Rooted)).await?;
+//! let live = store.mark().await?;
+//! println!("{} blobs survive the sweep", live.len());
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod cache;
 mod gc;
@@ -44,7 +59,7 @@ pub const STATE: &str = "/var/lib/belmont-object";
 /// alone. [`dial`] builds one from an async closure.
 pub type Dial = Arc<dyn Fn() -> BoxFuture<'static, Result<Log>> + Send + Sync>;
 
-/// A [`Dial`] from an async closure — the constructor.
+/// Returns the [`Dial`] `f` is — the constructor.
 pub fn dial<F, Fut>(f: F) -> Dial
 where
     F: Fn() -> Fut + Send + Sync + 'static,
@@ -59,23 +74,47 @@ where
 /// single nar sits far inside it. Public because the builder's durability
 /// wait must clear it: progress there is counted in whole blobs, so a
 /// legitimately slow nar shows none for the whole of one of these.
-pub const FETCH: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub const FETCH: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// The blobs one host holds, and the index it folded them against. Cloning
 /// shares both.
+///
+/// The two halves are public because a `Store` is a bundle rather than an
+/// invariant: the daemon composes them and the crate's own tests read the
+/// blob set directly, which is the reason `C-STRUCT-PRIVATE` asks for.
 #[derive(Clone)]
 pub struct Store {
+    /// The bytes this host holds, content-addressed.
     pub blobs: FsStore,
+    /// The log folded into what this host knows about them.
     pub index: Index,
     dial: Dial,
     /// The retention window, μs — zero under [`Retention::Rooted`].
     grace: u64,
 }
 
+/// Prints the index and the retention window: the dial is a boxed closure,
+/// which carries no `Debug`.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("index", &self.index)
+            .field("grace", &self.grace)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Store {
-    /// Open the store at `dir` under `policy`. GC is live from the first
-    /// sweep: the mark replays the policy's log, and a replay that cannot
-    /// complete aborts the sweep rather than deleting on a partial state.
+    /// Opens the store at `dir` under `policy`.
+    ///
+    /// GC is live from the first sweep: the mark replays the policy's log,
+    /// and a replay that cannot complete aborts the sweep rather than
+    /// deleting on a partial state.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless a tokio runtime is running: the sweep's mark is
+    /// delegated to it.
     pub async fn open(dir: &Path, policy: Policy) -> Result<Self> {
         // The protect callback has to exist before the store it protects, so
         // the store reaches itself through a cell filled the instant `load`
@@ -104,22 +143,29 @@ impl Store {
         })
     }
 
-    /// The provider half, for the daemon's handler table: a host serves
-    /// whatever blobs it holds, to anyone who asks.
+    /// Returns the provider half, for the daemon's handler table: a host
+    /// serves whatever blobs it holds, to anyone who asks.
     pub fn protocol(&self) -> BlobsProtocol {
         BlobsProtocol::new(&self.blobs, None)
     }
 
     /// Folds the path-info and event topics into the index from offset zero,
-    /// then keeps folding, forever. `log` is this read's own handle: one
-    /// connection serialises every exchange on it.
+    /// then keeps folding, forever.
+    ///
+    /// `log` is this read's own handle: one connection serialises every
+    /// exchange on it.
     pub async fn follow(&self, log: &Log) -> Result<()> {
         index::follow(log, self.index.clone()).await
     }
 
-    /// The mark, run on demand: a connection of its own, a replay of its
-    /// own, the liveness derived from it, and the root tags reconciled
-    /// against it. Every blob named here must survive the sweep.
+    /// Marks on demand: a connection of its own, a replay of its own, the
+    /// liveness derived from it, and the root tags reconciled against it.
+    ///
+    /// Every blob named here must survive the sweep.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the index lock was poisoned by a panicking fold handler.
     pub async fn mark(&self) -> Result<HashSet<Hash>> {
         let log = (self.dial)()
             .await
