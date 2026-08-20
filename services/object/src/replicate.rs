@@ -25,14 +25,15 @@ pub const INTERVAL: Duration = Duration::from_secs(30);
 /// joining host with ten thousand wanted blobs and two unreachable peers
 /// computes a pass longer than the cluster will live; a pass that ends is a
 /// pass whose peer set, wanted set and role are all read again.
-const PASS: Duration = Duration::from_secs(30 * 60);
+const PASS: Duration = Duration::from_mins(30);
 
-/// The follow loop: reconcile forever. Every host runs it; each tick reads
-/// the peers the deploy fold currently derives and pulls exactly when this
-/// host is among the object hosts — presence in the newest fact's list,
-/// decided per pass, so a host the declaration promotes at runtime starts
-/// pulling on its next tick. A failed pass is retried on the next tick —
-/// the fold keeps stating what must exist.
+/// Reconciles forever.
+///
+/// Every host runs it; each tick reads the peers the deploy fold currently
+/// derives and pulls exactly when this host is among the object hosts —
+/// presence in the newest fact's list, decided per pass, so a host the
+/// declaration promotes at runtime starts pulling on its next tick. A failed
+/// pass is retried on the next tick — the fold keeps stating what must exist.
 pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Receiver<Peers>) {
     loop {
         tokio::time::sleep(INTERVAL).await;
@@ -45,13 +46,19 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
     }
 }
 
-/// One pass: fetch every live blob this store lacks, tagging each arrival.
-/// Returns how many blobs arrived. Held deploys resolve on later passes as
-/// their facts land — a partial rooted set only defers fetches. Bounded by
-/// [`PASS`], and the peers are read from the watch at every blob rather than
-/// snapshotted: a pass long enough to matter is a pass long enough for the
-/// cluster to have moved, and dialing an endpoint that left it — or pulling
-/// after this host's own demotion — is work nothing asked for.
+/// Fetches every live blob this store lacks, tagging each arrival, and
+/// returns how many arrived.
+///
+/// Held deploys resolve on later passes as their facts land — a partial
+/// rooted set only defers fetches. Bounded by [`PASS`], and the peers are
+/// read from the watch at every blob rather than snapshotted: a pass long
+/// enough to matter is a pass long enough for the cluster to have moved, and
+/// dialing an endpoint that left it — or pulling after this host's own
+/// demotion — is work nothing asked for.
+///
+/// # Panics
+///
+/// Panics if the index lock was poisoned by a panicking fold handler.
 pub async fn sync(
     store: &Store,
     endpoint: &Endpoint,
@@ -59,10 +66,13 @@ pub async fn sync(
 ) -> Result<usize> {
     // Fact-time decides liveness; the wall clock enters only to ask "has
     // grace elapsed", the same one honest read GC's mark takes.
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("the clock predates the epoch")?
-        .as_micros() as u64;
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("the clock predates the epoch")?
+            .as_micros(),
+    )
+    .context("the clock is past the microsecond epoch")?;
     let wanted: Vec<Hash> = {
         let state = store.index.read().expect("index lock");
         let live = state.liveness(store.grace, now);
@@ -128,8 +138,8 @@ pub async fn sync(
     Ok(fetched)
 }
 
-/// One pull, bounded by [`crate::FETCH`] whole: a stalled peer costs the
-/// deadline, then the next peer or the next tick takes over.
+/// Pulls one blob, bounded by [`crate::FETCH`] whole: a stalled peer costs
+/// the deadline, then the next peer or the next tick takes over.
 async fn fetch(store: &Store, endpoint: &Endpoint, peer: &EndpointAddr, blob: Hash) -> Result<()> {
     // A sweep runs on its own schedule, and the fs store shields only what it
     // has written since the sweep began: a stalled fetch — a bad relay, a

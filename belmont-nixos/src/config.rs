@@ -12,16 +12,20 @@ use object::Retention;
 use protocol::Credential;
 use serde::Deserialize;
 
+/// What the closure tells the daemon that the credential and the log do not.
 #[derive(Debug, Default)]
-pub struct Config {
+pub(crate) struct Config {
     /// The log hosts as the lock derived them — what supersedes the values
     /// the credential bootstraps with, so a relocated log reaches this host as
     /// an ordinary deploy.
     log: Vec<EndpointId>,
+    /// The object service's retention policy, present on its hosts alone.
     object: Option<Object>,
+    /// The builder task's configuration, present on its hosts alone.
     builder: Option<Builder>,
 }
 
+/// The file as it is written, before the endpoint ids are parsed.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -35,6 +39,7 @@ struct File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
+    /// How many days an unrooted blob survives the fact that unrooted it.
     #[serde(rename = "grace-days")]
     grace_days: u32,
 }
@@ -46,7 +51,7 @@ struct Object {
 /// `services/builder/nix`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Builder {
+pub(crate) struct Builder {
     /// The data repo's declared git url — where the revisions published as
     /// `Head` are fetched from.
     pub repo: String,
@@ -57,7 +62,8 @@ pub struct Builder {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
+    /// Reads the config the closure rendered at `path`.
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading config {}", path.display()))?;
         let file: File =
@@ -78,9 +84,10 @@ impl Config {
         })
     }
 
-    /// The log hosts to dial: from the config the closure carries when it
-    /// names one, the values the credential bootstraps with otherwise.
-    pub fn log_hosts(&self, credential: &Credential) -> Vec<EndpointId> {
+    /// Returns the log hosts to dial: from the config the closure carries
+    /// when it names one, the values the credential bootstraps with
+    /// otherwise.
+    pub(crate) fn log_hosts(&self, credential: &Credential) -> Vec<EndpointId> {
         if self.log.is_empty() {
             credential.log.clone()
         } else {
@@ -88,19 +95,21 @@ impl Config {
         }
     }
 
-    /// What this host keeps beyond the rooted set: the declared grace window
-    /// where the closure carries the object policy, rootedness everywhere
-    /// else. Fixed here, never declared.
-    pub fn retention(&self) -> Retention {
+    /// Returns what this host keeps beyond the rooted set: the declared
+    /// grace window where the closure carries the object policy, rootedness
+    /// everywhere else.
+    ///
+    /// Fixed here, never declared.
+    pub(crate) fn retention(&self) -> Retention {
         match &self.object {
             Some(object) => Retention::GraceDays(object.grace_days),
             None => Retention::Rooted,
         }
     }
 
-    /// The builder task's configuration — present exactly when the lock names
-    /// this host a builder.
-    pub fn builder(&self) -> Option<&Builder> {
+    /// Returns the builder task's configuration — present exactly when the
+    /// lock names this host a builder.
+    pub(crate) fn builder(&self) -> Option<&Builder> {
         self.builder.as_ref()
     }
 }
@@ -111,10 +120,12 @@ mod tests {
 
     use super::*;
 
+    /// Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
+    /// Returns the credential a fixture host boots with.
     fn credential() -> Credential {
         Credential {
             seed: Seed::<Host>::from_bytes([7; 32]),
@@ -124,6 +135,7 @@ mod tests {
         }
     }
 
+    /// Returns `text` parsed as a config, through a file on disk.
     fn load(text: &str) -> Result<Config> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("belmont-nixos.toml");

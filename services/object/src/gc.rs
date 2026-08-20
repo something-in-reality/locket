@@ -19,13 +19,14 @@ use tracing::{info, warn};
 use crate::index;
 
 /// How often a sweep fires. Grace is measured in days; hourly is dense.
-pub const SWEEP: Duration = Duration::from_secs(60 * 60);
+pub const SWEEP: Duration = Duration::from_hours(1);
 
 /// What a host keeps beyond what the deploy facts root. Rootedness is the rule
 /// every host follows; a window past it is the object service's retention
 /// policy, and the only knob the service has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retention {
+    /// A host keeps exactly what the deploy facts root, and nothing else.
     Rooted,
     /// An unrooted blob survives this many days past the fact that unrooted
     /// it. Its other expression is `grace-days` in `nix/`, one directory
@@ -34,10 +35,12 @@ pub enum Retention {
 }
 
 impl Retention {
-    /// The window in μs — fact time, which the mark compares against fact
-    /// time. Saturating: the manifest bounds the declaration to ten years,
-    /// and saturation keeps the arithmetic total for a lock written by hand —
-    /// a wide window stays wide instead of wrapping to a short one that
+    /// Returns the window in μs — fact time, which the mark compares against
+    /// fact time.
+    ///
+    /// Saturating: the manifest bounds the declaration to ten years, and
+    /// saturation keeps the arithmetic total for a lock written by hand — a
+    /// wide window stays wide instead of wrapping to a short one that
     /// collects bytes no host can fetch back.
     pub(crate) fn window(self) -> u64 {
         match self {
@@ -49,15 +52,33 @@ impl Retention {
 
 /// How a store collects: the dial its mark reaches the log by, what this
 /// host keeps, and how often it checks.
+///
+/// The fields are public because a caller overrides `sweep` through struct
+/// update syntax over [`Policy::new`]; the type carries no invariant of its
+/// own, which is the reason `C-STRUCT-PRIVATE` asks for.
 #[derive(Clone)]
 pub struct Policy {
+    /// How the mark reaches the log, dialed afresh per sweep.
     pub dial: crate::Dial,
+    /// What this host keeps beyond what the deploy facts root.
     pub retention: Retention,
+    /// How often a sweep fires.
     pub sweep: Duration,
 }
 
+/// Prints the retention and the sweep interval: the dial is a boxed closure,
+/// which carries no `Debug`.
+impl std::fmt::Debug for Policy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Policy")
+            .field("retention", &self.retention)
+            .field("sweep", &self.sweep)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Policy {
-    /// The cluster's policy, sweeping every [`SWEEP`].
+    /// Returns the cluster's policy, sweeping every [`SWEEP`].
     pub fn new(dial: crate::Dial, retention: Retention) -> Self {
         Self {
             dial,
@@ -67,12 +88,14 @@ impl Policy {
     }
 }
 
-/// A rooted ref's persistent tag.
+/// Returns a rooted ref's persistent tag.
 pub fn root_tag(blob: &Hash) -> String {
     format!("root/{blob}")
 }
 
-/// The protect callback the blob store's own GC loop calls before each sweep.
+/// Returns the protect callback the blob store's own GC loop calls before
+/// each sweep.
+///
 /// It runs on the store's private runtime, which has no I/O driver, so the
 /// mark is delegated to `runtime` — the daemon's. Each sweep dials the log
 /// afresh at the moment it marks; a log that does not answer aborts that
@@ -119,10 +142,15 @@ pub(crate) fn protect(
     })
 }
 
-/// The mark: replay both topics to their heads, read the fold in blob refs,
-/// reconcile the persistent root tags against it, and return every blob that
-/// must survive. The sweep that follows deletes what is neither tagged nor
-/// returned here.
+/// Replays both topics to their heads, reads the fold in blob refs,
+/// reconciles the persistent root tags against it, and returns every blob
+/// that must survive.
+///
+/// The sweep that follows deletes what is neither tagged nor returned here.
+///
+/// # Panics
+///
+/// Panics if the index lock was poisoned by a panicking fold handler.
 pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
@@ -130,10 +158,13 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
     // Fact-time against fact-time decides rooting and supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
     // the publish — the daemon may read clocks, honestly.
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("the clock predates the epoch")?
-        .as_micros() as u64;
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("the clock predates the epoch")?
+            .as_micros(),
+    )
+    .context("the clock is past the microsecond epoch")?;
     let marks = read(&index.read().expect("index lock"), grace, now);
 
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
@@ -177,12 +208,14 @@ struct Marks {
     known: HashSet<Hash>,
 }
 
-/// What the mark phase concluded, read tolerantly. A deploy still awaiting its facts,
-/// or a fact whose blob ref is not a hash, is warned about and skipped: it
-/// names no blob, so it protects none, and the sweep proceeds on what the log
-/// does say. Failing here instead would abort every sweep on every host for
-/// as long as the fact stood — and the topics never expire and hosts are
-/// denied purge, so only the seed owner could ever clear it.
+/// Returns what the mark phase concluded, read tolerantly.
+///
+/// A deploy still awaiting its facts, or a fact whose blob ref is not a hash,
+/// is warned about and skipped: it names no blob, so it protects none, and
+/// the sweep proceeds on what the log does say. Failing here instead would
+/// abort every sweep on every host for as long as the fact stood — and the
+/// topics never expire and hosts are denied purge, so only the seed owner
+/// could ever clear it.
 ///
 /// Skipping is safe because it withholds no protection: a store hash with no
 /// fact is a blob this replay knows nothing about, and [`Marks::known`] is

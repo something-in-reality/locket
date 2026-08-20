@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 /// `CRED_AES256_GCM_BY_NULL`: the key id that tells systemd to open this
 /// with the fixed key, and to refuse it on a machine that has a TPM2 and
-/// SecureBoot — where a credential anyone could have written is a credential
-/// nobody should trust.
+/// `SecureBoot` — where a credential anyone could have written is a
+/// credential nobody should trust.
 const NULL: [u8; 16] = [
     0x05, 0x84, 0x69, 0xda, 0xf6, 0xf5, 0x43, 0x24, 0x80, 0x05, 0x49, 0xda, 0x0f, 0x8e, 0xa2, 0xfb,
 ];
@@ -35,9 +35,11 @@ const ALWAYS: u64 = u64::MAX;
 /// The column `systemd-creds encrypt` wraps its base64 at.
 const COLUMNS: usize = 79;
 
-/// A credential file: `payload` under `name`, as `/loader/credentials/` has
-/// to carry it. `name` is what systemd validates against the file's stem, so
-/// it is what the unit's `LoadCredentialEncrypted=` asks for.
+/// Returns a credential file: `payload` under `name`, as
+/// `/loader/credentials/` has to carry it.
+///
+/// `name` is what systemd validates against the file's stem, so it is what
+/// the unit's `LoadCredentialEncrypted=` asks for.
 ///
 /// The format is systemd v257's `src/shared/creds-util.c` —
 /// `encrypt_credential_and_warn`, `struct encrypted_credential_header`,
@@ -65,7 +67,12 @@ const COLUMNS: usize = 79;
 /// Everything from the timestamp down is ciphertext, and the file itself is
 /// base64: `LoadCredentialEncrypted=` reads it with `READ_FULL_FILE_UNBASE64`
 /// and refuses what does not decode.
-pub fn encrypt(name: &str, payload: &[u8]) -> String {
+///
+/// # Panics
+///
+/// Panics unless `name` is between 1 and 255 bytes, the width systemd
+/// accepts.
+pub(super) fn encrypt(name: &str, payload: &[u8]) -> String {
     assert!(
         !name.is_empty() && name.len() <= 255,
         "`{name}` is no credential name; systemd allows 1 to 255 bytes"
@@ -99,16 +106,17 @@ pub fn encrypt(name: &str, payload: &[u8]) -> String {
     text(&bytes)
 }
 
-/// systemd's null key: `sha256_hash_host_and_tpm2_key` with neither a host
-/// key nor a TPM2 key to hash — the SHA-256 of nothing.
+/// Returns systemd's null key: `sha256_hash_host_and_tpm2_key` with neither
+/// a host key nor a TPM2 key to hash — the SHA-256 of nothing.
 fn key() -> [u8; 32] {
     Sha256::new().finalize().into()
 }
 
-/// The IV, derived from what it covers rather than drawn at random: an image
-/// is named by its bytes, and one host must assemble to one disk. Under a key
-/// systemd publishes the IV hides nothing; its whole job is to be a function
-/// of the credential it covers.
+/// Returns the IV, derived from what it covers rather than drawn at random:
+/// an image is named by its bytes, and one host must assemble to one disk.
+///
+/// Under a key systemd publishes the IV hides nothing; its whole job is to be
+/// a function of the credential it covers.
 fn iv(name: &str, payload: &[u8]) -> [u8; IV] {
     let mut hash = Sha256::new();
     hash.update(name.as_bytes());
@@ -116,20 +124,21 @@ fn iv(name: &str, payload: &[u8]) -> [u8; IV] {
     hash.finalize()[..IV].try_into().expect("sha-256 is longer")
 }
 
-/// A header field: systemd reads every one of them as a little-endian u32.
+/// Returns a header field: systemd reads every one of them as a
+/// little-endian `u32`.
 fn le32(field: usize) -> [u8; 4] {
     u32::try_from(field)
         .expect("a header field is a u32")
         .to_le_bytes()
 }
 
-/// systemd's headers run to the next eight-byte boundary.
+/// Pads `bytes` to the next eight-byte boundary, as systemd's headers run.
 fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(bytes.len().next_multiple_of(8), 0);
 }
 
-/// The file's own encoding, as `systemd-creds encrypt` writes it: base64,
-/// wrapped, one trailing newline.
+/// Returns the file's own encoding, as `systemd-creds encrypt` writes it:
+/// base64, wrapped, one trailing newline.
 fn text(bytes: &[u8]) -> String {
     let base64 = STANDARD.encode(bytes);
     let mut text = String::with_capacity(base64.len() + base64.len() / COLUMNS + 1);
@@ -140,9 +149,10 @@ fn text(bytes: &[u8]) -> String {
     text
 }
 
-/// Read a credential file the way systemd does — the name it embeds and the
-/// payload under it — checking every header field and the tag on the way. The
-/// test that what assembly writes is what a boot opens.
+/// Reads a credential file the way systemd does — the name it embeds and the
+/// payload under it — checking every header field and the tag on the way.
+///
+/// The test that what assembly writes is what a boot opens.
 #[cfg(test)]
 pub(crate) fn decrypt(cred: &str) -> (String, Vec<u8>) {
     use aes_gcm::Tag;

@@ -38,6 +38,7 @@ const PRIORITY: u32 = 30;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// The binary cache over one host's store.
+#[derive(Debug)]
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
@@ -48,6 +49,7 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Returns the cache over `store`, reading misses through from `peers`.
     pub fn new(
         store: Store,
         endpoint: Endpoint,
@@ -61,7 +63,7 @@ impl Cache {
     }
 }
 
-/// Serve the cache on `listener`, forever.
+/// Serves the cache on `listener`, forever.
 pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
     let cache = Arc::new(cache);
     loop {
@@ -82,6 +84,7 @@ pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
     }
 }
 
+/// Returns the answer to one request, by the route `path` names.
 async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     if path == "/nix-cache-info" {
         return text(format!("StoreDir: /nix/store\nPriority: {PRIORITY}\n"));
@@ -120,10 +123,13 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     not_found()
 }
 
-/// Render one fact as its narinfo — the exact text nix parses. NarHash stays
-/// SRI as the fact carries it; signatures verify against nix's canonical
-/// fingerprint, not this rendering.
+/// Renders one fact as its narinfo — the exact text nix parses.
+///
+/// `NarHash` stays SRI as the fact carries it; signatures verify against
+/// nix's canonical fingerprint, not this rendering.
 fn narinfo(fact: &PathInfo) -> String {
+    use std::fmt::Write as _;
+
     let mut out = format!(
         "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
         fact.store_path,
@@ -133,15 +139,15 @@ fn narinfo(fact: &PathInfo) -> String {
         fact.references.join(" "),
     );
     for sig in &fact.signatures {
-        out.push_str(&format!("Sig: {sig}\n"));
+        writeln!(out, "Sig: {sig}").expect("a String never fails to grow");
     }
     if let Some(ca) = &fact.ca {
-        out.push_str(&format!("CA: {ca}\n"));
+        writeln!(out, "CA: {ca}").expect("a String never fails to grow");
     }
     out
 }
 
-/// Stream a nar from the local blob store, reading through the mesh first
+/// Streams a nar from the local blob store, reading through the mesh first
 /// when this host lacks it.
 async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     // The path is whatever nix asked for, so the ref is parsed the same
@@ -180,9 +186,11 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .expect("static response"))
 }
 
-/// One read-through attempt: the blob is the whole request, so a peer that
-/// cannot serve it leaves the next one to try. Bounded by [`crate::FETCH`]
-/// whole — a stalled peer costs the deadline, never hangs the request.
+/// Reads one blob through from `peer`: the blob is the whole request, so a
+/// peer that cannot serve it leaves the next one to try.
+///
+/// Bounded by [`crate::FETCH`] whole — a stalled peer costs the deadline,
+/// never hangs the request.
 async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
     let attempt = async {
         let connection = cache
@@ -204,6 +212,7 @@ async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<
         .map_err(|_| anyhow!("no {hash} from {} within {:?}", peer.id, crate::FETCH))?
 }
 
+/// Returns `body` as a plain-text response.
 fn text(body: String) -> Response<Body> {
     Response::builder()
         .header("content-type", "text/plain")
@@ -213,6 +222,7 @@ fn text(body: String) -> Response<Body> {
         .expect("static response")
 }
 
+/// Returns the empty 404 every miss answers with.
 fn not_found() -> Response<Body> {
     Response::builder()
         .status(StatusCode::NOT_FOUND)

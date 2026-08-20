@@ -23,7 +23,7 @@ use crate::state::State;
 use crate::{BACKLOG, Builder};
 
 impl Builder {
-    /// One pass over the cluster's declaration.
+    /// Runs one pass over the cluster's declaration.
     pub(crate) async fn pass(
         &self,
         state: &mut State,
@@ -91,7 +91,7 @@ impl Builder {
         Ok(())
     }
 
-    /// The poll: the sensor is git, the record is the log.
+    /// Polls remote main: the sensor is git, the record is the log.
     ///
     /// A tip that differs from what the log records is published as a fact, so
     /// a restarted builder learns what main was from the log and never from a
@@ -121,7 +121,7 @@ impl Builder {
         state.moved(tip);
     }
 
-    /// A revision that does not resolve, recorded once.
+    /// Records a revision that does not resolve, once.
     ///
     /// A broken lock heals when the repo does, so nothing here retries.
     async fn refuse(
@@ -145,8 +145,8 @@ impl Builder {
         Ok(())
     }
 
-    /// One host's generation: build it with its words on the log, record the
-    /// attempt, then — on success — make the bytes reachable and instruct
+    /// Builds one host's generation with its words on the log, records the
+    /// attempt, then — on success — makes the bytes reachable and instructs
     /// the host.
     async fn generation(
         &self,
@@ -221,9 +221,9 @@ impl Builder {
         Ok(())
     }
 
-    /// The generation made reachable and the host told to converge on it: the
-    /// closure's facts and the blobs they name, this host's sealed blobs, and
-    /// the `Deploy` that names both.
+    /// Makes the generation reachable and tells the host to converge on it:
+    /// the closure's facts and the blobs they name, this host's sealed blobs,
+    /// and the `Deploy` that names both.
     async fn instruct(
         &self,
         at: &Resolved,
@@ -250,7 +250,7 @@ impl Builder {
         let mut sealed = Pins::default();
         let secrets = self.secrets(at, host, &mut sealed).await?;
 
-        let topology = at.lock.topology();
+        let topology = at.lock.to_topology();
         let deploy = Deploy {
             endpoint: endpoint.as_bytes().to_vec(),
             rev: at.rev.to_string(),
@@ -259,7 +259,7 @@ impl Builder {
             // Empty until the app cycle builds components.
             apps: Vec::new(),
             secrets,
-            topology: Some(Topology::of(&topology.log, &topology.object)),
+            topology: Some(Topology::new(&topology.log, &topology.object)),
         };
         publisher
             .publish(&Event::from(deploy))
@@ -272,7 +272,7 @@ impl Builder {
         Ok(())
     }
 
-    /// The attempt, recorded: every one gets a record, so a failure is as
+    /// Records the attempt: every one gets a record, so a failure is as
     /// visible as a success and out-of-date stays derivable.
     async fn attempt(
         &self,
@@ -297,12 +297,13 @@ impl Builder {
         Ok(())
     }
 
-    /// Every sealed blob this host carries, ingested: the blob a `Deploy`
-    /// names and where it lands. The lock answers which blobs those are;
-    /// this maps them into the fact.
+    /// Ingests every sealed blob this host carries: the blob a `Deploy`
+    /// names and where it lands.
+    ///
+    /// The lock answers which blobs those are; this maps them into the fact.
     async fn secrets(&self, at: &Resolved, host: &Name, pins: &mut Pins) -> Result<Vec<Secret>> {
         let mut secrets = Vec::new();
-        for (path, bytes) in at.cluster.sealed_for(&at.lock, host)? {
+        for (path, bytes) in at.cluster.read_sealed_for(&at.lock, host)? {
             let blob = object::ingest::sealed(&self.store, pins, bytes).await?;
             secrets.push(Secret {
                 path,
@@ -313,7 +314,7 @@ impl Builder {
     }
 }
 
-/// Publish every item a build produced, keyed by its digest, and answer
+/// Publishes every item a build produced, keyed by its digest, and returns
 /// whether nix ran at all — the exit it reported is what says so, and a
 /// build that never reached nix reports none.
 ///
@@ -337,7 +338,7 @@ async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>
     ran
 }
 
-/// One line of a build's words.
+/// Publishes one line of a build's words.
 ///
 /// A line that does not reach the log is warned about and dropped: the
 /// attempt's verdict is the `Build` record, and holding the build for its own
@@ -355,17 +356,21 @@ async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
     }
 }
 
-/// The one clock read a pass makes: this host's wall clock, μs since the
-/// epoch, which `State::due` compares against a record's publication time.
+/// Returns the one clock read a pass makes: this host's wall clock, μs since
+/// the epoch, which `State::due` compares against a record's publication
+/// time.
 ///
 /// That comparison is this host's clock against the broker's, so the wait a
 /// retry serves is off by the skew between the two. Everything else a pass
 /// decides is fact against fact, read off the log alone.
 fn now() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("the clock predates the epoch")?
-        .as_micros() as u64)
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("the clock predates the epoch")?
+            .as_micros(),
+    )
+    .context("the clock is past the microsecond epoch")
 }
 
 #[cfg(test)]
@@ -430,6 +435,7 @@ mod tests {
     }
 
     impl Fake {
+        /// Returns a script that fetches, resolves, ingests, and builds.
         fn new() -> Self {
             Fake(std::sync::Arc::new(Script {
                 tip: Mutex::new(REVS[0].parse().unwrap()),
@@ -441,10 +447,12 @@ mod tests {
             }))
         }
 
+        /// Returns every host built, in order.
         fn built(&self) -> Vec<String> {
             self.0.built.lock().expect("the built hosts").clone()
         }
 
+        /// Returns how `host`'s build ends.
         fn ending(&self, host: &Name) -> Ending {
             *self
                 .0
@@ -455,27 +463,27 @@ mod tests {
                 .unwrap_or(&Ending::Built)
         }
 
-        /// The revision the remote answers with.
+        /// Moves the revision the remote answers with.
         fn moves(&self, rev: &str) {
             *self.0.tip.lock().expect("the tip") = rev.parse().expect("a revision");
         }
 
-        /// Whether the revision's tree is fetched.
+        /// Sets whether the revision's tree is fetched.
         fn fetches(&self, fetches: bool) {
             *self.0.fetches.lock().expect("the fetch") = fetches;
         }
 
-        /// Whether the revision resolves.
+        /// Sets whether the revision resolves.
         fn resolves(&self, resolves: bool) {
             *self.0.resolves.lock().expect("the resolution") = resolves;
         }
 
-        /// Whether the store takes a built closure.
+        /// Sets whether the store takes a built closure.
         fn ingests(&self, ingests: bool) {
             *self.0.ingests.lock().expect("the ingest") = ingests;
         }
 
-        /// How `host`'s build ends.
+        /// Sets how `host`'s build ends.
         fn ends(&self, host: &str, ending: Ending) {
             self.0
                 .endings
@@ -501,7 +509,7 @@ mod tests {
                     )));
                 }
                 let cluster = cluster();
-                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
+                let lock = cluster.read_lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: rev.clone(),
                     cluster,
@@ -522,7 +530,7 @@ mod tests {
                     .lock()
                     .expect("the built hosts")
                     .push(host.to_string());
-                let line = |stream, text: &str| proc::Item::Line {
+                let line = |stream, text: &str| Item::Line {
                     stream,
                     text: text.to_owned(),
                 };
@@ -532,10 +540,7 @@ mod tests {
                             .send(line(proc::Stream::Stdout, "building"))
                             .await
                             .ok();
-                        items
-                            .send(proc::Item::Exit(ExitStatus::from_raw(0)))
-                            .await
-                            .ok();
+                        items.send(Item::Exit(ExitStatus::from_raw(0))).await.ok();
                         Ok(Realised {
                             path: toplevel(host),
                             root: Root::default(),
@@ -547,7 +552,7 @@ mod tests {
                             .await
                             .ok();
                         items
-                            .send(proc::Item::Exit(ExitStatus::from_raw(1 << 8)))
+                            .send(Item::Exit(ExitStatus::from_raw(1 << 8)))
                             .await
                             .ok();
                         Err(anyhow!("`nix build` exited with exit status: 1"))
@@ -592,8 +597,9 @@ mod tests {
         }
     }
 
-    /// The toplevel a scripted build answers with: a store path whose hash is
-    /// the host's own name, so one host's facts are another's neighbours.
+    /// Returns the toplevel a scripted build answers with: a store path whose
+    /// hash is the host's own name, so one host's facts are another's
+    /// neighbours.
     fn toplevel(host: &Name) -> PathBuf {
         let hash: String = host
             .as_str()
@@ -604,8 +610,8 @@ mod tests {
         PathBuf::from(format!("/nix/store/{hash}-{host}"))
     }
 
-    /// The lock crate's committed data repo, read as the workspace's authored
-    /// ground truth.
+    /// Returns the lock crate's committed data repo, read as the workspace's
+    /// authored ground truth.
     ///
     /// Nothing here writes to it.
     fn cluster() -> Cluster {
@@ -614,15 +620,18 @@ mod tests {
         Cluster::open(&dir).expect("the fixture cluster opens")
     }
 
+    /// Returns its committed lock, through the one verification.
     fn locked() -> Lock {
-        cluster().lock().expect("the fixture lock verifies")
+        cluster().read_lock().expect("the fixture lock verifies")
     }
 
+    /// Returns `name` as a host name.
     fn host(name: &str) -> Name {
         name.parse().expect("a host name")
     }
 
-    /// One host's digest and endpoint, as the fixture lock derives them.
+    /// Returns one host's digest and endpoint, as the fixture lock derives
+    /// them.
     fn declared(lock: &Lock, name: &str) -> (Hash, EndpointId) {
         let host = host(name);
         (
@@ -631,11 +640,12 @@ mod tests {
         )
     }
 
+    /// Returns a handle on `broker`.
     async fn scratch(broker: &Broker) -> Log {
         Log::open(broker.at()).await.expect("the scratch broker")
     }
 
-    /// A builder over a scratch store, with `edge` in nix's place.
+    /// Returns a builder over a scratch store, with `edge` in nix's place.
     async fn service(broker: &Broker, dir: &Path, edge: Fake) -> Builder {
         let addr = broker.addr;
         let dial = object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())));
@@ -656,7 +666,8 @@ mod tests {
     }
 
     impl Seen {
-        async fn of(log: &Log) -> Self {
+        /// Returns what the event topic holds right now, by family.
+        async fn new(log: &Log) -> Self {
             let mut seen = Seen::default();
             for record in log.replay::<Event>().await.expect("the event topic") {
                 match record.payload.kind {
@@ -670,12 +681,13 @@ mod tests {
             seen
         }
 
+        /// Returns every recorded outcome, in log order.
         fn outcomes(&self) -> Vec<Outcome> {
-            self.builds.iter().map(|build| build.outcome()).collect()
+            self.builds.iter().map(protocol::Build::outcome).collect()
         }
     }
 
-    /// The output topic, in order.
+    /// Returns the output topic, in order.
     async fn output(log: &Log) -> Vec<Output> {
         log.replay::<Output>()
             .await
@@ -685,8 +697,8 @@ mod tests {
             .collect()
     }
 
-    /// One topic replayed as the broker timed it: each payload with the
-    /// publication time of the record that carried it.
+    /// Returns one topic replayed as the broker timed it: each payload with
+    /// the publication time of the record that carried it.
     async fn timed<M: protocol::Payload>(log: &Log) -> Vec<(u64, M)> {
         log.replay::<M>()
             .await
@@ -696,8 +708,8 @@ mod tests {
             .collect()
     }
 
-    /// Run the loop until `ready` holds over the facts the log carries, and
-    /// answer them.
+    /// Runs the loop until `ready` holds over the facts the log carries, and
+    /// returns them.
     ///
     /// The follow runs forever, so the read races it.
     async fn until(
@@ -714,7 +726,7 @@ mod tests {
             seen = async {
                 let deadline = Instant::now() + Duration::from_secs(30);
                 loop {
-                    let seen = Seen::of(&reader).await;
+                    let seen = Seen::new(&reader).await;
                     if ready(&seen) {
                         return seen;
                     }
@@ -932,7 +944,7 @@ mod tests {
         // The wait the record carries is minutes: nothing attempts again
         // inside it, whatever batches the builder's own facts drive.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let seen = Seen::of(&scratch(&broker).await).await;
+        let seen = Seen::new(&scratch(&broker).await).await;
         assert_eq!(
             fake.built(),
             ["dev-3", "local-server"],
@@ -970,7 +982,7 @@ mod tests {
         assert!(seen.refusals[0].detail.contains("does not verify"));
 
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let seen = Seen::of(&scratch(&broker).await).await;
+        let seen = Seen::new(&scratch(&broker).await).await;
         assert_eq!(seen.refusals.len(), 1);
         assert!(seen.builds.is_empty());
         assert!(edge.built().is_empty());
@@ -1003,7 +1015,7 @@ mod tests {
         assert_eq!(seen.heads[0].rev, REVS[0]);
 
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let seen = Seen::of(&scratch(&broker).await).await;
+        let seen = Seen::new(&scratch(&broker).await).await;
         assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
         assert!(seen.builds.is_empty());
         assert!(edge.built().is_empty(), "{:?}", edge.built());

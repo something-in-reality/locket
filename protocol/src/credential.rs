@@ -40,11 +40,17 @@ pub const CREDENTIAL: &str = "belmont";
 /// A credential is decoded, used and discarded. It is never
 /// decode–re-encoded — a rewrite is a fresh mint from the seed.
 ///
+/// `Clone` is withheld: the seed inside is secret material, and duplicating it
+/// is a compile error rather than a review note, as [`Seed`] itself is. `Debug`
+/// is hand-written and prints no seed bytes.
+///
 /// [`VERSION`]: Credential::VERSION
 pub struct Credential {
     /// The host's seed — every key it holds is minted here.
     pub seed: Seed<Host>,
+    /// The cluster this host belongs to, as the derivation path spells it.
     pub cluster: Name,
+    /// This host's own name, as the derivation path spells it.
     pub host: Name,
     /// The log hosts' endpoints the host bootstraps with — at least one, or
     /// the host could never converge. A list from the start, so multi-host
@@ -52,7 +58,7 @@ pub struct Credential {
     pub log: Vec<EndpointId>,
 }
 
-/// Every field but the seed, whose own `Debug` prints its level alone.
+/// Prints every field but the seed, whose own `Debug` prints its level alone.
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Credential {
@@ -75,80 +81,79 @@ impl Credential {
     /// declaring another is refused, naming both.
     pub const VERSION: u32 = 1;
 
-    /// The boot read: `$CREDENTIALS_DIRECTORY/belmont`, where a unit's
-    /// `LoadCredentialEncrypted=` lays the plaintext. Every program that acts
-    /// as this host reads it here — the daemon and its secrets mode — so the
-    /// agreement with systemd has one expression. systemd stays quiet about a
-    /// credential that never arrived, so the named failure is this function's
-    /// whole job.
+    /// Reads the credential systemd handed this program, at
+    /// `$CREDENTIALS_DIRECTORY/belmont`.
+    ///
+    /// A unit's `LoadCredentialEncrypted=` lays the plaintext there. Every
+    /// program that acts as this host reads it here — the daemon and its
+    /// secrets mode — so the agreement with systemd has one expression.
     pub fn from_boot() -> Result<Self> {
         Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
     }
 
     fn at(dir: Option<OsString>) -> Result<Self> {
-        let dir = dir.context(
-            "$CREDENTIALS_DIRECTORY is unset — systemd handed this program no credentials; \
-             the unit imports the ESP credential via LoadCredentialEncrypted=",
-        )?;
+        let dir = dir.context("$CREDENTIALS_DIRECTORY is unset")?;
         Self::load(&Path::new(&dir).join(CREDENTIAL))
     }
 
-    /// Read the credential file at `path` — the boot read. A missing or
-    /// malformed credential fails here: systemd treats plaintext ESP
-    /// credentials as untrusted and reports nothing on the daemon's behalf.
+    /// Reads the credential file at `path`.
+    ///
+    /// A missing or malformed credential fails here: systemd treats plaintext
+    /// ESP credentials as untrusted and reports nothing on the daemon's behalf.
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = Zeroizing::new(std::fs::read(path).with_context(|| {
-            format!(
-                "no credential at {}; image assembly writes one into the ESP — \
-                 re-assemble this host's image",
-                path.display()
-            )
-        })?);
+        let bytes = Zeroizing::new(
+            std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
+        );
         Self::decode(&bytes).with_context(|| format!("the credential at {}", path.display()))
     }
 
-    /// Parse the wire bytes image assembly wrote.
+    /// Parses the wire bytes image assembly wrote.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Host, Seed};
+    /// use protocol::Credential;
+    ///
+    /// let minted = Credential {
+    ///     seed: Seed::<Host>::from_bytes([7; 32]),
+    ///     cluster: "dev".parse()?,
+    ///     host: "dev-3".parse()?,
+    ///     log: vec![identity::SecretKey::from_bytes(&[1; 32]).public()],
+    /// };
+    /// let read = Credential::decode(&minted.encode())?;
+    /// assert_eq!(read.host.as_str(), "dev-3");
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut wire = wire::Credential::decode(bytes).context(
-            "decoding the credential; a credential written before this belmont carries no \
-             version field — re-assemble this host's image, then re-flash it",
-        )?;
+        let mut wire = wire::Credential::decode(bytes).context("decoding the credential")?;
         if wire.version != Self::VERSION {
             wire.seed.zeroize();
             bail!(
-                "the credential declares version {}; this belmont reads version {} — \
-                 re-assemble this host's image, then re-flash it",
-                wire.version,
-                Self::VERSION
+                "expected credential version {}, found version {}",
+                Self::VERSION,
+                wire.version
             );
         }
         // Zeroizing from the moment the bytes are lifted: every refusal below
         // drops the seed rather than leaving it on the stack.
         let seed = Zeroizing::new(<[u8; 32]>::try_from(wire.seed.as_slice()).map_err(|_| {
             anyhow::anyhow!(
-                "the credential's seed is {} bytes, not 32 — the credential is malformed; \
-                 re-assemble this host's image",
+                "expected a 32-byte credential seed, found {} bytes",
                 wire.seed.len()
             )
         })?);
         wire.seed.zeroize();
         let named = |field: &str, value: &str| -> Result<()> {
             if value.is_empty() {
-                bail!(
-                    "the credential names no {field}; image assembly writes both the cluster \
-                     and the host — re-assemble this host's image"
-                );
+                bail!("the credential names no {field}");
             }
             Ok(())
         };
         named("cluster", &wire.cluster)?;
         named("host", &wire.host)?;
         if wire.log.is_empty() {
-            bail!(
-                "the credential names no log hosts; a host needs at least one endpoint to \
-                 find the log — declare the log service in cluster.toml, re-author the lock, \
-                 then re-assemble this host's image"
-            );
+            bail!("the credential names no log hosts");
         }
         let log = wire
             .log
@@ -163,7 +168,8 @@ impl Credential {
         })
     }
 
-    /// The wire bytes — what image assembly writes into the ESP.
+    /// Returns the wire bytes image assembly writes into the ESP.
+    #[must_use]
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut wire = wire::Credential {
             version: Self::VERSION,
@@ -293,7 +299,7 @@ mod tests {
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
-        assert!(err.to_string().contains("16 bytes, not 32"), "{err}");
+        assert!(err.to_string().contains("found 16 bytes"), "{err}");
     }
 
     #[test]
@@ -365,12 +371,11 @@ mod tests {
     }
 
     /// Outside systemd there are no credentials at all, and the journal line
-    /// an operator debugs a dead boot from says which wiring is missing.
+    /// an operator debugs a dead boot from names the variable that is unset.
     #[test]
     fn a_program_outside_systemd_is_told_what_is_missing() {
         let err = format!("{:#}", Credential::at(None).unwrap_err());
         assert!(err.contains("CREDENTIALS_DIRECTORY"), "{err}");
-        assert!(err.contains("LoadCredentialEncrypted"), "{err}");
     }
 
     /// Absence and garbage both name the path they failed on.

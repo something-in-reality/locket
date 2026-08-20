@@ -3,6 +3,9 @@ name = "belmont-log"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 # The events channel iggy's `Client::subscribe_events` is typed with.

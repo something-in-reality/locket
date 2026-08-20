@@ -101,6 +101,7 @@ impl fmt::Debug for MeshClient {
 }
 
 impl MeshClient {
+    /// Returns a client that reaches `broker` from `endpoint`.
     pub(crate) fn new(endpoint: Endpoint, broker: EndpointAddr) -> Self {
         let (mut sender, receiver) = broadcast(1000);
         // Diagnostics must never block an exchange: drop the oldest instead.
@@ -117,8 +118,8 @@ impl MeshClient {
         }
     }
 
-    /// Shorten the deadlines so a test can hold a broker unresponsive without waiting
-    /// out the production values.
+    /// Shortens the deadlines so a test can hold a broker unresponsive
+    /// without waiting out the production values.
     #[cfg(test)]
     fn with_deadlines(mut self, dial: Duration, exchange: Duration) -> Self {
         self.dial = dial;
@@ -193,6 +194,9 @@ impl MeshClient {
         self.publish_event(event).await;
     }
 
+    // iggy owns `ClientState`; a wildcard is the only arm a foreign
+    // non-exhaustive enum admits.
+    #[allow(clippy::wildcard_enum_match_arm)]
     async fn send_raw(&self, code: u32, payload: Bytes) -> Result<Bytes, IggyError> {
         match self.get_state().await {
             ClientState::Shutdown => return Err(IggyError::ClientShutdown),
@@ -225,7 +229,7 @@ impl MeshClient {
                     .read_exact(&mut header)
                     .await
                     .map_err(|_| IggyError::Disconnected)?;
-                let (status, length) = response_header(&header);
+                let (status, length) = response_header(header);
                 if status != 0 {
                     // The server names benign conditions with these statuses;
                     // callers treat them as success (apache/iggy#604).
@@ -351,7 +355,7 @@ impl Client for MeshClient {
 
 impl BinaryClient for MeshClient {}
 
-/// The errors that mean the transport, not the command, failed.
+/// Returns whether `e` means the transport, not the command, failed.
 fn recoverable(e: &IggyError) -> bool {
     matches!(
         e,
@@ -373,17 +377,24 @@ fn already_exists(status: u32) -> bool {
         || status == IggyErrorDiscriminants::ConsumerGroupNameAlreadyExists as u32
 }
 
-/// The request frame: length (code + payload), command code, payload — all
-/// little-endian, iggy's TCP framing verbatim.
+/// Returns the request frame: length (code + payload), command code,
+/// payload — all little-endian, iggy's TCP framing verbatim.
+///
+/// # Panics
+///
+/// Panics if `payload` is longer than `u32::MAX - 4` bytes, which no command
+/// the broker takes can be: the frame's length field is a `u32`.
 pub(crate) fn request(code: u32, payload: &[u8]) -> Vec<u8> {
+    let length =
+        u32::try_from(payload.len() + CODE_LENGTH).expect("a command frame's length is a u32");
     let mut frame = Vec::with_capacity(RESPONSE_HEADER_LENGTH + payload.len());
-    frame.extend_from_slice(&((payload.len() + CODE_LENGTH) as u32).to_le_bytes());
+    frame.extend_from_slice(&length.to_le_bytes());
     frame.extend_from_slice(&code.to_le_bytes());
     frame.extend_from_slice(payload);
     frame
 }
 
-/// The payload length a response header claims, refused past
+/// Returns the payload length a response header claims, refused past
 /// [`MAX_RESPONSE`]: the peer's claim is named, and nothing is allocated on
 /// a peer's claim alone.
 fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> {
@@ -397,8 +408,9 @@ fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> 
     Ok(length as usize)
 }
 
-/// The response header: status, then payload length, little-endian.
-pub(crate) fn response_header(header: &[u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
+/// Returns the response header read: status, then payload length,
+/// little-endian.
+pub(crate) fn response_header(header: [u8; RESPONSE_HEADER_LENGTH]) -> (u32, u32) {
     let status = u32::from_le_bytes(header[..4].try_into().expect("4 bytes"));
     let length = u32::from_le_bytes(header[4..].try_into().expect("4 bytes"));
     (status, length)
@@ -536,6 +548,6 @@ mod tests {
         let mut header = [0u8; RESPONSE_HEADER_LENGTH];
         header[..4].copy_from_slice(&7u32.to_le_bytes());
         header[4..].copy_from_slice(&512u32.to_le_bytes());
-        assert_eq!(response_header(&header), (7, 512));
+        assert_eq!(response_header(header), (7, 512));
     }
 }

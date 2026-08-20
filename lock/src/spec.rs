@@ -31,29 +31,40 @@ const DIGEST: &str = "belmont lock v1 digest";
 /// One host's composition.
 #[derive(Debug, Serialize)]
 pub struct Spec<'a> {
+    /// The host this composition is for.
     pub host: &'a Name,
+    /// The nix double the host builds for.
     pub system: &'a str,
+    /// Where the host exists.
     pub location: &'a Location,
     /// The `fetchTree` node the lock's pin is: the one nixpkgs there is,
     /// resolved. `fetchTree` verifies the hash against what it fetches.
     pub nixpkgs: Fetch<'a>,
+    /// The `.nix` fragments nix imports, tree-relative.
     pub modules: Vec<&'a str>,
     /// `pkgs.<name>` for each, named once however many selections declare it.
     pub packages: BTreeSet<&'a str>,
+    /// The files the host places, resolved onto it.
     pub files: Vec<File<'a>>,
     /// What survives a reboot by virtue of a user existing: their home.
     pub persist: Vec<String>,
+    /// The services this host runs.
     pub services: Services<'a>,
 }
 
 /// The `fetchTree` node nix resolves the pin through.
 #[derive(Debug, Serialize)]
 pub struct Fetch<'a> {
+    /// The fetcher `fetchTree` dispatches on.
     #[serde(rename = "type")]
     pub kind: &'static str,
+    /// The repository's owner.
     pub owner: &'static str,
+    /// The repository's name.
     pub repo: &'static str,
+    /// The revision the pin resolved to.
     pub rev: &'a Rev,
+    /// The NAR hash `fetchTree` holds the fetched tree to.
     #[serde(rename = "narHash")]
     pub nar_hash: &'a str,
 }
@@ -64,12 +75,18 @@ pub struct Fetch<'a> {
 /// as it opens a sealed one into tmpfs.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct File<'a> {
+    /// The file's path in the data repo.
     pub src: &'a str,
+    /// Where the file lands on the host, absolute.
     pub dst: String,
+    /// The principal that owns the destination.
     pub owner: &'a str,
+    /// The group the destination belongs to.
     pub group: &'static str,
+    /// The ancestors created on the way to the destination.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<Directory>,
+    /// A sealed file: activation opens its bytes into tmpfs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
 }
@@ -77,7 +94,9 @@ pub struct File<'a> {
 /// A directory a placement creates on the way to its destination.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Directory {
+    /// The directory's absolute path.
     pub path: String,
+    /// The mode it is created with.
     pub mode: &'static str,
 }
 
@@ -85,9 +104,12 @@ pub struct Directory {
 /// unconditionally.
 #[derive(Debug, Serialize)]
 pub struct Services<'a> {
+    /// Whether this host runs the log.
     pub log: bool,
+    /// The object store, where this host runs one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object: Option<Object>,
+    /// The builder, where this host runs one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder<'a>>,
 }
@@ -95,6 +117,7 @@ pub struct Services<'a> {
 /// The object store as this host runs it.
 #[derive(Debug, Serialize)]
 pub struct Object {
+    /// The days a tombstoned object is kept before collection.
     #[serde(rename = "grace-days")]
     pub grace_days: u32,
 }
@@ -102,7 +125,9 @@ pub struct Object {
 /// The builder as this host runs it.
 #[derive(Debug, Serialize)]
 pub struct Builder<'a> {
+    /// nix `--max-jobs`: concurrent derivations.
     pub jobs: u32,
+    /// nix `--cores`: cores per derivation; 0 gives each job the machine.
     pub cores: u32,
     /// Where the builder fetches the revisions it publishes as `Head`.
     pub repo: &'a str,
@@ -112,8 +137,10 @@ pub struct Builder<'a> {
 }
 
 impl Lock {
-    /// The composition `host` builds from. Every host the lock names has one,
-    /// and a host it does not name is a refusal.
+    /// Returns the composition `host` builds from.
+    ///
+    /// Every host the lock names has one, and a host it does not name is a
+    /// refusal.
     pub fn spec<'a>(&'a self, host: &'a Name) -> Result<Spec<'a>> {
         let declared = self.declared(host)?;
         let services = self.services();
@@ -169,22 +196,23 @@ impl Lock {
         })
     }
 
-    /// The JSON `host` composes from: [`Lock::spec`] as the document nix
-    /// reads.
+    /// Returns the JSON `host` composes from: [`Lock::spec`] as the document
+    /// nix reads.
     pub fn to_spec(&self, host: &Name) -> Result<String> {
         serde_json::to_string_pretty(&self.spec(host)?).context("rendering the spec")
     }
 
-    /// The build input `host` composes from: the belmont revision that
+    /// Returns the build input `host` composes from: the belmont revision that
     /// evaluates it, the spec nix reads, then the content hash of every
-    /// selection the host names, in placement order. The pin carries the
-    /// evaluator, the spec carries the composition, the hashes carry the bytes
-    /// below them, so two revisions whose digests agree for a host build that
-    /// host identically — the builder compares digests and walks no trees. Two
-    /// facts the lock records are deliberate non-inputs: an identity card,
-    /// because a card is dialled and never enters the closure, and a sealed
-    /// blob's address, because opening a secret is the daemon's and resealing
-    /// rebuilds nothing.
+    /// selection the host names, in placement order.
+    ///
+    /// The pin carries the evaluator, the spec carries the composition, the
+    /// hashes carry the bytes below them, so two revisions whose digests agree
+    /// for a host build that host identically — the builder compares digests
+    /// and walks no trees. Two facts the lock records are deliberate
+    /// non-inputs: an identity card, because a card is dialled and never enters
+    /// the closure, and a sealed blob's address, because opening a secret is
+    /// the daemon's and resealing rebuilds nothing.
     pub fn digest(&self, host: &Name) -> Result<Hash> {
         let declared = self.declared(host)?;
         let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
@@ -197,20 +225,19 @@ impl Lock {
         Ok(Hash::blake3(hasher.finalize().as_bytes()))
     }
 
-    /// The host the lock states, or the refusal that names it.
+    /// Returns the host the lock states, or the refusal that names it.
     fn declared(&self, host: &Name) -> Result<&Host> {
-        self.hosts().get(host).with_context(|| {
-            format!(
-                "the lock declares no host `{host}` — name a host the lock holds, or declare \
-                 `{host}` in cluster.toml and re-author the lock, then re-run"
-            )
-        })
+        self.hosts()
+            .get(host)
+            .with_context(|| format!("the lock declares no host `{host}`"))
     }
 
-    /// The files a host places, resolved onto it: a `~` expanded for every
-    /// user that carries it, ownership and ancestors from tree position, and
-    /// one source per destination. The lock holds every host to this as it
-    /// validates, so a lock that cannot compose never parses.
+    /// Returns the files a host places, resolved onto it: a `~` expanded for
+    /// every user that carries it, ownership and ancestors from tree position,
+    /// and one source per destination.
+    ///
+    /// The lock holds every host to this as it validates, so a lock that cannot
+    /// compose never parses.
     pub(crate) fn placed<'a>(&'a self, host: &Name, declared: &'a Host) -> Result<Vec<File<'a>>> {
         let mut files = Vec::new();
         for selected in declared.selected() {
@@ -228,8 +255,7 @@ impl Lock {
             if let Some(other) = taken.insert(file.dst.as_str(), file.src) {
                 bail!(
                     "host `{host}`: `{}` is placed twice, by {other} and {}; a destination \
-                     takes one source — drop one of the two selections in cluster.toml, then \
-                     re-run",
+                     takes one source",
                     file.dst,
                     file.src
                 );
@@ -238,25 +264,24 @@ impl Lock {
         Ok(files)
     }
 
-    /// One of a host's selections, as the walk found it.
+    /// Returns one of a host's selections, as the walk found it.
     fn selection(&self, host: &Name, root: Root, name: &RootName) -> Result<&Selection> {
         self.selections(root).get(name.as_str()).with_context(|| {
-            format!(
-                "host `{host}` selects `{name}` and the lock walked no such {root} — re-author \
-                 the lock, then re-run"
-            )
+            format!("host `{host}` selects `{name}` and the lock walked no such {root}")
         })
     }
 }
 
-/// A user's home — the one place the path is spelled.
+/// Returns a user's home — the one place the path is spelled.
 fn home(user: &UserName) -> String {
     format!("/home/{user}")
 }
 
-/// Resolve one placement onto the host: a home destination for each carrier,
-/// an absolute one once. Ownership follows the tree — a home file belongs to
-/// its user, a root file to root — and mode follows what the file is.
+/// Resolves one placement onto the host: a home destination for each carrier,
+/// an absolute one once.
+///
+/// Ownership follows the tree — a home file belongs to its user, a root file to
+/// root — and mode follows what the file is.
 fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
     match &placed.path {
         Destination::Home(sub) => carriers
@@ -296,7 +321,7 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
     }
 }
 
-/// The proper ancestors of a relative path, shallowest first.
+/// Returns the proper ancestors of a relative path, shallowest first.
 fn ancestors(rel: &str) -> impl Iterator<Item = &str> {
     rel.match_indices('/').map(|(at, _)| &rel[..at])
 }

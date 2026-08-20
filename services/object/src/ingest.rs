@@ -36,14 +36,14 @@ struct Info {
 /// an unconditional GC root with no age and no expiry: written before the
 /// publish it would outlive every abandoned build, invisible to a mark that
 /// can account for neither the blob nor a fact naming it.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Pins {
     held: Vec<TempTag>,
 }
 
 impl Pins {
-    /// The facts have landed: every blob they name is a rooted ref now, so
-    /// each takes its persistent tag and the pins are released.
+    /// Roots every pinned blob: the facts have landed, so each takes its
+    /// persistent tag and the pins are released.
     pub async fn persist(self, store: &Store) -> Result<()> {
         for pin in &self.held {
             let blob = pin.hash();
@@ -58,10 +58,11 @@ impl Pins {
     }
 }
 
-/// Ingest one sealed blob, pinned in `pins`, and answer its hash. A sealed
-/// blob carries no narinfo and publishes no fact of its own: the `Deploy`
-/// naming its destination is the fact, so the pin is what holds the bytes
-/// until that Deploy is on the log.
+/// Ingests one sealed blob, pinned in `pins`, and returns its hash.
+///
+/// A sealed blob carries no narinfo and publishes no fact of its own: the
+/// `Deploy` naming its destination is the fact, so the pin is what holds the
+/// bytes until that Deploy is on the log.
 pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Hash> {
     let held = store
         .blobs
@@ -74,13 +75,19 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
     Ok(blob)
 }
 
-/// Ingest `toplevel`'s closure, pinned in `pins`, and answer the whole
+/// Ingests `toplevel`'s closure, pinned in `pins`, and returns the whole
 /// closure's facts — one per store path, publishable as they are.
 ///
 /// The record is always the fresh `nix path-info` one, so a fact states what
 /// this store just read rather than what an earlier ingest recorded. What the
 /// index buys is the dump: a store path's NAR is a function of the path, so a
 /// blob this store already holds under the indexed ref is the same bytes.
+///
+/// # Panics
+///
+/// Panics if the index lock was poisoned by a panicking fold handler, or
+/// outside a multi-threaded tokio runtime, whose blocking pool the two nix
+/// queries run on.
 pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
@@ -136,7 +143,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
     Ok(facts)
 }
 
-/// The whole closure's narinfo fields in one query.
+/// Returns the whole closure's narinfo fields in one query.
 fn path_info(toplevel: &Path) -> Result<BTreeMap<String, Info>> {
     let out = Command::new("nix")
         .args(["path-info", "--recursive", "--json"])
@@ -145,12 +152,12 @@ fn path_info(toplevel: &Path) -> Result<BTreeMap<String, Info>> {
         .output()
         .context("running nix path-info")?;
     if !out.status.success() {
-        bail!("nix path-info exited with {}", out.status);
+        bail!("`nix path-info` exited with {}", out.status);
     }
     serde_json::from_slice(&out.stdout).context("parsing nix path-info output")
 }
 
-/// One path's NAR bytes, from the classic stable interface.
+/// Returns one path's NAR bytes, from the classic stable interface.
 fn dump(path: &str) -> Result<Vec<u8>> {
     let out = Command::new("nix-store")
         .args(["--dump", path])
@@ -158,11 +165,12 @@ fn dump(path: &str) -> Result<Vec<u8>> {
         .output()
         .with_context(|| format!("running nix-store --dump {path}"))?;
     if !out.status.success() {
-        bail!("nix-store --dump {path} exited with {}", out.status);
+        bail!("`nix-store --dump {path}` exited with {}", out.status);
     }
     Ok(out.stdout)
 }
 
+/// Returns the store path's base name.
 fn base_name(path: &str) -> Result<String> {
     path.strip_prefix("/nix/store/")
         .map(str::to_string)

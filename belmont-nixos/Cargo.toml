@@ -3,6 +3,9 @@ name = "belmont-nixos"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
 belmont-log = { path = "../services/log" }

@@ -18,7 +18,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// The cache at `dir`, created if it is absent.
+    /// Opens the cache at `dir`, creating it if it is absent.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
@@ -26,14 +26,16 @@ impl Cache {
         Ok(Cache { dir })
     }
 
-    /// The directory the cache holds its entries in.
+    /// Returns the directory the cache holds its entries in.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// The blob at `hash`, or `None` for a miss. An entry whose bytes no
-    /// longer address it is a miss too: content addressing is the whole of
-    /// the check, and a fetch replaces what it finds.
+    /// Returns the blob at `hash`, or `None` for a miss.
+    ///
+    /// An entry whose bytes no longer address it is a miss too: content
+    /// addressing is the whole of the check, and a fetch replaces what it
+    /// finds.
     pub fn get(&self, hash: Hash) -> Result<Option<Blob>> {
         let path = self.path(hash);
         let bytes = match std::fs::read(&path) {
@@ -45,9 +47,11 @@ impl Cache {
         Ok((blob.hash() == hash).then_some(blob))
     }
 
-    /// Store `blob` under its own address. The bytes are written to a
-    /// temporary file in the same directory and renamed onto the entry, so a
-    /// concurrent reader sees a whole blob or no blob.
+    /// Stores `blob` under its own address.
+    ///
+    /// The bytes are written to a temporary file in the same directory and
+    /// renamed onto the entry, so a concurrent reader sees a whole blob or no
+    /// blob.
     pub fn insert(&self, blob: &Blob) -> Result<()> {
         let path = self.path(blob.hash());
         let mut file = tempfile::NamedTempFile::new_in(&self.dir)
@@ -59,7 +63,7 @@ impl Cache {
         Ok(())
     }
 
-    /// Where `hash` is held.
+    /// Returns where `hash` is held.
     fn path(&self, hash: Hash) -> PathBuf {
         self.dir.join(hash.to_string())
     }

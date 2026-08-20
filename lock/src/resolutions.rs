@@ -17,7 +17,9 @@ use crate::{Cluster, Hash, Rev};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Belmont {
+    /// The crate version the authoring belmont reports.
     pub version: String,
+    /// The revision the authoring belmont was built from.
     pub rev: Rev,
 }
 
@@ -27,14 +29,18 @@ pub struct Belmont {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nixpkgs {
+    /// The nixpkgs revision the branch resolved to.
     pub rev: Rev,
+    /// The NAR hash `fetchTree` holds the fetched tree to.
     pub hash: String,
 }
 
 /// The pins a verb resolves outside the working tree and hands to authoring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pins {
+    /// The belmont that authors the lock.
     pub belmont: Belmont,
+    /// The nixpkgs the cluster's hosts build from.
     pub nixpkgs: Nixpkgs,
 }
 
@@ -43,6 +49,7 @@ pub struct Pins {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
+    /// The cluster's endpoint id, minted from the cluster seed.
     pub cluster: EndpointId,
 }
 
@@ -50,8 +57,11 @@ pub struct Identity {
 /// the identity cards, and the rewrap's hashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolutions {
+    /// The belmont that authors the lock.
     pub belmont: Belmont,
+    /// The nixpkgs the cluster's hosts build from.
     pub nixpkgs: Nixpkgs,
+    /// The cluster's card.
     pub identity: Identity,
     /// Each host's card, by name.
     pub hosts: BTreeMap<Name, EndpointId>,
@@ -64,16 +74,18 @@ pub struct Resolutions {
 }
 
 impl Resolutions {
-    /// Mint the cluster's cards from its seed and carry `sealed` from the
-    /// rewrap. The seed decides every identity in the cluster, so this is the
-    /// whole of what a lock needs a seed for.
+    /// Mints the cluster's cards from its seed and carries `sealed` from the
+    /// rewrap.
+    ///
+    /// The seed decides every identity in the cluster, so this is the whole of
+    /// what a lock needs a seed for.
     pub fn derive(
         seed: &Seed<identity::Cluster>,
         cluster: &Cluster,
         pins: Pins,
         sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
     ) -> Result<Self> {
-        let manifest = cluster.manifest()?;
+        let manifest = cluster.read_manifest()?;
         Ok(Resolutions {
             belmont: pins.belmont,
             nixpkgs: pins.nixpkgs,

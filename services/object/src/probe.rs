@@ -30,15 +30,16 @@ const PER_BLOB: Duration = Duration::from_millis(100);
 /// rather than a queue of them.
 const CONCURRENCY: usize = 32;
 
-/// How long a probe of `blobs` many may take.
+/// Returns how long a probe of `blobs` many may take.
 fn budget(blobs: usize) -> Duration {
     CONNECT_TIMEOUT + PER_BLOB * u32::try_from(blobs).unwrap_or(u32::MAX)
 }
 
-/// How many of `blobs` the peer does not completely hold. One dial, one
-/// observe per blob, [`CONCURRENCY`] of them in flight and [`budget`]
-/// bounding the lot; a transport failure is the caller's to retry, never read
-/// as absence.
+/// Returns how many of `blobs` the peer does not completely hold.
+///
+/// One dial, one observe per blob, [`CONCURRENCY`] of them in flight and
+/// [`budget`] bounding the lot; a transport failure is the caller's to retry,
+/// never read as absence.
 pub async fn absent(
     store: &Store,
     endpoint: &Endpoint,
@@ -97,8 +98,8 @@ mod tests {
     #[test]
     fn the_budget_scales_with_the_closure() {
         assert_eq!(budget(0), CONNECT_TIMEOUT);
-        assert!(budget(1500) > Duration::from_secs(2 * 60));
-        assert!(budget(5000) > Duration::from_secs(8 * 60));
+        assert!(budget(1500) > Duration::from_mins(2));
+        assert!(budget(5000) > Duration::from_mins(8));
         assert!(budget(5000) > budget(1500));
     }
 }

@@ -18,20 +18,26 @@ use crate::switch;
 /// A genesis due: the toplevel the pool names, and the registration that
 /// makes its paths valid to nix.
 #[derive(Debug, PartialEq)]
-pub struct Genesis {
+pub(crate) struct Genesis {
+    /// The closure the pool's pointer names.
     pub toplevel: PathBuf,
+    /// The `nix-store --load-db` material beside it.
     registration: PathBuf,
 }
 
-/// The check: a pool carrying a genesis closure, on a machine with no system
-/// generation yet. Anything else — a log-converged host, or a genesis host
-/// on its second boot — needs nothing here. The profile read here is the one
+/// Returns the genesis due: a pool carrying a genesis closure, on a machine
+/// with no system generation yet.
+///
+/// Anything else — a log-converged host, or a genesis host on its second
+/// boot — needs nothing here. The profile read here is the one
 /// [`switch::set_profile`] writes, which is what makes the check and the
 /// commit point the same fact.
-pub fn due() -> Option<Genesis> {
+pub(crate) fn due() -> Option<Genesis> {
     due_at(Path::new(pool::MOUNT), Path::new(switch::PROFILE))
 }
 
+/// Returns the genesis due, reading the pool at `pool_root` against
+/// `profile`.
 fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
     let toplevel = std::fs::read_link(pool_root.join(pool::TOPLEVEL)).ok()?;
     (!profile.exists()).then(|| Genesis {
@@ -40,13 +46,15 @@ fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
     })
 }
 
-/// Enact it: load the shipped registration into the nix database, switch —
-/// installing the bootloader an ESP that has only ever held the UKI lacks —
-/// and record the generation last. The profile is the commit point the check
-/// above reads, so a kill anywhere before it leaves the same genesis due,
-/// and every step replays clean: load-db is additive, the install
-/// idempotent, the running system already this closure.
-pub fn converge(genesis: &Genesis) -> Result<()> {
+/// Enacts it: loads the shipped registration into the nix database,
+/// switches — installing the bootloader an ESP that has only ever held the
+/// UKI lacks — and records the generation last.
+///
+/// The profile is the commit point the check above reads, so a kill anywhere
+/// before it leaves the same genesis due, and every step replays clean:
+/// load-db is additive, the install idempotent, the running system already
+/// this closure.
+pub(crate) fn converge(genesis: &Genesis) -> Result<()> {
     let registration = File::open(&genesis.registration)
         .with_context(|| format!("opening {}", genesis.registration.display()))?;
     switch::register(registration)?;

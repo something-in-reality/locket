@@ -1,16 +1,34 @@
 //! lock — `clusters/<c>/cluster.lock`, TOML and strict: a declaration, its
 //! resolutions, and what its tree walks to. Every verb takes a [`Cluster`]:
 //! authoring mints the identity cards from a `Seed<identity::Cluster>` and
-//! calls [`Lock::build`], and [`Cluster::lock`] lifts the resolutions from the
-//! committed lock, builds again and compares by `Eq` — the two public paths to
-//! a `Lock`, so one in hand is authored or proven. That proof is correctness
+//! calls [`Lock::build`], and [`Cluster::read_lock`] lifts the resolutions from
+//! the committed lock, builds again and compares by `Eq` — the two public paths
+//! to a `Lock`, so one in hand is authored or proven. That proof is correctness
 //! against the tree: the seed backs only what [`Resolutions::derive`] mints,
 //! and git with content addressing is what holds a revision to its bytes.
-//! [`Selection`] carries the
-//! modules nix imports, the packages it resolves by name and the files it
-//! places, so nix reads a [`Spec`] and walks nothing. A [`Remote`] reaches the
-//! same clusters over a git url. This crate is the workspace's one reader of
-//! `cluster.toml`, and no type it exports names one.
+//! [`Selection`] carries the modules nix imports, the packages it resolves by
+//! name and the files it places, so nix reads a [`Spec`] and walks nothing. A
+//! [`Remote`] reaches the same clusters over a git url. This crate is the
+//! workspace's one reader of `cluster.toml`, and no type it exports names one.
+//!
+//! # Examples
+//!
+//! Opening a cluster, verifying its committed lock and rendering one host's
+//! composition:
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use lock::Cluster;
+//!
+//! let cluster = Cluster::open(Path::new("/repo/clusters/dev"))?;
+//! let lock = cluster.read_lock()?;
+//! for (name, _) in lock.hosts() {
+//!     let spec = lock.to_spec(name)?;
+//!     println!("{name}: {} bytes of spec", spec.len());
+//! }
+//! # Ok::<(), anyhow::Error>(())
+//! ```
 
 mod cluster;
 mod hash;
@@ -51,13 +69,23 @@ pub use tree::{Root, RootName};
 pub const VERSION: u32 = 1;
 
 /// The whole lock. A key this grammar does not name is drift or a hand edit,
-/// and the parse refuses both. The type carries no `Deserialize`, so a
-/// document reaches a `Lock` only through the validating parse:
+/// and the parse refuses both.
+///
+/// Parsing and rendering are deliberately asymmetric. `Deserialize` is
+/// withheld, so a document reaches a `Lock` only through the validating parse
+/// behind [`Lock::build`] and [`Cluster::read_lock`]:
 ///
 /// ```compile_fail,E0277
 /// fn deserializes<T: for<'de> serde::Deserialize<'de>>() {}
 /// deserializes::<lock::Lock>();
 /// ```
+///
+/// `Serialize` is withheld for the same reason in reverse: the committed
+/// rendering is a stable, human-diffable document with its own key order and
+/// column alignment, which serde's data model does not express, so [`Display`]
+/// writes it and is the one rendering there is.
+///
+/// [`Display`]: fmt::Display
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     version: u32,
@@ -102,10 +130,12 @@ struct Document {
 }
 
 impl Lock {
-    /// Build `cluster`'s lock under `resolutions`. The tree decides everything
-    /// the resolutions do not, so two builds of one tree are one lock.
+    /// Builds `cluster`'s lock under `resolutions`.
+    ///
+    /// The tree decides everything the resolutions do not, so two builds of one
+    /// tree are one lock.
     pub fn build(cluster: &Cluster, resolutions: Resolutions) -> Result<Self> {
-        let manifest = cluster.manifest()?;
+        let manifest = cluster.read_manifest()?;
         let Resolutions {
             belmont,
             nixpkgs,
@@ -124,8 +154,7 @@ impl Lock {
                 let identity = cards.get(name).copied().with_context(|| {
                     format!(
                         "cluster `{}` declares host `{name}` and holds no identity for it; the \
-                         cards are minted from the cluster seed — re-author the lock with the \
-                         seed, then re-run",
+                         cards are minted from the cluster seed",
                         cluster.name()
                     )
                 })?;
@@ -162,10 +191,12 @@ impl Lock {
         Ok(lock)
     }
 
-    /// Parse a committed lock, through the grammar's one deserialization and
-    /// the validation behind it. Interior to the crate: the public paths to a
-    /// [`Lock`] are [`Lock::build`] and [`Cluster::lock`], so one in hand is
-    /// authored or proven.
+    /// Parses a committed lock, through the grammar's one deserialization and
+    /// the validation behind it.
+    ///
+    /// Interior to the crate: the public paths to a [`Lock`] are
+    /// [`Lock::build`] and [`Cluster::read_lock`], so one in hand is authored
+    /// or proven.
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let lock = toml::Deserializer::parse(text)
             .and_then(Document::deserialize)
@@ -174,9 +205,9 @@ impl Lock {
         Ok(lock)
     }
 
-    /// The resolutions this lock holds — what a build without a seed re-authors
-    /// under.
-    pub fn resolutions(&self) -> Resolutions {
+    /// Returns the resolutions this lock holds — what a build without a seed
+    /// re-authors under.
+    pub fn to_resolutions(&self) -> Resolutions {
         Resolutions {
             belmont: self.belmont.clone(),
             nixpkgs: self.nixpkgs.clone(),
@@ -194,36 +225,42 @@ impl Lock {
         }
     }
 
+    /// Returns the hosts the lock states, by name.
     pub fn hosts(&self) -> &BTreeMap<Name, Host> {
         &self.hosts
     }
 
-    /// The data repo's git url, as the declaration wrote it.
+    /// Returns the data repo's git url, as the declaration wrote it.
     pub fn repo(&self) -> &str {
         &self.repo
     }
 
+    /// Returns the services the cluster runs, and where.
     pub fn services(&self) -> &Services {
         &self.services
     }
 
+    /// Returns the sealed files the cluster places.
     pub fn secrets(&self) -> &[Secret] {
         &self.secrets
     }
 
+    /// Returns the belmont that authored the lock.
     pub fn belmont(&self) -> &Belmont {
         &self.belmont
     }
 
+    /// Returns the locked nixpkgs.
     pub fn nixpkgs(&self) -> &Nixpkgs {
         &self.nixpkgs
     }
 
+    /// Returns the cluster's card.
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
 
-    /// One root's selections, as the walk found them.
+    /// Returns one root's selections, as the walk found them.
     pub fn selections(&self, root: Root) -> &BTreeMap<RootName, Selection> {
         match root {
             Root::Features => &self.features,
@@ -232,9 +269,9 @@ impl Lock {
         }
     }
 
-    /// Where the cluster's services are, from the cards: the endpoint a host
-    /// dials for the log.
-    pub fn topology(&self) -> Topology {
+    /// Returns where the cluster's services are, from the cards: the endpoint
+    /// a host dials for the log.
+    pub fn to_topology(&self) -> Topology {
         let ids = |service| -> Vec<EndpointId> {
             self.services
                 .hosts(service)
@@ -249,24 +286,20 @@ impl Lock {
         }
     }
 
-    /// The relations the grammar cannot state: a service names a host the lock
-    /// holds, a selection a host names is walked, `sealed` covers a secret's
-    /// audience exactly, and every host composes.
+    /// Holds the relations the grammar cannot state: a service names a host the
+    /// lock holds, a selection a host names is walked, `sealed` covers a
+    /// secret's audience exactly, and every host composes.
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
-                "cluster.lock declares version {}; this belmont authors version {VERSION} — \
-                 re-author the lock in this grammar, then re-run",
+                "expected cluster.lock version {VERSION}, found version {}",
                 self.version
             );
         }
         for (service, hosts) in self.services.declared() {
             for host in hosts {
                 if !self.hosts.contains_key(host.as_str()) {
-                    bail!(
-                        "the lock places service `{service}` on `{host}` and names no such \
-                         host — re-author the lock, then re-run"
-                    );
+                    bail!("the lock places service `{service}` on `{host}` and names no such host");
                 }
             }
         }
@@ -276,7 +309,7 @@ impl Lock {
                 if !self.selections(root).contains_key(selection.as_str()) {
                     bail!(
                         "host `{name}` selects `{selection}` and the lock holds no {root} of \
-                         that name — re-author the lock, then re-run"
+                         that name"
                     );
                 }
             }
@@ -288,8 +321,7 @@ impl Lock {
             if !secret.sealed.keys().eq(&secret.audience) {
                 bail!(
                     "`{}` is sealed for [{}] and its audience is [{}]; a seal covers its \
-                     audience exactly, and the audience is derived from placement — re-author \
-                     the lock with the seed, then re-run",
+                     audience exactly, and the audience is derived from placement",
                     secret.src,
                     names(secret.sealed.keys()),
                     names(&secret.audience)
@@ -300,9 +332,10 @@ impl Lock {
     }
 }
 
-/// Every selection the cluster's hosts name, walked once. A selection is
-/// walked under the first host that names it — the host a refusal reports
-/// against.
+/// Walks every selection the cluster's hosts name, once.
+///
+/// A selection is walked under the first host that names it — the host a
+/// refusal reports against.
 fn walk(cluster: &Cluster, hosts: &BTreeMap<Name, Host>) -> Result<Selections> {
     hosts
         .iter()
@@ -324,9 +357,10 @@ fn walk(cluster: &Cluster, hosts: &BTreeMap<Name, Host>) -> Result<Selections> {
 }
 
 impl fmt::Display for Lock {
-    /// The committed rendering: values first, then a table per selection, per
-    /// service and per host, in the grammar's own order. Stable in the lock's
-    /// own ordering, so a diff is what changed.
+    /// Writes the committed rendering: values first, then a table per
+    /// selection, per service and per host, in the grammar's own order.
+    ///
+    /// Stable in the lock's own ordering, so a diff is what changed.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (key, rendered) in [
             ("version", value(&self.version)?),
@@ -353,9 +387,10 @@ impl fmt::Display for Lock {
                     }
                 }
                 if !selection.files.is_empty() {
+                    use fmt::Write as _;
                     let mut files = String::from("[\n");
                     for file in &selection.files {
-                        files.push_str(&format!("  {},\n", value(file)?));
+                        writeln!(files, "  {},", value(file)?)?;
                     }
                     files.push(']');
                     row(f, WIDTH, "files", &files)?;
@@ -407,7 +442,7 @@ impl fmt::Display for Lock {
     }
 }
 
-/// Names as a refusal lists them.
+/// Returns names as a refusal lists them.
 fn names<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
     names
         .into_iter()
@@ -416,15 +451,16 @@ fn names<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
         .join(", ")
 }
 
-/// One row of a table, its key padded to the width the table renders under —
-/// the width of that table's widest key, so its values line up whatever a
-/// record holds.
+/// Writes one row of a table, its key padded to the width the table renders
+/// under — the width of that table's longest key, so its values line up
+/// whatever a record holds.
 fn row(f: &mut fmt::Formatter<'_>, width: usize, key: &str, rendered: &str) -> fmt::Result {
     writeln!(f, "{key:<width$} = {rendered}")
 }
 
-/// One TOML value, inline — the rendering the grammar is written in. A value
-/// the serializer refuses is a formatting failure, not a panic.
+/// Returns one TOML value, inline — the rendering the grammar is written in.
+///
+/// A value the serializer refuses is a formatting failure, not a panic.
 pub(crate) fn value<T: Serialize + ?Sized>(v: &T) -> Result<String, fmt::Error> {
     let mut out = String::new();
     v.serialize(toml::ser::ValueSerializer::new(&mut out))

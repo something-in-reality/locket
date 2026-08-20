@@ -12,8 +12,9 @@ use identity::EndpointId;
 use mesh::{Endpoint, EndpointAddr};
 
 /// One handle to everything a dial needs. Cloning gives a task its own copy.
-#[derive(Clone)]
-pub struct LogDialer {
+#[derive(Clone, Debug)]
+pub(crate) struct LogDialer {
+    /// This host's mesh endpoint, which every mesh dial goes out from.
     pub endpoint: Endpoint,
     /// The broker beside this daemon, present exactly on a log host — from
     /// the config the closure carries, because that broker is the closure's
@@ -29,14 +30,15 @@ pub struct LogDialer {
 }
 
 impl LogDialer {
-    /// One bounded round: loopback on a log host, and the mesh everywhere
-    /// else — each named host tried once, the newest fact's list first and
-    /// then whatever of the fallback it does not name. The fallback stays in
-    /// the round because a log transition's fact names the new log host
-    /// before that host answers, and the outgoing log keeps this host
-    /// reachable until the incoming one is. Every leg is deadlined below this
-    /// call, so the round costs attempts, never a hang.
-    pub async fn dial(&self) -> Result<Log> {
+    /// Dials the log in one bounded round: loopback on a log host, and the
+    /// mesh everywhere else — each named host tried once, the newest fact's
+    /// list first and then whatever of the fallback it does not name.
+    ///
+    /// The fallback stays in the round because a log transition's fact names
+    /// the new log host before that host answers, and the outgoing log keeps
+    /// this host reachable until the incoming one is. Every leg is deadlined
+    /// below this call, so the round costs attempts, never a hang.
+    pub(crate) async fn dial(&self) -> Result<Log> {
         if let Some(account) = &self.local {
             return Log::open(At::Local(belmont_log::LOCAL.into(), account.clone()))
                 .await

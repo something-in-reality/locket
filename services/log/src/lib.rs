@@ -7,6 +7,23 @@
 //! uses the loopback socket ([`LOCAL`]) under the [`Account`] that host's
 //! units share; every other host uses the same wire over the mesh on
 //! [`ALPN`], which [`Bridge`] carries to that socket.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use belmont_log::{At, Fold, Log};
+//! use protocol::Event;
+//!
+//! # async fn read(at: At) -> anyhow::Result<()> {
+//! let log = Log::open(at).await?;
+//! let seen = Fold::new(Vec::new())
+//!     .on::<Event>(|seen: &mut Vec<Event>, record| seen.push(record.payload))
+//!     .replay(&log)
+//!     .await?;
+//! println!("{} events", seen.len());
+//! # Ok(())
+//! # }
+//! ```
 
 mod bridge;
 mod client;

@@ -19,9 +19,11 @@ const NONCE: usize = 24;
 /// identical blobs and a repeated nonce carries a repeated message.
 const CONTEXT: &str = "belmont secrets v1 nonce";
 
-/// The synthetic nonce: BLAKE3 under [`CONTEXT`] over the key, the associated
-/// data and the plaintext, each length-prefixed so no pair of inputs hashes
-/// alike by running one field into the next. The first 24 bytes of the digest.
+/// Returns the synthetic nonce: BLAKE3 under [`CONTEXT`] over the key, the
+/// associated data and the plaintext, each length-prefixed so no pair of inputs
+/// hashes alike by running one field into the next.
+///
+/// The first 24 bytes of the digest.
 fn nonce(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> XNonce {
     let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
     for field in [key.as_slice(), aad, plaintext] {
@@ -31,10 +33,17 @@ fn nonce(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> XNonce {
     *XNonce::from_slice(&hasher.finalize().as_bytes()[..NONCE])
 }
 
-/// Seal `plaintext` under `key`, authenticating `aad` alongside it: the
-/// synthetic nonce, then the ciphertext and its tag. Deterministic in its
-/// inputs, so a re-seal of the same secret is the same blob and its content
-/// address holds still.
+/// Seals `plaintext` under `key`, authenticating `aad` alongside it: the
+/// synthetic nonce, then the ciphertext and its tag.
+///
+/// Deterministic in its inputs, so a re-seal of the same secret is the same
+/// blob and its content address holds still.
+///
+/// # Panics
+///
+/// Panics when the plaintext is longer than XChaCha20-Poly1305 seals, which is
+/// past what fits in memory.
+#[must_use]
 pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce = nonce(key, aad, plaintext);
@@ -50,9 +59,11 @@ pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
     [nonce.as_slice(), &ciphertext].concat()
 }
 
-/// Open `sealed` under `key` and `aad`. A blob sealed for another seed, one
-/// presented under the wrong source, a truncated blob and a tampered blob are
-/// one refusal: the key does not open it.
+/// Opens `sealed` under `key` and `aad`.
+///
+/// A blob sealed for another seed, one presented under the wrong source, a
+/// truncated blob and a tampered blob are one refusal: the key does not open
+/// it.
 pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let plaintext = sealed
         .split_at_checked(NONCE)
@@ -70,8 +81,7 @@ pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u
         .context(
             "this blob does not open with this seed's key; a blob opens for the seed and the \
              source it was sealed to, and a blob that was truncated, altered or presented under \
-             another source opens for none — re-author the lock with the seed that seals this \
-             cluster, then re-run",
+             another source opens for none",
         )?;
     Ok(Zeroizing::new(plaintext))
 }

@@ -30,7 +30,7 @@ const LISTING: Duration = Duration::from_secs(20);
 /// content-addresses the tree, so the bound is generous; what it refuses is a
 /// git server that accepted and stopped answering, which would otherwise hold
 /// the caller forever.
-const PREFETCH: Duration = Duration::from_secs(10 * 60);
+const PREFETCH: Duration = Duration::from_mins(10);
 
 /// The agent belmont identifies itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
@@ -46,25 +46,36 @@ pub struct Remote {
 }
 
 impl Remote {
-    /// The data repo at `url` — the value `[cluster] repo` states and the lock
-    /// carries.
+    /// Returns the data repo at `url` — the value `[cluster] repo` states and
+    /// the lock carries.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lock::Remote;
+    ///
+    /// let remote = Remote::new("https://github.com/012-dev/fixture.git");
+    /// assert_eq!(remote.url(), "https://github.com/012-dev/fixture.git");
+    /// ```
+    #[must_use]
     pub fn new(url: impl Into<String>) -> Self {
         Remote { url: url.into() }
     }
 
-    /// The url, as the declaration wrote it.
+    /// Returns the url, as the declaration wrote it.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// The tip of the remote's default branch. One `ls-refs` for one ref: the
-    /// probe a builder repeats, transferring no objects.
+    /// Returns the tip of the remote's default branch.
+    ///
+    /// One `ls-refs` for one ref: the probe a builder repeats, transferring no
+    /// objects.
     pub fn head(&self) -> Result<Rev> {
         let mut transport = connect::connect(self.url.as_str(), connect::Options::default())
             .with_context(|| {
                 format!(
-                    "cannot reach {}; a data repo is a git url this host dials — check \
-                     `[cluster] repo` in cluster.toml and the network to it, then re-run",
+                    "cannot reach {}; a data repo is a git url this host dials",
                     self.url
                 )
             })?;
@@ -83,19 +94,18 @@ impl Remote {
 
         // Version 1 advertises every ref in the handshake; version 2 asks for
         // the one ref wanted.
-        let refs = match handshake.refs {
-            Some(refs) => refs,
-            None => {
-                let mut prefixes = gix::protocol::ls_refs::RefPrefixes::new();
-                prefixes.extend([HEAD.into()]);
-                gix::protocol::LsRefsCommand::new(
-                    Some(prefixes),
-                    &handshake.capabilities,
-                    ("agent", Some(gix::protocol::agent(AGENT))),
-                )
-                .invoke_blocking(&mut transport, &mut gix::progress::Discard, false)
-                .with_context(|| listing(&self.url))?
-            }
+        let refs = if let Some(refs) = handshake.refs {
+            refs
+        } else {
+            let mut prefixes = gix::protocol::ls_refs::RefPrefixes::new();
+            prefixes.extend([HEAD.into()]);
+            gix::protocol::LsRefsCommand::new(
+                Some(prefixes),
+                &handshake.capabilities,
+                ("agent", Some(gix::protocol::agent(AGENT))),
+            )
+            .invoke_blocking(&mut transport, &mut gix::progress::Discard, false)
+            .with_context(|| listing(&self.url))?
         };
 
         refs.iter()
@@ -106,24 +116,25 @@ impl Remote {
             .with_context(|| {
                 format!(
                     "{} advertises no {HEAD}; a data repo is a repository with a commit on its \
-                     default branch — push the branch, then re-run",
+                     default branch",
                     self.url
                 )
             })?
             .parse()
     }
 
-    /// Every cluster `rev` declares. The fetcher content-addresses the tree
-    /// into the nix store, so the clusters are opened over bytes that cannot
-    /// move under them.
+    /// Fetches every cluster `rev` declares.
+    ///
+    /// The fetcher content-addresses the tree into the nix store, so the
+    /// clusters are opened over bytes that cannot move under them.
     pub fn fetch(&self, rev: &Rev) -> Result<Vec<Cluster>> {
         Cluster::all(&self.prefetch(rev)?)
     }
 
-    /// The revision's tree in the nix store.
+    /// Fetches the revision's tree into the nix store.
     fn prefetch(&self, rev: &Rev) -> Result<PathBuf> {
         /// What `nix flake prefetch --json` prints of the tree it fetched.
-        #[derive(Deserialize)]
+        #[derive(Debug, Deserialize)]
         struct Prefetched {
             #[serde(rename = "storePath")]
             store_path: PathBuf,
@@ -139,12 +150,13 @@ impl Remote {
     }
 }
 
-/// The bounds a ref listing runs under, as gix's own http options: the
+/// Returns the bounds a ref listing runs under, as gix's own http options: the
 /// connect, and a read that carries no bytes for the listing's whole window.
+///
 /// The reqwest backend this workspace compiles carries its request timeout
-/// through [`http::Options::backend`] — gix documents it as reading none of
-/// the shared options — and curl reads the shared pair. A transport that is
-/// not http takes no options and answers `Ok`.
+/// through [`http::Options::backend`] — gix documents it as reading none of the
+/// shared options — and curl reads the shared pair. A transport that is not
+/// http takes no options and answers `Ok`.
 fn bounds() -> http::Options {
     http::Options {
         connect_timeout: Some(CONNECT),
@@ -160,30 +172,29 @@ fn bounds() -> http::Options {
     }
 }
 
-/// The refusal a failed ref listing carries, in the one spelling both the
-/// handshake and the `ls-refs` command report under.
+/// Returns the refusal a failed ref listing carries, in the one spelling both
+/// the handshake and the `ls-refs` command report under.
 fn listing(url: &str) -> String {
-    format!(
-        "cannot list the refs of {url}; a data repo is a git repository this host may read — \
-         check `[cluster] repo` in cluster.toml and the credentials for it, then re-run"
-    )
+    format!("cannot list the refs of {url}; a data repo is a git repository this host may read")
 }
 
-/// Run `nix` with `args` under [`PREFETCH`] and return its stdout. The crate's
-/// one subprocess of its own — gix runs `git credential fill` through its
-/// credential helper on an authenticated remote.
+/// Runs `nix` with `args` under [`PREFETCH`] and returns its stdout.
+///
+/// The crate's one subprocess of its own — gix runs `git credential fill`
+/// through its credential helper on an authenticated remote.
 fn nix(args: &[&str]) -> Result<Vec<u8>> {
     proc::Command::new("nix")
         .args(args)
         .output_blocking(PREFETCH)
         .map_err(|e| match e {
-            // The one refusal with a fix to name: nix is the fetcher, and a
-            // host without it fetches nothing. Every other refusal is nix's
-            // own words.
+            // Absence of the fetcher is a refusal of its own; every other is
+            // nix's own words.
             proc::Error::Spawn { .. } => {
-                anyhow::Error::new(e).context("the fetcher is nix — install nix, then re-run")
+                anyhow::Error::new(e).context("the fetcher is nix, and this host holds none")
             }
-            e => anyhow::Error::new(e),
+            e @ (proc::Error::Exit { .. }
+            | proc::Error::Io { .. }
+            | proc::Error::Timeout { .. }) => anyhow::Error::new(e),
         })
 }
 

@@ -6,6 +6,22 @@
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
 //! build time. Field numbers are never reused; the schema files state the
 //! discipline and are where it is checked.
+//!
+//! # Examples
+//!
+//! A fact, the topic it binds and the content type it travels under:
+//!
+//! ```
+//! use protocol::{Event, Head, Payload, content_type, event};
+//!
+//! let head = Event::from(Head { rev: "abc123".into() });
+//! assert_eq!(Event::TOPIC, "event");
+//! assert_eq!(
+//!     content_type::<Event>(),
+//!     "application/x-protobuf; type=belmont.v1.Event"
+//! );
+//! assert!(matches!(head.kind, Some(event::Kind::Head(_))));
+//! ```
 
 mod credential;
 mod layout;
@@ -14,6 +30,13 @@ pub mod pool;
 pub mod sockets;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
+// prost writes this module; the lint table does not reach generated code.
+#[allow(
+    missing_docs,
+    unreachable_pub,
+    clippy::doc_markdown,
+    clippy::must_use_candidate
+)]
 mod wire {
     include!(concat!(env!("OUT_DIR"), "/belmont.v1.rs"));
 }

@@ -1,7 +1,7 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
 //! lock and specs authoring writes from it are committed beside it. Every test
 //! here goes through the public surface — `Cluster`, build, `Cluster::lock`,
-//! `Cluster::sealed`, `Display`, `Eq`, `spec`/`to_spec`, `digest`, `topology`,
+//! `Cluster::sealed`, `Display`, `Eq`, `spec`/`to_spec`, `digest`, `to_topology`,
 //! `audience` — which is the whole of what a consumer sees. `BLESS=1`
 //! re-authors the committed specs; `cluster.lock` and the blobs beside it are
 //! the secrets suite's to write, because the sealed table is derived from the
@@ -116,9 +116,9 @@ fn resolutions(cluster: &Cluster) -> Resolutions {
 /// moved.
 fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
     fixture()
-        .lock()
+        .read_lock()
         .expect("the committed lock verifies")
-        .resolutions()
+        .to_resolutions()
         .sealed
 }
 
@@ -127,7 +127,7 @@ fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
 fn reread(text: &str) -> anyhow::Result<Lock> {
     let repo = scratch();
     write(repo.path(), "clusters/dev/cluster.lock", text.as_bytes());
-    open(&repo.path().join("clusters/dev")).lock()
+    open(&repo.path().join("clusters/dev")).read_lock()
 }
 
 /// The specs, as authoring writes them — the documents this suite commits
@@ -158,10 +158,10 @@ fn the_committed_documents_are_what_authoring_writes() {
 
     // Verification lifts the resolutions from the committed lock and builds
     // again — no seed enters, and `Eq` is the whole of the check.
-    let committed = cluster.lock().expect("the committed lock verifies");
+    let committed = cluster.read_lock().expect("the committed lock verifies");
     assert_eq!(committed, lock);
     assert_eq!(
-        Lock::build(&cluster, committed.resolutions()).expect("build"),
+        Lock::build(&cluster, committed.to_resolutions()).expect("build"),
         committed
     );
 }
@@ -249,8 +249,11 @@ fn a_selections_hash_is_its_content() {
         hash(&after, Root::Settings, "tuning"),
         "a selection's hash covers that selection"
     );
-    let err = format!("{:#}", cluster.lock().unwrap_err());
-    assert!(err.contains("re-author the lock"), "{err}");
+    let err = format!("{:#}", cluster.read_lock().unwrap_err());
+    assert!(
+        err.contains("is not the lock this declaration and tree author"),
+        "{err}"
+    );
 }
 
 /// The digest is what a host builds from: the spec it composes and the content
@@ -328,11 +331,11 @@ fn the_fixture_states_the_build_input_of_each_host() {
 #[test]
 fn the_committed_audience_is_the_declarations() {
     let cluster = fixture();
-    let lock = cluster.lock().expect("the committed lock verifies");
+    let lock = cluster.read_lock().expect("the committed lock verifies");
     assert!(!lock.secrets().is_empty(), "the fixture carries secrets");
     for secret in lock.secrets() {
         assert_eq!(
-            cluster.audience(&secret.src).expect("the audience"),
+            cluster.read_audience(&secret.src).expect("the audience"),
             secret.audience.iter().cloned().collect::<BTreeSet<_>>(),
             "{}: the two pipelines share the rule",
             secret.src
@@ -368,7 +371,7 @@ fn a_lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
             .path();
         damage(&blob);
 
-        let err = format!("{:#}", cluster.lock().expect_err(context));
+        let err = format!("{:#}", cluster.read_lock().expect_err(context));
         assert!(err.contains(named), "{context}: {err}");
         assert!(err.contains("the lock seals"), "{context}: {err}");
     }
@@ -380,17 +383,20 @@ fn a_lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
 fn a_blob_reads_back_by_its_address() {
     let cluster = fixture();
     for secret in cluster
-        .lock()
+        .read_lock()
         .expect("the committed lock verifies")
         .secrets()
     {
         for hash in secret.sealed.values() {
-            let bytes = cluster.sealed(*hash).expect("the committed blob");
+            let bytes = cluster.read_sealed(*hash).expect("the committed blob");
             assert_eq!(Hash::of(&bytes), *hash, "{}", secret.src);
         }
     }
-    let err = format!("{:#}", cluster.sealed(Hash::of(b"nothing")).unwrap_err());
-    assert!(err.contains("commit the blob"), "{err}");
+    let err = format!(
+        "{:#}",
+        cluster.read_sealed(Hash::of(b"nothing")).unwrap_err()
+    );
+    assert!(err.contains("no blob is committed at"), "{err}");
 }
 
 /// The cards are the seed's own, and the topology is derived from them: what
@@ -406,7 +412,7 @@ fn the_cards_are_the_seeds_and_the_topology_is_the_cards() {
             cluster.child(&name(host)).endpoint_id()
         );
     }
-    let topology = lock.topology();
+    let topology = lock.to_topology();
     assert_eq!(topology.log, [lock.hosts()[&name("dev-3")].identity]);
     assert_eq!(
         topology.object,
@@ -420,7 +426,7 @@ fn the_cards_are_the_seeds_and_the_topology_is_the_cards() {
 fn a_host_without_a_card_names_the_seed_that_mints_one() {
     let repo = scratch();
     let cluster = open(&repo.path().join("clusters/dev"));
-    let resolutions = author(&cluster).resolutions();
+    let resolutions = author(&cluster).to_resolutions();
     let declaration = fs::read_to_string(cluster.dir().join("cluster.toml")).unwrap();
     write(
         repo.path(),
@@ -575,7 +581,8 @@ fn a_selection_no_root_holds_is_refused() {
             .as_bytes(),
     );
     let err = format!("{:#}", author_err(&cluster));
-    assert!(err.contains("features/ghost"), "{err}");
+    assert!(err.contains("`ghost`"), "{err}");
+    assert!(err.contains("features/"), "{err}");
     assert!(err.contains("host `dev-3`"), "{err}");
 }
 

@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
+    /// The EFI system partition the firmware reads.
     Esp,
+    /// The partition that holds state.
     Pool,
 }
 
@@ -25,12 +27,14 @@ pub enum Label {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
+    /// FAT32, the filesystem the firmware reads an ESP as.
     Vfat,
+    /// ext4, the filesystem the pool carries.
     Ext4,
 }
 
 impl Label {
-    /// The label as repart writes it and the GPT entry names it.
+    /// Returns the label as repart writes it and the GPT entry names it.
     pub const fn as_str(self) -> &'static str {
         match self {
             Label::Esp => "esp",
@@ -40,7 +44,7 @@ impl Label {
 }
 
 impl Format {
-    /// The filesystem as repart and mkfs name it.
+    /// Returns the filesystem as repart and mkfs name it.
     pub const fn as_str(self) -> &'static str {
         match self {
             Format::Vfat => "vfat",
@@ -67,6 +71,7 @@ impl fmt::Display for Format {
 /// order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
+    /// The sections, keyed by repart definition name.
     pub partitions: BTreeMap<String, Partition>,
 }
 
@@ -78,9 +83,13 @@ pub struct Partition {
     pub r#type: String,
     /// The filesystem repart formats the partition with.
     pub format: Format,
+    /// The GPT label both sides address the section by.
     pub label: Label,
+    /// repart's `SizeMinBytes=`: the floor the partition is grown to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_min_bytes: Option<String>,
+    /// repart's `SizeMaxBytes=`: the ceiling the partition is capped at. An
+    /// absent ceiling is the partition repart grows into the rest of the disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_max_bytes: Option<String>,
     /// Directories formatted into the filesystem — repart's space-separated
@@ -94,10 +103,22 @@ pub struct Partition {
 }
 
 impl Layout {
-    /// The layout. The ESP is fixed at 1 GiB — generations land in it from
-    /// the first converge onward — and pool comes last and unbounded, so it
-    /// is the one repart grows into whatever disk the machine turns out to
-    /// have.
+    /// Returns the declared layout.
+    ///
+    /// The ESP is fixed at 1 GiB — generations land in it from the first
+    /// converge onward — and pool comes last and unbounded, so it is the one
+    /// repart grows into whatever disk the machine turns out to have.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use protocol::{Label, Layout};
+    ///
+    /// let layout = Layout::declared();
+    /// let pool = layout.partition(Label::Pool).unwrap();
+    /// assert_eq!(pool.size_max_bytes, None);
+    /// ```
+    #[must_use]
     pub fn declared() -> Self {
         let esp = Partition {
             r#type: "esp".into(),
@@ -123,12 +144,14 @@ impl Layout {
         }
     }
 
-    /// The section labelled `label`, when the layout carries one.
+    /// Returns the section labelled `label`, when the layout carries one.
     pub fn partition(&self, label: Label) -> Option<&Partition> {
         self.partitions.values().find(|p| p.label == label)
     }
 
-    /// Whether a declared pool states the directories it is formatted with.
+    /// Returns whether a declared pool states the directories it is formatted
+    /// with.
+    ///
     /// `MakeDirectories` serializes only when it holds something, so a pool
     /// stating none reaches the module that mounts it as an absent key — and an
     /// absent key there splits into one empty directory name, which is a pool
@@ -144,11 +167,11 @@ impl Layout {
 mod space_separated {
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(dirs: &[String], s: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(dirs: &[String], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&dirs.join(" "))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         Ok(String::deserialize(d)?
             .split_whitespace()
             .map(str::to_owned)

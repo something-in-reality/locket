@@ -3,6 +3,20 @@
 //! spawns a process, or knows what NixOS is. Identity is the `identity`
 //! crate's — a key or an endpoint id is named from there, never from here;
 //! this crate carries the keys it is handed.
+//!
+//! # Examples
+//!
+//! ```no_run
+//! use identity::SecretKey;
+//! use mesh::Handlers;
+//!
+//! # async fn serve(key: SecretKey) -> anyhow::Result<()> {
+//! let endpoint = mesh::bind(key, 0).await?;
+//! let router = Handlers::new().serve(endpoint)?;
+//! router.shutdown().await?;
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod dispatch;
 pub mod endpoint;

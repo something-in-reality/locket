@@ -9,9 +9,9 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The widest a label may be — RFC 1035's, which GCE's resource names take
-/// verbatim.
-const WIDEST: usize = 63;
+/// The longest a label may be — RFC 1035's ceiling, which GCE's resource
+/// names take verbatim.
+const MAX_LEN: usize = 63;
 
 /// A name in the hierarchy: a cluster's, a host's, and whatever level comes
 /// next. Parsed, never validated in passing — a value that exists is a label.
@@ -19,6 +19,17 @@ const WIDEST: usize = 63;
 pub struct Name(String);
 
 impl Name {
+    /// Returns the name as the label it parsed from.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::Name;
+    ///
+    /// let name: Name = "dev-3".parse()?;
+    /// assert_eq!(name.as_str(), "dev-3");
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -27,10 +38,10 @@ impl Name {
 impl FromStr for Name {
     type Err = anyhow::Error;
 
-    /// A DNS label: a lowercase letter, then lowercase letters, digits and
-    /// dashes, ending on a letter or a digit.
+    /// Parses a DNS label: a lowercase letter, then lowercase letters, digits
+    /// and dashes, ending on a letter or a digit.
     fn from_str(s: &str) -> Result<Self> {
-        let label = s.len() <= WIDEST
+        let label = s.len() <= MAX_LEN
             && s.starts_with(|c: char| c.is_ascii_lowercase())
             && s.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && s.bytes()
@@ -40,8 +51,7 @@ impl FromStr for Name {
         } else {
             bail!(
                 "`{s}` is no name; a name is a DNS label — a lowercase letter, then lowercase \
-                 letters, digits and dashes, at most {WIDEST} characters; fix the name where it \
-                 is written, then re-run"
+                 letters, digits and dashes, at most {MAX_LEN} characters"
             );
         }
     }
@@ -87,7 +97,7 @@ mod tests {
             "local-server",
             "a",
             "a1",
-            &"a".repeat(WIDEST),
+            &"a".repeat(MAX_LEN),
         ] {
             assert!(good.parse::<Name>().is_ok(), "{good}");
         }
@@ -99,7 +109,7 @@ mod tests {
             "Dev",
             "dev_3",
             "dev.3",
-            &"a".repeat(WIDEST + 1),
+            &"a".repeat(MAX_LEN + 1),
         ] {
             assert!(bad.parse::<Name>().is_err(), "{bad}");
         }

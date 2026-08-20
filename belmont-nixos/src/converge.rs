@@ -23,7 +23,7 @@ use crate::switch::Switch;
 /// a failed switch and the re-derivation of anything a crash left undone. A failed
 /// switch is retried on the paced wakes alone, so the batches other hosts'
 /// facts drive cannot retry an attempt without delay.
-const TICK: Duration = Duration::from_secs(5 * 60);
+const TICK: Duration = Duration::from_mins(5);
 
 /// This reader's name at the broker. The fold commits no position — its
 /// recovery is the replay — so the name only has to be its own.
@@ -34,7 +34,7 @@ const CONSUMER: &str = "converge";
 /// is carried in each fact, so a host added at runtime reconverges on its
 /// first one and the credential's bootstrap values serve a host with no
 /// facts alone.
-pub struct TopologyWatch {
+pub(crate) struct TopologyWatch {
     /// Whose presence is read out of the fact's object list.
     pub local_id: EndpointId,
     /// The object peers — the cache's read-through order, and what enables
@@ -45,13 +45,14 @@ pub struct TopologyWatch {
 }
 
 impl TopologyWatch {
-    /// The newest topology, written through. The two lists are independent
-    /// facts, so each is read on its own: one that does not parse is warned
-    /// and skipped, the other is written anyway, and the pass's remaining
-    /// work is blocked by neither.
+    /// Writes the newest topology through.
+    ///
+    /// The two lists are independent facts, so each is read on its own: one
+    /// that does not parse is warned and skipped, the other is written
+    /// anyway, and the pass's remaining work is blocked by neither.
     fn note(&self, state: &State) {
         let topology = state.topology.get();
-        match topology.map(|t| Peers::of(t, self.local_id)).transpose() {
+        match topology.map(|t| Peers::new(t, self.local_id)).transpose() {
             Ok(peers) => {
                 self.peers.send(peers.unwrap_or_default()).ok();
             }
@@ -60,7 +61,7 @@ impl TopologyWatch {
                 "the fact's object list is malformed"
             ),
         }
-        match topology.map(|t| t.log_endpoints()).transpose() {
+        match topology.map(protocol::Topology::log_endpoints).transpose() {
             Ok(log) => {
                 self.log.send(log.unwrap_or_default()).ok();
             }
@@ -87,6 +88,7 @@ struct State {
 }
 
 impl State {
+    /// Returns the state a fresh replay folds into.
     fn new(endpoint: EndpointId) -> Self {
         Self {
             endpoint,
@@ -96,11 +98,12 @@ impl State {
         }
     }
 
-    /// Whether a fact's `endpoint` field names this host.
+    /// Returns whether a fact's `endpoint` field names this host.
     fn names_me(&self, endpoint: &[u8]) -> bool {
         endpoint == self.endpoint.as_bytes()
     }
 
+    /// Folds one `Deploy` in, and the topology it carries.
     fn deploy(&mut self, deploy: Deploy, offset: u64) {
         if !self.names_me(&deploy.endpoint) {
             return;
@@ -111,22 +114,23 @@ impl State {
         self.deployed.observe(offset, deploy);
     }
 
+    /// Folds one `Status` in.
     fn status(&mut self, status: Status, offset: u64) {
         if self.names_me(&status.endpoint) {
             self.published.observe(offset, status);
         }
     }
 
-    /// Whether the log already says `outcome` for the Deploy `digest` names
-    /// from this host.
+    /// Returns whether the log already says `outcome` for the Deploy
+    /// `digest` names from this host.
     fn already_published(&self, digest: &[u8], outcome: Outcome) -> bool {
         self.published
             .get()
             .is_some_and(|s| s.digest == digest && s.outcome() == outcome)
     }
 
-    /// Fold a Status this pass just published, ahead of the log handing it back:
-    /// the publish succeeded, so this *is* the log's newest — only its
+    /// Folds a Status this pass just published, ahead of the log handing it
+    /// back: the publish succeeded, so this *is* the log's newest — only its
     /// offset is still in flight, and anything later is genuinely later.
     fn record_published(&mut self, status: Status) {
         let next = self.published.offset().map_or(0, |offset| offset + 1);
@@ -134,6 +138,8 @@ impl State {
     }
 }
 
+/// Returns the daemon's one read of the log: this host's own instructions
+/// and its own reports.
 fn reduce(endpoint: EndpointId) -> Fold<State> {
     Fold::new(State::new(endpoint)).on::<Event>(|state: &mut State, record| {
         match record.payload.kind {
@@ -145,11 +151,13 @@ fn reduce(endpoint: EndpointId) -> Fold<State> {
     })
 }
 
-/// The loop, forever: dial, replay, follow with the pace, a pass per trigger.
-/// A dead connection or a failed pass tears the round down; the backoff
-/// waits it out and the next round re-derives everything from a fresh
-/// replay — recovery and steady state are the same code.
-pub async fn run<S: Switch>(
+/// Converges forever: dial, replay, follow with the pace, a pass per
+/// trigger.
+///
+/// A dead connection or a failed pass tears the round down; the backoff waits
+/// it out and the next round re-derives everything from a fresh replay —
+/// recovery and steady state are the same code.
+pub(crate) async fn run<S: Switch>(
     dialer: &LogDialer,
     switch: &S,
     addresses: &TopologyWatch,
@@ -167,7 +175,7 @@ pub async fn run<S: Switch>(
     }
 }
 
-/// One round: two connections of this loop's own — the fold's tail must
+/// Runs one round: two connections of this loop's own — the fold's tail must
 /// never queue behind a publish — and the paced follow.
 async fn round<S: Switch>(dialer: &LogDialer, switch: &S, addresses: &TopologyWatch) -> Result<()> {
     let deploys = dialer.dial().await?;
@@ -185,8 +193,10 @@ async fn round<S: Switch>(dialer: &LogDialer, switch: &S, addresses: &TopologyWa
         .await
 }
 
-/// One pass: write the addresses, observe, publish on difference, act. Passes
-/// run at boot (the replay's head), on every fact batch, and on [`TICK`].
+/// Runs one pass: write the addresses, observe, publish on difference, act.
+///
+/// Passes run at boot (the replay's head), on every fact batch, and on
+/// [`TICK`].
 async fn pass<S: Switch>(
     state: &mut State,
     trigger: Trigger,
@@ -258,9 +268,11 @@ async fn pass<S: Switch>(
     Ok(())
 }
 
-/// Publish the observed outcome exactly when the log does not already say
-/// it. Identity is (digest, outcome): the detail is diagnostic, not a new
-/// fact, so a retry failing with a fresh journal republishes nothing.
+/// Publishes the observed outcome exactly when the log does not already say
+/// it.
+///
+/// Identity is (digest, outcome): the detail is diagnostic, not a new fact,
+/// so a retry failing with a fresh journal republishes nothing.
 async fn publish_status(
     state: &mut State,
     deploy: &Deploy,
@@ -271,7 +283,7 @@ async fn publish_status(
     if state.already_published(&deploy.digest, outcome) {
         return Ok(());
     }
-    let status = Status::of(&state.endpoint, deploy.digest.clone(), outcome, detail);
+    let status = Status::new(&state.endpoint, deploy.digest.clone(), outcome, detail);
     publisher
         .publish(&Event::from(status.clone()))
         .await
@@ -279,7 +291,7 @@ async fn publish_status(
     match outcome {
         Outcome::Switched => info!(system = %deploy.system, "converged"),
         Outcome::Failed | Outcome::Unspecified => {
-            warn!(system = %deploy.system, detail = %detail, "converge failed")
+            warn!(system = %deploy.system, detail = %detail, "converge failed");
         }
     }
     state.record_published(status);
@@ -297,10 +309,12 @@ mod tests {
     use super::*;
     use crate::switch::SwitchStatus;
 
+    /// Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
+    /// Returns a Deploy instructing `host` to converge on generation `n`.
     fn deploy(host: u8, n: u8) -> Deploy {
         Deploy {
             endpoint: endpoint(host).as_bytes().to_vec(),
@@ -313,8 +327,9 @@ mod tests {
         }
     }
 
+    /// Returns `host`'s Status for generation `n`.
     fn status(host: u8, n: u8, outcome: Outcome) -> Status {
-        Status::of(&endpoint(host), vec![n; 32], outcome, "")
+        Status::new(&endpoint(host), vec![n; 32], outcome, "")
     }
 
     /// Scripted observations, recording what the pass asked of it — the
@@ -347,12 +362,13 @@ mod tests {
         }
     }
 
+    /// Returns a handle on `broker`.
     async fn scratch(broker: &fixture::Broker) -> Log {
         Log::open(broker.at()).await.unwrap()
     }
 
-    /// Every Status the log holds, in order — what a pass is asserted to
-    /// have published.
+    /// Returns every Status the log holds, in order — what a pass is
+    /// asserted to have published.
     async fn statuses(log: &Log) -> Vec<Status> {
         log.replay::<Event>()
             .await
@@ -365,12 +381,14 @@ mod tests {
                     | event::Kind::Build(_)
                     | event::Kind::Deploy(_)
                     | event::Kind::Refusal(_),
-                ) => None,
-                None => None,
+                )
+                | None => None,
             })
             .collect()
     }
 
+    /// Returns a watch over the topology, with the receivers to read it
+    /// back.
     fn addresses() -> (
         TopologyWatch,
         tokio::sync::watch::Receiver<Peers>,
@@ -452,7 +470,7 @@ mod tests {
         let mut state = State::new(endpoint(b'a'));
         state.deploy(deploy(b'a', 1), 0);
         state.status(
-            Status::of(&endpoint(b'a'), vec![1; 32], Outcome::Switched, "switched"),
+            Status::new(&endpoint(b'a'), vec![1; 32], Outcome::Switched, "switched"),
             0,
         );
 
@@ -504,7 +522,7 @@ mod tests {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         log.publish(&Event::from(deploy(b'a', 1))).await.unwrap();
-        log.publish(&Event::from(Status::of(
+        log.publish(&Event::from(Status::new(
             &endpoint(b'a'),
             vec![1; 32],
             Outcome::Switched,
@@ -776,7 +794,7 @@ mod tests {
 
         state.deploy(
             Deploy {
-                topology: Some(Topology::of(&[endpoint(1)], &[endpoint(9), endpoint(2)])),
+                topology: Some(Topology::new(&[endpoint(1)], &[endpoint(9), endpoint(2)])),
                 ..deploy(b'a', 1)
             },
             0,

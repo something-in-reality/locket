@@ -17,10 +17,10 @@ use tracing::{trace, warn};
 
 /// The first wait before a digest whose newest record is a failure is
 /// attempted again, measured from that record's own publication time.
-const RETRY: Duration = Duration::from_secs(5 * 60);
+const RETRY: Duration = Duration::from_mins(5);
 
 /// The longest that wait grows to, however many attempts have failed.
-const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
+const RETRY_MAX: Duration = Duration::from_hours(1);
 
 /// The builder's whole state, derived from the log.
 #[derive(Debug, Default)]
@@ -57,15 +57,16 @@ struct Attempt {
     outcome: Outcome,
 }
 
-/// The builder's one read of the log: the fleet's own facts, in one order.
+/// Returns the builder's one read of the log: the fleet's own facts, in one
+/// order.
 pub(crate) fn reduce() -> Fold<State> {
     Fold::new(State::default()).on::<Event>(|state: &mut State, record| {
         let (offset, ts) = (record.offset, record.timestamp);
         match record.payload.kind {
-            Some(event::Kind::Head(head)) => state.head(head, offset),
+            Some(event::Kind::Head(head)) => state.head(&head, offset),
             Some(event::Kind::Build(build)) => state.build(build, offset, ts),
             Some(event::Kind::Deploy(deploy)) => state.deploy(deploy, offset),
-            Some(event::Kind::Refusal(refusal)) => state.refusal(refusal),
+            Some(event::Kind::Refusal(refusal)) => state.refusal(&refusal),
             Some(event::Kind::Status(_)) => {}
             None => trace!(offset, "an event this belmont predates"),
         }
@@ -73,7 +74,8 @@ pub(crate) fn reduce() -> Fold<State> {
 }
 
 impl State {
-    fn head(&mut self, head: Head, offset: u64) {
+    /// Folds one `Head` in.
+    fn head(&mut self, head: &Head, offset: u64) {
         let Ok(rev) = head.rev.parse::<Rev>() else {
             warn!(offset, rev = %head.rev, "a Head names no revision");
             return;
@@ -81,6 +83,7 @@ impl State {
         self.head.observe(offset, rev);
     }
 
+    /// Folds one `Build` in, keyed by the digest it attempted.
     fn build(&mut self, build: protocol::Build, offset: u64, ts: u64) {
         let outcome = build.outcome();
         self.builds
@@ -89,6 +92,7 @@ impl State {
             .record(offset, Attempt { ts, outcome });
     }
 
+    /// Folds one `Deploy` in, keyed by the host it instructs.
     fn deploy(&mut self, deploy: Deploy, offset: u64) {
         let Ok(endpoint) = deploy.endpoint() else {
             warn!(offset, "a Deploy names no endpoint");
@@ -100,23 +104,24 @@ impl State {
             .observe(offset, deploy.digest);
     }
 
-    fn refusal(&mut self, refusal: Refusal) {
+    /// Folds one `Refusal` in.
+    fn refusal(&mut self, refusal: &Refusal) {
         if let Ok(rev) = refusal.rev.parse::<Rev>() {
             self.refused.insert(rev);
         }
     }
 
-    /// What main is at, as the log records it.
+    /// Returns what main is at, as the log records it.
     pub(crate) fn head_rev(&self) -> Option<&Rev> {
         self.head.get()
     }
 
-    /// Whether this builder has already refused `rev`.
+    /// Returns whether this builder has already refused `rev`.
     pub(crate) fn refused(&self, rev: &Rev) -> bool {
         self.refused.contains(rev)
     }
 
-    /// Whether `endpoint`'s newest instruction names `digest`.
+    /// Returns whether `endpoint`'s newest instruction names `digest`.
     ///
     /// The instruction is what says a host is done — a build record with no
     /// instruction behind it means the ingest or the publish did not finish,
@@ -128,7 +133,7 @@ impl State {
             .is_some_and(|named| named.as_slice() == digest.as_bytes())
     }
 
-    /// Whether `digest` is work on this trigger.
+    /// Returns whether `digest` is work on this trigger.
     ///
     /// A digest with no record, or one whose newest record is a build with no
     /// instruction behind it, is work now; a digest whose newest record is a
@@ -144,10 +149,10 @@ impl State {
             self.builds
                 .get(digest.as_bytes().as_slice())
                 .and_then(|attempts| {
-                    attempts
-                        .newest
-                        .get()
-                        .map(|newest| (*newest, attempts.failures.len() as u32))
+                    attempts.newest.get().map(|newest| {
+                        let failures = u32::try_from(attempts.failures.len()).unwrap_or(u32::MAX);
+                        (*newest, failures)
+                    })
                 })
         else {
             return true;
@@ -163,7 +168,7 @@ impl State {
         }
     }
 
-    /// Fold a fact this pass just published, ahead of the log handing it
+    /// Folds a fact this pass just published, ahead of the log handing it
     /// back: the publish succeeded, so this *is* the log's newest — only its
     /// offset is still in flight, and anything later is genuinely later.
     pub(crate) fn moved(&mut self, rev: Rev) {
@@ -171,12 +176,14 @@ impl State {
         self.head.observe(next, rev);
     }
 
-    /// As [`State::moved`], for a revision this pass refused.
+    /// Folds a refusal this pass just published in, as [`State::moved`]
+    /// folds a head.
     pub(crate) fn refuse(&mut self, rev: Rev) {
         self.refused.insert(rev);
     }
 
-    /// As [`State::moved`], for an attempt this pass published.
+    /// Folds an attempt this pass just published in, as [`State::moved`]
+    /// folds a head.
     ///
     /// The count of failures comes from the log alone: the fact arrives again
     /// when the log hands it back, so counting it here as well would derive a
@@ -188,7 +195,8 @@ impl State {
         attempts.newest.observe(next, Attempt { ts, outcome });
     }
 
-    /// As [`State::moved`], for an instruction this pass published.
+    /// Folds an instruction this pass just published in, as
+    /// [`State::moved`] folds a head.
     pub(crate) fn told(&mut self, endpoint: EndpointId, digest: &Hash) {
         let slot = self.instructed.entry(endpoint).or_default();
         let next = slot.offset().map_or(0, |offset| offset + 1);
@@ -197,6 +205,7 @@ impl State {
 }
 
 impl Attempts {
+    /// Folds one attempt in, keyed by its offset.
     fn record(&mut self, offset: u64, attempt: Attempt) {
         self.newest.observe(offset, attempt);
         if matches!(attempt.outcome, Outcome::Failed | Outcome::Refused) {
@@ -205,22 +214,26 @@ impl Attempts {
     }
 }
 
-/// How long a digest waits before another attempt, μs: the first wait
-/// doubling with every failure the log records, to a ceiling — so a
+/// Returns how long a digest waits before another attempt, μs: the first
+/// wait doubling with every failure the log records, to a ceiling — so a
 /// transient failure heals promptly and a permanent one settles into a slow
 /// knock.
 fn wait(failures: u32) -> u64 {
     let doublings = failures.saturating_sub(1).min(u32::BITS - 1);
-    RETRY
-        .saturating_mul(1u32 << doublings)
-        .min(RETRY_MAX)
-        .as_micros() as u64
+    micros(RETRY.saturating_mul(1u32 << doublings).min(RETRY_MAX))
+}
+
+/// Returns `duration` in μs, saturating: every value read here is bounded by
+/// [`RETRY_MAX`], far inside a `u64`.
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Returns the digest of the one-byte input `n`.
     fn digest(n: u8) -> Hash {
         Hash::of(&[n])
     }
@@ -229,7 +242,7 @@ mod tests {
         State::default()
     }
 
-    /// One `Build` record folded in, at the offset its publication time
+    /// Folds one `Build` record in, at the offset its publication time
     /// stands for.
     fn record(state: &mut State, digest: &Hash, outcome: Outcome, ts: u64) {
         state.build(
@@ -299,11 +312,11 @@ mod tests {
     /// hot loop.
     #[test]
     fn the_wait_doubles_with_every_failure() {
-        assert_eq!(wait(0), RETRY.as_micros() as u64);
-        assert_eq!(wait(1), RETRY.as_micros() as u64);
-        assert_eq!(wait(2), 2 * RETRY.as_micros() as u64);
-        assert_eq!(wait(3), 4 * RETRY.as_micros() as u64);
-        assert_eq!(wait(u32::MAX), RETRY_MAX.as_micros() as u64);
+        assert_eq!(wait(0), micros(RETRY));
+        assert_eq!(wait(1), micros(RETRY));
+        assert_eq!(wait(2), 2 * micros(RETRY));
+        assert_eq!(wait(3), 4 * micros(RETRY));
+        assert_eq!(wait(u32::MAX), micros(RETRY_MAX));
     }
 
     /// A newest record wins by offset whatever order it arrives in, and one
@@ -358,7 +371,7 @@ mod tests {
         let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let mut state = folded();
         assert!(!state.refused(&rev));
-        state.refusal(Refusal {
+        state.refusal(&Refusal {
             rev: rev.to_string(),
             detail: "unresolved".into(),
         });
@@ -375,18 +388,18 @@ mod tests {
         ];
         let mut state = folded();
         state.head(
-            Head {
+            &Head {
                 rev: revs[0].to_string(),
             },
             1,
         );
         state.head(
-            Head {
+            &Head {
                 rev: revs[1].to_string(),
             },
             0,
         );
-        state.head(Head { rev: "nope".into() }, 2);
+        state.head(&Head { rev: "nope".into() }, 2);
         assert_eq!(state.head_rev(), Some(&revs[0]));
     }
 }

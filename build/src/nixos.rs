@@ -20,10 +20,11 @@ const TOPLEVEL: &str = "toplevel";
 pub struct Nixos;
 
 impl Build for Nixos {
-    /// Compose `host` and realise its toplevel. The spec is the whole of what
-    /// nix reads of the declaration, the topology is where the cluster's
-    /// services are, and the repo is the tree the spec's paths are relative
-    /// to.
+    /// Composes `host` and realises its toplevel.
+    ///
+    /// The spec is the whole of what nix reads of the declaration, the
+    /// topology is where the cluster's services are, and the repo is the tree
+    /// the spec's paths are relative to.
     async fn build(
         &self,
         lock: &Lock,
@@ -36,7 +37,7 @@ impl Build for Nixos {
             &expressions,
             options,
             &lock.spec(host)?,
-            &lock.topology(),
+            &lock.to_topology(),
             cluster.repo().to_string_lossy().as_ref(),
         )?;
         nix::realise(options, &expr)
@@ -57,15 +58,15 @@ pub struct Closure {
 }
 
 impl Closure {
-    /// Realise the generic closure for `system` under the lock's nixpkgs pin
-    /// and `options`.
+    /// Realises the generic closure for `system` under the lock's nixpkgs
+    /// pin and `options`.
     ///
     /// The generic system carries the daemon, and the UKI's cmdline names its
     /// toplevel, so `options` is where the lock's belmont pin and its declared
     /// `jobs`/`cores` reach it. [`Options::belmont`] refuses a `path:` source,
     /// so a development build refuses rather than pinning a revision it does
     /// not hold.
-    pub async fn generic(system: &str, nixpkgs: &Nixpkgs, options: &Options) -> Result<Self> {
+    pub async fn new(system: &str, nixpkgs: &Nixpkgs, options: &Options) -> Result<Self> {
         let artifact = Self::realise(system, nixpkgs, TOPLEVEL, options).await?;
         Ok(Closure {
             system: system.to_owned(),
@@ -74,19 +75,20 @@ impl Closure {
         })
     }
 
-    /// The nix system double the closure is for.
+    /// Returns the nix system double the closure is for.
     pub fn system(&self) -> &str {
         &self.system
     }
 
-    /// The closure itself.
+    /// Returns the closure itself.
     pub fn artifact(&self) -> &Artifact {
         &self.artifact
     }
 
-    /// Another attribute of the same generic system. The UKI is realised
-    /// through here, so its cmdline names this closure's toplevel by
-    /// construction.
+    /// Realises another attribute of the same generic system.
+    ///
+    /// The UKI is realised through here, so its cmdline names this closure's
+    /// toplevel by construction.
     pub(crate) async fn attribute(&self, attr: &str, options: &Options) -> Result<Artifact> {
         Self::realise(&self.system, &self.nixpkgs, attr, options).await
     }
@@ -105,8 +107,10 @@ impl Closure {
     }
 }
 
-/// The generic system's `attr`, as one nix expression. The arguments travel
-/// in `args.json` and the expression interpolates the two paths alone.
+/// Renders the generic system's `attr` as one nix expression.
+///
+/// The arguments travel in `args.json` and the expression interpolates the
+/// two paths alone.
 fn generic(
     expressions: &Expressions,
     options: &Options,
@@ -131,8 +135,10 @@ fn generic(
     ))
 }
 
-/// One host's toplevel, as one nix expression. The arguments travel in
-/// `args.json` and the expression interpolates the two paths alone.
+/// Renders one host's toplevel as one nix expression.
+///
+/// The arguments travel in `args.json` and the expression interpolates the
+/// two paths alone.
 fn compose(
     expressions: &Expressions,
     options: &Options,
@@ -159,8 +165,9 @@ fn compose(
     ))
 }
 
-/// The topology as the composition's argument: endpoint ids as the text
-/// `EndpointId` renders to, which is what the daemon's config parses back.
+/// Renders the topology as the composition's argument: endpoint ids as the
+/// text [`identity::EndpointId`] renders to, which is what the daemon's
+/// config parses back.
 fn endpoints(topology: &Topology) -> serde_json::Value {
     let text = |ids: &[identity::EndpointId]| -> Vec<String> {
         ids.iter().map(ToString::to_string).collect()
@@ -173,6 +180,8 @@ fn endpoints(topology: &Topology) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use serde_json::Value;
 
     use super::*;
@@ -184,8 +193,8 @@ mod tests {
         }
     }
 
-    /// The arguments an expression was handed, read back from the document it
-    /// reads them out of.
+    /// Returns the arguments an expression was handed, read back from the
+    /// document it reads them out of.
     fn args(expressions: &Expressions) -> Value {
         serde_json::from_slice(&std::fs::read(expressions.at("args.json")).unwrap()).unwrap()
     }
@@ -214,9 +223,9 @@ mod tests {
         assert_eq!(args["tree"], Value::Null, "{args}");
     }
 
-    /// A spec carrying one file, for the composition to render.
+    /// Returns a spec carrying one file, for the composition to render.
     fn spec<'a>(
-        host: &'a identity::Name,
+        host: &'a Name,
         location: &'a lock::Location,
         pin: &'a Nixpkgs,
         src: &'a str,
@@ -233,7 +242,7 @@ mod tests {
                 nar_hash: &pin.hash,
             },
             modules: Vec::new(),
-            packages: std::collections::BTreeSet::new(),
+            packages: BTreeSet::new(),
             files: vec![lock::spec::File {
                 src,
                 dst: "/etc/motd".into(),

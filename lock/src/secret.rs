@@ -24,23 +24,29 @@ pub const SECRET: &str = "secret";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Secret {
+    /// The intake file's path, relative to the data repo.
     pub src: String,
+    /// The hosts the file is placed on, derived from the walk.
     pub audience: Vec<Name>,
+    /// The rewrapped blob's content address, per host of the audience.
     pub sealed: BTreeMap<Name, Hash>,
 }
 
-/// Whether a selection's placement lands on a host: a `home/` placement
-/// outside `users/` needs a user to carry it, and a `root/` placement lands
-/// wherever the selection is selected. The one rule, read by the lock's own
-/// audience and by the cluster-wide reading a seal is written against.
+/// Returns whether a selection's placement lands on a host.
+///
+/// A `home/` placement outside `users/` needs a user to carry it, and a
+/// `root/` placement lands wherever the selection is selected. The one rule,
+/// read by the lock's own audience and by the cluster-wide reading a seal is
+/// written against.
 pub(crate) fn places(root: Root, tree: Tree, users: bool) -> bool {
     root == Root::Users || users || tree == Tree::Root
 }
 
-/// Every sealed file the cluster places, with the hosts that carry it and the
-/// blobs `rewrap` sealed for them — the audience derived from the walk, so a
-/// placement change moves it and a lock that no longer matches its seals is a
-/// refusal at the next build.
+/// Returns every sealed file the cluster places, with the hosts that carry it
+/// and the blobs `rewrap` sealed for them.
+///
+/// The audience is derived from the walk, so a placement change moves it and a
+/// lock that no longer matches its seals is a refusal at the next build.
 pub(crate) fn carried(
     hosts: &BTreeMap<Name, Host>,
     selections: &Selections,
@@ -65,8 +71,8 @@ pub(crate) fn carried(
         .collect()
 }
 
-/// The sealed files one host carries: the placements of its selections that
-/// land on it.
+/// Returns the sealed files one host carries: the placements of its selections
+/// that land on it.
 fn sealed<'a>(host: &'a Host, selections: &'a Selections) -> impl Iterator<Item = &'a str> {
     host.selected()
         .filter_map(|selected| {

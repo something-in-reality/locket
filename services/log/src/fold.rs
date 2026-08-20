@@ -3,6 +3,7 @@
 //! `publish` is the other verb.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -20,8 +21,11 @@ use crate::{Log, Record};
 /// delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
+    /// The replay reached the head the read began on.
     ReplayComplete,
+    /// A batch of live records folded in.
     Batch,
+    /// [`Fold::follow`]'s pace fired with nothing new.
     Tick,
 }
 
@@ -52,7 +56,18 @@ pub struct Fold<S> {
     registrations: Vec<Registration<S>>,
 }
 
+/// Prints the registered topics: a handler is a closure, which carries no
+/// `Debug`, and the state is not bound to one.
+impl<S> fmt::Debug for Fold<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fold")
+            .field("topics", &self.topics())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S> Fold<S> {
+    /// Returns a fold over `state` with no topics registered.
     pub fn new(state: S) -> Self {
         Self {
             state,
@@ -61,6 +76,7 @@ impl<S> Fold<S> {
     }
 
     /// Folds `M`'s topic into the state.
+    #[must_use]
     pub fn on<M: Payload>(
         mut self,
         mut fold: impl FnMut(&mut S, Record<M>) + Send + 'static,
@@ -83,9 +99,11 @@ impl<S> Fold<S> {
         self
     }
 
-    /// Every registered topic from offset zero to the head this call began
-    /// on, folded in. The bounded read: the state derived from what the log
-    /// holds now, and from nothing that lands while it is being read.
+    /// Folds in every registered topic from offset zero to the head this
+    /// call began on.
+    ///
+    /// The bounded read: the state derived from what the log holds now, and
+    /// from nothing that lands while it is being read.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
         self.ready()?;
         for topic in self.topics() {
@@ -95,7 +113,7 @@ impl<S> Fold<S> {
         Ok(self.state)
     }
 
-    /// [`replay`](Fold::replay), then keep folding as facts land, forever.
+    /// Replays, then keeps folding as facts land, forever.
     ///
     /// `derive` runs once when the replay reaches the head, once after every
     /// batch — a batch folds whole, so a fact superseded inside one never
@@ -164,10 +182,12 @@ impl<S> Fold<S> {
         }
     }
 
-    /// Whether this is a fold a read can run: at least one topic, and one
-    /// handler per topic. Two handlers claiming one topic is a construction
-    /// error, refused here rather than resolved by table order — the mesh's
-    /// ALPN table refuses the same way.
+    /// Refuses a fold no read can run: it takes at least one topic, and one
+    /// handler per topic.
+    ///
+    /// Two handlers claiming one topic is a construction error, refused here
+    /// rather than resolved by table order — the mesh's ALPN table refuses
+    /// the same way.
     fn ready(&self) -> Result<()> {
         if self.registrations.is_empty() {
             bail!("expected at least one topic, found a fold with no handlers");
@@ -184,13 +204,16 @@ impl<S> Fold<S> {
         Ok(())
     }
 
-    /// The registered topics, in registration order.
+    /// Returns the registered topics, in registration order.
     fn topics(&self) -> Vec<&'static str> {
         self.registrations.iter().map(|r| r.topic).collect()
     }
 
+    /// Folds every record in.
     fn fold(&mut self, records: Vec<Record>) {
-        records.into_iter().for_each(|record| self.apply(record));
+        for record in records {
+            self.apply(record);
+        }
     }
 
     /// Dispatches on the topic: it is the whole of the routing, because a
@@ -225,26 +248,30 @@ impl<T> Default for Latest<T> {
 }
 
 impl<T> Latest<T> {
-    /// Fold one record in. The record at the highest offset wins, and one
-    /// redelivered at the offset it already stands at folds to itself.
+    /// Folds one record in.
+    ///
+    /// The record at the highest offset wins, and one redelivered at the
+    /// offset it already stands at folds to itself.
     pub fn observe(&mut self, offset: u64, value: T) {
         if self.0.as_ref().is_none_or(|(have, _)| offset >= *have) {
             self.0 = Some((offset, value));
         }
     }
 
-    /// The newest value, absent while the log holds no record for it.
+    /// Returns the newest value, absent while the log holds no record for
+    /// it.
     pub fn get(&self) -> Option<&T> {
         self.0.as_ref().map(|(_, value)| value)
     }
 
-    /// Where the newest value sits on its topic.
+    /// Returns where the newest value sits on its topic.
     pub fn offset(&self) -> Option<u64> {
         self.0.as_ref().map(|(offset, _)| *offset)
     }
 }
 
-/// The error a shrunken tail set is, naming how many tails stopped arriving.
+/// Returns the error a shrunken tail set is, naming how many tails stopped
+/// arriving.
 fn ended(tails: usize, alive: usize) -> anyhow::Error {
     anyhow::anyhow!(
         "expected {tails} log tails, found {alive} — {} stopped arriving",
@@ -263,10 +290,12 @@ mod tests {
     use super::*;
     use crate::fixture;
 
+    /// Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
+    /// Returns a Deploy event placing `host` on `rev`.
     fn deploy(host: u8, rev: &str) -> Event {
         Deploy {
             endpoint: endpoint(host).as_bytes().to_vec(),
@@ -280,6 +309,7 @@ mod tests {
         .into()
     }
 
+    /// Returns a path fact for the store path `store_hash` names.
     fn path_info(store_hash: &str) -> PathInfo {
         PathInfo {
             store_path: format!("/nix/store/{store_hash}-hi"),
@@ -293,6 +323,7 @@ mod tests {
         }
     }
 
+    /// Returns a record on `topic` at `offset`, carrying `payload`.
     fn record(topic: &str, offset: u64, payload: Vec<u8>, content_type: &str) -> Record {
         Record {
             topic: topic.into(),
@@ -307,6 +338,7 @@ mod tests {
     /// event topic folds a Deploy to.
     type Newest = BTreeMap<EndpointId, (u64, String)>;
 
+    /// Returns the fold that keeps the newest system per host.
     fn newest() -> Fold<Newest> {
         Fold::new(Newest::new()).on::<Event>(|seen: &mut Newest, record| {
             match record.payload.kind {
@@ -399,7 +431,7 @@ mod tests {
                 }
             })
             .on::<PathInfo>(|(_, paths): &mut (Newest, Vec<String>), record| {
-                paths.push(record.payload.store_hash)
+                paths.push(record.payload.store_hash);
             });
         fold.fold(vec![
             // A payload that is not the message the topic carries.
@@ -467,6 +499,7 @@ mod tests {
         assert_eq!(ordered.state[&endpoint(1)].1, "/nix/store/rev-2-toplevel");
     }
 
+    /// Returns a handle on `broker`.
     async fn scratch(broker: &fixture::Broker) -> Log {
         Log::open(broker.at()).await.unwrap()
     }
@@ -491,11 +524,11 @@ mod tests {
 
         let (paths, deployed) = Fold::new((Vec::new(), Vec::new()))
             .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
-                paths.push(record.payload.store_hash)
+                paths.push(record.payload.store_hash);
             })
             .on::<Event>(
                 |(_, deployed): &mut (Vec<String>, Vec<EndpointId>), record| {
-                    deployed_endpoints(deployed, record)
+                    deployed_endpoints(deployed, record);
                 },
             )
             .replay(&log)
@@ -518,7 +551,7 @@ mod tests {
         let publisher = scratch(&broker).await;
         let feed = tokio::spawn(async move {
             for host in [2, 3] {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 publisher.publish(&deploy(host, "rev-1")).await?;
             }
             anyhow::Ok(())
@@ -560,8 +593,8 @@ mod tests {
         feed.await.unwrap().unwrap();
     }
 
-    /// Every Deploy's endpoint, in log order — the handler the replay and
-    /// follow tests share.
+    /// Folds every Deploy's endpoint in, in log order — the handler the
+    /// replay and follow tests share.
     fn deployed_endpoints(seen: &mut Vec<EndpointId>, record: Record<Event>) {
         match record.payload.kind {
             Some(event::Kind::Deploy(deploy)) => {

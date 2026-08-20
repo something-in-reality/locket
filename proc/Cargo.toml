@@ -3,6 +3,9 @@ name = "proc"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 # On top of the workspace spelling: `process` for the child, `io-util` for the
 # line readers behind `stream`.

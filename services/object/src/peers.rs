@@ -16,8 +16,9 @@ pub struct Peers {
 }
 
 impl Peers {
-    /// The object hosts a [`Topology`] names, read against `local_id`.
-    pub fn of(topology: &Topology, local_id: EndpointId) -> Result<Self> {
+    /// Returns the object hosts a [`Topology`] names, read against
+    /// `local_id`.
+    pub fn new(topology: &Topology, local_id: EndpointId) -> Result<Self> {
         Ok(Self::among(
             topology
                 .object_endpoints()?
@@ -27,9 +28,11 @@ impl Peers {
         ))
     }
 
-    /// The same read over an explicit list; [`of`](Peers::of) is the wire's
-    /// spelling of it. An address carrying more than an id is the caller's to
-    /// supply and this crate's to use verbatim.
+    /// Returns the same read over an explicit list; [`new`](Peers::new) is
+    /// the wire's spelling of it.
+    ///
+    /// An address carrying more than an id is the caller's to supply and this
+    /// crate's to use verbatim.
     pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, local_id: EndpointId) -> Self {
         let mut peers = Self::default();
         for host in hosts {
@@ -42,14 +45,15 @@ impl Peers {
         peers
     }
 
-    /// Whether this host runs the object service — read from its own presence
-    /// in the host list, never a flag of its own.
+    /// Returns whether this host runs the object service — read from its own
+    /// presence in the host list, never a flag of its own.
     pub fn hosting(&self) -> bool {
         self.hosting
     }
 
-    /// The hosts to ask, in declaration order. Empty, a blob this host lacks
-    /// is simply one it does not have.
+    /// Returns the hosts to ask, in declaration order.
+    ///
+    /// Empty, a blob this host lacks is simply one it does not have.
     pub fn others(&self) -> &[EndpointAddr] {
         &self.others
     }
@@ -59,6 +63,7 @@ impl Peers {
 mod tests {
     use super::*;
 
+    /// Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
@@ -67,8 +72,8 @@ mod tests {
     /// asked. Order is the declaration's.
     #[test]
     fn a_host_reads_its_own_role_out_of_the_host_list() {
-        let peers = Peers::of(
-            &Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
+        let peers = Peers::new(
+            &Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
             endpoint(3),
         )
         .unwrap();
@@ -78,8 +83,8 @@ mod tests {
             [endpoint(2)]
         );
 
-        let peers = Peers::of(
-            &Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
+        let peers = Peers::new(
+            &Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
             endpoint(1),
         )
         .unwrap();
@@ -93,6 +98,6 @@ mod tests {
             log: vec![],
             object: vec![vec![7; 31]],
         };
-        assert!(Peers::of(&topology, endpoint(1)).is_err());
+        assert!(Peers::new(&topology, endpoint(1)).is_err());
     }
 }

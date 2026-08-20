@@ -3,6 +3,9 @@ name = "build"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 # The one cipher systemd's encrypted credential is defined in. `getrandom` is
 # off with the rest of the defaults: the IV is derived from what it covers, so

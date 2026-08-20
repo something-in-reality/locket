@@ -28,8 +28,8 @@ pub(crate) enum Architecture {
 }
 
 impl Architecture {
-    /// The nix double a `[nixos.hosts]` entry builds for: the architecture on
-    /// Linux, derived and never written down.
+    /// Returns the nix double a `[nixos.hosts]` entry builds for: the
+    /// architecture on Linux, derived and never written down.
     pub(crate) fn linux_double(self) -> &'static str {
         match self {
             Architecture::X86_64 => "x86_64-linux",
@@ -93,8 +93,8 @@ pub(crate) struct Services {
 }
 
 impl Services {
-    /// The hosts a service is declared on, or `None` where the cluster does
-    /// not declare it.
+    /// Returns the hosts a service is declared on, or `None` where the cluster
+    /// does not declare it.
     fn hosts(&self, service: Service) -> Option<&[Name]> {
         match service {
             Service::Log => self.log.as_ref().map(|s| s.hosts.as_slice()),
@@ -111,10 +111,10 @@ pub(crate) struct ServiceDecl {
     pub(crate) hosts: Vec<Name>,
 }
 
-/// The widest retention window a cluster may state, in days — ten years. The
+/// The longest retention window a cluster may state, in days — ten years. The
 /// collector holds the window as microseconds in a `u64`, which a window past
 /// 213,503 days overflows into an arbitrarily short one.
-const GRACE_DAYS_WIDEST: u32 = 3650;
+const GRACE_DAYS_MAX: u32 = 3650;
 
 /// `object = { hosts, grace-days }` — the durable replicas and the days a
 /// tombstoned object lingers before collection. The window is a policy the
@@ -188,9 +188,10 @@ impl Selects for NixosHost {
 }
 
 impl NixosHost {
-    /// Whether the host's selections place a tree-relative `src` on it. Pure
-    /// in the declaration and the path, so it answers for a file being sealed
-    /// for the first time — before any lock has walked it.
+    /// Returns whether the host's selections place a tree-relative `src` on it.
+    ///
+    /// Pure in the declaration and the path, so it answers for a file being
+    /// sealed for the first time — before any lock has walked it.
     pub(crate) fn places(&self, src: &Path) -> bool {
         self.selected().any(|selected| {
             let unit = Path::new(selected.root.as_str()).join(selected.name.as_str());
@@ -224,14 +225,14 @@ struct EmbeddedHost {
     architecture: String,
 }
 
-/// The first name that appears twice.
+/// Returns the first name that appears twice.
 fn first_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen = std::collections::BTreeSet::new();
     names.into_iter().find(|name| !seen.insert(*name))
 }
 
 impl Manifest {
-    /// The declaration in `dir`, the cluster directory.
+    /// Reads the declaration in `dir`, the cluster directory.
     pub(crate) fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(MANIFEST);
         let text = std::fs::read_to_string(&path)
@@ -245,50 +246,45 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// The nixpkgs branch the cluster declares — the one manifest value a
-    /// resolution is made from, read by the verb that resolves it.
+    /// Returns the nixpkgs branch the cluster declares — the one manifest
+    /// value a resolution is made from, read by the verb that resolves it.
     pub(crate) fn nixpkgs(&self) -> &str {
         &self.cluster.nixpkgs
     }
 
-    /// Each service the declaration runs, with its hosts.
+    /// Returns each service the declaration runs, with its hosts.
     fn declared_services(&self) -> impl Iterator<Item = (Service, &[Name])> {
         Service::ALL
             .into_iter()
             .filter_map(|service| self.cluster.services.hosts(service).map(|h| (service, h)))
     }
 
-    /// Invariants the types can't express alone: relations between fields.
+    /// Holds the invariants the types cannot express alone: relations between
+    /// fields.
     fn validate(&self) -> Result<()> {
         if self.apps.is_some() {
-            bail!(
-                "cluster.toml declares [apps]; apps: not implemented — remove the section, \
-                 then re-run"
-            );
+            bail!("cluster.toml declares [apps]; apps: not implemented");
         }
         if self.cluster.app_services.is_some() {
             bail!(
                 "cluster.toml declares [cluster.app-services]; app-services back apps, and \
-                 apps: not implemented — remove the section, then re-run"
+                 apps: not implemented"
             );
         }
         if self.cluster.relay.is_some() {
             bail!(
                 "cluster.toml names a relay; relay: not implemented and the mesh uses n0's \
-                 default relays — remove the key, then re-run"
+                 default relays"
             );
         }
         if self.cluster.nixpkgs.trim().is_empty() {
-            bail!("[cluster] nixpkgs is empty — name the branch the hosts build from, then re-run");
+            bail!("[cluster] nixpkgs is empty; it names the branch the hosts build from");
         }
         if self.cluster.repo.trim().is_empty() {
-            bail!("[cluster] repo is empty — name the data repo's git url, then re-run");
+            bail!("[cluster] repo is empty; it names the data repo's git url");
         }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
-            bail!(
-                "cluster.toml declares no hosts; a cluster is the hosts it names — add a \
-                 [nixos.hosts.<name>] table, then re-run"
-            );
+            bail!("cluster.toml declares no hosts; a cluster is the hosts it names");
         }
         if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
             self.embedded
@@ -298,7 +294,7 @@ impl Manifest {
         }) {
             bail!(
                 "`{name}` is declared in both [nixos.hosts] and [embedded.hosts]; a host \
-                 belongs to one — drop the declaration that does not apply, then re-run"
+                 belongs to one"
             );
         }
         if let Some(object) = &self.cluster.services.object {
@@ -306,40 +302,36 @@ impl Manifest {
                 bail!(
                     "[cluster.services.object] declares `grace-days = 0`; the builder's \
                      durability wait is bounded by the grace window and a zero window deadlocks \
-                     it — declare at least 1, then re-run"
+                     it"
                 );
             }
-            if object.grace_days > GRACE_DAYS_WIDEST {
+            if object.grace_days > GRACE_DAYS_MAX {
                 bail!(
-                    "[cluster.services.object] declares `grace-days = {}`; the collector holds \
-                     the window in microseconds and a wider one wraps to a window shorter than \
-                     the one declared — declare at most {GRACE_DAYS_WIDEST}, then re-run",
+                    "[cluster.services.object] declares `grace-days = {}`; the longest window \
+                     the collector holds in microseconds is {GRACE_DAYS_MAX}",
                     object.grace_days
                 );
             }
         }
         for (service, hosts) in self.declared_services() {
             if hosts.is_empty() {
-                bail!(
-                    "service `{service}` names no host; a declared service runs somewhere — \
-                     name a host, or drop the service, then re-run"
-                );
+                bail!("service `{service}` names no host; a declared service runs somewhere");
             }
             if !service.replicated() && hosts.len() > 1 {
                 bail!(
                     "service `{service}` names {} hosts; multiple hosts for {service}: not \
-                     implemented — name exactly one, then re-run",
+                     implemented",
                     hosts.len()
                 );
             }
-            if let Some(dup) = first_duplicate(hosts.iter().map(|h| h.as_str())) {
-                bail!("service `{service}` names `{dup}` twice — list each host once, then re-run");
+            if let Some(dup) = first_duplicate(hosts.iter().map(Name::as_str)) {
+                bail!("service `{service}` names `{dup}` twice; a service lists each host once");
             }
             for host in hosts {
                 if !self.nixos.hosts.contains_key(host.as_str()) {
                     bail!(
                         "service `{service}` names host `{host}` and [nixos.hosts] declares no \
-                         such host — declare it, or name one that is declared, then re-run"
+                         such host"
                     );
                 }
             }
@@ -347,10 +339,7 @@ impl Manifest {
         for (host, decl) in &self.nixos.hosts {
             for root in Root::ALL {
                 if let Some(dup) = first_duplicate(decl.names(root).map(RootName::as_str)) {
-                    bail!(
-                        "host `{host}`: {root} lists `{dup}` twice — list each name once, then \
-                         re-run"
-                    );
+                    bail!("host `{host}`: {root} lists `{dup}` twice; a host lists each name once");
                 }
             }
         }
@@ -436,11 +425,11 @@ mod tests {
                 assert_eq!(fields["machine-type"], "e2-small");
                 assert!(!fields.contains_key("disk-gb"), "the minimum is optional");
             }
-            other => panic!("parsed {other:?}"),
+            other @ Location::Metal => panic!("parsed {other:?}"),
         }
         match &m.nixos.hosts["builder-1"].location {
             Location::Cloud { fields, .. } => assert_eq!(fields["disk-gb"], "100"),
-            other => panic!("parsed {other:?}"),
+            other @ Location::Metal => panic!("parsed {other:?}"),
         }
     }
 
@@ -462,7 +451,7 @@ mod tests {
         .unwrap_err();
         let err = format!("{err:#}");
         assert!(err.contains("top-level only"), "{err}");
-        assert!(err.contains("named group"), "{err}");
+        assert!(err.contains("unnamed set"), "{err}");
     }
 
     /// The reserved slots parse and refuse by name: a declaration reaching for
@@ -702,12 +691,12 @@ mod tests {
         };
         for (object, named) in [
             (r#"{ hosts = ["a"] }"#, "grace-days"),
-            (r#"{ hosts = ["a"], grace-days = 0 }"#, "at least 1"),
-            (r#"{ hosts = ["a"], grace-days = 3651 }"#, "at most 3650"),
             (
-                r#"{ hosts = ["a"], grace-days = 4294967295 }"#,
-                "at most 3650",
+                r#"{ hosts = ["a"], grace-days = 0 }"#,
+                "a zero window deadlocks",
             ),
+            (r#"{ hosts = ["a"], grace-days = 3651 }"#, "is 3650"),
+            (r#"{ hosts = ["a"], grace-days = 4294967295 }"#, "is 3650"),
         ] {
             let err = format!("{:#}", Manifest::parse(&cluster(object)).unwrap_err());
             assert!(err.contains(named), "{err}");

@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 /// How long a switch — realise, profile, activate — may run before systemd
 /// fails it as `timeout`: generous for a whole system pulled over a slow
 /// wire, finite for a hung one, which the retry tick then re-derives.
-const SWITCH_DEADLINE: Duration = Duration::from_secs(60 * 60);
+const SWITCH_DEADLINE: Duration = Duration::from_hours(1);
 
 /// How many journal lines are carried into a Failed detail.
 const JOURNAL_TAIL: u32 = 15;
@@ -32,26 +32,29 @@ const UNIT_GLOB: &str = "belmont-switch-*.service";
 /// that disagree either make genesis due on every boot (a full
 /// `switch-to-configuration boot` before the mesh binds) or never due (store
 /// paths never enter the nix db, and every Deploy publishes Failed forever).
-pub const PROFILE: &str = "/nix/var/nix/profiles/system";
+pub(crate) const PROFILE: &str = "/nix/var/nix/profiles/system";
 
 /// The `LoadState` of a name the manager holds no unit under. Every other
 /// answer is a unit in hand, whatever state it is in.
 const NOT_FOUND: &str = "not-found";
 
-/// The switch: realise the closure, record the generation, activate —
-/// every deploy takes the same steps. This is the body of the
-/// `belmont-nixos switch` subcommand, so the daemon that launched the unit
-/// is free to die under the activation it asked for.
-pub fn apply(toplevel: &Path) -> Result<()> {
+/// Realises the closure, records the generation and activates — every deploy
+/// takes the same steps.
+///
+/// This is the body of the `belmont-nixos switch` subcommand, so the daemon
+/// that launched the unit is free to die under the activation it asked for.
+pub(crate) fn apply(toplevel: &Path) -> Result<()> {
     realise(toplevel)?;
     set_profile(toplevel)?;
     switch_to(toplevel, false)
 }
 
-/// Register a shipped closure with nix — `nix-store --load-db`, fed the
-/// registration the pool carries. Additive: paths already registered stay
-/// registered, so replaying it costs nothing.
-pub fn register(registration: File) -> Result<()> {
+/// Registers a shipped closure with nix — `nix-store --load-db`, fed the
+/// registration the pool carries.
+///
+/// Additive: paths already registered stay registered, so replaying it costs
+/// nothing.
+pub(crate) fn register(registration: File) -> Result<()> {
     run(
         Command::new("nix-store")
             .arg("--load-db")
@@ -60,7 +63,7 @@ pub fn register(registration: File) -> Result<()> {
     )
 }
 
-/// Ensure `toplevel` is present in the local store, substituting when it is
+/// Ensures `toplevel` is present in the local store, substituting when it is
 /// not — the fetch: nix queries its substituters, and the first is this
 /// daemon's own loopback cache, which reads through the mesh.
 fn realise(toplevel: &Path) -> Result<()> {
@@ -73,10 +76,10 @@ fn realise(toplevel: &Path) -> Result<()> {
     )
 }
 
-/// Record the generation: the system profile is what makes a closure this
+/// Records the generation: the system profile is what makes a closure this
 /// machine's own — boot entries render from it, and its presence is the mark
 /// genesis reads.
-pub fn set_profile(toplevel: &Path) -> Result<()> {
+pub(crate) fn set_profile(toplevel: &Path) -> Result<()> {
     run(
         Command::new("nix-env")
             .args(["--profile", PROFILE, "--set"])
@@ -85,11 +88,13 @@ pub fn set_profile(toplevel: &Path) -> Result<()> {
     )
 }
 
-/// Switch into the configuration. `install_bootloader` is genesis's ask —
-/// NixOS's own switch for an ESP that has never held the loader; every later
-/// switch updates what genesis installed. Safe to run before any generation
-/// exists: systemd-boot's auto-entries still reach the removable-path UKI.
-pub fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
+/// Switches into the configuration.
+///
+/// `install_bootloader` is genesis's ask — NixOS's own switch for an ESP that
+/// has never held the loader; every later switch updates what genesis
+/// installed. Safe to run before any generation exists: systemd-boot's
+/// auto-entries still reach the removable-path UKI.
+pub(crate) fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
     let mut cmd = Command::new(toplevel.join("bin/switch-to-configuration"));
     cmd.arg("switch");
     if install_bootloader {
@@ -98,7 +103,7 @@ pub fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
     run(&mut cmd, "switch-to-configuration")
 }
 
-/// Run to completion with output inherited — the journal is where a switch
+/// Runs to completion with output inherited — the journal is where a switch
 /// logs — bailing on a nonzero exit.
 fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
@@ -115,7 +120,9 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
 /// One read of the switch units — the observable state of the transient
 /// attempt, from which a pass derives what to publish and whether to act.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SwitchStatus {
+pub(crate) struct SwitchStatus {
+    // The three observations a pass derives from, each read from the same
+    // `list-units` answer.
     /// A switch unit is running — the system is mid-mutation; the pass
     /// returns without acting and the next pass reads the outcome.
     pub running: bool,
@@ -132,10 +139,17 @@ pub struct SwitchStatus {
 /// one read of the switch attempt for a closure, the sweep of dead attempts,
 /// the start of one. [`Systemd`] is the real one; a pass test substitutes its
 /// own.
-pub trait Switch: Send + Sync {
+pub(crate) trait Switch: Send + Sync {
+    /// Returns the generation the machine is running.
     fn current(&self) -> Option<PathBuf>;
+
+    /// Returns one read of the switch attempt for `closure`.
     fn status(&self, closure: &Path) -> impl Future<Output = Result<SwitchStatus>> + Send;
+
+    /// Clears every dead switch attempt from the manager's memory.
     fn sweep(&self) -> impl Future<Output = Result<()>> + Send;
+
+    /// Starts the switch to `closure`.
     fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
 }
 
@@ -159,21 +173,24 @@ pub trait Switch: Send + Sync {
 /// transient unit survives the activation it performs; and a lingering
 /// failed unit turns every later activation's exit code to 4, which is why a
 /// converged pass sweeps failed instances too.
-pub struct Systemd;
+#[derive(Debug)]
+pub(crate) struct Systemd;
 
 impl Switch for Systemd {
-    /// The generation the machine is running, by observation — `None` when
-    /// the question cannot be answered.
+    /// Returns the generation the machine is running, by observation —
+    /// `None` when the question cannot be answered.
     fn current(&self) -> Option<PathBuf> {
         std::fs::read_link("/run/current-system").ok()
     }
 
+    /// Returns one read of the switch attempt for `closure`.
+    ///
     /// One `list-units` over the switch glob decides everything cheap; the
-    /// asked unit failing is the one case that reads deeper — its result
-    /// and journal tail, gathered before any sweep destroys them. Every
-    /// loaded unit that has not failed reads as running: `--no-block`
-    /// leaves the just-enqueued unit `inactive` with a pending job for a
-    /// moment, and a pass landing in that window returns without acting.
+    /// asked unit failing is the one case that reads deeper — its result and
+    /// journal tail, gathered before any sweep destroys them. Every loaded
+    /// unit that has not failed reads as running: `--no-block` leaves the
+    /// just-enqueued unit `inactive` with a pending job for a moment, and a
+    /// pass landing in that window returns without acting.
     async fn status(&self, closure: &Path) -> Result<SwitchStatus> {
         let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
             .await
@@ -195,9 +212,10 @@ impl Switch for Systemd {
         Ok(status)
     }
 
-    /// Clear every dead switch attempt from the manager's memory. The glob
-    /// matches in-memory units only and matching nothing is silent success,
-    /// so the sweep is idempotent; a running unit is untouched by
+    /// Clears every dead switch attempt from the manager's memory.
+    ///
+    /// The glob matches in-memory units only and matching nothing is silent
+    /// success, so the sweep is idempotent; a running unit is untouched by
     /// `reset-failed`.
     async fn sweep(&self) -> Result<()> {
         systemctl(&["reset-failed", UNIT_GLOB])
@@ -206,10 +224,11 @@ impl Switch for Systemd {
         Ok(())
     }
 
-    /// Sweep, then hand the switch to PID 1: this binary's own `switch`
+    /// Sweeps, then hands the switch to PID 1: this binary's own `switch`
     /// subcommand as a transient unit the daemon does not parent, named for
-    /// the closure so the restarted daemon finds the attempt it left. A
-    /// unit already loaded under that name is an attempt already in hand —
+    /// the closure so the restarted daemon finds the attempt it left.
+    ///
+    /// A unit already loaded under that name is an attempt already in hand —
     /// success, since the pass and the enqueue can race by a moment.
     async fn start(&self, closure: &Path) -> Result<()> {
         self.sweep().await?;
@@ -262,7 +281,7 @@ impl Switch for Systemd {
     }
 }
 
-/// One systemctl invocation's stdout, nonzero exits refused by name.
+/// Returns one systemctl invocation's stdout, nonzero exits refused by name.
 async fn systemctl(args: &[&str]) -> Result<String> {
     let output = tokio::process::Command::new("systemctl")
         .args(args)
@@ -280,9 +299,11 @@ async fn systemctl(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The failed unit's diagnostics: its result properties and the journal's
-/// tail from the newest invocation. Best-effort by design — a machine that
-/// cannot read them still reports the failure itself.
+/// Returns the failed unit's diagnostics: its result properties and the
+/// journal's tail from the newest invocation.
+///
+/// Best-effort by design — a machine that cannot read them still reports the
+/// failure itself.
 async fn failure_detail(unit: &str) -> String {
     let shown = systemctl(&[
         "show",
@@ -314,19 +335,21 @@ async fn failure_detail(unit: &str) -> String {
     ))
 }
 
-/// Whether a `systemctl show --property=LoadState` reports a unit the
-/// manager holds. Asking is free of consequence: a name never loaded
-/// answers [`NOT_FOUND`], and the stub that answer leaves behind is pristine
-/// — `systemd-run` still takes the name afterwards. A systemctl that
-/// answered nothing at all claims nothing.
+/// Returns whether a `systemctl show --property=LoadState` reports a unit
+/// the manager holds.
+///
+/// Asking is free of consequence: a name never loaded answers [`NOT_FOUND`],
+/// and the stub that answer leaves behind is pristine — `systemd-run` still
+/// takes the name afterwards. A systemctl that answered nothing at all claims
+/// nothing.
 fn loaded(shown: &str) -> bool {
     parse_show(shown)
         .get("LoadState")
         .is_some_and(|state| state != NOT_FOUND)
 }
 
-/// The unit a closure's switch runs as — named by the store hash, so a
-/// restarted daemon finds the attempt its predecessor left, and two
+/// Returns the unit a closure's switch runs as — named by the store hash, so
+/// a restarted daemon finds the attempt its predecessor left, and two
 /// closures' attempts can never be confused for one another.
 fn unit_name(closure: &Path) -> String {
     let base = closure
@@ -337,9 +360,10 @@ fn unit_name(closure: &Path) -> String {
     format!("belmont-switch-{hash}.service")
 }
 
-/// `list-units --plain --no-legend` rows to (unit, active). The columns are
-/// UNIT LOAD ACTIVE SUB…, whitespace-split, stable whether or not the job
-/// column appears behind them.
+/// Returns `list-units --plain --no-legend` rows as (unit, active).
+///
+/// The columns are UNIT LOAD ACTIVE SUB…, whitespace-split, stable whether or
+/// not the job column appears behind them.
 fn parse_units(listing: &str) -> Vec<(String, String)> {
     listing
         .lines()
@@ -353,7 +377,7 @@ fn parse_units(listing: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `systemctl show` output: one Key=Value per line.
+/// Returns `systemctl show` output read as one `Key=Value` per line.
 fn parse_show(shown: &str) -> BTreeMap<String, String> {
     shown
         .lines()
@@ -362,7 +386,7 @@ fn parse_show(shown: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Cap a detail at [`DETAIL_MAX`], keeping the newest end — the journal's
+/// Caps a detail at [`DETAIL_MAX`], keeping the newest end — the journal's
 /// last lines are where a failure names itself.
 fn truncate_detail(detail: &str) -> String {
     let over = detail.len().saturating_sub(DETAIL_MAX);

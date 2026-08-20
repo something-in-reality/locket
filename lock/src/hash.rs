@@ -14,13 +14,24 @@ const PREFIX: &str = "blake3-";
 
 /// A BLAKE3 digest: `blake3-` and 64 hex characters as the lock writes it, the
 /// 32 bytes themselves once parsed.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hash([u8; 32]);
 
 impl Hash {
-    /// The content address of `bytes` — what a sealed blob is committed,
-    /// ingested and fetched under.
+    /// Returns the content address of `bytes` — what a sealed blob is
+    /// committed, ingested and fetched under.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lock::Hash;
+    ///
+    /// let address = Hash::of(b"a sealed blob");
+    /// assert_eq!(address, address.to_string().parse()?);
+    /// # Ok::<(), anyhow::Error>(())
+    /// ```
+    #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
         Hash(*blake3::hash(bytes).as_bytes())
     }
@@ -29,15 +40,17 @@ impl Hash {
         Hash(*digest)
     }
 
-    /// The digest itself.
+    /// Returns the digest itself.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
-/// One length-prefixed field of a hash, under the prefix a content hash is
-/// written with, so no pair of inputs hashes alike by running one field into
-/// the next. The one spelling every hash in the crate is composed from.
+/// Absorbs one length-prefixed field of a hash.
+///
+/// The length prefix keeps no pair of inputs hashing alike by running one
+/// field into the next. The one spelling every hash in the crate is composed
+/// from.
 pub(crate) fn field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(&(bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
@@ -50,10 +63,7 @@ impl FromStr for Hash {
         let mut bytes = [0u8; 32];
         let digest = text.strip_prefix(PREFIX).unwrap_or_default();
         if hex::decode_to_slice(digest, &mut bytes).is_err() {
-            bail!(
-                "`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters — re-author \
-                 the lock, then re-run"
-            );
+            bail!("`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters");
         }
         Ok(Hash(bytes))
     }

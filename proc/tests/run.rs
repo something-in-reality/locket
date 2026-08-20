@@ -229,7 +229,7 @@ async fn a_dropped_run_kills_its_child() {
             .stream()
             .expect("spawn"),
     );
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(
         !dir.path().join("marker").exists(),
         "the child outlived its handle"

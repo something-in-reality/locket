@@ -23,6 +23,33 @@ version = "0.17.0"
 [workspace.metadata.crane]
 name = "belmont"
 
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+doc_markdown = "warn"
+wildcard_enum_match_arm = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+# 48 of 53 sites return `anyhow::Result`, whose message is the error's
+# documentation; a `# Errors` section can only restate the refusal.
+missing_errors_doc = "allow"
+# `#[must_use]` on every borrowing accessor is noise; C-MUST-USE asks for it
+# where discarding the value is a bug, which `return_self_not_must_use` catches.
+must_use_candidate = "allow"
+# Fires on domain pairs the vocabulary fixes (`digest`/`digests`); renaming to
+# satisfy it fights the naming rule.
+similar_names = "allow"
+
 [workspace.dependencies]
 build = { path = "build" }
 builder = { path = "services/builder" }
