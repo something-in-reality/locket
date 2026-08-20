@@ -10,6 +10,7 @@ futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+identity.workspace = true
 iroh-blobs.workspace = true
 mesh = { path = "../../mesh" }
 protocol.workspace = true

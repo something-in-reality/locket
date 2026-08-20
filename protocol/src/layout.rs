@@ -8,13 +8,58 @@
 //! translation.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// The ESP's GPT label.
-pub const ESP: &str = "esp";
-/// The pool's GPT label — the one partition that holds state.
-pub const POOL: &str = "pool";
+/// A partition's GPT label: the ESP the firmware reads, and the pool — the
+/// one partition that holds state. Both sides address a section by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Label {
+    Esp,
+    Pool,
+}
+
+/// The filesystem repart formats a partition with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Vfat,
+    Ext4,
+}
+
+impl Label {
+    /// The label as repart writes it and the GPT entry names it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Label::Esp => "esp",
+            Label::Pool => "pool",
+        }
+    }
+}
+
+impl Format {
+    /// The filesystem as repart and mkfs name it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Format::Vfat => "vfat",
+            Format::Ext4 => "ext4",
+        }
+    }
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for Format {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// The whole disk: `[Partition]` sections keyed by definition name. repart
 /// reads definitions in file-name order and matches them against what the
@@ -31,9 +76,9 @@ pub struct Layout {
 pub struct Partition {
     /// repart's partition type: `esp`, `linux-generic`.
     pub r#type: String,
-    /// The filesystem repart formats: `vfat`, `ext4`.
-    pub format: String,
-    pub label: String,
+    /// The filesystem repart formats the partition with.
+    pub format: Format,
+    pub label: Label,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_min_bytes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,16 +101,16 @@ impl Layout {
     pub fn declared() -> Self {
         let esp = Partition {
             r#type: "esp".into(),
-            format: "vfat".into(),
-            label: ESP.into(),
+            format: Format::Vfat,
+            label: Label::Esp,
             size_min_bytes: Some("1G".into()),
             size_max_bytes: Some("1G".into()),
             make_directories: Vec::new(),
         };
         let pool = Partition {
             r#type: "linux-generic".into(),
-            format: "ext4".into(),
-            label: POOL.into(),
+            format: Format::Ext4,
+            label: Label::Pool,
             size_min_bytes: None,
             size_max_bytes: None,
             // The bind sources: stage 1 mounts over these before anything
@@ -73,18 +118,13 @@ impl Layout {
             // nothing at all.
             make_directories: vec!["/nix/var".into(), "/persist".into()],
         };
-        let layout = Layout {
+        Layout {
             partitions: BTreeMap::from([("10-esp".into(), esp), ("20-pool".into(), pool)]),
-        };
-        assert!(
-            layout.pool_states_directories(),
-            "a declared pool states the directories it is formatted with"
-        );
-        layout
+        }
     }
 
     /// The section labelled `label`, when the layout carries one.
-    pub fn partition(&self, label: &str) -> Option<&Partition> {
+    pub fn partition(&self, label: Label) -> Option<&Partition> {
         self.partitions.values().find(|p| p.label == label)
     }
 
@@ -92,11 +132,11 @@ impl Layout {
     /// `MakeDirectories` serializes only when it holds something, so a pool
     /// stating none reaches the module that mounts it as an absent key — and an
     /// absent key there splits into one empty directory name, which is a pool
-    /// with neither bind source and a machine that gets as far as stage 1. The
-    /// authoring side above holds the invariant; a layout with no pool at all
-    /// states none and needs none.
+    /// with neither bind source and a machine that gets as far as stage 1. A
+    /// layout with no pool at all states none and needs none.
+    #[cfg(test)]
     fn pool_states_directories(&self) -> bool {
-        self.partition(POOL)
+        self.partition(Label::Pool)
             .is_none_or(|pool| !pool.make_directories.is_empty())
     }
 }
@@ -169,7 +209,7 @@ mod tests {
         empty
             .partitions
             .values_mut()
-            .filter(|p| p.label == POOL)
+            .filter(|p| p.label == Label::Pool)
             .for_each(|pool| pool.make_directories.clear());
         assert!(!empty.pool_states_directories());
         assert_eq!(
@@ -183,13 +223,16 @@ mod tests {
     fn both_partitions_answer_by_label() {
         let layout = Layout::declared();
         assert_eq!(
-            layout.partition(ESP).unwrap().size_max_bytes.as_deref(),
+            layout
+                .partition(Label::Esp)
+                .unwrap()
+                .size_max_bytes
+                .as_deref(),
             Some("1G")
         );
         assert_eq!(
-            layout.partition(POOL).unwrap().make_directories,
+            layout.partition(Label::Pool).unwrap().make_directories,
             ["/nix/var", "/persist"]
         );
-        assert!(layout.partition("swap").is_none());
     }
 }

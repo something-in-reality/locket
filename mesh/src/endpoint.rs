@@ -3,10 +3,11 @@
 //! lookup are the library's, not cluster configuration.
 
 use anyhow::{Context, Result};
+use identity::{EndpointId, SecretKey};
 use iroh::endpoint::presets;
 
 pub use iroh::endpoint::{Connection, RecvStream, SendStream};
-pub use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+pub use iroh::{Endpoint, EndpointAddr};
 
 /// Bind this identity's endpoint at `port` — 0 for an ephemeral socket
 /// (the operator's per-invocation dial), fixed where a firewall must name it.

@@ -12,6 +12,8 @@ blake3.workspace = true
 gix.workspace = true
 hex.workspace = true
 identity.workspace = true
+# `Remote::fetch` hands a revision to nix; the edge bounds the run.
+proc.workspace = true
 serde.workspace = true
 # `to_spec` renders the document nix reads; the lock itself is TOML.
 serde_json.workspace = true

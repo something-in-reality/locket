@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use lock::Hash;
-use protocol::{Credential, ESP, Layout, POOL, Partition};
+use protocol::{Credential, Label, Layout, Partition};
 
 use crate::Artifact;
 
@@ -65,11 +65,12 @@ pub struct Image {
 impl Image {
     /// Assemble `parts` into a disk at `out`, shaped by `layout`.
     pub async fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Self> {
-        let section = layout.partition(POOL);
+        let section = layout.partition(Label::Pool);
         if parts.closure.is_some() && section.is_none() {
             bail!(
-                "a closure was handed over and the layout declares no `{POOL}` partition to \
-                 carry it — add one to the layout, or assemble without a closure"
+                "a closure was handed over and the layout declares no `{}` partition to \
+                 carry it — add one to the layout, or assemble without a closure",
+                Label::Pool
             );
         }
         let prepared = match (parts.closure, section) {
@@ -126,13 +127,12 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
 
     for part in &placed {
         let mut region = disk::Region::new(&file, part.start, part.size);
-        match part.section.label.as_str() {
-            ESP => esp::write(&mut region, part.section, parts.uki, parts.credential)?,
-            POOL => pool::write(
+        match part.section.label {
+            Label::Esp => esp::write(&mut region, part.section, parts.uki, parts.credential)?,
+            Label::Pool => pool::write(
                 pool.expect("a pool is placed only when there is one"),
                 &mut region,
             )?,
-            other => unreachable!("{other} was sized and then not written"),
         }
     }
 
@@ -166,15 +166,11 @@ fn name(uki: Hash, cluster: &str, host: &str) -> Result<String> {
 fn sizes<'a>(layout: &'a Layout, pool: Option<&Path>) -> Result<Vec<(&'a Partition, u64)>> {
     let mut sized = Vec::new();
     for section in layout.partitions.values() {
-        let size = match section.label.as_str() {
-            ESP => Some(esp::size(section)?),
-            POOL => pool
-                .map(|path| pool::size(path, &section.format))
+        let size = match section.label {
+            Label::Esp => Some(esp::size(section)?),
+            Label::Pool => pool
+                .map(|path| pool::size(path, section.format))
                 .transpose()?,
-            other => bail!(
-                "the layout declares a partition `{other}`; assembly writes `{ESP}` and `{POOL}` \
-                 only — drop it from the layout"
-            ),
         };
         sized.extend(size.map(|size| (section, size)));
     }
@@ -237,7 +233,7 @@ mod tests {
     fn in_esp(image: &Path, path: &str) -> Vec<u8> {
         let part = table(image)
             .into_iter()
-            .find(|part| part.name == ESP)
+            .find(|part| part.name == Label::Esp.as_str())
             .expect("the disk carries an esp");
         let file = File::open(image).unwrap();
         let region = disk::Region::new(
@@ -284,11 +280,11 @@ mod tests {
         let table = table(&out);
         assert_eq!(
             table.iter().map(|part| &part.name).collect::<Vec<_>>(),
-            [ESP]
+            [Label::Esp.as_str()]
         );
         assert_eq!(table[0].part_type_guid, partition_types::EFI);
 
-        let esp = layout.partition(ESP).unwrap();
+        let esp = layout.partition(Label::Esp).unwrap();
         let size = |part: &gpt::partition::Partition| (part.last_lba - part.first_lba + 1) * SECTOR;
         assert_eq!(
             size(&table[0]),
@@ -384,7 +380,7 @@ mod tests {
                 .iter()
                 .map(|part| &part.name)
                 .collect::<Vec<_>>(),
-            [ESP]
+            [Label::Esp.as_str()]
         );
     }
 
@@ -411,7 +407,7 @@ mod tests {
         let table = table(&out);
         assert_eq!(
             table.iter().map(|part| &part.name).collect::<Vec<_>>(),
-            [ESP, POOL]
+            [Label::Esp.as_str(), Label::Pool.as_str()]
         );
         assert_eq!(table[0].part_type_guid, partition_types::EFI);
         assert_eq!(table[1].part_type_guid, partition_types::LINUX_FS);
@@ -506,38 +502,6 @@ mod tests {
         );
     }
 
-    /// A partition assembly has nothing to put in is a partition the machine
-    /// mounts empty: refused here rather than discovered at first boot.
-    #[tokio::test]
-    async fn a_partition_nothing_fills_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut layout = Layout::declared();
-        layout.partitions.insert(
-            "30-swap".into(),
-            Partition {
-                r#type: "linux-generic".into(),
-                format: "ext4".into(),
-                label: "swap".into(),
-                size_min_bytes: None,
-                size_max_bytes: None,
-                make_directories: Vec::new(),
-            },
-        );
-        let err = Image::assemble(
-            &layout,
-            &Parts {
-                uki: &uki(dir.path(), 0x8664),
-                credential: &credential("dev-3"),
-                closure: None,
-            },
-            &dir.path().join("disk.raw"),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("`swap`"), "{err}");
-    }
-
     /// A layout that fixes no ESP size is a disk assembly would have to guess
     /// the partition sizes of.
     #[tokio::test]
@@ -546,7 +510,7 @@ mod tests {
         let mut layout = Layout {
             partitions: BTreeMap::new(),
         };
-        let mut esp = Layout::declared().partition(ESP).unwrap().clone();
+        let mut esp = Layout::declared().partition(Label::Esp).unwrap().clone();
         esp.size_min_bytes = None;
         layout.partitions.insert("10-esp".into(), esp);
         let err = format!(
@@ -572,7 +536,9 @@ mod tests {
     async fn a_uki_the_esp_has_no_room_for_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut layout = Layout::declared();
-        layout.partitions.retain(|_, section| section.label == ESP);
+        layout
+            .partitions
+            .retain(|_, section| section.label == Label::Esp);
         for section in layout.partitions.values_mut() {
             section.size_min_bytes = Some("64M".into());
         }
@@ -599,7 +565,9 @@ mod tests {
     async fn a_closure_with_no_pool_to_carry_it_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut layout = Layout::declared();
-        layout.partitions.retain(|_, section| section.label == ESP);
+        layout
+            .partitions
+            .retain(|_, section| section.label == Label::Esp);
         let closure = Artifact::realised(PathBuf::from("/nix/store/aaa-nixos-system"));
         let err = Image::assemble(
             &layout,

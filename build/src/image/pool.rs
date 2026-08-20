@@ -15,8 +15,8 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use protocol::Partition;
 use protocol::pool::{REGISTRATION, TOPLEVEL};
+use protocol::{Format, Label, Partition};
 use walkdir::WalkDir;
 
 use crate::Artifact;
@@ -34,7 +34,7 @@ const SLACK: u64 = 512 << 20;
 /// The file is temporary: assembly copies it into the disk and the disk is
 /// the artifact.
 pub async fn prepare(closure: &Artifact, section: &Partition) -> Result<tempfile::NamedTempFile> {
-    if section.format != "ext4" {
+    if section.format != Format::Ext4 {
         bail!(
             "the layout formats the pool `{}`; preparation makes ext4 — declare `ext4`",
             section.format
@@ -55,7 +55,7 @@ pub async fn prepare(closure: &Artifact, section: &Partition) -> Result<tempfile
     file.as_file()
         .set_len(bytes + SLACK)
         .context("sizing the pool")?;
-    mkfs(&section.label, staged.path(), file.path()).await?;
+    mkfs(section.label, staged.path(), file.path()).await?;
     Ok(file)
 }
 
@@ -111,9 +111,9 @@ async fn registration(closure: &Artifact) -> Result<Vec<u8>> {
 
 /// Format `file` as ext4 populated from `root`. mke2fs writes the tree in
 /// without a loop device and without mounting anything.
-async fn mkfs(label: &str, root: &Path, file: &Path) -> Result<()> {
+async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
     proc::Command::new("mkfs.ext4")
-        .args(["-F", "-L", label, "-d"])
+        .args(["-F", "-L", label.as_str(), "-d"])
         .arg(root)
         .arg(file)
         .output()
@@ -146,8 +146,8 @@ fn copy(src: &Path, dst: &Path) -> Result<u64> {
 
 /// The size of the filesystem at `path`, refused unless it is the filesystem
 /// the layout declares.
-pub fn size(path: &Path, format: &str) -> Result<u64> {
-    if format != "ext4" {
+pub fn size(path: &Path, format: Format) -> Result<u64> {
+    if format != Format::Ext4 {
         bail!("the layout formats the pool `{format}`; assembly places ext4 — declare `ext4`");
     }
     let file = File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
@@ -193,18 +193,20 @@ mod tests {
     #[test]
     fn a_pool_is_measured_whole() {
         let pool = ext4(4096);
-        assert_eq!(size(pool.path(), "ext4").unwrap(), 4096);
+        assert_eq!(size(pool.path(), Format::Ext4).unwrap(), 4096);
     }
 
     #[test]
     fn anything_that_is_not_the_declared_filesystem_is_refused() {
         let pool = ext4(4096);
-        let err = size(pool.path(), "btrfs").unwrap_err().to_string();
+        let err = size(pool.path(), Format::Vfat).unwrap_err().to_string();
         assert!(err.contains("assembly places ext4"), "{err}");
 
         let mut store_path = tempfile::NamedTempFile::new().unwrap();
         store_path.write_all(&vec![0u8; 8192]).unwrap();
-        let err = size(store_path.path(), "ext4").unwrap_err().to_string();
+        let err = size(store_path.path(), Format::Ext4)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no ext4 filesystem"), "{err}");
     }
 

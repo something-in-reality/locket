@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
 use iroh_blobs::protocol::ObserveRequest;
-use mesh::{Endpoint, endpoint::EndpointAddr};
+use mesh::{Endpoint, EndpointAddr};
 
 use crate::{ALPN, Store};
 

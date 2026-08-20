@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use belmont_log::{Log, Trigger};
 use identity::Name;
 use lock::Remote;
@@ -64,27 +64,33 @@ const BACKLOG: usize = 256;
 pub struct Config {
     /// The data repo's git url — where the revisions published as `Head`
     /// come from.
-    pub repo: String,
+    repo: String,
     /// nix `--max-jobs`: concurrent derivations.
-    pub jobs: u32,
+    jobs: u32,
     /// nix `--cores`: cores per derivation; 0 gives each job the machine.
-    pub cores: u32,
+    cores: u32,
     /// This host's state directory.
-    pub state: PathBuf,
+    state: PathBuf,
 }
 
-impl Default for Config {
-    /// [`STATE`] is where a builder host keeps what it builds, and the
-    /// daemon's unit is rendered against it, so it is the default rather than
-    /// a value each caller repeats.
-    ///
-    /// The declared knobs have no default: the lock always carries them.
-    fn default() -> Self {
+impl Config {
+    /// The builder as the lock declares it. `state` is [`STATE`], where a
+    /// builder host keeps what it builds and the daemon's unit is rendered
+    /// against — the one value that is not the lock's.
+    pub fn new(repo: impl Into<String>, jobs: u32, cores: u32) -> Self {
         Config {
-            repo: String::new(),
-            jobs: 0,
-            cores: 0,
+            repo: repo.into(),
+            jobs,
+            cores,
             state: PathBuf::from(STATE),
+        }
+    }
+
+    /// The state directory in [`STATE`]'s place.
+    pub fn state(self, path: impl Into<PathBuf>) -> Self {
+        Config {
+            state: path.into(),
+            ..self
         }
     }
 }
@@ -129,9 +135,12 @@ impl Builder {
     ///
     /// `log` is this fold's own connection and `publisher` is the one every
     /// fact goes out on, taken by value: one connection serialises every
-    /// exchange on it, so the two must be distinct handles for the fold's tail
-    /// never to queue behind a publish.
+    /// exchange on it, so a shared handle would stall the fold's tail behind
+    /// every publish. Two handles of one connection are refused here.
     pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
+        if log.shares(&publisher) {
+            bail!("expected two connections, found one");
+        }
         // The derive is a plain closure returning a boxed future over its own
         // handles: an async closure borrowing the builder trips rustc's
         // higher-ranked `Send` inference, and the daemon spawns this call as

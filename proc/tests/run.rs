@@ -1,6 +1,8 @@
 //! The surface against real processes. `sh` appears as a program among
 //! programs — the crate itself never reaches a shell.
 
+use std::time::Duration;
+
 use proc::{Command, Error, Item, Stream};
 
 /// The items of a run, in arrival order.
@@ -57,6 +59,51 @@ async fn a_failing_command_carries_its_stderr() {
     assert!(err.to_string().contains("the tool objects"), "{err}");
 }
 
+#[test]
+fn a_blocking_run_returns_its_stdout() {
+    let out = Command::new("echo")
+        .arg("hello")
+        .output_blocking(Duration::from_secs(30))
+        .expect("run");
+    assert_eq!(String::from_utf8(out).expect("utf-8"), "hello\n");
+}
+
+/// The bound is the point: a program that started and stopped answering is
+/// killed at the deadline rather than held forever.
+#[test]
+fn a_blocking_run_past_its_deadline_is_killed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = Command::new("sh")
+        .args(["-c", "sleep 5; touch marker"])
+        .current_dir(dir.path())
+        .output_blocking(Duration::from_millis(200))
+        .expect_err("the deadline");
+    let Error::Timeout { command, within } = &err else {
+        panic!("expected a deadline refusal, got {err:?}");
+    };
+    assert!(command.starts_with("\"sh\" \"-c\" "), "{command}");
+    assert_eq!(*within, Duration::from_millis(200));
+    assert!(err.to_string().contains("200ms"), "{err}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !dir.path().join("marker").exists(),
+        "the child outlived its deadline"
+    );
+}
+
+/// A blocking run from inside a runtime — how `lock` fetches, from a builder
+/// pass that announced the block to the runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_run_is_safe_inside_a_runtime() {
+    let out = tokio::task::block_in_place(|| {
+        Command::new("echo")
+            .arg("hello")
+            .output_blocking(Duration::from_secs(30))
+    })
+    .expect("run");
+    assert_eq!(String::from_utf8(out).expect("utf-8"), "hello\n");
+}
+
 #[tokio::test]
 async fn a_missing_program_reports_that_it_did_not_start() {
     let err = Command::new("belmont-no-such-program")
@@ -104,27 +151,25 @@ async fn a_streamed_run_delivers_lines_then_status() {
     assert_eq!(text(Stream::Stderr), ["two"]);
 }
 
+/// Bytes that are not UTF-8 arrive as text with replacement characters, and
+/// the run still reaches its status: a line is never lost, and an `Err` from a
+/// stream is a genuine I/O failure and nothing else.
 #[tokio::test]
-async fn a_non_utf8_line_costs_only_that_line() {
+async fn a_non_utf8_line_arrives_with_replacement_characters() {
     let mut run = Command::new("sh")
         .args(["-c", r"printf 'before\n\377\nafter\n'"])
         .stream()
         .expect("spawn");
     let mut lines = Vec::new();
-    let mut refusals = 0;
+    let mut exits = 0;
     while let Some(item) = run.next().await {
-        match item {
-            Ok(Item::Line { text, .. }) => lines.push(text),
-            Ok(Item::Exit(_)) => {}
-            Err(Error::Io { source, .. }) => {
-                assert_eq!(source.kind(), std::io::ErrorKind::InvalidData, "{source}");
-                refusals += 1;
-            }
-            Err(err) => panic!("expected a read refusal, got {err:?}"),
+        match item.expect("a line is decoded, never refused") {
+            Item::Line { text, .. } => lines.push(text),
+            Item::Exit(_) => exits += 1,
         }
     }
-    assert_eq!(refusals, 1);
-    assert_eq!(lines, ["before", "after"]);
+    assert_eq!(lines, ["before", "\u{fffd}", "after"]);
+    assert_eq!(exits, 1);
 }
 
 #[tokio::test]

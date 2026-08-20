@@ -3,15 +3,14 @@
 //! still awaiting its facts — is a query over this state, never a transition,
 //! so any replay order converges.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Result, anyhow, bail};
-use belmont_log::{Fold, Log};
+use belmont_log::{Fold, Latest, Log};
+use identity::EndpointId;
 use iroh_blobs::Hash;
-use mesh::EndpointId;
 use protocol::{Event, PathInfo, event};
 use tracing::{trace, warn};
 
@@ -25,7 +24,7 @@ const CONSUMER: &str = "object";
 #[derive(Debug, Default, PartialEq)]
 pub struct State {
     /// The path-info topic by store hash, newest fact per hash.
-    facts: HashMap<String, Fact>,
+    facts: HashMap<String, Latest<Fact>>,
     /// Every Deploy per host endpoint, keyed by log offset — the newest
     /// roots, the rest are supersession history the grace window reads.
     deploys: BTreeMap<EndpointId, BTreeMap<u64, Target>>,
@@ -34,9 +33,6 @@ pub struct State {
 #[derive(Debug, PartialEq)]
 struct Fact {
     info: PathInfo,
-    /// Where this fact sits on the path-info topic — one partition, so the
-    /// offset totally orders the facts for a store hash.
-    offset: u64,
     /// Its publication time on the log (μs) — a rebuild refreshes the expiry
     /// window of a never-deployed path.
     ts: u64,
@@ -87,15 +83,10 @@ impl State {
     /// upstream cache supplied — so the fold serves what the latest ingest
     /// read rather than what the first one did.
     fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
-        match self.facts.entry(info.store_hash.clone()) {
-            Entry::Occupied(mut have) if offset > have.get().offset => {
-                have.insert(Fact { info, offset, ts });
-            }
-            Entry::Occupied(_) => {}
-            Entry::Vacant(slot) => {
-                slot.insert(Fact { info, offset, ts });
-            }
-        }
+        self.facts
+            .entry(info.store_hash.clone())
+            .or_default()
+            .observe(offset, Fact { info, ts });
     }
 
     /// Folds one deploy in, keyed by the endpoint it names. The offset totally
@@ -110,14 +101,20 @@ impl State {
 
     /// The fact for a store hash, as the cache and ingest read it.
     pub fn info(&self, store_hash: &str) -> Option<&PathInfo> {
-        self.facts.get(store_hash).map(|fact| &fact.info)
+        self.facts
+            .get(store_hash)
+            .and_then(Latest::get)
+            .map(|fact| &fact.info)
     }
 
     /// Every blob a fact names — the blobs this fold is entitled to judge.
     /// A blob outside it is one the log has said nothing about, which a
     /// replay cannot tell from one whose facts have not landed yet.
     pub fn blobs(&self) -> impl Iterator<Item = &str> {
-        self.facts.values().map(|fact| fact.info.blob_hash.as_str())
+        self.facts
+            .values()
+            .filter_map(Latest::get)
+            .map(|fact| fact.info.blob_hash.as_str())
     }
 
     /// The rooted set alone: what an object host must hold, whatever it
@@ -151,7 +148,11 @@ impl State {
                 superseded_by = Some(target.ts);
             }
         }
-        for (hash, fact) in &self.facts {
+        for (hash, fact) in self
+            .facts
+            .iter()
+            .filter_map(|(hash, fact)| Some((hash, fact.get()?)))
+        {
             let deadline = fact.ts.saturating_add(grace);
             if deadline > now {
                 live.hold(hash.clone(), deadline);
@@ -184,7 +185,7 @@ impl State {
             if !seen.insert(hash.clone()) {
                 continue;
             }
-            let Some(fact) = self.facts.get(&hash) else {
+            let Some(fact) = self.facts.get(&hash).and_then(Latest::get) else {
                 missing.push(hash);
                 continue;
             };
@@ -321,7 +322,7 @@ mod tests {
     }
 
     fn endpoint(n: u8) -> EndpointId {
-        mesh::SecretKey::from_bytes(&[n; 32]).public()
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn rooted(live: &Liveness) -> Vec<u8> {

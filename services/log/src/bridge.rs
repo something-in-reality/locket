@@ -18,8 +18,7 @@ use iggy_binary_protocol::codec::WireEncode;
 use iggy_binary_protocol::codes::LOGIN_USER_CODE;
 use iggy_binary_protocol::primitives::identifier::WireName;
 use iggy_binary_protocol::requests::users::LoginUserRequest;
-use mesh::endpoint::{Connection, RecvStream, SendStream};
-use mesh::{AcceptError, ProtocolHandler};
+use mesh::{AcceptError, Connection, ProtocolHandler, RecvStream, SendStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

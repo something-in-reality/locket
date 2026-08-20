@@ -18,7 +18,7 @@ use protocol::{
 use tokio::sync::mpsc::{Receiver, channel};
 use tracing::{info, warn};
 
-use crate::edge::{Realised, Resolved};
+use crate::edge::{Realised, Resolved, Unresolved};
 use crate::state::State;
 use crate::{BACKLOG, Builder};
 
@@ -42,7 +42,22 @@ impl Builder {
         }
         let at = match self.edge.resolve(&rev).await {
             Ok(at) => at,
-            Err(e) => return self.refuse(state, &rev, &e, publisher).await,
+            // A fetch reaches the network, nix and a store write, so a failure
+            // there is a blip and no fact: the next tick fetches again, at the
+            // revision main is still sitting on. A refusal is permanent until
+            // the repo moves, and pacing a blip as one would strand that
+            // revision for good.
+            Err(Unresolved::Fetch(e)) => {
+                warn!(
+                    %rev,
+                    error = format!("{e:#}"),
+                    "the revision was not fetched — the next tick fetches it again"
+                );
+                return Ok(());
+            }
+            Err(Unresolved::Declaration(e)) => {
+                return self.refuse(state, &rev, &e, publisher).await;
+            }
         };
         // The roots of hosts this revision no longer declares, released. A
         // roots directory that cannot be read costs a sweep, never a pass.
@@ -156,6 +171,18 @@ impl Builder {
                 line(publisher, digest, Stream::Stderr, text).await;
             }
         }
+        // The verdict is decided by the build and by whether nix ran, so it is
+        // recorded before the stream is closed: a digest with no record is
+        // work on every trigger and the backoff is keyed on the record, so a
+        // terminator that failed to publish would leave this host rebuilding
+        // on every trigger with nothing pacing it.
+        let outcome = match (&built, ran) {
+            (Ok(_), _) => Outcome::Built,
+            (Err(_), true) => Outcome::Failed,
+            (Err(_), false) => Outcome::Refused,
+        };
+        self.attempt(state, at, endpoint, digest, outcome, publisher)
+            .await?;
         // The stream is closed however the attempt ended — nix exited, nix
         // failed, or nix never ran.
         publisher
@@ -165,14 +192,6 @@ impl Builder {
             })
             .await
             .context("closing the output stream")?;
-
-        let outcome = match (&built, ran) {
-            (Ok(_), _) => Outcome::Built,
-            (Err(_), true) => Outcome::Failed,
-            (Err(_), false) => Outcome::Refused,
-        };
-        self.attempt(state, at, endpoint, digest, outcome, publisher)
-            .await?;
         let realised = match built {
             Ok(realised) => realised,
             Err(e) => {
@@ -220,12 +239,10 @@ impl Builder {
         // abandoned build leaves no bytes a sweep cannot account for.
         let mut closure = Pins::default();
         let facts = self.edge.ingest(&mut closure, &path).await?;
-        for fact in &facts {
-            publisher
-                .publish(fact)
-                .await
-                .with_context(|| format!("publishing the fact for {}", fact.store_path))?;
-        }
+        publisher
+            .publish_all(&facts)
+            .await
+            .context("publishing the closure's facts")?;
         closure.persist(&self.store).await?;
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
@@ -281,28 +298,14 @@ impl Builder {
     }
 
     /// Every sealed blob this host carries, ingested: the blob a `Deploy`
-    /// names and where it lands.
-    ///
-    /// Placement decides the audience, so the host's own spec is the whole of
-    /// what it is sealed.
+    /// names and where it lands. The lock answers which blobs those are;
+    /// this maps them into the fact.
     async fn secrets(&self, at: &Resolved, host: &Name, pins: &mut Pins) -> Result<Vec<Secret>> {
-        let spec = at.lock.spec(host)?;
         let mut secrets = Vec::new();
-        for file in spec.files.iter().filter(|file| file.secret) {
-            let sealed = at
-                .lock
-                .secrets()
-                .iter()
-                .find(|secret| secret.src == file.src)
-                .with_context(|| format!("the lock seals no `{}`", file.src))?;
-            let hash = *sealed
-                .sealed
-                .get(host)
-                .with_context(|| format!("`{}` is not sealed for `{host}`", file.src))?;
-            let bytes = at.cluster.sealed(hash)?;
+        for (path, bytes) in at.cluster.sealed_for(&at.lock, host)? {
             let blob = object::ingest::sealed(&self.store, pins, bytes).await?;
             secrets.push(Secret {
-                path: file.dst.clone(),
+                path,
                 blob: blob.as_bytes().to_vec(),
             });
         }
@@ -352,10 +355,12 @@ async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
     }
 }
 
-/// The one clock read a pass makes.
+/// The one clock read a pass makes: this host's wall clock, μs since the
+/// epoch, which `State::due` compares against a record's publication time.
 ///
-/// Fact time against fact time decides everything else; this asks only whether
-/// a wait has elapsed.
+/// That comparison is this host's clock against the broker's, so the wait a
+/// retry serves is off by the skew between the two. Everything else a pass
+/// decides is fact against fact, read off the log alone.
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -383,7 +388,7 @@ mod tests {
     use tokio::sync::mpsc::Sender;
 
     use super::*;
-    use crate::edge::{Edge, Realised, Resolved, Root};
+    use crate::edge::{Edge, Realised, Resolved, Root, Unresolved};
 
     /// The revisions the fixture remote answers with, in the order a test
     /// moves main through them.
@@ -411,7 +416,9 @@ mod tests {
 
     struct Script {
         tip: Mutex<Rev>,
-        /// Whether the revision resolves at all.
+        /// Whether the revision's tree is fetched at all.
+        fetches: Mutex<bool>,
+        /// Whether the fetched revision resolves to a verified cluster.
         resolves: Mutex<bool>,
         /// Whether the store takes a built closure.
         ingests: Mutex<bool>,
@@ -426,6 +433,7 @@ mod tests {
         fn new() -> Self {
             Fake(std::sync::Arc::new(Script {
                 tip: Mutex::new(REVS[0].parse().unwrap()),
+                fetches: Mutex::new(true),
                 resolves: Mutex::new(true),
                 ingests: Mutex::new(true),
                 endings: Mutex::new(BTreeMap::new()),
@@ -450,6 +458,11 @@ mod tests {
         /// The revision the remote answers with.
         fn moves(&self, rev: &str) {
             *self.0.tip.lock().expect("the tip") = rev.parse().expect("a revision");
+        }
+
+        /// Whether the revision's tree is fetched.
+        fn fetches(&self, fetches: bool) {
+            *self.0.fetches.lock().expect("the fetch") = fetches;
         }
 
         /// Whether the revision resolves.
@@ -477,13 +490,18 @@ mod tests {
             Box::pin(async move { Ok(self.0.tip.lock().expect("the tip").clone()) })
         }
 
-        fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>> {
+        fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>> {
             Box::pin(async move {
+                if !*self.0.fetches.lock().expect("the fetch") {
+                    return Err(Unresolved::Fetch(anyhow!("the remote did not answer")));
+                }
                 if !*self.0.resolves.lock().expect("the resolution") {
-                    bail!("the lock at {rev} does not verify");
+                    return Err(Unresolved::Declaration(anyhow!(
+                        "the lock at {rev} does not verify"
+                    )));
                 }
                 let cluster = cluster();
-                let lock = cluster.lock()?;
+                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: rev.clone(),
                     cluster,
@@ -641,7 +659,7 @@ mod tests {
         async fn of(log: &Log) -> Self {
             let mut seen = Seen::default();
             for record in log.replay::<Event>().await.expect("the event topic") {
-                match record.parse::<Event>().expect("an event").payload.kind {
+                match record.payload.kind {
                     Some(event::Kind::Head(head)) => seen.heads.push(head),
                     Some(event::Kind::Build(build)) => seen.builds.push(build),
                     Some(event::Kind::Deploy(deploy)) => seen.deploys.push(deploy),
@@ -663,7 +681,18 @@ mod tests {
             .await
             .expect("the output topic")
             .into_iter()
-            .map(|record| record.parse::<Output>().expect("an output").payload)
+            .map(|record| record.payload)
+            .collect()
+    }
+
+    /// One topic replayed as the broker timed it: each payload with the
+    /// publication time of the record that carried it.
+    async fn timed<M: protocol::Payload>(log: &Log) -> Vec<(u64, M)> {
+        log.replay::<M>()
+            .await
+            .expect("the topic")
+            .into_iter()
+            .map(|record| (record.timestamp, record.payload))
             .collect()
     }
 
@@ -694,6 +723,19 @@ mod tests {
                 }
             } => seen,
         }
+    }
+
+    /// One connection serialises every exchange on it, so a fold handed its
+    /// publisher's own handle would stall its tail behind every publish. The
+    /// obligation is a refusal at the boundary rather than prose.
+    #[tokio::test]
+    async fn a_follow_on_one_connection_is_refused() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let builder = service(&broker, dir.path(), Fake::new()).await;
+        let log = scratch(&broker).await;
+        let err = builder.follow(&log, log.clone()).await.unwrap_err();
+        assert_eq!(format!("{err:#}"), "expected two connections, found one");
     }
 
     /// The poll is the sensor and the fact is the record: a tip the log does
@@ -941,6 +983,88 @@ mod tests {
         })
         .await;
         assert!(seen.deploys.iter().all(|deploy| deploy.rev == REVS[1]));
+    }
+
+    /// A fetch that fails is a warning and no fact: nothing is refused, and
+    /// the revision main is sitting on is built as soon as the fetch answers
+    /// again.
+    ///
+    /// A refusal is permanent until the repo moves, so pacing a blip in the
+    /// network, in nix or in a store write as one would strand that revision
+    /// until somebody pushed a new commit.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_that_fails_is_retried_at_the_same_revision() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let edge = Fake::new();
+        edge.fetches(false);
+        let builder = service(&broker, dir.path(), edge.clone()).await;
+        let seen = until(&builder, &broker, "the head", |seen| !seen.heads.is_empty()).await;
+        assert_eq!(seen.heads[0].rev, REVS[0]);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let seen = Seen::of(&scratch(&broker).await).await;
+        assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
+        assert!(seen.builds.is_empty());
+        assert!(edge.built().is_empty(), "{:?}", edge.built());
+
+        // The fetch answers again. Main has not moved, so the revision it is
+        // still sitting on is the one that builds.
+        edge.fetches(true);
+        let seen = until(&builder, &broker, "the refetched revision", |seen| {
+            seen.deploys.len() == 2
+        })
+        .await;
+        assert!(seen.deploys.iter().all(|deploy| deploy.rev == REVS[0]));
+        assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
+    }
+
+    /// The attempt is on the log before the stream that carried its words is
+    /// closed, whichever way the build ended.
+    ///
+    /// A digest with no `Build` record is work on every trigger and the
+    /// backoff is keyed on that record, so an attempt published behind the
+    /// terminator is an attempt a failed terminator erases — leaving the host
+    /// rebuilding on every trigger with nothing pacing it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_attempt_is_recorded_before_its_stream_is_closed() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        fake.ends("dev-3", Ending::Failed);
+        fake.ends("local-server", Ending::Refused);
+        let builder = service(&broker, dir.path(), fake).await;
+        until(&builder, &broker, "both attempts", |seen| {
+            seen.builds.len() == 2
+        })
+        .await;
+
+        let lock = locked();
+        let events = timed::<Event>(&scratch(&broker).await).await;
+        let outputs = timed::<Output>(&scratch(&broker).await).await;
+        for name in ["dev-3", "local-server"] {
+            let (digest, _) = declared(&lock, name);
+            let recorded = events
+                .iter()
+                .find(|(_, event)| {
+                    matches!(&event.kind, Some(event::Kind::Build(build))
+                        if build.digest == digest.as_bytes())
+                })
+                .map(|(ts, _)| *ts)
+                .expect("the attempt");
+            let closed = outputs
+                .iter()
+                .find(|(_, output)| {
+                    output.digest == digest.as_bytes()
+                        && matches!(output.kind, Some(output::Kind::End(_)))
+                })
+                .map(|(ts, _)| *ts)
+                .expect("the terminator");
+            assert!(
+                recorded < closed,
+                "{name}: the attempt was recorded at {recorded}, the stream closed at {closed}"
+            );
+        }
     }
 
     /// Every attempt's words are on the log under its digest, and every

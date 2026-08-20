@@ -13,6 +13,7 @@ async-trait = "0.1"
 bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+identity.workspace = true
 iggy = "0.10"
 # The wire the front speaks on the broker's behalf: the login command and its
 # encoding, the same ones iggy's own client surface is built from.

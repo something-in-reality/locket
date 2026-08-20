@@ -19,7 +19,7 @@ mod wire {
 }
 
 pub use credential::{CREDENTIAL, Credential};
-pub use layout::{ESP, Layout, POOL, Partition};
+pub use layout::{Format, Label, Layout, Partition};
 pub use message::{
     App, Build, Deploy, End, Event, Head, Line, Outcome, Output, PathInfo, Payload, Refusal,
     Secret, Status, Stream, Topology, build, content_type, event, message_name, output,

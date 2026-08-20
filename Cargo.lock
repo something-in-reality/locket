@@ -457,6 +457,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "identity",
  "iggy",
  "iggy_binary_protocol",
  "iggy_common",
@@ -4273,6 +4274,7 @@ dependencies = [
  "gix",
  "hex",
  "identity",
+ "proc",
  "serde",
  "serde_json",
  "tempfile",
@@ -4447,6 +4449,7 @@ name = "mesh"
 version = "0.16.0"
 dependencies = [
  "anyhow",
+ "identity",
  "iroh",
  "iroh-mdns-address-lookup",
  "tokio",
@@ -5001,6 +5004,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "identity",
  "iroh",
  "iroh-blobs",
  "mesh",

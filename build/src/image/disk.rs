@@ -75,11 +75,11 @@ pub fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()> {
                 u32::try_from(index + 1).expect("a layout holds few partitions"),
                 gpt::partition::Partition {
                     part_type_guid: kind(&part.section.r#type)?,
-                    part_guid: guid(host, &part.section.label),
+                    part_guid: guid(host, part.section.label.as_str()),
                     first_lba: part.start / SECTOR,
                     last_lba: (part.start + part.size) / SECTOR - 1,
                     flags: 0,
-                    name: part.section.label.clone(),
+                    name: part.section.label.to_string(),
                 },
             ))
         })
@@ -212,13 +212,15 @@ fn guid(host: &str, part: &str) -> Uuid {
 
 #[cfg(test)]
 mod tests {
+    use protocol::{Format, Label};
+
     use super::*;
 
-    fn section(label: &str) -> Partition {
+    fn section(label: Label) -> Partition {
         Partition {
             r#type: "linux-generic".into(),
-            format: "ext4".into(),
-            label: label.into(),
+            format: Format::Ext4,
+            label,
             size_min_bytes: None,
             size_max_bytes: None,
             make_directories: Vec::new(),
@@ -240,7 +242,7 @@ mod tests {
     /// room past the last one for the table that mirrors the first.
     #[test]
     fn partitions_are_aligned_and_the_backup_table_fits_beyond_them() {
-        let (esp, pool) = (section("esp"), section("pool"));
+        let (esp, pool) = (section(Label::Esp), section(Label::Pool));
         let (placed, total) = place(&[(&esp, 3), (&pool, ALIGNMENT + 1)]);
         assert_eq!(placed[0].start, ALIGNMENT);
         assert_eq!(placed[0].size, ALIGNMENT);

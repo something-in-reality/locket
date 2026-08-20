@@ -9,8 +9,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Log, Trigger};
-use mesh::EndpointId;
+use belmont_log::{Fold, Latest, Log, Trigger};
+use identity::EndpointId;
 use object::Peers;
 use protocol::{Deploy, Event, Outcome, Status, event};
 use tracing::{info, trace, warn};
@@ -50,7 +50,7 @@ impl TopologyWatch {
     /// and skipped, the other is written anyway, and the pass's remaining
     /// work is blocked by neither.
     fn note(&self, state: &State) {
-        let topology = state.topology.as_ref().map(|(_, topology)| topology);
+        let topology = state.topology.get();
         match topology.map(|t| Peers::of(t, self.local_id)).transpose() {
             Ok(peers) => {
                 self.peers.send(peers.unwrap_or_default()).ok();
@@ -75,24 +75,24 @@ impl TopologyWatch {
 struct State {
     /// This host's endpoint — facts naming anyone else fold to nothing.
     endpoint: EndpointId,
-    /// The newest Deploy naming this host, by log offset.
-    deployed: Option<(u64, Deploy)>,
-    /// The newest Status from this host, by log offset — what the log
-    /// already records, against which a pass decides whether to publish.
-    published: Option<(u64, Status)>,
+    /// The newest Deploy naming this host.
+    deployed: Latest<Deploy>,
+    /// The newest Status from this host — what the log already records,
+    /// against which a pass decides whether to publish.
+    published: Latest<Status>,
     /// The newest topology, kept apart from `deployed`: an instruction that
     /// names no topology supersedes the switch
     /// without demoting the addresses.
-    topology: Option<(u64, protocol::Topology)>,
+    topology: Latest<protocol::Topology>,
 }
 
 impl State {
     fn new(endpoint: EndpointId) -> Self {
         Self {
             endpoint,
-            deployed: None,
-            published: None,
-            topology: None,
+            deployed: Latest::default(),
+            published: Latest::default(),
+            topology: Latest::default(),
         }
     }
 
@@ -105,31 +105,15 @@ impl State {
         if !self.names_me(&deploy.endpoint) {
             return;
         }
-        if let Some(topology) = &deploy.topology
-            && self
-                .topology
-                .as_ref()
-                .is_none_or(|(have, _)| offset > *have)
-        {
-            self.topology = Some((offset, topology.clone()));
+        if let Some(topology) = &deploy.topology {
+            self.topology.observe(offset, topology.clone());
         }
-        if self
-            .deployed
-            .as_ref()
-            .is_none_or(|(have, _)| offset > *have)
-        {
-            self.deployed = Some((offset, deploy));
-        }
+        self.deployed.observe(offset, deploy);
     }
 
     fn status(&mut self, status: Status, offset: u64) {
-        if self.names_me(&status.endpoint)
-            && self
-                .published
-                .as_ref()
-                .is_none_or(|(have, _)| offset >= *have)
-        {
-            self.published = Some((offset, status));
+        if self.names_me(&status.endpoint) {
+            self.published.observe(offset, status);
         }
     }
 
@@ -137,16 +121,16 @@ impl State {
     /// from this host.
     fn already_published(&self, digest: &[u8], outcome: Outcome) -> bool {
         self.published
-            .as_ref()
-            .is_some_and(|(_, s)| s.digest == digest && s.outcome() == outcome)
+            .get()
+            .is_some_and(|s| s.digest == digest && s.outcome() == outcome)
     }
 
     /// Fold a Status this pass just published, ahead of the log handing it back:
     /// the publish succeeded, so this *is* the log's newest — only its
     /// offset is still in flight, and anything later is genuinely later.
     fn record_published(&mut self, status: Status) {
-        let next = self.published.as_ref().map_or(0, |(offset, _)| offset + 1);
-        self.published = Some((next, status));
+        let next = self.published.offset().map_or(0, |offset| offset + 1);
+        self.published.observe(next, status);
     }
 }
 
@@ -217,7 +201,7 @@ async fn pass<S: Switch>(
 
     // No facts yet: genesis's business is the disk, and this pass has no
     // instruction to derive an outcome from.
-    let Some((_, deploy)) = &state.deployed else {
+    let Some(deploy) = state.deployed.get() else {
         return Ok(());
     };
     let deploy = deploy.clone();
@@ -314,7 +298,7 @@ mod tests {
     use crate::switch::SwitchStatus;
 
     fn endpoint(n: u8) -> EndpointId {
-        mesh::SecretKey::from_bytes(&[n; 32]).public()
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn deploy(host: u8, n: u8) -> Deploy {
@@ -374,18 +358,16 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .filter_map(
-                |record| match record.parse::<Event>().unwrap().payload.kind {
-                    Some(event::Kind::Status(status)) => Some(status),
-                    Some(
-                        event::Kind::Head(_)
-                        | event::Kind::Build(_)
-                        | event::Kind::Deploy(_)
-                        | event::Kind::Refusal(_),
-                    ) => None,
-                    None => None,
-                },
-            )
+            .filter_map(|record| match record.payload.kind {
+                Some(event::Kind::Status(status)) => Some(status),
+                Some(
+                    event::Kind::Head(_)
+                    | event::Kind::Build(_)
+                    | event::Kind::Deploy(_)
+                    | event::Kind::Refusal(_),
+                ) => None,
+                None => None,
+            })
             .collect()
     }
 
@@ -441,13 +423,10 @@ mod tests {
 
         assert_eq!(ordered, shuffled);
         assert_eq!(
-            ordered.deployed.as_ref().unwrap().1.system,
+            ordered.deployed.get().unwrap().system,
             "/nix/store/3-toplevel"
         );
-        assert_eq!(
-            ordered.published.as_ref().unwrap().1.outcome(),
-            Outcome::Failed
-        );
+        assert_eq!(ordered.published.get().unwrap().outcome(), Outcome::Failed);
     }
 
     #[test]
@@ -455,8 +434,8 @@ mod tests {
         let mut state = State::new(endpoint(b'a'));
         state.deploy(deploy(b'b', 1), 7);
         state.status(status(b'b', 1, Outcome::Switched), 7);
-        assert_eq!(state.deployed, None);
-        assert_eq!(state.published, None);
+        assert_eq!(state.deployed.get(), None);
+        assert_eq!(state.published.get(), None);
     }
 
     /// Already derived: current is the deployed closure and the log already
@@ -826,7 +805,7 @@ mod tests {
         assert!(peers_rx.borrow().hosting());
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
         assert_eq!(
-            state.deployed.as_ref().unwrap().1.system,
+            state.deployed.get().unwrap().system,
             "/nix/store/2-toplevel"
         );
     }

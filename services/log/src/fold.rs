@@ -12,7 +12,7 @@ use futures_util::stream::select_all;
 use protocol::Payload;
 use tracing::warn;
 
-use crate::{Cursor, Log, Record};
+use crate::{Log, Record};
 
 /// Why a derivation ran: the replay reaching the head, a live batch folded
 /// in, or [`Fold::follow`]'s pace firing with nothing new — the trigger a
@@ -87,7 +87,7 @@ impl<S> Fold<S> {
     /// on, folded in. The bounded read: the state derived from what the log
     /// holds now, and from nothing that lands while it is being read.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
-        self.claimed_once()?;
+        self.ready()?;
         for topic in self.topics() {
             let (records, _) = log.drain(topic).await?;
             self.fold(records);
@@ -112,10 +112,7 @@ impl<S> Fold<S> {
         pace: Option<Duration>,
         mut derive: impl AsyncFnMut(&mut S, Trigger) -> Result<()>,
     ) -> Result<()> {
-        if self.registrations.is_empty() {
-            bail!("expected at least one topic, found a fold with no handlers");
-        }
-        self.claimed_once()?;
+        self.ready()?;
         let mut live = Vec::new();
         for topic in self.topics() {
             // The replay's head is where the live read starts, so the
@@ -123,15 +120,9 @@ impl<S> Fold<S> {
             // neither skip a fact nor repeat one.
             let (records, next) = log.drain(topic).await?;
             self.fold(records);
-            live.push(Box::pin(log.tail(consumer, topic, Cursor::At(next))?));
+            live.push(Box::pin(log.tail(consumer, topic, next)?));
         }
         let mut live = select_all(live);
-        // Every tail this fold reads must still be there on every pass:
-        // `select_all` drops an exhausted stream and carries on with the
-        // rest, so a tail that ended — the log stopped answering it — would
-        // leave the deriver ticking forever on a log that stopped arriving.
-        // Tearing the follow down is what makes the caller's retry replay
-        // the whole of it afresh.
         let tails = live.len();
         let mut pace = pace.map(|tick| {
             let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
@@ -141,6 +132,16 @@ impl<S> Fold<S> {
         });
         let mut trigger = Trigger::ReplayComplete;
         loop {
+            // Every tail this fold reads must still be there on every pass:
+            // `select_all` drops an exhausted stream and carries on with the
+            // rest, so a tail that ended — the log stopped answering it —
+            // would leave the deriver running on a log that stopped arriving.
+            // The check stands above `derive` so every pass clears it,
+            // whether a batch or a tick woke the loop. Tearing the follow down
+            // is what makes the caller's retry replay the whole of it afresh.
+            if live.len() < tails {
+                return Err(ended(tails, live.len()));
+            }
             derive(&mut self.state, trigger).await?;
             let landed = match pace.as_mut() {
                 Some(pace) => tokio::select! {
@@ -159,17 +160,18 @@ impl<S> Fold<S> {
             while let Some(Some(record)) = poll_immediate(live.next()).await {
                 self.apply(record);
             }
-            if live.len() < tails {
-                return Err(ended(tails, live.len()));
-            }
             trigger = Trigger::Batch;
         }
     }
 
-    /// One handler per topic: two claiming the same topic is a construction
+    /// Whether this is a fold a read can run: at least one topic, and one
+    /// handler per topic. Two handlers claiming one topic is a construction
     /// error, refused here rather than resolved by table order — the mesh's
     /// ALPN table refuses the same way.
-    fn claimed_once(&self) -> Result<()> {
+    fn ready(&self) -> Result<()> {
+        if self.registrations.is_empty() {
+            bail!("expected at least one topic, found a fold with no handlers");
+        }
         let mut seen = BTreeSet::new();
         for registration in &self.registrations {
             if !seen.insert(registration.topic) {
@@ -204,6 +206,44 @@ impl<S> Fold<S> {
     }
 }
 
+/// A value the log's newest record for it decides — the fold every
+/// latest-wins state is: what main is at, a host's newest instruction, the
+/// newest fact for a store path. One partition totally orders a topic, so the
+/// offset decides and any delivery order folds to one value.
+///
+/// The publish-time fold — a fact this reader just published, ahead of the log
+/// handing it back — observes at [`offset`](Latest::offset) plus one: the
+/// publish succeeded, so this is the log's newest and only its offset is still
+/// in flight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Latest<T>(Option<(u64, T)>);
+
+impl<T> Default for Latest<T> {
+    fn default() -> Self {
+        Latest(None)
+    }
+}
+
+impl<T> Latest<T> {
+    /// Fold one record in. The record at the highest offset wins, and one
+    /// redelivered at the offset it already stands at folds to itself.
+    pub fn observe(&mut self, offset: u64, value: T) {
+        if self.0.as_ref().is_none_or(|(have, _)| offset >= *have) {
+            self.0 = Some((offset, value));
+        }
+    }
+
+    /// The newest value, absent while the log holds no record for it.
+    pub fn get(&self) -> Option<&T> {
+        self.0.as_ref().map(|(_, value)| value)
+    }
+
+    /// Where the newest value sits on its topic.
+    pub fn offset(&self) -> Option<u64> {
+        self.0.as_ref().map(|(offset, _)| *offset)
+    }
+}
+
 /// The error a shrunken tail set is, naming how many tails stopped arriving.
 fn ended(tails: usize, alive: usize) -> anyhow::Error {
     anyhow::anyhow!(
@@ -216,7 +256,7 @@ fn ended(tails: usize, alive: usize) -> anyhow::Error {
 mod tests {
     use std::collections::BTreeMap;
 
-    use mesh::EndpointId;
+    use identity::EndpointId;
     use prost::Message;
     use protocol::{Deploy, Event, PathInfo, content_type, event, output};
 
@@ -583,6 +623,21 @@ mod tests {
         }
     }
 
+    /// The offset decides, so any delivery order folds to one value and a
+    /// redelivery folds to itself.
+    #[test]
+    fn the_latest_value_is_the_one_at_the_highest_offset() {
+        let mut latest = Latest::default();
+        assert_eq!(latest.get(), None);
+        assert_eq!(latest.offset(), None);
+
+        for (offset, value) in [(2, "two"), (0, "zero"), (2, "two"), (1, "one")] {
+            latest.observe(offset, value);
+        }
+        assert_eq!(latest.get(), Some(&"two"));
+        assert_eq!(latest.offset(), Some(2));
+    }
+
     /// Two registrations claiming one topic is a construction error, refused
     /// rather than resolved by table order — a second registration added to a
     /// fold would otherwise never run and never report it.
@@ -609,17 +664,23 @@ mod tests {
         }
     }
 
+    /// A fold with no handlers reads nothing, so both reads refuse it rather
+    /// than one refusing and the other answering the initial state.
     #[tokio::test]
     async fn a_fold_with_no_handlers_is_refused() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        let err = Fold::new(())
-            .follow(&log, "nobody", None, async |(), _| Ok(()))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            format!("{err:#}"),
-            "expected at least one topic, found a fold with no handlers"
-        );
+        for err in [
+            Fold::new(()).replay(&log).await.unwrap_err(),
+            Fold::new(())
+                .follow(&log, "nobody", None, async |(), _| Ok(()))
+                .await
+                .unwrap_err(),
+        ] {
+            assert_eq!(
+                format!("{err:#}"),
+                "expected at least one topic, found a fold with no handlers"
+            );
+        }
     }
 }

@@ -114,22 +114,17 @@ impl Options {
             None => Ok(source()),
         }
     }
-
-    /// The same reference with no revision held — what a builder host is
-    /// handed, so the generation it builds pins the belmont its own lock
-    /// declares rather than the one that built its daemon.
-    pub(crate) fn source(&self) -> String {
-        source()
-    }
 }
 
 /// The belmont a composition evaluates from — the one spelling of the
-/// reference in the workspace. `BELMONT_FLAKE` is the flake ref this binary
-/// was built with: a release build pins it at compile time and a builder host
-/// carries it in the daemon's environment. Absent, the workspace answers as a
-/// git flake, so a development build composes from the tree it was compiled
-/// in and the source filter is git's.
-fn source() -> String {
+/// reference in the workspace, with no revision held, which is what a builder
+/// host is handed so the generation it builds pins the belmont its own lock
+/// declares rather than the one that built its daemon. `BELMONT_FLAKE` is the
+/// flake ref this binary was built with: a release build pins it at compile
+/// time and a builder host carries it in the daemon's environment. Absent, the
+/// workspace answers as a git flake, so a development build composes from the
+/// tree it was compiled in and the source filter is git's.
+pub(crate) fn source() -> String {
     match option_env!("BELMONT_FLAKE")
         .map(str::to_owned)
         .or_else(|| std::env::var("BELMONT_FLAKE").ok())
@@ -317,7 +312,7 @@ mod tests {
             flake.starts_with("path:/") || flake.starts_with("git+file://") || flake.contains(':'),
             "{flake}"
         );
-        assert_eq!(flake, options.source());
+        assert_eq!(flake, source());
     }
 
     /// A pinned reference names one revision and it is the lock's, whichever
