@@ -130,6 +130,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// The command line, as an [`Error`] names it: the program and its
+    /// arguments, each quoted.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
     /// The next item, or `None` once the exit status has been delivered.
     pub async fn next(&mut self) -> Option<Result<Item>> {
         loop {

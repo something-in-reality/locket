@@ -19,6 +19,7 @@ pub struct Config {
     /// an ordinary deploy.
     log: Vec<EndpointId>,
     object: Option<Object>,
+    builder: Option<Builder>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +28,7 @@ struct File {
     #[serde(default)]
     log: Vec<String>,
     object: Option<Object>,
+    builder: Option<Builder>,
 }
 
 /// The object service's retention policy — rendered exactly onto its hosts.
@@ -35,6 +37,23 @@ struct File {
 struct Object {
     #[serde(rename = "grace-days")]
     grace_days: u32,
+}
+
+/// The builder task's configuration — rendered exactly onto the lock's
+/// builder hosts, so its presence enables the task: the same
+/// presence-in-a-list rule every role reads by, materialised through
+/// composition. Its other expression is `belmont.builder` in
+/// `services/builder/nix`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Builder {
+    /// The data repo's declared git url — where the revisions published as
+    /// `Head` are fetched from.
+    pub repo: String,
+    /// nix `--max-jobs`: concurrent derivations.
+    pub jobs: u32,
+    /// nix `--cores`: cores per derivation; 0 gives each job the machine.
+    pub cores: u32,
 }
 
 impl Config {
@@ -55,6 +74,7 @@ impl Config {
         Ok(Self {
             log,
             object: file.object,
+            builder: file.builder,
         })
     }
 
@@ -76,6 +96,12 @@ impl Config {
             Some(object) => Retention::GraceDays(object.grace_days),
             None => Retention::Rooted,
         }
+    }
+
+    /// The builder task's configuration — present exactly when the lock names
+    /// this host a builder.
+    pub fn builder(&self) -> Option<&Builder> {
+        self.builder.as_ref()
     }
 }
 
@@ -114,6 +140,25 @@ mod tests {
         .unwrap();
         assert_eq!(config.log_hosts(&credential()), vec![endpoint(2)]);
         assert_eq!(config.retention(), Retention::GraceDays(30));
+    }
+
+    /// The builder section enables the task: rendered onto builder hosts
+    /// alone, absent everywhere else, and carrying the knobs its nix runs
+    /// under.
+    #[test]
+    fn the_builder_task_is_gated_by_its_section() {
+        let config = load(concat!(
+            "[builder]\n",
+            "repo = \"https://github.com/012-dev/infra.git\"\n",
+            "jobs = 2\n",
+            "cores = 4\n",
+        ))
+        .unwrap();
+        let builder = config.builder().unwrap();
+        assert_eq!(builder.repo, "https://github.com/012-dev/infra.git");
+        assert_eq!((builder.jobs, builder.cores), (2, 4));
+        assert!(load("").unwrap().builder().is_none());
+        assert!(Config::default().builder().is_none());
     }
 
     /// The generic image's system: no file, so no config — the values the

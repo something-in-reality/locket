@@ -30,13 +30,12 @@ protocol.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+# The build's words as they arrive: the sink a caller streams them through is
+# an mpsc channel, and nothing else here names a runtime.
+tokio.workspace = true
 # The closure staged into the pool: every store path under it, links kept as
 # links.
 walkdir.workspace = true
 # GUIDs derived from the host rather than drawn at random (v5): assembling one
 # host twice must produce one image.
 uuid = { version = "1", features = ["v5"] }
-
-[dev-dependencies]
-# The async tests: the crate itself names no runtime.
-tokio.workspace = true

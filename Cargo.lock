@@ -476,6 +476,7 @@ version = "0.15.0"
 dependencies = [
  "anyhow",
  "belmont-log",
+ "builder",
  "identity",
  "iroh",
  "libc",
@@ -681,6 +682,20 @@ dependencies = [
 [[package]]
 name = "builder"
 version = "0.15.0"
+dependencies = [
+ "anyhow",
+ "belmont-log",
+ "build",
+ "futures-util",
+ "identity",
+ "lock",
+ "object",
+ "proc",
+ "protocol",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "bumpalo"

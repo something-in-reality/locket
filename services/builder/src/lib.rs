@@ -1,4 +1,165 @@
-//! The builder service: it watches remote main, verifies the lock, builds
-//! what is due, ingests the artifacts into the object store, and publishes
-//! the fleet's facts. Empty until stage 4b writes it in the log's settled
-//! vocabulary.
+//! The builder service — one converger, level-triggered: it folds the event
+//! topic, polls remote main, resolves the revision the log records, and
+//! builds every host of its cluster whose declaration has no instruction
+//! behind it. Every attempt becomes a `Build` record, every closure becomes
+//! `PathInfo` facts and blobs this host serves, and a host that is ready
+//! becomes a `Deploy`.
+//!
+//! A library the daemon composes. Its whole state is its fold: no cursor, no
+//! bookkeeping, and the only thing it writes down is a gc root nix itself
+//! reads — so a restarted builder replays from offset zero and re-derives
+//! everything it knows. It is scoped to the one cluster its credential names,
+//! and it dials nothing it was not handed — the bytes it built are served from
+//! its own store, and object hosts pull by folding the facts it publishes.
+
+mod edge;
+mod pass;
+mod state;
+
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use belmont_log::{Log, Trigger};
+use identity::Name;
+use lock::Remote;
+
+use edge::{Edge, Nix};
+use state::State;
+
+/// The builder's home: where a built path is rooted until the blobs that carry
+/// it are.
+///
+/// Its other expression is `StateDirectory=` in the daemon's `nix/`, one
+/// directory away.
+pub const STATE: &str = "/var/lib/belmont-builder";
+
+/// The directory the build out-links live in, under [`Config::state`].
+const ROOTS: &str = "roots";
+
+/// This reader's name at the broker.
+///
+/// The fold commits no position — its recovery is the replay — so the name
+/// only has to be its own.
+const CONSUMER: &str = "builder";
+
+/// The pace: how often a pass runs with nothing landing.
+///
+/// It carries the poll of remote main and the retry of a failed digest, so a
+/// busy log — other hosts' facts arriving as batches — cannot drive either
+/// without delay.
+const POLL: Duration = Duration::from_secs(30);
+
+/// How many of a build's items may be waiting to be published.
+///
+/// The channel is what holds the build to the log's pace: full, the run's own
+/// pipe applies the backpressure, and nothing is dropped.
+const BACKLOG: usize = 256;
+
+/// What the daemon's builder section states, and where this host keeps what
+/// it builds.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The data repo's git url — where the revisions published as `Head`
+    /// come from.
+    pub repo: String,
+    /// nix `--max-jobs`: concurrent derivations.
+    pub jobs: u32,
+    /// nix `--cores`: cores per derivation; 0 gives each job the machine.
+    pub cores: u32,
+    /// This host's state directory.
+    pub state: PathBuf,
+}
+
+impl Default for Config {
+    /// [`STATE`] is where a builder host keeps what it builds, and the
+    /// daemon's unit is rendered against it, so it is the default rather than
+    /// a value each caller repeats.
+    ///
+    /// The declared knobs have no default: the lock always carries them.
+    fn default() -> Self {
+        Config {
+            repo: String::new(),
+            jobs: 0,
+            cores: 0,
+            state: PathBuf::from(STATE),
+        }
+    }
+}
+
+/// The builder: the store its builds land in, and the edge it reaches nix and
+/// the data repo through.
+///
+/// Cloning shares both.
+#[derive(Clone)]
+pub struct Builder {
+    store: object::Store,
+    edge: Arc<dyn Edge>,
+}
+
+impl Builder {
+    /// The builder for `cluster`, watching the repo `config` names and
+    /// building into `store`.
+    pub fn new(cluster: Name, config: Config, store: object::Store) -> Self {
+        let edge = Nix::new(
+            cluster,
+            Remote::new(config.repo),
+            store.clone(),
+            config.state.join(ROOTS),
+            config.jobs,
+            config.cores,
+        );
+        Builder {
+            store,
+            edge: Arc::new(edge),
+        }
+    }
+
+    /// The builder with `edge` in nix's place — the crate's tests stand the
+    /// loop against a scripted one.
+    #[cfg(test)]
+    pub(crate) fn with(store: object::Store, edge: Arc<dyn Edge>) -> Self {
+        Builder { store, edge }
+    }
+
+    /// Fold the event topic from offset zero and run a pass per trigger,
+    /// forever.
+    ///
+    /// `log` is this fold's own connection and `publisher` is the one every
+    /// fact goes out on, taken by value: one connection serialises every
+    /// exchange on it, so the two must be distinct handles for the fold's tail
+    /// never to queue behind a publish.
+    pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
+        // The derive is a plain closure returning a boxed future over its own
+        // handles: an async closure borrowing the builder trips rustc's
+        // higher-ranked `Send` inference, and the daemon spawns this call as
+        // a task. `constrain` spells the lending shape the inference needs,
+        // and the future owns everything but the state it folds — a builder
+        // clone shares the store and the edge, and a publisher clone shares
+        // the one connection the caller handed over, which the pass alone
+        // uses.
+        fn constrain<F>(f: F) -> F
+        where
+            F: for<'a> FnMut(
+                &'a mut State,
+                Trigger,
+            ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
+        {
+            f
+        }
+        let builder = self.clone();
+        state::reduce()
+            .follow(
+                log,
+                CONSUMER,
+                Some(POLL),
+                constrain(move |state, trigger| {
+                    let (builder, publisher) = (builder.clone(), publisher.clone());
+                    Box::pin(async move { builder.pass(state, trigger, &publisher).await })
+                }),
+            )
+            .await
+    }
+}

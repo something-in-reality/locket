@@ -22,18 +22,58 @@ use lock::{Cluster, Lock};
 
 pub use embedded::Embedded;
 pub use image::{Image, Parts, Uki};
+pub use nix::Options;
 pub use nixos::{Closure, Nixos};
 
 /// What a host is built into. Each register composes its own kind of subject,
 /// and every one of them answers with an [`Artifact`].
 pub trait Build {
-    /// Build `host` of `cluster` as `lock` declares it.
+    /// Build `host` of `cluster` as `lock` declares it, under `options`.
     fn build(
         &self,
         lock: &Lock,
         cluster: &Cluster,
         host: &Name,
+        options: &Options,
     ) -> impl Future<Output = Result<Artifact>> + Send;
+}
+
+/// The register a host is built through, read off the lock's own
+/// declaration. Every host a lock declares is a `[nixos.hosts]` entry, so
+/// every host of a pass composes a closure and [`Register::Embedded`] is the
+/// reserved arm a lock reaches once its grammar declares embedded hosts —
+/// which is how a subject reaches its register by construction rather than by
+/// a caller choosing one.
+#[derive(Debug, Clone, Copy)]
+pub enum Register {
+    Nixos,
+    Embedded,
+}
+
+impl Register {
+    /// The register `lock` declares `host` under.
+    pub fn of(lock: &Lock, host: &Name) -> Self {
+        if lock.hosts().contains_key(host) {
+            Register::Nixos
+        } else {
+            Register::Embedded
+        }
+    }
+}
+
+impl Build for Register {
+    async fn build(
+        &self,
+        lock: &Lock,
+        cluster: &Cluster,
+        host: &Name,
+        options: &Options,
+    ) -> Result<Artifact> {
+        match self {
+            Register::Nixos => Nixos.build(lock, cluster, host, options).await,
+            Register::Embedded => Embedded.build(lock, cluster, host, options).await,
+        }
+    }
 }
 
 /// A realised artifact: the store path nix produced.

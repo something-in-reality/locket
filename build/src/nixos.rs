@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use identity::Name;
 use lock::{Cluster, Lock, Nixpkgs, Topology};
 
-use crate::nix::{self, Expressions};
+use crate::nix::{self, Expressions, Options};
 use crate::{Artifact, Build};
 
 /// The attribute a system's closure is realised from.
@@ -23,15 +23,22 @@ impl Build for Nixos {
     /// nix reads of the declaration, the topology is where the cluster's
     /// services are, and the repo is the tree the spec's paths are relative
     /// to.
-    async fn build(&self, lock: &Lock, cluster: &Cluster, host: &Name) -> Result<Artifact> {
+    async fn build(
+        &self,
+        lock: &Lock,
+        cluster: &Cluster,
+        host: &Name,
+        options: &Options,
+    ) -> Result<Artifact> {
         let expressions = Expressions::open()?;
         let expr = compose(
             &expressions,
+            options,
             &lock.to_spec(host)?,
             &lock.topology(),
             cluster.repo().to_string_lossy().as_ref(),
         )?;
-        nix::realise(&expr)
+        nix::realise(options, &expr)
             .await
             .with_context(|| format!("composing host `{host}`"))
     }
@@ -78,8 +85,9 @@ impl Closure {
 
     async fn realise(system: &str, nixpkgs: &Nixpkgs, attr: &str) -> Result<Artifact> {
         let expressions = Expressions::open()?;
-        let expr = generic(&expressions, system, nixpkgs, attr)?;
-        nix::realise(&expr)
+        let options = Options::default();
+        let expr = generic(&expressions, &options, system, nixpkgs, attr)?;
+        nix::realise(&options, &expr)
             .await
             .with_context(|| format!("the generic {attr} for {system}"))
     }
@@ -89,6 +97,7 @@ impl Closure {
 /// in `args.json` and the expression interpolates the two paths alone.
 fn generic(
     expressions: &Expressions,
+    options: &Options,
     system: &str,
     nixpkgs: &Nixpkgs,
     attr: &str,
@@ -98,7 +107,7 @@ fn generic(
         &serde_json::json!({
             "nixpkgs": nix::nixpkgs(nixpkgs)?,
             "layout": nix::layout()?,
-            "belmont": nix::belmont(),
+            "belmont": options.flake()?,
             "system": system,
         }),
     )?;
@@ -114,6 +123,7 @@ fn generic(
 /// `args.json` and the expression interpolates the two paths alone.
 fn compose(
     expressions: &Expressions,
+    options: &Options,
     spec: &str,
     topology: &Topology,
     tree: &str,
@@ -124,7 +134,8 @@ fn compose(
             "spec": serde_json::from_str::<serde_json::Value>(spec).context("reading the spec")?,
             "topology": endpoints(topology),
             "layout": nix::layout()?,
-            "belmont": nix::belmont(),
+            "belmont": options.flake()?,
+            "unpinned": options.source(),
             "tree": tree,
         }),
     )?;
@@ -173,7 +184,14 @@ mod tests {
     #[test]
     fn the_generic_expression_names_no_host() {
         let expressions = Expressions::open().unwrap();
-        let expr = generic(&expressions, "aarch64-linux", &nixpkgs(), TOPLEVEL).unwrap();
+        let expr = generic(
+            &expressions,
+            &Options::default(),
+            "aarch64-linux",
+            &nixpkgs(),
+            TOPLEVEL,
+        )
+        .unwrap();
         assert!(expr.contains("generic.nix"), "{expr}");
         assert!(expr.ends_with(".config.system.build.toplevel"), "{expr}");
 
@@ -192,6 +210,7 @@ mod tests {
         let spec = r#"{"host":"dev-3","files":[{"src":"${weird}/''"}]}"#;
         let expr = compose(
             &expressions,
+            &Options::default(),
             spec,
             &Topology {
                 log: Vec::new(),
@@ -209,7 +228,14 @@ mod tests {
         assert_eq!(composed["tree"], "/repo/${weird}");
 
         let expressions = Expressions::open().unwrap();
-        let expr = generic(&expressions, "x86_64-linux${weird}", &nixpkgs(), TOPLEVEL).unwrap();
+        let expr = generic(
+            &expressions,
+            &Options::default(),
+            "x86_64-linux${weird}",
+            &nixpkgs(),
+            TOPLEVEL,
+        )
+        .unwrap();
         assert!(!expr.contains("weird"), "{expr}");
         assert_eq!(args(&expressions)["system"], "x86_64-linux${weird}");
     }
@@ -219,7 +245,14 @@ mod tests {
     #[test]
     fn the_uki_attribute_is_the_generic_systems() {
         let expressions = Expressions::open().unwrap();
-        let expr = generic(&expressions, "x86_64-linux", &nixpkgs(), "uki").unwrap();
+        let expr = generic(
+            &expressions,
+            &Options::default(),
+            "x86_64-linux",
+            &nixpkgs(),
+            "uki",
+        )
+        .unwrap();
         assert!(expr.ends_with(".config.system.build.uki"), "{expr}");
         assert!(expr.contains("generic.nix"), "{expr}");
     }

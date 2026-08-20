@@ -233,7 +233,7 @@ impl Lock {
     }
 
     /// Where the cluster's services are, from the cards: the endpoint a host
-    /// dials for the log, and the ones a builder waits on for durability.
+    /// dials for the log.
     pub fn topology(&self) -> Topology {
         let ids = |service| -> Vec<EndpointId> {
             self.services
