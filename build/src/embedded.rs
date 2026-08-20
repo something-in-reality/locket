@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use identity::Name;
 use lock::{Cluster, Lock};
 
+use crate::nix::Options;
 use crate::{Artifact, Build};
 
 /// A host declared under `[embedded]`. The grammar validates the table and
@@ -14,7 +15,13 @@ use crate::{Artifact, Build};
 pub struct Embedded;
 
 impl Build for Embedded {
-    async fn build(&self, _lock: &Lock, _cluster: &Cluster, host: &Name) -> Result<Artifact> {
+    async fn build(
+        &self,
+        _lock: &Lock,
+        _cluster: &Cluster,
+        host: &Name,
+        _options: &Options,
+    ) -> Result<Artifact> {
         bail!(
             "embedded: not implemented — belmont builds no artifact for `{host}`; declare the \
              host under [nixos.hosts] in cluster.toml, re-author the lock, then re-run"
@@ -34,7 +41,12 @@ mod tests {
         let lock = crate::fixture::lock(&cluster);
 
         let err = Embedded
-            .build(&lock, &cluster, &"dev-3".parse::<Name>().unwrap())
+            .build(
+                &lock,
+                &cluster,
+                &"dev-3".parse::<Name>().unwrap(),
+                &Options::default(),
+            )
             .await
             .unwrap_err()
             .to_string();

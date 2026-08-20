@@ -6,15 +6,26 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use gix::protocol::transport::client::blocking_io::connect;
+use anyhow::{Context, Result, anyhow, bail};
+use gix::protocol::transport::client::TransportWithoutIO;
+use gix::protocol::transport::client::blocking_io::{connect, http};
 use serde::Deserialize;
 
 use crate::{Cluster, Rev};
 
 /// The ref a remote's default branch is advertised under.
 const HEAD: &str = "HEAD";
+
+/// How long the connect to a git server waits.
+const CONNECT: Duration = Duration::from_secs(10);
+
+/// How long a ref listing waits for the server. One `ls-refs` is one small
+/// round trip, so a request still unfinished here is a server that accepted
+/// and stopped answering — and a builder's poll is due again shortly after.
+const LISTING: Duration = Duration::from_secs(20);
 
 /// The agent belmont identifies itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
@@ -52,6 +63,10 @@ impl Remote {
                     self.url
                 )
             })?;
+        transport
+            .configure(&bounds())
+            .map_err(|e| anyhow!("{e}"))
+            .with_context(|| format!("bounding the ref listing of {}", self.url))?;
         let handshake = gix::protocol::handshake(
             &mut transport,
             gix::protocol::transport::Service::UploadPack,
@@ -118,6 +133,27 @@ impl Remote {
     }
 }
 
+/// The bounds a ref listing runs under, as gix's own http options: the
+/// connect, and a read that carries no bytes for the listing's whole window.
+/// The reqwest backend this workspace compiles carries its request timeout
+/// through [`http::Options::backend`] — gix documents it as reading none of
+/// the shared options — and curl reads the shared pair. A transport that is
+/// not http takes no options and answers `Ok`.
+fn bounds() -> http::Options {
+    http::Options {
+        connect_timeout: Some(CONNECT),
+        low_speed_limit_bytes_per_second: 1,
+        low_speed_time_seconds: LISTING.as_secs(),
+        backend: Some(Arc::new(Mutex::new(http::reqwest::Options {
+            configure_request: Some(Box::new(|request| {
+                *request.timeout_mut() = Some(LISTING);
+                Ok(())
+            })),
+        }))),
+        ..Default::default()
+    }
+}
+
 /// The refusal a failed ref listing carries, in the one spelling both the
 /// handshake and the `ls-refs` command report under.
 fn listing(url: &str) -> String {
@@ -143,4 +179,21 @@ fn nix(args: &[&str]) -> Result<Vec<u8>> {
         );
     }
     Ok(printed.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ref listing runs under belmont's own bounds rather than a backend's
+    /// default: the connect, the low-speed window curl reads, and the request
+    /// timeout carried to the reqwest backend.
+    #[test]
+    fn a_ref_listing_is_bounded() {
+        let bounds = bounds();
+        assert_eq!(bounds.connect_timeout, Some(CONNECT));
+        assert_eq!(bounds.low_speed_time_seconds, LISTING.as_secs());
+        assert!(bounds.low_speed_limit_bytes_per_second > 0);
+        assert!(bounds.backend.is_some());
+    }
 }

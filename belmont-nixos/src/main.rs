@@ -251,7 +251,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = run_tasks(&dialer, &store, &addresses, tasks) => result?,
+        result = run_tasks(&dialer, &config, &credential, &store, &addresses, tasks) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
@@ -266,6 +266,8 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 /// daemon re-derives.
 async fn run_tasks(
     dialer: &log::LogDialer,
+    config: &Config,
+    credential: &Credential,
     store: &object::Store,
     addresses: &converge::TopologyWatch,
     mut tasks: Vec<Task>,
@@ -297,8 +299,49 @@ async fn run_tasks(
     });
     tasks.push(("index fold", index));
 
+    // The builder task, enabled by its config section — rendered exactly onto
+    // the lock's builder hosts. A failed pass (a broken build, a log that
+    // stopped answering) is re-derived from a fresh replay after the backoff:
+    // everything already done is skipped by derivation, not memory.
+    if let Some(section) = config.builder() {
+        info!(repo = %section.repo, "holding the builder task");
+        let builder = builder::Builder::new(
+            credential.cluster.clone(),
+            builder::Config {
+                repo: section.repo.clone(),
+                jobs: section.jobs,
+                cores: section.cores,
+                ..Default::default()
+            },
+            store.clone(),
+        );
+        let builder_dialer = dialer.clone();
+        let task = tokio::spawn(async move {
+            let mut backoff = retry::Backoff::new();
+            loop {
+                let started = std::time::Instant::now();
+                if let Err(e) = build_round(&builder_dialer, &builder).await {
+                    warn!(
+                        error = format!("{e:#}"),
+                        "the builder round died — re-deriving"
+                    );
+                }
+                tokio::time::sleep(backoff.after(started.elapsed())).await;
+            }
+        });
+        tasks.push(("builder", task));
+    }
+
     tokio::select! {
         result = converge::run(dialer, &switch::Systemd, addresses) => result,
         e = supervise(tasks) => Err(e),
     }
+}
+
+/// One builder round: two connections of the task's own — the fold's tail
+/// must never queue behind a publish — and the follow until it dies.
+async fn build_round(dialer: &log::LogDialer, builder: &builder::Builder) -> Result<()> {
+    let facts = dialer.dial().await?;
+    let publisher = dialer.dial().await?;
+    builder.follow(&facts, publisher).await
 }

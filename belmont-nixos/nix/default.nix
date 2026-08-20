@@ -39,8 +39,11 @@ let
   # so a unit here and the program it starts cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob reaches the daemon's config exactly
-  # where the composer selected the object module (services/object/nix).
+  # where the composer selected the object module (services/object/nix), and
+  # the builder's declared remote and knobs exactly where the builder module
+  # (services/builder/nix) was — presence in the config enables the task.
   grace = config.belmont.object.grace-days or null;
+  builder = config.belmont.builder or null;
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, build/nix/compose.nix). The config file says where the
   # log is — from the config the closure carries, superseding the values the credential
@@ -52,7 +55,16 @@ let
   settings = {
     log = if topology == null then [ ] else topology.log;
   }
-  // lib.optionalAttrs (grace != null) { object.grace-days = grace; };
+  // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
+  // lib.optionalAttrs (builder != null) {
+    builder = {
+      inherit (builder)
+        repo
+        jobs
+        cores
+        ;
+    };
+  };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
@@ -94,12 +106,14 @@ in
       ];
       serviceConfig = {
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
-        # The daemon's state directory, under /var/lib.
+        # The builder task's out-links live here (`builder::STATE`), each a
+        # gc root holding a just-built closure through the window between the
+        # build and the blobs that carry it being rooted.
         StateDirectory = "belmont-builder";
         # The credential's name, from the document above — where the initrd
         # import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = machine.credential;
-        # The build task stages the data repo's three roots through a
+        # The build task writes the nix expressions it composes through a
         # temporary directory on every pass; a private /tmp keeps a SIGKILL
         # mid-build from leaving one in the shared namespace, and systemd
         # collects the private one with the unit.

@@ -1,12 +1,14 @@
 //! Ingest: after a build, every store path of a closure enters the blob
-//! store as its NAR and becomes one closure fact. The metadata channel
-//! is the log — no registration protocol exists.
+//! store as its NAR and becomes one closure fact, and the sealed blobs the
+//! host's `Deploy` names enter beside them. The metadata channel is the log —
+//! no registration protocol exists.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use protocol::PathInfo;
 use serde::Deserialize;
@@ -25,14 +27,6 @@ struct Info {
     signatures: Vec<String>,
     #[serde(default)]
     ca: Option<String>,
-}
-
-/// One ingest, whole: the closure's facts and the pins holding the blobs
-/// those facts name. Nothing here is rooted yet — [`Pins::root`] is the
-/// handoff, taken once the facts are on the log.
-pub struct Ingested {
-    pub facts: Vec<PathInfo>,
-    pub pins: Pins,
 }
 
 /// The blobs an ingest wrote or reused, pinned for as long as this value
@@ -64,18 +58,32 @@ impl Pins {
     }
 }
 
-/// Ingest `toplevel`'s closure and return the whole closure's facts — one
-/// per store path, publishable as they are — with every blob they name
-/// pinned until the caller publishes them.
+/// Ingest one sealed blob, pinned in `pins`, and answer its hash. A sealed
+/// blob carries no narinfo and publishes no fact of its own: the `Deploy`
+/// naming its destination is the fact, so the pin is what holds the bytes
+/// until that Deploy is on the log.
+pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Hash> {
+    let held = store
+        .blobs
+        .add_bytes(bytes)
+        .temp_tag()
+        .await
+        .context("ingesting a sealed blob")?;
+    let blob = held.hash();
+    pins.held.push(held);
+    Ok(blob)
+}
+
+/// Ingest `toplevel`'s closure, pinned in `pins`, and answer the whole
+/// closure's facts — one per store path, publishable as they are.
 ///
 /// The record is always the fresh `nix path-info` one, so a fact states what
 /// this store just read rather than what an earlier ingest recorded. What the
 /// index buys is the dump: a store path's NAR is a function of the path, so a
 /// blob this store already holds under the indexed ref is the same bytes.
-pub async fn closure(store: &Store, toplevel: &Path) -> Result<Ingested> {
+pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut facts = Vec::new();
-    let mut pins = Pins::default();
     for (path, info) in paths {
         let store_hash =
             index::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
@@ -125,7 +133,7 @@ pub async fn closure(store: &Store, toplevel: &Path) -> Result<Ingested> {
             store_path: path,
         });
     }
-    Ok(Ingested { facts, pins })
+    Ok(facts)
 }
 
 /// The whole closure's narinfo fields in one query.

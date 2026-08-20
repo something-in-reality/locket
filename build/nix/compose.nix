@@ -4,12 +4,16 @@
 # ancestors, the homes that persist and the services this host runs — so
 # nothing here walks a tree or reads a lock. `topology` is where the cluster's
 # services are, derived from the identity cards and handed in beside the spec.
-# `tree` is the data repo the spec's paths are relative to.
+# `tree` is the data repo the spec's paths are relative to. `belmont` is this
+# composition's own source, held to the revision the lock declares; `unpinned`
+# is that source with no revision, which is what a builder host is handed so
+# the generations it builds pin their own lock's belmont.
 {
   spec,
   topology,
   tree,
   belmont,
+  unpinned,
   layout,
 }:
 let
@@ -83,7 +87,7 @@ let
                 repo
                 systems
                 ;
-              flake = belmont;
+              flake = unpinned;
             };
           }
         ]

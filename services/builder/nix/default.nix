@@ -1,7 +1,7 @@
 # The builder host: nix tuned to the lock's declared knobs, binfmt for
-# every system the lock names except this host's own, and the belmont source
-# the daemon evaluates from, carried in the unit's environment here.
-# Placement is the composer's (palm/nix/compose.nix): the module is
+# every system the lock names except this host's own, and the unpinned belmont
+# source the daemon evaluates from, carried in the unit's environment here.
+# Placement is the composer's (build/nix/compose.nix): the module is
 # selected exactly for hosts in the lock's builder service, so it carries
 # no am-I-this-host guard, and every option is required — the lock always
 # carries a value, so a default would only launder a missing render.
@@ -38,7 +38,7 @@
     };
     flake = lib.mkOption {
       type = lib.types.str;
-      description = "The belmont source the builder evaluates composeLock from — the revision that built this daemon, carried in the closure.";
+      description = "The belmont source the builder evaluates a composition from, carrying no revision — each build pins it to the revision that build's own lock declares.";
     };
   };
 
