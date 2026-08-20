@@ -191,8 +191,8 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marks {
     let live = state.liveness(grace, now);
     for held in &live.held {
         warn!(
-            host = %held.host,
-            closure = %held.closure,
+            endpoint = %held.endpoint,
+            system = %held.system,
             missing = held.missing.len(),
             "a deploy awaits facts — the sweep marks what the log names and no more"
         );

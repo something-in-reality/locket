@@ -72,38 +72,63 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
     }
 }
 
-/// An appended record. The broker assigns `offset` and `timestamp`; a
-/// consumer is a position in this sequence.
+/// An appended record: the broker's envelope, generic over its payload. The
+/// broker assigns `offset` and `timestamp`; a consumer is a position in this
+/// sequence.
 #[derive(Clone, Debug)]
-pub struct Event {
+pub struct Record<P = Vec<u8>> {
     pub topic: String,
     pub offset: u64,
     /// Publication time, μs — fact time, which a fold may compare against
     /// fact time.
     pub timestamp: u64,
-    pub payload: Vec<u8>,
     pub content_type: Option<String>,
+    pub payload: P,
 }
 
-impl Event {
-    /// Decode the payload as an `M`; the content type must name it. Naming is
-    /// [`protocol::message_name`]'s reading, not string equality — the
-    /// wasi:messaging runtime relays a foreign content type verbatim, and a
-    /// trailing media-type parameter still names the same message. This is
-    /// the contract a [`Fold`](crate::Fold) also dispatches on.
-    pub fn decode<M: Payload>(&self) -> Result<M> {
-        let want = M::full_name();
-        match self.content_type.as_deref().and_then(message_name) {
-            Some(name) if name == want => {
-                M::decode(self.payload.as_slice()).with_context(|| format!("decoding {want}"))
-            }
-            _ => bail!(
-                "the event at offset {} carries content type {:?}; {want} was expected",
-                self.offset,
-                self.content_type
-            ),
+impl Record {
+    /// This record with its payload parsed as an `M`.
+    ///
+    /// The content type must name `M`. With one message type per topic a
+    /// foreign content type is an anomaly rather than a routing miss, so it
+    /// refuses rather than skipping.
+    pub fn parse<M: Payload>(self) -> Result<Record<M>> {
+        if !self
+            .content_type
+            .as_deref()
+            .and_then(message_name)
+            .is_some_and(names::<M>)
+        {
+            let found = match self.content_type.as_deref() {
+                Some(content_type) => format!("`{content_type}`"),
+                None => "none".into(),
+            };
+            bail!(
+                "expected `{}` on `{}`, found {found} at offset {}",
+                M::full_name(),
+                self.topic,
+                self.offset
+            );
         }
+        let payload = M::decode(self.payload.as_slice())
+            .with_context(|| format!("decoding {} at offset {}", M::full_name(), self.offset))?;
+        Ok(Record {
+            topic: self.topic,
+            offset: self.offset,
+            timestamp: self.timestamp,
+            content_type: self.content_type,
+            payload,
+        })
     }
+}
+
+/// Whether a message name is `M`'s — [`protocol::content_type`] read
+/// backwards without allocating: prost's `Name` carries the package and the
+/// name as consts, and only `full_name` builds a `String`.
+pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
+    name.strip_suffix(M::NAME)
+        .and_then(|rest| rest.strip_suffix('.'))
+        .is_some_and(|package| package == M::PACKAGE)
 }
 
 /// Where a read begins: the consumer's committed offset, or an explicit
@@ -248,17 +273,19 @@ impl Log {
         }
     }
 
-    /// Append a message to `topic` — the write path. The topic is created
-    /// on first use.
-    pub async fn publish<M: Payload>(&self, topic: &str, message: &M) -> Result<()> {
-        self.publish_raw(topic, message.encode_to_vec(), Some(&content_type::<M>()))
-            .await
+    /// Append a message to the topic its type binds — the write path. The
+    /// topic is created on first use.
+    pub async fn publish<M: Payload>(&self, message: &M) -> Result<()> {
+        self.publish_raw(
+            M::TOPIC,
+            message.encode_to_vec(),
+            Some(&content_type::<M>()),
+        )
+        .await
     }
 
-    /// Append raw bytes; [`publish`](Log::publish) is the typed front. Kept
-    /// public for the runtime that relays foreign payloads (wasi:messaging)
-    /// verbatim.
-    pub async fn publish_raw(
+    /// Append raw bytes; [`publish`](Log::publish) is the typed front.
+    pub(crate) async fn publish_raw(
         &self,
         topic: &str,
         payload: Vec<u8>,
@@ -337,18 +364,29 @@ impl Log {
         Ok(())
     }
 
-    /// Read `topic` from `from`, then tail it. Resilient by design, which the
-    /// item type states: a topic with no producer yet, or a transient poll
+    /// Read `M`'s topic from `from`, then tail it. Resilient by design, which
+    /// the item type states: a topic with no producer yet, or a transient poll
     /// error, reads as "nothing yet" — a consumer may start before its
     /// producer, and nothing but a drop ends the stream. `consumer` names the
     /// broker-side position [`Cursor::Resume`] reads and
     /// [`commit`](Log::commit) writes.
-    pub fn consume(
+    pub fn consume<M: Payload>(
+        &self,
+        consumer: &str,
+        from: Cursor,
+    ) -> Result<impl Stream<Item = Record>> {
+        self.tail(consumer, M::TOPIC, from)
+    }
+
+    /// [`consume`](Log::consume) over a topic named rather than typed — the
+    /// untyped seam a [`Fold`](crate::Fold) reads its registered topics
+    /// through, since its registrations are erased over their message types.
+    pub(crate) fn tail(
         &self,
         consumer: &str,
         topic: &str,
         from: Cursor,
-    ) -> Result<impl Stream<Item = Event>> {
+    ) -> Result<impl Stream<Item = Record>> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -383,7 +421,7 @@ impl Log {
                     Ok(Ok(polled)) if !polled.messages.is_empty() => {
                         for m in polled.messages {
                             next = m.header.offset + 1;
-                            yield event(&topic_name, m);
+                            yield record(&topic_name, m);
                         }
                     }
                     Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
@@ -400,13 +438,13 @@ impl Log {
         })
     }
 
-    /// Every event `topic` holds right now, oldest first, and the offset that
-    /// continues it — the bounded read a [`Fold`](crate::Fold) replays.
+    /// Every record `topic` holds right now, oldest first, and the offset
+    /// that continues it — the bounded read a [`Fold`](crate::Fold) replays.
     ///
     /// Fail-safe: only a topic nobody has produced to reads as empty. A read
     /// that failed mid-flight is an error, because handing a caller a
     /// truncated prefix as a complete history is unrecoverable.
-    pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Event>, u64)> {
+    pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Record>, u64)> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -449,7 +487,7 @@ impl Log {
             }
             for m in polled.messages {
                 next = m.header.offset + 1;
-                out.push(event(topic, m));
+                out.push(record(topic, m));
             }
             if next > head {
                 return Ok((out, next));
@@ -457,23 +495,24 @@ impl Log {
         }
     }
 
-    /// Every event `topic` holds right now, oldest first — the bounded read a
-    /// test asserts a producer's output with. Production readers are folds;
-    /// [`Fold`](crate::Fold) is the read they use.
+    /// Every record `M`'s topic holds right now, oldest first — the bounded
+    /// read a test asserts a producer's output with. Production readers are
+    /// folds; [`Fold`](crate::Fold) is the read they use.
     #[cfg(feature = "fixture")]
-    pub async fn replay(&self, topic: &str) -> Result<Vec<Event>> {
-        Ok(self.drain(topic).await?.0)
+    pub async fn replay<M: Payload>(&self) -> Result<Vec<Record>> {
+        Ok(self.drain(M::TOPIC).await?.0)
     }
 
-    /// Record a consumer's progress: a later [`Cursor::Resume`] continues
-    /// past `offset`. At-least-once delivery is the contract — commit after
-    /// the effect, and make the effect idempotent.
-    pub async fn commit(&self, consumer: &str, topic: &str, offset: u64) -> Result<()> {
+    /// Record a consumer's progress on `M`'s topic: a later
+    /// [`Cursor::Resume`] continues past `offset`. At-least-once delivery is
+    /// the contract — commit after the effect, and make the effect
+    /// idempotent.
+    pub async fn commit<M: Payload>(&self, consumer: &str, offset: u64) -> Result<()> {
         let consumer = Consumer::new(Identifier::named(consumer)?);
         deadline(self.client.store_consumer_offset(
             &consumer,
             &Identifier::named(STREAM)?,
-            &Identifier::named(topic)?,
+            &Identifier::named(M::TOPIC)?,
             Some(PARTITION_ID),
             offset,
         ))
@@ -516,7 +555,7 @@ async fn start_offset(
     }
 }
 
-fn event(topic: &str, m: IggyMessage) -> Event {
+fn record(topic: &str, m: IggyMessage) -> Record {
     let mut content_type = None;
     if let Some(map) = m.user_headers_map().ok().flatten() {
         for (key, value) in map {
@@ -526,12 +565,12 @@ fn event(topic: &str, m: IggyMessage) -> Event {
             }
         }
     }
-    Event {
+    Record {
         topic: topic.to_owned(),
         offset: m.header.offset,
         timestamp: m.header.timestamp,
-        payload: m.payload.to_vec(),
         content_type,
+        payload: m.payload.to_vec(),
     }
 }
 
@@ -547,62 +586,89 @@ mod tests {
         IggyError, IggyMessage, IggyMessageHeader,
     };
     use prost::Message;
-    use protocol::{Outcome, STATUS, Status};
+    use protocol::{Event, Outcome, PathInfo, Status};
 
     use super::*;
     use crate::fixture;
 
-    fn status(host: &str) -> Status {
-        Status::of(host, "/nix/store/0-toplevel", Outcome::Switched, "")
+    fn switched(endpoint: u8) -> Event {
+        Status::of(
+            &iroh::SecretKey::from_bytes(&[endpoint; 32]).public(),
+            vec![endpoint; 32],
+            Outcome::Switched,
+            "",
+        )
+        .into()
+    }
+
+    fn record(content_type: Option<String>, payload: Vec<u8>) -> Record {
+        Record {
+            topic: Event::TOPIC.into(),
+            offset: 3,
+            timestamp: 0,
+            content_type,
+            payload,
+        }
     }
 
     #[test]
-    fn typed_roundtrip_carries_the_type() {
-        let want = status("host-a");
-        let event = Event {
-            topic: STATUS.into(),
-            offset: 3,
-            timestamp: 0,
-            payload: want.encode_to_vec(),
-            content_type: Some(content_type::<Status>()),
-        };
-        assert_eq!(event.decode::<Status>().unwrap(), want);
+    fn a_parsed_record_carries_its_message() {
+        let want = switched(1);
+        let record = record(Some(content_type::<Event>()), want.encode_to_vec());
+        assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
 
-    /// The runtime relays a foreign content type verbatim, so a payload can
-    /// arrive carrying more media-type parameters than this side writes. What
-    /// decides is the message the content type names — the contract the fold
-    /// dispatches on.
+    /// A payload can arrive carrying more media-type parameters than this
+    /// side writes. What decides is the message the content type names.
     #[test]
     fn a_parameterised_content_type_still_names_its_message() {
-        let want = status("host-a");
-        let event = Event {
-            topic: STATUS.into(),
-            offset: 3,
-            timestamp: 0,
-            payload: want.encode_to_vec(),
-            content_type: Some(format!("{}; charset=utf-8", content_type::<Status>())),
-        };
-        assert_eq!(event.decode::<Status>().unwrap(), want);
+        let want = switched(1);
+        let record = record(
+            Some(format!("{}; charset=utf-8", content_type::<Event>())),
+            want.encode_to_vec(),
+        );
+        assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
 
+    /// One type per topic, so a content type naming anything else is an
+    /// anomaly: the record refuses rather than being skipped, and the refusal
+    /// names what was expected, where, and at which offset.
     #[test]
-    fn decode_refuses_a_mismatched_type() {
-        let event = Event {
-            topic: STATUS.into(),
-            offset: 0,
-            timestamp: 0,
-            payload: vec![],
-            content_type: Some("application/json".into()),
-        };
-        assert!(event.decode::<Status>().is_err());
+    fn a_foreign_content_type_is_refused_by_name() {
+        let err = format!(
+            "{:#}",
+            record(Some("application/json".into()), vec![])
+                .parse::<Event>()
+                .unwrap_err()
+        );
+        assert_eq!(
+            err,
+            "expected `belmont.v1.Event` on `event`, found `application/json` at offset 3"
+        );
         // A content type naming another belmont message is refused too — the
         // reading is lenient about parameters, never about the name.
-        let event = Event {
-            content_type: Some(content_type::<protocol::Build>()),
-            ..event
-        };
-        assert!(event.decode::<Status>().is_err());
+        assert!(
+            record(Some(content_type::<PathInfo>()), vec![])
+                .parse::<Event>()
+                .is_err()
+        );
+        // And a record carrying no content type at all, which reads as the
+        // absence it is rather than as an empty name.
+        let err = format!("{:#}", record(None, vec![]).parse::<Event>().unwrap_err());
+        assert_eq!(
+            err,
+            "expected `belmont.v1.Event` on `event`, found none at offset 3"
+        );
+    }
+
+    /// The check costs no allocation: prost carries the package and the name
+    /// as consts, and only the refusal spells the full name.
+    #[test]
+    fn a_message_name_is_read_against_its_package_and_name() {
+        assert!(names::<Event>("belmont.v1.Event"));
+        assert!(!names::<Event>("belmont.v1.PathInfo"));
+        assert!(!names::<Event>("other.v1.Event"));
+        assert!(!names::<Event>("Event"));
     }
 
     /// The bound above the transport clears the transport's own, so no
@@ -613,9 +679,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_all_digit_topics() {
+    fn an_all_digit_topic_is_refused() {
         assert!(named("2024").is_err());
-        assert!(named("deploy").is_ok());
+        assert!(named(Event::TOPIC).is_ok());
     }
 
     /// A log answering a scripted sequence of raw exchanges. The blanket
@@ -723,9 +789,9 @@ mod tests {
             // The topic lookup that follows: absent.
             Ok(Bytes::new()),
         ]);
-        let err = log.drain("closure").await.unwrap_err();
+        let err = log.drain(PathInfo::TOPIC).await.unwrap_err();
         assert!(
-            format!("{err:#}").contains("replaying `closure`"),
+            format!("{err:#}").contains("replaying `path-info`"),
             "{err:#}"
         );
     }
@@ -741,9 +807,9 @@ mod tests {
             Ok(polled(&[b"three"], 2, 2)),
             Ok(polled(&[], 3, 2)),
         ]);
-        let (events, next) = log.drain("closure").await.unwrap();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events.last().unwrap().offset, 1);
+        let (records, next) = log.drain(PathInfo::TOPIC).await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records.last().unwrap().offset, 1);
         assert_eq!(next, 2);
     }
 
@@ -752,8 +818,8 @@ mod tests {
     #[tokio::test]
     async fn a_replay_of_an_unproduced_topic_is_empty() {
         let log = Scripted::log([Err(IggyError::Disconnected), Ok(Bytes::new())]);
-        let (events, next) = log.drain("closure").await.unwrap();
-        assert!(events.is_empty());
+        let (records, next) = log.drain(PathInfo::TOPIC).await.unwrap();
+        assert!(records.is_empty());
         assert_eq!(next, 0);
     }
 
@@ -761,37 +827,43 @@ mod tests {
         Log::open(broker.at()).await.unwrap()
     }
 
+    /// A committed position is where a fresh consumer resumes: the second
+    /// read starts past the first record rather than at zero.
     #[tokio::test]
-    async fn commit_then_resume() {
-        let (topic, consumer) = ("resume-test", "resumer");
+    async fn a_committed_consumer_resumes_past_what_it_read() {
+        let consumer = "resumer";
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        for host in ["a", "b"] {
-            log.publish(topic, &status(host)).await.unwrap();
+        for endpoint in [1, 2] {
+            log.publish(&switched(endpoint)).await.unwrap();
         }
 
-        let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
+        let stream = log.consume::<Event>(consumer, Cursor::Resume).unwrap();
         futures_util::pin_mut!(stream);
         let first = stream.next().await.unwrap();
-        log.commit(consumer, topic, first.offset).await.unwrap();
+        log.commit::<Event>(consumer, first.offset).await.unwrap();
 
-        let stream = log.consume(consumer, topic, Cursor::Resume).unwrap();
+        let stream = log.consume::<Event>(consumer, Cursor::Resume).unwrap();
         futures_util::pin_mut!(stream);
         let second = stream.next().await.unwrap();
-        assert_eq!(second.decode::<Status>().unwrap().host, "b");
+        assert_eq!(second.parse::<Event>().unwrap().payload, switched(2));
     }
 
+    /// The write path and the bounded read against a real broker: what was
+    /// published is what the drain returns, under the topic its type binds.
     #[tokio::test]
-    async fn publish_then_drain() {
-        let topic = "drain-test";
+    async fn a_published_message_drains_from_the_topic_its_type_binds() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        let published = status("a");
-        log.publish(topic, &published).await.unwrap();
+        let published = switched(1);
+        log.publish(&published).await.unwrap();
 
-        let (events, next) = log.drain(topic).await.unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].decode::<Status>().unwrap(), published);
+        let (mut records, next) = log.drain(Event::TOPIC).await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records.remove(0).parse::<Event>().unwrap().payload,
+            published
+        );
         assert_eq!(next, 1);
     }
 }

@@ -19,7 +19,6 @@ pub struct Config {
     /// an ordinary deploy.
     log: Vec<EndpointId>,
     object: Option<Object>,
-    builder: Option<Builder>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,7 +27,6 @@ struct File {
     #[serde(default)]
     log: Vec<String>,
     object: Option<Object>,
-    builder: Option<Builder>,
 }
 
 /// The object service's retention policy — rendered exactly onto its hosts.
@@ -37,16 +35,6 @@ struct File {
 struct Object {
     #[serde(rename = "grace-days")]
     grace_days: u32,
-}
-
-/// The builder task's environment — rendered exactly onto the lock's builder
-/// hosts, so its presence enables the task: the same presence-in-a-list rule
-/// every role reads by, materialised through composition.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Builder {
-    /// The data repo's declared git url — where BUILD revisions are fetched.
-    pub repo: String,
 }
 
 impl Config {
@@ -67,7 +55,6 @@ impl Config {
         Ok(Self {
             log,
             object: file.object,
-            builder: file.builder,
         })
     }
 
@@ -89,12 +76,6 @@ impl Config {
             Some(object) => Retention::GraceDays(object.grace_days),
             None => Retention::Rooted,
         }
-    }
-
-    /// The builder task's environment — present exactly when the lock names
-    /// this host a builder.
-    pub fn builder(&self) -> Option<&Builder> {
-        self.builder.as_ref()
     }
 }
 
@@ -133,23 +114,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.log_hosts(&credential()), vec![endpoint(2)]);
         assert_eq!(config.retention(), Retention::GraceDays(30));
-    }
-
-    /// The builder section enables the task: rendered onto builder hosts
-    /// alone, absent everywhere else.
-    #[test]
-    fn the_builder_task_is_gated_by_its_section() {
-        let config = load(concat!(
-            "[builder]\n",
-            "repo = \"https://github.com/012-dev/infra.git\"\n",
-        ))
-        .unwrap();
-        assert_eq!(
-            config.builder().unwrap().repo,
-            "https://github.com/012-dev/infra.git"
-        );
-        assert!(load("").unwrap().builder().is_none());
-        assert!(Config::default().builder().is_none());
     }
 
     /// The generic image's system: no file, so no config — the values the

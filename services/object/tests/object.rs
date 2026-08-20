@@ -12,7 +12,7 @@ use iroh::{Endpoint, RelayMode, SecretKey, endpoint::presets};
 use iroh_blobs::Hash;
 use mesh::Handlers;
 use object::{Peers, Policy, Retention, Store};
-use protocol::{CLOSURE, DEPLOY, Deploy, PathInfo};
+use protocol::{Deploy, Event, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -50,13 +50,20 @@ fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     }
 }
 
-fn deploy(host: &str, closure: &str) -> Deploy {
+fn deploy(host: u8, system: &str) -> Event {
     Deploy {
-        host: host.into(),
-        closure: closure.into(),
-        revision: "r1".into(),
+        endpoint: SecretKey::from_bytes(&[host; 32])
+            .public()
+            .as_bytes()
+            .to_vec(),
+        rev: "r1".into(),
+        digest: vec![host; 32],
+        system: system.into(),
+        apps: vec![],
+        secrets: vec![],
         topology: None,
     }
+    .into()
 }
 
 /// One HTTP/1.0 GET: connection-close framing, so the body is read-to-EOF —
@@ -115,7 +122,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let log = open(&broker).await;
     let store_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let fact = fact(store_hash, tag.hash, nar.len() as u64);
-    log.publish(CLOSURE, &fact).await.unwrap();
+    log.publish(&fact).await.unwrap();
 
     // Host B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
@@ -192,8 +199,8 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let store_hash = "a".repeat(32);
     let path = format!("/nix/store/{store_hash}-hello-1.0");
     let fact = fact(&store_hash, tag.hash, nar.len() as u64);
-    log.publish(CLOSURE, &fact).await.unwrap();
-    log.publish(DEPLOY, &deploy("b", &path)).await.unwrap();
+    log.publish(&fact).await.unwrap();
+    log.publish(&deploy(2, &path)).await.unwrap();
 
     // Host B is the other object host: an empty store, the fold, then one
     // pull once the fold roots the blob.
@@ -268,31 +275,22 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     // goes on marking what the log does say. Aborting instead would stop GC
     // on every host for as long as the fact stood, and the topics never
     // expire and no host may purge them.
-    log.publish(
-        DEPLOY,
-        &deploy("c", &format!("/nix/store/{}-ghost", "z".repeat(32))),
-    )
-    .await
-    .unwrap();
+    log.publish(&deploy(3, &format!("/nix/store/{}-ghost", "z".repeat(32))))
+        .await
+        .unwrap();
     let malformed = "d".repeat(32);
-    log.publish(
-        CLOSURE,
-        &PathInfo {
-            blob_hash: "not a blob ref".into(),
-            store_hash: malformed.clone(),
-            store_path: format!("/nix/store/{malformed}-hello-1.0"),
-            references: vec![],
-            ..fact.clone()
-        },
-    )
+    log.publish(&PathInfo {
+        blob_hash: "not a blob ref".into(),
+        store_hash: malformed.clone(),
+        store_path: format!("/nix/store/{malformed}-hello-1.0"),
+        references: vec![],
+        ..fact.clone()
+    })
     .await
     .unwrap();
-    log.publish(
-        DEPLOY,
-        &deploy("d", &format!("/nix/store/{malformed}-hello-1.0")),
-    )
-    .await
-    .unwrap();
+    log.publish(&deploy(4, &format!("/nix/store/{malformed}-hello-1.0")))
+        .await
+        .unwrap();
     let keep = store_b
         .mark()
         .await
@@ -329,7 +327,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
 
     let log = open(&broker).await;
     let store_hash = "b".repeat(32);
-    log.publish(CLOSURE, &fact(&store_hash, tag.hash, nar.len() as u64))
+    log.publish(&fact(&store_hash, tag.hash, nar.len() as u64))
         .await
         .unwrap();
 
@@ -364,13 +362,10 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     // still fetched. Propagating it instead would mean no blob is ever
     // fetched again on this host.
     let malformed = "c".repeat(32);
-    log.publish(
-        CLOSURE,
-        &PathInfo {
-            blob_hash: "not a blob ref".into(),
-            ..fact(&malformed, tag.hash, 1)
-        },
-    )
+    log.publish(&PathInfo {
+        blob_hash: "not a blob ref".into(),
+        ..fact(&malformed, tag.hash, 1)
+    })
     .await
     .unwrap();
     until("the facts never reached B's fold", async || {
@@ -433,10 +428,10 @@ async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
     let rooted = store.blobs.add_bytes(b"rooted".to_vec()).await.unwrap();
     let store_hash = "a".repeat(32);
     let path = format!("/nix/store/{store_hash}-hello-1.0");
-    log.publish(CLOSURE, &fact(&store_hash, rooted.hash, 6))
+    log.publish(&fact(&store_hash, rooted.hash, 6))
         .await
         .unwrap();
-    log.publish(DEPLOY, &deploy("b", &path)).await.unwrap();
+    log.publish(&deploy(2, &path)).await.unwrap();
 
     // A build in flight: ingest has tagged the blob and has not published its
     // fact yet.

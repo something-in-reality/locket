@@ -1,16 +1,16 @@
 //! The surface against real processes. `sh` appears as a program among
 //! programs — the crate itself never reaches a shell.
 
-use proc::{Command, Error, Event, Stream};
+use proc::{Command, Error, Item, Stream};
 
-/// The events of a run, in arrival order.
-async fn collect(cmd: &mut Command) -> Vec<Event> {
+/// The items of a run, in arrival order.
+async fn collect(cmd: &mut Command) -> Vec<Item> {
     let mut run = cmd.stream().expect("spawn");
-    let mut events = Vec::new();
-    while let Some(event) = run.next().await {
-        events.push(event.expect("read"));
+    let mut items = Vec::new();
+    while let Some(item) = run.next().await {
+        items.push(item.expect("read"));
     }
-    events
+    items
 }
 
 #[tokio::test]
@@ -82,21 +82,21 @@ async fn the_environment_and_working_directory_reach_the_child() {
 
 #[tokio::test]
 async fn a_streamed_run_delivers_lines_then_status() {
-    let events =
+    let items =
         collect(Command::new("sh").args(["-c", "echo one; echo two >&2; echo three; exit 7"]))
             .await;
-    let (last, lines) = events.split_last().expect("at least the status");
-    let Event::Exit(status) = last else {
+    let (last, lines) = items.split_last().expect("at least the status");
+    let Item::Exit(status) = last else {
         panic!("expected the status last, got {last:?}");
     };
     assert_eq!(status.code(), Some(7));
     let text = |want: Stream| {
         lines
             .iter()
-            .filter_map(|event| match event {
-                Event::Line { stream, text } if *stream == want => Some(text.as_str()),
-                Event::Line { .. } => None,
-                Event::Exit(_) => panic!("a status before the lines ended"),
+            .filter_map(|item| match item {
+                Item::Line { stream, text } if *stream == want => Some(text.as_str()),
+                Item::Line { .. } => None,
+                Item::Exit(_) => panic!("a status before the lines ended"),
             })
             .collect::<Vec<_>>()
     };
@@ -112,10 +112,10 @@ async fn a_non_utf8_line_costs_only_that_line() {
         .expect("spawn");
     let mut lines = Vec::new();
     let mut refusals = 0;
-    while let Some(event) = run.next().await {
-        match event {
-            Ok(Event::Line { text, .. }) => lines.push(text),
-            Ok(Event::Exit(_)) => {}
+    while let Some(item) = run.next().await {
+        match item {
+            Ok(Item::Line { text, .. }) => lines.push(text),
+            Ok(Item::Exit(_)) => {}
             Err(Error::Io { source, .. }) => {
                 assert_eq!(source.kind(), std::io::ErrorKind::InvalidData, "{source}");
                 refusals += 1;
@@ -129,12 +129,12 @@ async fn a_non_utf8_line_costs_only_that_line() {
 
 #[tokio::test]
 async fn a_final_line_without_a_newline_arrives_before_the_status() {
-    let events = collect(Command::new("sh").args(["-c", "printf 'no terminator'"])).await;
-    let (last, lines) = events.split_last().expect("at least the status");
-    assert!(matches!(last, Event::Exit(_)), "{last:?}");
+    let items = collect(Command::new("sh").args(["-c", "printf 'no terminator'"])).await;
+    let (last, lines) = items.split_last().expect("at least the status");
+    assert!(matches!(last, Item::Exit(_)), "{last:?}");
     assert_eq!(
         lines,
-        [Event::Line {
+        [Item::Line {
             stream: Stream::Stdout,
             text: "no terminator".to_owned(),
         }]
@@ -143,18 +143,18 @@ async fn a_final_line_without_a_newline_arrives_before_the_status() {
 
 #[tokio::test]
 async fn a_closed_stdout_leaves_stderr_flowing() {
-    let events = collect(
+    let items = collect(
         Command::new("sh").args(["-c", "exec 1>&-; echo early >&2; sleep 0.1; echo late >&2"]),
     )
     .await;
-    let (last, lines) = events.split_last().expect("at least the status");
-    assert!(matches!(last, Event::Exit(_)), "{last:?}");
+    let (last, lines) = items.split_last().expect("at least the status");
+    assert!(matches!(last, Item::Exit(_)), "{last:?}");
     assert_eq!(
         lines
             .iter()
-            .map(|event| match event {
-                Event::Line { stream, text } => (*stream, text.as_str()),
-                Event::Exit(_) => panic!("a status before the lines ended"),
+            .map(|item| match item {
+                Item::Line { stream, text } => (*stream, text.as_str()),
+                Item::Exit(_) => panic!("a status before the lines ended"),
             })
             .collect::<Vec<_>>(),
         [(Stream::Stderr, "early"), (Stream::Stderr, "late")]
@@ -165,8 +165,8 @@ async fn a_closed_stdout_leaves_stderr_flowing() {
 async fn a_stream_ends_after_one_status() {
     let mut run = Command::new("echo").arg("done").stream().expect("spawn");
     let mut statuses = 0;
-    while let Some(event) = run.next().await {
-        if let Event::Exit(_) = event.expect("read") {
+    while let Some(item) = run.next().await {
+        if let Item::Exit(_) = item.expect("read") {
             statuses += 1;
         }
     }

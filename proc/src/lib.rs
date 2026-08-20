@@ -118,8 +118,8 @@ impl Command {
     }
 }
 
-/// A running child, read event by event. Every [`Event::Line`] is delivered
-/// before the [`Event::Exit`], which arrives exactly once and last; dropping
+/// A running child, read item by item. Every [`Item::Line`] is delivered
+/// before the [`Item::Exit`], which arrives exactly once and last; dropping
 /// the run kills the child.
 #[derive(Debug)]
 pub struct Run {
@@ -130,8 +130,8 @@ pub struct Run {
 }
 
 impl Run {
-    /// The next event, or `None` once the exit status has been delivered.
-    pub async fn next(&mut self) -> Option<Result<Event>> {
+    /// The next item, or `None` once the exit status has been delivered.
+    pub async fn next(&mut self) -> Option<Result<Item>> {
         loop {
             if self.stdout.is_none() && self.stderr.is_none() {
                 let mut child = self.child.take()?;
@@ -139,7 +139,7 @@ impl Run {
                     child
                         .wait()
                         .await
-                        .map(Event::Exit)
+                        .map(Item::Exit)
                         .map_err(|source| Error::Io {
                             command: self.command.clone(),
                             source,
@@ -151,7 +151,7 @@ impl Run {
                 line = next_line(&mut self.stderr) => (Stream::Stderr, line),
             };
             match line {
-                Some(Ok(text)) => return Some(Ok(Event::Line { stream, text })),
+                Some(Ok(text)) => return Some(Ok(Item::Line { stream, text })),
                 Some(Err(source)) => {
                     return Some(Err(Error::Io {
                         command: self.command.clone(),
@@ -191,7 +191,7 @@ where
 
 /// What a running child produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Event {
+pub enum Item {
     /// One line, without its terminator, tagged with the stream it arrived
     /// on.
     Line { stream: Stream, text: String },
