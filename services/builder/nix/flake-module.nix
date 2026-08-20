@@ -1,6 +1,6 @@
-# The builder crate's test needs: its verify tests shell out to
-# `nix hash path`, so the crate declares the binary and the toolchain folds
-# it into the nextest sandbox and the dev shell both.
+# The builder host's build needs: nix itself, folded into the nextest sandbox
+# and the dev shell both, so the toolchain carries the binary the builder
+# drives.
 { ... }:
 {
   perSystem =

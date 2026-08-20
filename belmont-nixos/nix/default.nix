@@ -39,11 +39,8 @@ let
   # so a unit here and the program it starts cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob reaches the daemon's config exactly
-  # where the composer selected the object module (services/object/nix),
-  # and the builder's declared remote exactly where the builder module
-  # (services/builder/nix) was — presence in the config enables the task.
+  # where the composer selected the object module (services/object/nix).
   grace = config.belmont.object.grace-days or null;
-  repo = config.belmont.builder.repo or null;
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, build/nix/compose.nix). The config file says where the
   # log is — from the config the closure carries, superseding the values the credential
@@ -55,8 +52,7 @@ let
   settings = {
     log = if topology == null then [ ] else topology.log;
   }
-  // lib.optionalAttrs (grace != null) { object.grace-days = grace; }
-  // lib.optionalAttrs (repo != null) { builder = { inherit repo; }; };
+  // lib.optionalAttrs (grace != null) { object.grace-days = grace; };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
 in
 {
@@ -76,7 +72,7 @@ in
     # cost it a 404 and cluster closures never leave the mesh.
     #
     # `trusted=true`: this substituter is the daemon beside it, serving bytes
-    # iroh-blobs verified against the hash the CLOSURE fact names — one trust
+    # iroh-blobs verified against the hash the PathInfo fact names — one trust
     # domain, and a signature over the same bytes would add nothing. The
     # upstream cache keeps nix's stock trust, its own key and its own checks.
     nix.settings.extra-substituters = [ "http://${machine.cache}?trusted=true" ];
@@ -98,9 +94,7 @@ in
       ];
       serviceConfig = {
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
-        # The builder task's out-links live here (`builder::store`), each a gc
-        # root that holds a just-built closure through the window between the
-        # build and its facts landing durable.
+        # The daemon's state directory, under /var/lib.
         StateDirectory = "belmont-builder";
         # The credential's name, from the document above — where the initrd
         # import leaves the ESP credential (step 4 above).

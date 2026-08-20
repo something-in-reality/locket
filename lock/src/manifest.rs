@@ -65,8 +65,8 @@ pub(crate) struct Cluster {
     /// Authoring resolves it to a revision; the lock holds the resolution.
     pub(crate) nixpkgs: String,
     /// The data repo's git url — where the cluster's declaration lives, and
-    /// where the builder fetches BUILD revisions from. The lock carries it
-    /// verbatim.
+    /// where the builder fetches the revisions it publishes as `Head`. The
+    /// lock carries it verbatim.
     pub(crate) repo: String,
     /// `[cluster.services]` — what the cluster is.
     #[serde(default)]

@@ -1,8 +1,7 @@
 # The builder host: nix tuned to the lock's declared knobs, binfmt for
-# every system the lock names except this host's own, and the daemon's build
-# environment — the declared remote is carried in the daemon's config
-# (belmont-nixos/nix), the belmont source is carried in the unit's environment
-# here. Placement is the composer's (palm/nix/compose.nix): the module is
+# every system the lock names except this host's own, and the belmont source
+# the daemon evaluates from, carried in the unit's environment here.
+# Placement is the composer's (palm/nix/compose.nix): the module is
 # selected exactly for hosts in the lock's builder service, so it carries
 # no am-I-this-host guard, and every option is required — the lock always
 # carries a value, so a default would only launder a missing render.
@@ -27,7 +26,7 @@
     repo = lib.mkOption {
       type = lib.types.str;
       example = "https://github.com/012-dev/infra.git";
-      description = "The data repo's declared git url — where the builder fetches BUILD revisions.";
+      description = "The data repo's declared git url — where the builder fetches the revisions it publishes as Head.";
     };
     systems = lib.mkOption {
       type = lib.types.listOf lib.types.str;

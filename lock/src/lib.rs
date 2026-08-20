@@ -62,8 +62,8 @@ pub const VERSION: u32 = 1;
 pub struct Lock {
     version: u32,
     /// The data repo's git url, verbatim from `[cluster] repo` — where the
-    /// builder fetches BUILD revisions. The declaration states it and the lock
-    /// carries it.
+    /// builder fetches the revisions it publishes as `Head`. The declaration
+    /// states it and the lock carries it.
     repo: String,
     belmont: Belmont,
     nixpkgs: Nixpkgs,

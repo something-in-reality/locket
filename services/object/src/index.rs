@@ -1,4 +1,4 @@
-//! The index: the closure and deploy topics folded into what the service
+//! The index: the path-info and event topics folded into what the service
 //! knows. Every derived question — a narinfo, the rooted set, grace, a deploy
 //! still awaiting its facts — is a query over this state, never a transition,
 //! so any replay order converges.
@@ -11,7 +11,9 @@ use std::sync::{Arc, RwLock};
 use anyhow::{Result, anyhow, bail};
 use belmont_log::{Fold, Log};
 use iroh_blobs::Hash;
-use protocol::{CLOSURE, DEPLOY, Deploy, PathInfo};
+use mesh::EndpointId;
+use protocol::{Event, PathInfo, event};
+use tracing::{trace, warn};
 
 /// The folded state, shared with the cache and the follow loops.
 pub type Index = Arc<RwLock<State>>;
@@ -22,17 +24,17 @@ const CONSUMER: &str = "object";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct State {
-    /// The closure topic by store hash, newest fact per hash.
+    /// The path-info topic by store hash, newest fact per hash.
     facts: HashMap<String, Fact>,
-    /// Every Deploy per host, keyed by log offset — the newest roots, the
-    /// rest are supersession history the grace window reads.
-    deploys: BTreeMap<String, BTreeMap<u64, Target>>,
+    /// Every Deploy per host endpoint, keyed by log offset — the newest
+    /// roots, the rest are supersession history the grace window reads.
+    deploys: BTreeMap<EndpointId, BTreeMap<u64, Target>>,
 }
 
 #[derive(Debug, PartialEq)]
 struct Fact {
     info: PathInfo,
-    /// Where this fact sits on the closure topic — one partition, so the
+    /// Where this fact sits on the path-info topic — one partition, so the
     /// offset totally orders the facts for a store hash.
     offset: u64,
     /// Its publication time on the log (μs) — a rebuild refreshes the expiry
@@ -42,7 +44,7 @@ struct Fact {
 
 #[derive(Debug, PartialEq)]
 struct Target {
-    closure: String,
+    system: String,
     ts: u64,
 }
 
@@ -64,8 +66,8 @@ pub struct Liveness {
 /// One deploy the fold cannot yet resolve against the facts.
 #[derive(Debug, PartialEq)]
 pub struct Held {
-    pub host: String,
-    pub closure: String,
+    pub endpoint: EndpointId,
+    pub system: String,
     pub missing: Vec<String>,
 }
 
@@ -79,7 +81,7 @@ impl Liveness {
 }
 
 impl State {
-    /// Fold one closure fact in, keyed by store hash: the newest wins whole.
+    /// Folds one path fact in, keyed by store hash: the newest wins whole.
     /// The store hash fixes the path's content but not the rest of its
     /// narinfo — two ingests of one path can differ in the `Sig` lines the
     /// upstream cache supplied — so the fold serves what the latest ingest
@@ -96,16 +98,14 @@ impl State {
         }
     }
 
-    /// Fold one deploy in. The offset totally orders a host's deploys on the
-    /// one deploy topic, so insertion order cannot matter.
-    fn deploy(&mut self, deploy: Deploy, offset: u64, ts: u64) {
-        self.deploys.entry(deploy.host).or_default().insert(
-            offset,
-            Target {
-                closure: deploy.closure,
-                ts,
-            },
-        );
+    /// Folds one deploy in, keyed by the endpoint it names. The offset totally
+    /// orders a host's deploys on the one event topic, so insertion order
+    /// cannot matter.
+    fn deploy(&mut self, endpoint: EndpointId, system: String, offset: u64, ts: u64) {
+        self.deploys
+            .entry(endpoint)
+            .or_default()
+            .insert(offset, Target { system, ts });
     }
 
     /// The fact for a store hash, as the cache and ingest read it.
@@ -136,15 +136,15 @@ impl State {
     /// caller's one honest clock read.
     pub fn liveness(&self, grace: u64, now: u64) -> Liveness {
         let mut live = Liveness::default();
-        for (host, targets) in &self.deploys {
+        for (endpoint, targets) in &self.deploys {
             let mut superseded_by: Option<u64> = None;
             for target in targets.values().rev() {
                 match superseded_by {
-                    None => self.walk(host, &target.closure, None, &mut live),
+                    None => self.walk(*endpoint, &target.system, None, &mut live),
                     Some(ts) => {
                         let deadline = ts.saturating_add(grace);
                         if deadline > now {
-                            self.walk(host, &target.closure, Some(deadline), &mut live);
+                            self.walk(*endpoint, &target.system, Some(deadline), &mut live);
                         }
                     }
                 }
@@ -166,7 +166,13 @@ impl State {
 
     /// One closure walk from `toplevel` over the references graph, into the
     /// rooted set (`deadline` none) or the grace map.
-    fn walk(&self, host: &str, toplevel: &str, deadline: Option<u64>, live: &mut Liveness) {
+    fn walk(
+        &self,
+        endpoint: EndpointId,
+        toplevel: &str,
+        deadline: Option<u64>,
+        live: &mut Liveness,
+    ) {
         let mut missing = Vec::new();
         let mut queue = Vec::new();
         match store_hash(toplevel) {
@@ -197,8 +203,8 @@ impl State {
         }
         if !missing.is_empty() {
             live.held.push(Held {
-                host: host.to_string(),
-                closure: toplevel.to_string(),
+                endpoint,
+                system: toplevel.to_string(),
                 missing,
             });
         }
@@ -229,21 +235,43 @@ pub fn blob_ref(blob_hash: &str) -> Result<Hash> {
     Hash::from_str(blob_hash).map_err(|e| anyhow!("blob ref `{blob_hash}`: {e}"))
 }
 
-/// The service's one read of the log: the closure facts, and the deploys that
+/// The service's one read of the log: the path facts, and the deploys that
 /// root them.
 fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
-        .on::<PathInfo>(CLOSURE, |index: &mut Index, fact| {
-            index
-                .write()
-                .expect("index lock")
-                .fact(fact.message, fact.offset, fact.timestamp);
+        .on::<PathInfo>(|index: &mut Index, record| {
+            index.write().expect("index lock").fact(
+                record.payload,
+                record.offset,
+                record.timestamp,
+            );
         })
-        .on::<Deploy>(DEPLOY, |index: &mut Index, fact| {
-            index
-                .write()
-                .expect("index lock")
-                .deploy(fact.message, fact.offset, fact.timestamp);
+        .on::<Event>(|index: &mut Index, record| {
+            match record.payload.kind {
+                Some(event::Kind::Deploy(deploy)) => match deploy.endpoint() {
+                    Ok(endpoint) => index.write().expect("index lock").deploy(
+                        endpoint,
+                        deploy.system,
+                        record.offset,
+                        record.timestamp,
+                    ),
+                    // A deploy naming no endpoint roots nothing and protects
+                    // nothing: the sweep goes on marking what the log does
+                    // say.
+                    Err(e) => warn!(
+                        offset = record.offset,
+                        error = %format!("{e:#}"),
+                        "a deploy names no endpoint"
+                    ),
+                },
+                Some(
+                    event::Kind::Head(_)
+                    | event::Kind::Build(_)
+                    | event::Kind::Status(_)
+                    | event::Kind::Refusal(_),
+                ) => {}
+                None => trace!(offset = record.offset, "an event this belmont predates"),
+            }
         })
 }
 
@@ -292,13 +320,8 @@ mod tests {
         }
     }
 
-    fn deploy(host: &str, n: u8) -> Deploy {
-        Deploy {
-            host: host.to_string(),
-            closure: path(n),
-            revision: format!("rev-{n}"),
-            topology: None,
-        }
+    fn endpoint(n: u8) -> EndpointId {
+        mesh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     fn rooted(live: &Liveness) -> Vec<u8> {
@@ -333,7 +356,7 @@ mod tests {
         state.fact(fact(2, &[3, 2]), 1, 100);
         state.fact(fact(3, &[]), 2, 100);
         state.fact(fact(4, &[]), 3, 100);
-        state.deploy(deploy("a", 1), 0, 200);
+        state.deploy(endpoint(b'a'), path(1), 0, 200);
 
         let live = state.liveness(GRACE, 300);
         assert!(live.held.is_empty());
@@ -349,7 +372,7 @@ mod tests {
         state.fact(fact(1, &[2]), 0, 100);
         state.fact(fact(2, &[]), 1, 100);
         state.fact(fact(4, &[]), 2, 100);
-        state.deploy(deploy("a", 1), 0, 200);
+        state.deploy(endpoint(b'a'), path(1), 0, 200);
 
         assert_eq!(state.rooted(), state.liveness(GRACE, 300).rooted);
         assert!(!state.rooted().contains(&hash(4)));
@@ -364,8 +387,8 @@ mod tests {
         state.fact(fact(1, &[2]), 0, 100);
         state.fact(fact(2, &[]), 1, 100);
         state.fact(fact(5, &[2]), 2, 100);
-        state.deploy(deploy("a", 1), 0, 1000);
-        state.deploy(deploy("a", 5), 1, 2000);
+        state.deploy(endpoint(b'a'), path(1), 0, 1000);
+        state.deploy(endpoint(b'a'), path(5), 1, 2000);
 
         let live = state.liveness(GRACE, 3000);
         assert!(live.held.is_empty());
@@ -390,7 +413,7 @@ mod tests {
     #[test]
     fn a_held_deploy_resolves_as_facts_arrive() {
         let mut state = State::default();
-        state.deploy(deploy("a", 1), 0, 200);
+        state.deploy(endpoint(b'a'), path(1), 0, 200);
         state.fact(fact(1, &[2]), 0, 100);
 
         let live = state.liveness(GRACE, 300);
@@ -398,8 +421,8 @@ mod tests {
         assert_eq!(
             live.held,
             vec![Held {
-                host: "a".into(),
-                closure: path(1),
+                endpoint: endpoint(b'a'),
+                system: path(1),
                 missing: vec![hash(2)],
             }]
         );
@@ -433,7 +456,7 @@ mod tests {
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {
             Fact(PathInfo, u64, u64),
-            Deploy(Deploy, u64, u64),
+            Deploy(EndpointId, String, u64, u64),
         }
         let published = |n: u8, ingest: &str| PathInfo {
             signatures: vec![format!("{ingest}:{n}")],
@@ -446,14 +469,16 @@ mod tests {
                     Ev::Fact(published(n, "second"), 8 + u64::from(n), 200 + u64::from(n))
                 }))
                 .chain([
-                    Ev::Deploy(deploy("a", 1), 0, 1000),
-                    Ev::Deploy(deploy("a", 3), 1, 2000),
-                    Ev::Deploy(deploy("b", 5), 2, 3000),
+                    Ev::Deploy(endpoint(b'a'), path(1), 0, 1000),
+                    Ev::Deploy(endpoint(b'a'), path(3), 1, 2000),
+                    Ev::Deploy(endpoint(b'b'), path(5), 2, 3000),
                 ])
                 .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
             Ev::Fact(info, offset, ts) => state.fact(info.clone(), *offset, *ts),
-            Ev::Deploy(d, offset, ts) => state.deploy(d.clone(), *offset, *ts),
+            Ev::Deploy(endpoint, system, offset, ts) => {
+                state.deploy(*endpoint, system.clone(), *offset, *ts)
+            }
         };
 
         let mut ordered = State::default();

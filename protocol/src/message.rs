@@ -1,32 +1,50 @@
-//! The four log messages: every fact is carried on the log as protobuf bytes under a
-//! content type naming the message.
+//! The log's three messages: every fact is carried on the log as protobuf
+//! bytes under a content type naming the message, on the one topic its type
+//! binds.
 
 use anyhow::{Context, Result};
 use iroh_base::EndpointId;
 
 pub use crate::wire::status::Outcome;
-pub use crate::wire::{Build, Deploy, PathInfo, Status, Topology};
+pub use crate::wire::{
+    App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Refusal, Secret, Status, Stream,
+    Topology, build, event, output,
+};
 
-/// The build-instruction topic; the builder consumes it.
-pub const BUILD: &str = "build";
-/// The instruction topic; each host folds the Deploys naming it.
-pub const DEPLOY: &str = "deploy";
-/// The outcome topic; anything observing deploys consumes it.
-pub const STATUS: &str = "status";
-/// The closure-fact topic: one [`PathInfo`] per store path the builder
-/// ingests; every host's store module folds it into its index.
-pub const CLOSURE: &str = "closure";
+/// A message the log carries, and the topic that carries it.
+///
+/// One topic carries one message type: a topic is a subscription, so
+/// everything in it is downloaded by everyone who reads it. Families that
+/// need one order share a topic by sharing a sum — [`Event`] is that sum.
+///
+/// Sealed: the set of payloads is closed to extension from outside, so a
+/// topic has exactly one message type in the whole workspace.
+pub trait Payload: sealed::Sealed + prost::Message + prost::Name + Default {
+    const TOPIC: &'static str;
+}
 
-/// The platform's own four topics, reserved by name. A guest's grant reaches
-/// none of them: the runtime's send path refuses these names whatever an app
-/// manifest asks for, so an app cannot publish where the platform's facts
-/// live.
-pub const TOPICS: [&str; 4] = [BUILD, DEPLOY, STATUS, CLOSURE];
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Event {}
+    impl Sealed for super::PathInfo {}
+    impl Sealed for super::Output {}
+}
 
-/// A log payload: a protobuf message whose type name is carried on the event as its
-/// content type — the encoding for everything on the log.
-pub trait Payload: prost::Message + prost::Name + Default {}
-impl<T: prost::Message + prost::Name + Default> Payload for T {}
+/// The fleet's own facts — Head, Build, Deploy, Status and Refusal in one
+/// order.
+impl Payload for Event {
+    const TOPIC: &'static str = "event";
+}
+
+/// One store path, its graph edges and its bytes.
+impl Payload for PathInfo {
+    const TOPIC: &'static str = "path-info";
+}
+
+/// One build's words, and the record that ends them.
+impl Payload for Output {
+    const TOPIC: &'static str = "output";
+}
 
 /// The content type an `M` is carried under.
 pub fn content_type<M: prost::Name>() -> String {
@@ -34,42 +52,101 @@ pub fn content_type<M: prost::Name>() -> String {
 }
 
 /// The payload encoding on the log: the content type names the protobuf
-/// message. Kept string-first for the runtime that relays foreign payloads
-/// (wasi:messaging) verbatim; [`content_type`] is the typed front.
-pub fn content_type_for(full_name: &str) -> String {
+/// message. [`content_type`] is the typed front.
+pub(crate) fn content_type_for(full_name: &str) -> String {
     format!("application/x-protobuf; type={full_name}")
 }
 
 /// [`content_type_for`] read backwards: the message a content type names, or
 /// `None` when it names none. The name ends where the media type's next
-/// parameter begins, so a payload that arrives carrying more of them — the
-/// runtime relays foreign content types verbatim — still names its message.
+/// parameter begins, so a content type carrying further parameters still
+/// names its message.
 pub fn message_name(content_type: &str) -> Option<&str> {
     let name = content_type.split_once("type=")?.1;
-    Some(name.split(';').next().unwrap_or(name).trim())
+    Some(name.split_once(';').map_or(name, |(head, _)| head).trim())
 }
 
-impl Status {
-    /// The fact that `host` acted on its instruction — the constructor is how
-    /// an outcome is never published as `OUTCOME_UNSPECIFIED`.
-    pub fn of(
-        host: impl Into<String>,
-        closure: impl Into<String>,
-        outcome: Outcome,
-        detail: impl Into<String>,
-    ) -> Self {
-        Status {
-            host: host.into(),
-            closure: closure.into(),
-            detail: detail.into(),
-            outcome: outcome.into(),
+impl From<Head> for Event {
+    fn from(head: Head) -> Self {
+        Event {
+            kind: Some(event::Kind::Head(head)),
         }
     }
 }
 
+impl From<Build> for Event {
+    fn from(build: Build) -> Self {
+        Event {
+            kind: Some(event::Kind::Build(build)),
+        }
+    }
+}
+
+impl From<Deploy> for Event {
+    fn from(deploy: Deploy) -> Self {
+        Event {
+            kind: Some(event::Kind::Deploy(deploy)),
+        }
+    }
+}
+
+impl From<Status> for Event {
+    fn from(status: Status) -> Self {
+        Event {
+            kind: Some(event::Kind::Status(status)),
+        }
+    }
+}
+
+impl From<Refusal> for Event {
+    fn from(refusal: Refusal) -> Self {
+        Event {
+            kind: Some(event::Kind::Refusal(refusal)),
+        }
+    }
+}
+
+impl Build {
+    /// The host this generation is for.
+    pub fn endpoint(&self) -> Result<EndpointId> {
+        endpoint_id(&self.endpoint)
+    }
+}
+
+impl Deploy {
+    /// The host this desired state is for.
+    pub fn endpoint(&self) -> Result<EndpointId> {
+        endpoint_id(&self.endpoint)
+    }
+}
+
+impl Status {
+    /// The fact that `endpoint` acted on the Deploy `digest` names — the
+    /// constructor is how an outcome is never published as
+    /// `OUTCOME_UNSPECIFIED`.
+    pub fn of(
+        endpoint: &EndpointId,
+        digest: impl Into<Vec<u8>>,
+        outcome: Outcome,
+        detail: impl Into<String>,
+    ) -> Self {
+        Status {
+            endpoint: endpoint.as_bytes().to_vec(),
+            digest: digest.into(),
+            outcome: outcome.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// The host this reports for.
+    pub fn endpoint(&self) -> Result<EndpointId> {
+        endpoint_id(&self.endpoint)
+    }
+}
+
 impl Topology {
-    /// The topology a build fact carries: where the services are, as the
-    /// values every host's config is rendered with.
+    /// The topology a Deploy carries: where the services are, as the values
+    /// every host's config is rendered with.
     pub fn of(log: &[EndpointId], object: &[EndpointId]) -> Self {
         let bytes = |ids: &[EndpointId]| ids.iter().map(|id| id.as_bytes().to_vec()).collect();
         Topology {
@@ -95,7 +172,8 @@ fn endpoints(field: &str, raw: &[Vec<u8>]) -> Result<Vec<EndpointId>> {
         .collect()
 }
 
-/// An endpoint id off the wire: 32 bytes that are an ed25519 public key.
+/// An endpoint id off the wire: 32 bytes that are an ed25519 public key. The
+/// one reading of every `endpoint` field the log carries.
 pub(crate) fn endpoint_id(bytes: &[u8]) -> Result<EndpointId> {
     let bytes: &[u8; 32] = bytes
         .try_into()
@@ -114,14 +192,31 @@ mod tests {
     }
 
     #[test]
-    fn a_build_survives_the_wire() {
-        let build = Build {
-            revision: "abc123".into(),
+    fn a_deploy_survives_the_wire_inside_its_event() {
+        let deploy = Deploy {
+            endpoint: endpoint(1).as_bytes().to_vec(),
+            rev: "abc123".into(),
+            digest: vec![0xaa; 32],
+            system: "/nix/store/0-toplevel".into(),
+            apps: vec![App {
+                name: "hello".into(),
+                path: "/nix/store/0-hello".into(),
+            }],
+            secrets: vec![Secret {
+                path: "/etc/token".into(),
+                blob: vec![0xbb; 4],
+            }],
             topology: Some(Topology::of(&[endpoint(1)], &[endpoint(2), endpoint(3)])),
         };
-        let decoded = Build::decode(build.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(decoded, build);
-        let topology = decoded.topology.unwrap();
+        let event = Event::from(deploy.clone());
+        let decoded = Event::decode(event.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.kind, Some(event::Kind::Deploy(deploy)));
+
+        let Some(event::Kind::Deploy(deploy)) = decoded.kind else {
+            panic!("the deploy");
+        };
+        assert_eq!(deploy.endpoint().unwrap(), endpoint(1));
+        let topology = deploy.topology.unwrap();
         assert_eq!(topology.log_endpoints().unwrap(), vec![endpoint(1)]);
         assert_eq!(
             topology.object_endpoints().unwrap(),
@@ -140,25 +235,73 @@ mod tests {
         assert!(err.contains("32 bytes, not 31"), "{err}");
     }
 
-    /// The numbering, spelled out: 3 carried the retired `ok` and stays
-    /// retired — the outcome took the next number, and no byte of a Status
-    /// ever lands on the old tag again.
+    /// The sum's tags, spelled out: the five families each take one number,
+    /// and an event this reader predates carries no kind at all.
     #[test]
-    fn a_status_encodes_past_the_retired_bool() {
-        let status = Status::of(
-            "dev-3",
-            "/nix/store/0-toplevel",
-            Outcome::Switched,
-            "switched",
+    fn an_event_pins_its_field_numbers() {
+        let head = Event::from(Head {
+            rev: "abc123".into(),
+        });
+        assert_eq!(
+            head.encode_to_vec(),
+            [0x0a, 8, 0x0a, 6, b'a', b'b', b'c', b'1', b'2', b'3']
         );
+
+        let build = Event::from(Build {
+            endpoint: vec![],
+            rev: String::new(),
+            digest: vec![0xaa],
+            outcome: build::Outcome::Built.into(),
+        });
+        assert_eq!(build.encode_to_vec(), [0x12, 5, 0x1a, 1, 0xaa, 0x20, 1]);
+
+        let refusal = Event::from(Refusal {
+            rev: "abc123".into(),
+            detail: String::new(),
+        });
+        assert_eq!(
+            refusal.encode_to_vec(),
+            [0x2a, 8, 0x0a, 6, b'a', b'b', b'c', b'1', b'2', b'3']
+        );
+
+        let unknown = Event::decode([0x7a, 0].as_slice()).unwrap();
+        assert_eq!(unknown.kind, None);
+    }
+
+    /// The refusal's tags, spelled out — the cluster's lock refused at a
+    /// revision, and the fact names no cluster because the log is the
+    /// cluster's own.
+    #[test]
+    fn a_refusal_pins_its_field_numbers() {
+        let refusal = Refusal {
+            rev: "abc123".into(),
+            detail: "unresolved".into(),
+        };
         let mut expected = Vec::new();
-        expected.extend_from_slice(&[0x0a, 5]); // 1: host
-        expected.extend_from_slice(b"dev-3");
-        expected.extend_from_slice(&[0x12, 21]); // 2: closure
-        expected.extend_from_slice(b"/nix/store/0-toplevel");
-        expected.extend_from_slice(&[0x22, 8]); // 4: detail — 3 is retired
+        expected.extend_from_slice(&[0x0a, 6]); // 1: rev
+        expected.extend_from_slice(b"abc123");
+        expected.extend_from_slice(&[0x12, 10]); // 2: detail
+        expected.extend_from_slice(b"unresolved");
+        assert_eq!(refusal.encode_to_vec(), expected);
+
+        let decoded =
+            Event::decode(Event::from(refusal.clone()).encode_to_vec().as_slice()).unwrap();
+        assert_eq!(decoded.kind, Some(event::Kind::Refusal(refusal)));
+    }
+
+    /// The status fact's tags, spelled out — the endpoint and the digest are
+    /// raw bytes, so a renumbering cannot move one into the other.
+    #[test]
+    fn a_status_pins_its_field_numbers() {
+        let status = Status::of(&endpoint(1), vec![0xcd; 2], Outcome::Switched, "switched");
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
+        expected.extend_from_slice(endpoint(1).as_bytes());
+        expected.extend_from_slice(&[0x12, 2]); // 2: digest
+        expected.extend_from_slice(&[0xcd, 0xcd]);
+        expected.extend_from_slice(&[0x18, 1]); // 3: outcome
+        expected.extend_from_slice(&[0x22, 8]); // 4: detail
         expected.extend_from_slice(b"switched");
-        expected.extend_from_slice(&[0x28, 1]); // 5: outcome
         assert_eq!(status.encode_to_vec(), expected);
     }
 
@@ -180,51 +323,63 @@ mod tests {
         assert_eq!(topology.encode_to_vec(), expected);
     }
 
-    /// The instruction's tags, spelled out. A renumbering — a `reserved 3;`
-    /// and a fresh number for `revision` — passes every same-schema
-    /// round-trip in this file and deploys daemons that decode `revision =
-    /// ""`, which the builder reads as "never built" for every host forever.
+    /// The deploy's tags, spelled out: the whole desired state, so a
+    /// renumbering cannot move a secret into an app or a digest into a
+    /// revision.
     #[test]
     fn a_deploy_pins_its_field_numbers() {
         let deploy = Deploy {
-            host: "dev-3".into(),
-            closure: "/nix/store/0-toplevel".into(),
-            revision: "abc123".into(),
+            endpoint: vec![0xab; 32],
+            rev: "abc123".into(),
+            digest: vec![0xcd; 2],
+            system: "/nix/store/0-toplevel".into(),
+            apps: vec![],
+            secrets: vec![],
             topology: Some(Topology {
                 log: vec![vec![0xab; 32]],
                 object: vec![],
             }),
         };
         let mut expected = Vec::new();
-        expected.extend_from_slice(&[0x0a, 5]); // 1: host
-        expected.extend_from_slice(b"dev-3");
-        expected.extend_from_slice(&[0x12, 21]); // 2: closure
-        expected.extend_from_slice(b"/nix/store/0-toplevel");
-        expected.extend_from_slice(&[0x1a, 6]); // 3: revision
+        expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
+        expected.extend_from_slice(&[0xab; 32]);
+        expected.extend_from_slice(&[0x12, 6]); // 2: rev
         expected.extend_from_slice(b"abc123");
-        expected.extend_from_slice(&[0x22, 34]); // 4: topology
+        expected.extend_from_slice(&[0x1a, 2]); // 3: digest
+        expected.extend_from_slice(&[0xcd, 0xcd]);
+        expected.extend_from_slice(&[0x22, 21]); // 4: system
+        expected.extend_from_slice(b"/nix/store/0-toplevel");
+        expected.extend_from_slice(&[0x3a, 34]); // 7: topology
         expected.extend_from_slice(&[0x0a, 32]);
         expected.extend_from_slice(&[0xab; 32]);
         assert_eq!(deploy.encode_to_vec(), expected);
     }
 
-    /// The build instruction's tags, spelled out.
+    /// The output stream's tags, spelled out: the digest keys every record,
+    /// and the terminal record is a kind of its own rather than a line.
     #[test]
-    fn a_build_pins_its_field_numbers() {
-        let build = Build {
-            revision: "abc123".into(),
-            topology: Some(Topology {
-                log: vec![vec![0xab; 32]],
-                object: vec![],
-            }),
+    fn an_output_pins_its_field_numbers() {
+        let line = Output {
+            digest: vec![0xcd; 2],
+            kind: Some(output::Kind::Line(Line {
+                stream: Stream::Stderr.into(),
+                text: "error: no".into(),
+            })),
         };
         let mut expected = Vec::new();
-        expected.extend_from_slice(&[0x0a, 6]); // 1: revision
-        expected.extend_from_slice(b"abc123");
-        expected.extend_from_slice(&[0x12, 34]); // 2: topology
-        expected.extend_from_slice(&[0x0a, 32]);
-        expected.extend_from_slice(&[0xab; 32]);
-        assert_eq!(build.encode_to_vec(), expected);
+        expected.extend_from_slice(&[0x0a, 2]); // 1: digest
+        expected.extend_from_slice(&[0xcd, 0xcd]);
+        expected.extend_from_slice(&[0x12, 13]); // 2: line
+        expected.extend_from_slice(&[0x08, 2]); // 1: stream
+        expected.extend_from_slice(&[0x12, 9]); // 2: text
+        expected.extend_from_slice(b"error: no");
+        assert_eq!(line.encode_to_vec(), expected);
+
+        let end = Output {
+            digest: vec![0xcd; 2],
+            kind: Some(output::Kind::End(End {})),
+        };
+        assert_eq!(end.encode_to_vec(), [0x0a, 2, 0xcd, 0xcd, 0x1a, 0]);
     }
 
     /// The closure fact's tags, spelled out — every field of the message a
@@ -267,23 +422,27 @@ mod tests {
     fn an_outcome_from_the_future_reads_as_unspecified() {
         let status = Status {
             outcome: 7,
-            ..Status::of("dev-3", "/nix/store/0-toplevel", Outcome::Failed, "")
+            ..Status::of(&endpoint(1), vec![], Outcome::Failed, "")
         };
         let decoded = Status::decode(status.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded.outcome(), Outcome::Unspecified);
         assert_eq!(decoded.outcome, 7);
     }
 
-    /// The content type is the package's full name — the spelling both sides
-    /// of the log agree on.
+    /// Each topic carries one message type, and the content type is the
+    /// package's full name — the spelling both sides of the log agree on.
     #[test]
-    fn the_content_type_names_the_belmont_package() {
-        let ct = content_type::<Build>();
-        assert_eq!(ct, "application/x-protobuf; type=belmont.v1.Build");
-        assert_eq!(message_name(&ct), Some("belmont.v1.Build"));
+    fn a_topic_carries_one_message_type() {
+        assert_eq!(Event::TOPIC, "event");
+        assert_eq!(PathInfo::TOPIC, "path-info");
+        assert_eq!(Output::TOPIC, "output");
+
+        let ct = content_type::<Event>();
+        assert_eq!(ct, "application/x-protobuf; type=belmont.v1.Event");
+        assert_eq!(message_name(&ct), Some("belmont.v1.Event"));
         assert_eq!(
-            message_name("application/x-protobuf; type=belmont.v1.Build; charset=utf-8"),
-            Some("belmont.v1.Build")
+            message_name("application/x-protobuf; type=belmont.v1.Event; charset=utf-8"),
+            Some("belmont.v1.Event")
         );
         assert_eq!(message_name("application/json"), None);
     }

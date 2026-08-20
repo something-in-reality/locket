@@ -251,7 +251,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
-        result = run_tasks(&dialer, &config, &credential, &store, &addresses, tasks) => result?,
+        result = run_tasks(&dialer, &store, &addresses, tasks) => result?,
     }
     router.shutdown().await.ok();
     endpoint.close().await;
@@ -266,14 +266,12 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 /// daemon re-derives.
 async fn run_tasks(
     dialer: &log::LogDialer,
-    config: &Config,
-    credential: &Credential,
     store: &object::Store,
     addresses: &converge::TopologyWatch,
     mut tasks: Vec<Task>,
 ) -> Result<()> {
-    // The index fold: closure and deploy facts behind the binary cache,
-    // forever.
+    // The index fold: the path facts and the deploys that root them, behind
+    // the binary cache, forever.
     let index_dialer = dialer.clone();
     let index_store = store.clone();
     let index = tokio::spawn(async move {
@@ -299,53 +297,8 @@ async fn run_tasks(
     });
     tasks.push(("index fold", index));
 
-    // The builder task, enabled by its config section — rendered exactly onto
-    // the lock's builder hosts. A failed pass (a broken build, a stalled
-    // durability wait) is re-derived from a fresh replay after the backoff:
-    // everything already done is skipped by derivation, not memory.
-    if let Some(builder_config) = config.builder() {
-        info!(repo = %builder_config.repo, "holding the builder task");
-        let repo = builder_config.repo.clone();
-        let builder_dialer = dialer.clone();
-        let store = store.clone();
-        let cluster = credential.cluster.to_string();
-        let builder_task = tokio::spawn(async move {
-            let mut backoff = retry::Backoff::new();
-            loop {
-                let started = std::time::Instant::now();
-                if let Err(e) = build_round(&builder_dialer, &store, &cluster, &repo).await {
-                    warn!(
-                        error = format!("{e:#}"),
-                        "the builder task failed — re-deriving"
-                    );
-                }
-                tokio::time::sleep(backoff.after(started.elapsed())).await;
-            }
-        });
-        tasks.push(("builder", builder_task));
-    }
-
     tokio::select! {
-        result = converge::run(dialer, &switch::Systemd, credential.host.as_str(), addresses) => result,
+        result = converge::run(dialer, &switch::Systemd, addresses) => result,
         e = supervise(tasks) => Err(e),
     }
-}
-
-/// One builder round: two connections of the task's own, the nix edge rebuilt
-/// from the config the closure carries, and the fold until it dies.
-async fn build_round(
-    dialer: &log::LogDialer,
-    store: &object::Store,
-    cluster: &str,
-    repo: &str,
-) -> Result<()> {
-    let deps = builder::Deps {
-        endpoint: dialer.endpoint.clone(),
-        store: store.clone(),
-        publisher: dialer.dial().await?,
-        build: builder::Nix::new(cluster.to_owned(), repo.to_owned(), store.clone()),
-        wait: builder::WaitConfig::default(),
-    };
-    let log = dialer.dial().await?;
-    builder::follow(log, deps).await
 }

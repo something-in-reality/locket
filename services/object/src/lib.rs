@@ -1,5 +1,5 @@
 //! The object service — closures by hash: a blob store every host serves on
-//! the mesh, an index folded from the closure and deploy topics, the binary
+//! the mesh, an index folded from the path-info and event topics, the binary
 //! cache nix substitutes through, the fetch an object host must perform, and
 //! GC over the fold.
 //!
@@ -110,8 +110,8 @@ impl Store {
         BlobsProtocol::new(&self.blobs, None)
     }
 
-    /// Fold the closure and deploy topics into the index from offset zero,
-    /// then keep folding, forever. `log` is this read's own handle: one
+    /// Folds the path-info and event topics into the index from offset zero,
+    /// then keeps folding, forever. `log` is this read's own handle: one
     /// connection serialises every exchange on it.
     pub async fn follow(&self, log: &Log) -> Result<()> {
         index::follow(log, self.index.clone()).await

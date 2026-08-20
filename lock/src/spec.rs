@@ -104,7 +104,7 @@ pub struct Object {
 pub struct Builder<'a> {
     pub jobs: u32,
     pub cores: u32,
-    /// Where the builder fetches BUILD revisions.
+    /// Where the builder fetches the revisions it publishes as `Head`.
     pub repo: &'a str,
     /// Every system the cluster names; the module subtracts the host's own to
     /// derive what it emulates.
