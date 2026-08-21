@@ -1,7 +1,7 @@
 //! The index: the path-info and event topics folded into what the service
 //! knows. Every derived question is a query over this state, never a
 //! transition, so any replay order converges: a narinfo, the rooted set,
-//! grace, or a deploy still awaiting its path info.
+//! grace, or a deploy whose closure the log does not describe.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -95,23 +95,44 @@ pub(crate) struct Liveness {
     /// Unrooted store hashes still inside the grace window, with the
     /// publication time their protection ends.
     pub(crate) grace: BTreeMap<String, Published>,
-    /// Deploys naming paths whose path info has not arrived: re-resolved on
-    /// every derivation as it lands, never dropped.
+    /// Superseded deploys inside their grace window whose closures the walk
+    /// could not finish.
     ///
-    /// A sweep that sees one marks what the log does name and sweeps anyway:
-    /// an unresolved path names no blob, so it protects none.
+    /// Every store path the walk did not reach leaves the window early, which
+    /// costs retention completeness. A superseded closure is one no running
+    /// generation names, so a sweep on this mark stays safe. A rooting deploy
+    /// the walk could not finish is the other class and never reaches here:
+    /// [`State::liveness`] returns it as an error.
     pub(crate) held: Vec<Held>,
 }
 
-/// One deploy the fold cannot yet resolve against the path info it holds.
+/// One deploy whose closure reaches store paths the log does not describe.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Held {
     /// The host the deploy names.
     pub(crate) endpoint: EndpointId,
     /// The toplevel it names.
     pub(crate) store_path: String,
-    /// The store hashes no path info has arrived for yet.
+    /// The store hashes the walk reached that the fold holds no path info for.
+    ///
+    /// A path info is absent three ways: no record was published for it, the
+    /// fold refused the record that was, or the record does not decode as the
+    /// message its topic carries, which [`Fold::on`] warns about and skips.
     pub(crate) missing: Vec<String>,
+}
+
+/// Prints the deploy and the store hashes under it the fold holds no path info
+/// for: the `found` half of a refusal.
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` deployed to {}, with no path info for {}",
+            self.store_path,
+            self.endpoint,
+            self.missing.join(", ")
+        )
+    }
 }
 
 impl Liveness {
@@ -180,29 +201,59 @@ impl State {
     /// Read at a time past every deadline with no window open, because no
     /// clock enters rooting: publication time decides it.
     pub fn rooted(&self) -> BTreeSet<String> {
-        self.liveness(Duration::ZERO, Published::micros(u64::MAX))
+        self.reached(Duration::ZERO, Published::micros(u64::MAX))
             .rooted
     }
 
-    /// Derives liveness: the newest Deploy per host roots its closure, the
-    /// transitive closure over the references graph.
+    /// Returns what must live once the mark reaches its fixpoint, and the
+    /// rooting deploys that held it short of one otherwise.
+    ///
+    /// The sweep's reader. A rooting deploy the walk could not finish leaves
+    /// store paths the running generation needs outside the rooted set, and a
+    /// sweep on that mark deletes bytes no host can fetch back.
+    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Liveness, Vec<Held>> {
+        let (live, rooting) = self.mark(grace, now);
+        if rooting.is_empty() {
+            Ok(live)
+        } else {
+            Err(rooting)
+        }
+    }
+
+    /// Returns what the mark reached, whether or not it reached a fixpoint.
+    ///
+    /// The fetch list's reader. A closure the walk could not finish defers the
+    /// fetches below it to the pass after its path info lands, which is the
+    /// whole cost of reading a partial mark here.
+    pub(crate) fn reached(&self, grace: Duration, now: Published) -> Liveness {
+        self.mark(grace, now).0
+    }
+
+    /// Marks from every deploy: the newest Deploy per host roots its closure,
+    /// the transitive closure over the references graph, and every rooting
+    /// deploy the walk could not finish rides out beside it.
     ///
     /// A superseded closure stays in grace until `grace` after the publication
     /// time of the deploy that superseded it; a never-deployed path until
     /// `grace` after its newest publication. Every comparison is publication
     /// time against publication time; `now` enters only to ask "has grace
     /// elapsed", the caller's one honest clock read.
-    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Liveness {
+    fn mark(&self, grace: Duration, now: Published) -> (Liveness, Vec<Held>) {
         let mut live = Liveness::default();
+        let mut rooting = Vec::new();
         for (endpoint, targets) in &self.deploys {
             let mut superseded_by: Option<Published> = None;
             for target in targets.values().rev() {
                 match superseded_by {
-                    None => self.walk(*endpoint, &target.payload, None, &mut live),
+                    None => {
+                        rooting.extend(self.walk(*endpoint, &target.payload, None, &mut live));
+                    }
                     Some(published) => {
                         let deadline = published + grace;
                         if deadline > now {
-                            self.walk(*endpoint, &target.payload, Some(deadline), &mut live);
+                            let held =
+                                self.walk(*endpoint, &target.payload, Some(deadline), &mut live);
+                            live.held.extend(held);
                         }
                     }
                 }
@@ -223,18 +274,19 @@ impl State {
         for hash in &live.rooted {
             live.grace.remove(hash);
         }
-        live
+        (live, rooting)
     }
 
     /// Walks one closure from `toplevel` over the references graph, into the
-    /// rooted set (`deadline` none) or the grace map.
+    /// rooted set (`deadline` none) or the grace map, and returns the deploy
+    /// when the walk reached store paths the log does not describe.
     fn walk(
         &self,
         endpoint: EndpointId,
         toplevel: &str,
         deadline: Option<Published>,
         live: &mut Liveness,
-    ) {
+    ) -> Option<Held> {
         let mut missing = Vec::new();
         let mut queue = Vec::new();
         match store_hash(toplevel) {
@@ -258,13 +310,11 @@ impl State {
                 Some(deadline) => live.hold(hash, deadline),
             }
         }
-        if !missing.is_empty() {
-            live.held.push(Held {
-                endpoint,
-                store_path: toplevel.to_string(),
-                missing,
-            });
-        }
+        (!missing.is_empty()).then(|| Held {
+            endpoint,
+            store_path: toplevel.to_string(),
+            missing,
+        })
     }
 }
 
@@ -278,27 +328,16 @@ pub(crate) fn store_hash(name: &str) -> Option<String> {
     }
 }
 
-/// Returns the service's one read of the log: the path info, and the deploys
-/// that root it.
+/// Returns the service's one read of the log: the deploys that root a
+/// closure, and the path info they root.
+///
+/// The event topic is registered first, and [`Fold::replay`] drains in
+/// registration order: the referencing topic before the referenced one. The
+/// builder publishes a closure's path infos before the `Deploy` that roots
+/// them, so a `Deploy` this read observed was published before the path-info
+/// drain that follows it, and its closure is in the records that drain names.
 fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
-        .on::<protocol::PathInfo>(|index: &mut Index, record| {
-            let (envelope, info) = record.into_parts();
-            match PathInfo::new(info) {
-                Ok(info) => index
-                    .write()
-                    .expect("index lock")
-                    .observe(Record::from_parts(envelope, info)),
-                // A record the fold cannot read whole names no bytes to serve,
-                // fetch or keep: it is warned about and dropped, and the fold
-                // goes on holding what the log does say.
-                Err(e) => warn!(
-                    offset = envelope.offset,
-                    error = %format!("{e:#}"),
-                    "a path info the fold cannot read"
-                ),
-            }
-        })
         .on::<Event>(|index: &mut Index, record| {
             let (envelope, event) = record.into_parts();
             match event.kind {
@@ -325,6 +364,23 @@ fn reduce(index: Index) -> Fold<Index> {
                 None => trace!(offset = envelope.offset, "an event this belmont predates"),
             }
         })
+        .on::<protocol::PathInfo>(|index: &mut Index, record| {
+            let (envelope, info) = record.into_parts();
+            match PathInfo::new(info) {
+                Ok(info) => index
+                    .write()
+                    .expect("index lock")
+                    .observe(Record::from_parts(envelope, info)),
+                // A record the fold cannot read whole names no bytes to serve,
+                // fetch or keep: it is warned about and dropped, and the fold
+                // goes on holding what the log does say.
+                Err(e) => warn!(
+                    offset = envelope.offset,
+                    error = %format!("{e:#}"),
+                    "a path info the fold cannot read"
+                ),
+            }
+        })
 }
 
 /// Replays both topics into `index`, then keeps folding, forever.
@@ -340,13 +396,17 @@ pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
 /// Returns a bounded replay into an index of its own.
 ///
 /// The read GC marks against, so a sweep never judges a live fold caught
-/// mid-batch.
+/// mid-batch. The drain order [`reduce`] fixes makes every deploy this replay
+/// cannot resolve one the log does not describe, rather than one whose records
+/// are still arriving.
 pub(crate) async fn replay(log: &Log) -> Result<Index> {
     reduce(Index::default()).replay(log).await
 }
 
 #[cfg(test)]
 mod tests {
+    use protocol::Payload;
+
     use super::*;
 
     const GRACE: Duration = Duration::from_hours(24 * 7);
@@ -451,7 +511,9 @@ mod tests {
         observe(&mut state, path_info(4, &[]), 3, 100);
         deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
 
-        let live = state.liveness(GRACE, at(300));
+        let live = state
+            .liveness(GRACE, at(300))
+            .expect("every closure walked");
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![1, 2, 3]);
         assert_eq!(live.grace, BTreeMap::from([(hash(4), at(100) + GRACE)]));
@@ -465,7 +527,7 @@ mod tests {
         observe(&mut state, path_info(4, &[]), 2, 100);
         deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
 
-        assert_eq!(state.rooted(), state.liveness(GRACE, at(300)).rooted);
+        assert_eq!(state.rooted(), state.reached(GRACE, at(300)).rooted);
         assert!(!state.rooted().contains(&hash(4)));
     }
 
@@ -480,57 +542,105 @@ mod tests {
         deploy(&mut state, endpoint(b'a'), path(1), 0, 1000);
         deploy(&mut state, endpoint(b'a'), path(5), 1, 2000);
 
-        let live = state.liveness(GRACE, at(3000));
+        let live = state
+            .liveness(GRACE, at(3000))
+            .expect("every closure walked");
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![2, 5]);
         assert_eq!(live.grace, BTreeMap::from([(hash(1), at(2000) + GRACE)]));
 
         // Grace elapsed: the superseded path is released; the rooted set
         // stands.
-        let live = state.liveness(GRACE, at(2001) + GRACE);
+        let live = state.reached(GRACE, at(2001) + GRACE);
         assert_eq!(rooted(&live), vec![2, 5]);
         assert!(live.grace.is_empty());
 
         // And with no window at all, which is every host's rule, supersession
         // releases the path the moment it is superseded.
-        let live = state.liveness(Duration::ZERO, at(3000));
+        let live = state.reached(Duration::ZERO, at(3000));
         assert_eq!(rooted(&live), vec![2, 5]);
         assert!(live.grace.is_empty());
     }
 
+    // A toplevel whose record the fold refuses strands the closure below it:
+    // the walk cannot traverse a path info the fold never held, so the
+    // referenced path never enters the rooted set. The mark is short of its
+    // fixpoint, and the sweep's reader refuses it while the fetch list's reader
+    // takes what it reached.
     #[test]
-    fn held_deploy_resolves_as_path_info_arrives() {
+    fn a_rooting_deploy_the_walk_cannot_finish_refuses_the_mark() {
         let mut state = State::default();
+        // The referenced path is well formed and folded; its toplevel is not.
+        observe(&mut state, path_info(2, &[]), 0, 100);
         deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
-        observe(&mut state, path_info(1, &[2]), 0, 100);
 
-        let live = state.liveness(GRACE, at(300));
-        assert_eq!(rooted(&live), vec![1]);
+        assert_eq!(
+            state.liveness(Duration::ZERO, at(300)),
+            Err(vec![Held {
+                endpoint: endpoint(b'a'),
+                store_path: path(1),
+                missing: vec![hash(1)],
+            }])
+        );
+        let live = state.reached(Duration::ZERO, at(300));
+        assert!(live.rooted.is_empty(), "the referenced path is unrooted");
+        assert!(live.grace.is_empty(), "and no window stands behind it");
+
+        // The toplevel's record lands, and the mark reaches its fixpoint.
+        observe(&mut state, path_info(1, &[2]), 1, 250);
+        let live = state
+            .liveness(Duration::ZERO, at(300))
+            .expect("every closure walked");
+        assert_eq!(rooted(&live), vec![1, 2]);
+    }
+
+    // The other class: no running generation names a superseded closure, so a
+    // walk that cannot finish one costs the grace window on the store paths it
+    // never reached and nothing else.
+    #[test]
+    fn a_superseded_deploy_the_walk_cannot_finish_costs_only_its_window() {
+        let mut state = State::default();
+        observe(&mut state, path_info(5, &[]), 0, 100);
+        deploy(&mut state, endpoint(b'a'), path(1), 0, 1000);
+        deploy(&mut state, endpoint(b'a'), path(5), 1, 2000);
+
+        let live = state
+            .liveness(GRACE, at(3000))
+            .expect("the rooting deploy walked whole");
+        assert_eq!(rooted(&live), vec![5]);
         assert_eq!(
             live.held,
             vec![Held {
                 endpoint: endpoint(b'a'),
                 store_path: path(1),
-                missing: vec![hash(2)],
+                missing: vec![hash(1)],
             }]
         );
-
-        observe(&mut state, path_info(2, &[]), 1, 250);
-        let live = state.liveness(GRACE, at(300));
-        assert!(live.held.is_empty());
-        assert_eq!(rooted(&live), vec![1, 2]);
     }
 
     #[test]
     fn never_deployed_path_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
         observe(&mut state, path_info(4, &[]), 0, 100);
-        assert!(state.liveness(GRACE, at(101) + GRACE).grace.is_empty());
+        assert!(state.reached(GRACE, at(101) + GRACE).grace.is_empty());
 
         observe(&mut state, path_info(4, &[]), 1, 500);
         assert_eq!(
-            state.liveness(GRACE, at(101) + GRACE).grace,
+            state.reached(GRACE, at(101) + GRACE).grace,
             BTreeMap::from([(hash(4), at(500) + GRACE)])
+        );
+    }
+
+    // The referencing topic drains first. The builder publishes a closure's
+    // path infos before the Deploy that roots them, so a Deploy a bounded
+    // replay observed was published before the path-info drain that follows it,
+    // and every deploy such a replay cannot finish is one the log does not
+    // describe rather than one whose records are still arriving.
+    #[test]
+    fn the_event_topic_drains_before_the_path_info_it_names() {
+        assert_eq!(
+            reduce(Index::default()).topics(),
+            [Event::TOPIC, protocol::PathInfo::TOPIC]
         );
     }
 
@@ -583,8 +693,8 @@ mod tests {
 
         assert_eq!(ordered, shuffled);
         assert_eq!(
-            ordered.liveness(GRACE, at(4000)),
-            shuffled.liveness(GRACE, at(4000))
+            ordered.reached(GRACE, at(4000)),
+            shuffled.reached(GRACE, at(4000))
         );
         // And what converged is the later publication, whatever order it
         // arrived in.

@@ -271,34 +271,86 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let hash = Hash::from(info.blob().unwrap());
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
-    // One record nobody can resolve is skipped and logged, never a stall. A
-    // Deploy naming a closure whose path info never arrives, and one whose blob
-    // is no address and so never enters the fold, each leave a deploy awaiting
-    // records, and the mark goes on marking what the log does say. Aborting
-    // instead would stop GC on every host for as long as the record stood, and
-    // the topics never expire and no host may purge them.
-    log.publish(&deploy(3, &format!("/nix/store/{}-ghost", "z".repeat(32))))
+    assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
+}
+
+// The sweep may not begin before the mark reaches a fixpoint. A rooting Deploy
+// whose closure the log does not describe leaves it short of one, so the mark
+// refuses and the protect callback turns the refusal into
+// `ProtectOutcome::Abort`. Deploys are keyed by endpoint and the newest roots,
+// so publishing a newer Deploy for that host clears the condition on the next
+// sweep: the operator verb the refusal names, and no new command.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lands() {
+    let broker = Broker::start();
+    let log = open(&broker).await;
+
+    // The mark replays the log itself, so the store needs no follow of its own.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        dir.path(),
+        Policy::new(dial(&broker), Retention::GraceDays(7)),
+    )
+    .await
+    .unwrap();
+
+    // A rooted closure the mark walks whole.
+    let rooted = store
+        .blobs
+        .add_bytes(b"rooted bytes".to_vec())
         .await
         .unwrap();
+    let store_hash = "a".repeat(32);
+    let path = format!("/nix/store/{store_hash}-hello-1.0");
+    log.publish(&path_info(&store_hash, rooted.hash, 12))
+        .await
+        .unwrap();
+    log.publish(&deploy(2, &path)).await.unwrap();
+    let keep = store.mark().await.expect("a mark at its fixpoint");
+    assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&rooted.hash]);
+
+    // A Deploy naming a closure whose path info never arrives, and one naming a
+    // record whose blob is no address and so never enters the fold, are the one
+    // state: the log carries a rooting Deploy whose closure it does not
+    // describe.
+    let ghost = format!("/nix/store/{}-ghost", "z".repeat(32));
+    log.publish(&deploy(3, &ghost)).await.unwrap();
     let malformed = "d".repeat(32);
     log.publish(&PathInfo {
         blob: b"not a blob address".to_vec(),
-        store_hash: malformed.clone(),
-        store_path: format!("/nix/store/{malformed}-hello-1.0"),
         references: vec![],
-        ..info.clone()
+        ..path_info(&malformed, rooted.hash, 1)
     })
     .await
     .unwrap();
     log.publish(&deploy(4, &format!("/nix/store/{malformed}-hello-1.0")))
         .await
         .unwrap();
-    let keep = store_b
+    let refusal = format!(
+        "{:#}",
+        store
+            .mark()
+            .await
+            .expect_err("the mark answered on a state the log does not describe")
+    );
+    for named in [
+        ghost.as_str(),
+        malformed.as_str(),
+        "commit a revision to main",
+    ] {
+        assert!(refusal.contains(named), "{refusal}");
+    }
+
+    // A newer Deploy per host clears it. The superseded ones stay inside the
+    // grace window, where a walk that cannot finish costs the window alone.
+    for host in [3, 4] {
+        log.publish(&deploy(host, &path)).await.unwrap();
+    }
+    let keep = store
         .mark()
         .await
-        .expect("an unresolvable record aborted every sweep on this host");
-    assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
-    assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
+        .expect("a newer Deploy clears the refusal");
+    assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&rooted.hash]);
 }
 
 // Publication is what obliges a replica and the deploy comes after. The builder
@@ -487,4 +539,92 @@ async fn sweep_keeps_a_blob_ingest_tagged_before_its_path_info_arrived() {
             .hash,
         fresh
     );
+}
+
+// A toplevel whose record the fold refuses strands the closure below it: the
+// walk cannot traverse a path info the fold never held, so the referenced path
+// never enters the rooted set. Under `Retention::Rooted` no grace window stands
+// behind it, and the sweep deletes bytes the running generation references.
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_keeps_the_closure_under_a_toplevel_whose_record_is_refused() {
+    let broker = Broker::start();
+    let log = open(&broker).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        dir.path(),
+        Policy {
+            sweep: Duration::from_millis(200),
+            ..Policy::new(dial(&broker), Retention::Rooted)
+        },
+    )
+    .await
+    .unwrap();
+
+    // The referenced path: well formed, folded, its bytes here and rooted as
+    // ingest and replication both leave them.
+    let referenced = store
+        .blobs
+        .add_bytes(b"needed by the running generation".to_vec())
+        .await
+        .unwrap();
+    let below = "b".repeat(32);
+    log.publish(&PathInfo {
+        references: vec![],
+        ..path_info(&below, referenced.hash, 32)
+    })
+    .await
+    .unwrap();
+    store
+        .blobs
+        .tags()
+        .set(object::root_tag(&referenced.hash), referenced.hash)
+        .await
+        .unwrap();
+
+    // The toplevel the Deploy roots: its record names no blob address, so the
+    // fold refuses it and the walk stops at it.
+    let toplevel = "a".repeat(32);
+    let path = format!("/nix/store/{toplevel}-hello-1.0");
+    log.publish(&PathInfo {
+        blob: b"not a blob address".to_vec(),
+        references: vec![format!("{below}-hello-1.0")],
+        ..path_info(&toplevel, referenced.hash, 6)
+    })
+    .await
+    .unwrap();
+    log.publish(&deploy(2, &path)).await.unwrap();
+
+    // A blob nothing tags and no record names: the sweep's own evidence.
+    let untagged = store
+        .blobs
+        .add_bytes(b"nobody wants this".to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    let stray = untagged.hash();
+    drop(untagged);
+
+    // The mark is short of its fixpoint, so no sweep may begin: across many
+    // sweep intervals nothing is deleted, the blob the running generation
+    // references least of all.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        assert!(
+            store.blobs.blobs().has(referenced.hash).await.unwrap(),
+            "the sweep deleted a blob the rooted generation references"
+        );
+        assert!(
+            store.blobs.blobs().has(stray).await.unwrap(),
+            "a sweep ran on a mark short of its fixpoint"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // And the refusal names the deploy, the store path under it the log does
+    // not describe, and the move that clears it.
+    let refusal = format!("{:#}", store.mark().await.expect_err("a partial mark"));
+    for named in [path.as_str(), "commit a revision to main"] {
+        assert!(refusal.contains(named), "{refusal}");
+    }
 }

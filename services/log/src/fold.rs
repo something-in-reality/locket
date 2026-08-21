@@ -107,6 +107,12 @@ impl<S> Fold<S> {
     ///
     /// The bounded read: the state derived from what the log holds now, and
     /// from nothing that lands while it is being read.
+    ///
+    /// Topics drain in registration order, one after the next, so a record
+    /// published while an earlier topic folds is still read by a later one.
+    /// A fold whose topics reference each other registers the referencing
+    /// topic first, and every reference it observed then resolves against the
+    /// drain that follows.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
         self.ready()?;
         for (registration, topic) in self.topics().into_iter().enumerate() {
@@ -215,8 +221,9 @@ impl<S> Fold<S> {
         Ok(())
     }
 
-    /// Returns the registered topics, in registration order.
-    fn topics(&self) -> Vec<&'static str> {
+    /// Returns the registered topics, in the order [`Fold::replay`] and
+    /// [`Fold::follow`] drain them.
+    pub fn topics(&self) -> Vec<&'static str> {
         self.registrations.iter().map(|r| r.topic).collect()
     }
 
@@ -558,6 +565,46 @@ mod tests {
 
         assert_eq!(paths, ["aa"]);
         assert_eq!(deployed, [endpoint(1), endpoint(2)]);
+    }
+
+    // Topics drain in registration order, one whole topic at a time, so a
+    // record published while an earlier topic folds is read by a later topic's
+    // drain. A fold whose topics reference each other rests on it: registering
+    // the referencing topic first makes every reference it observed resolve
+    // against the drain that follows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replay_drains_topics_in_registration_order() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        log.publish(&deploy(1, "rev-1")).await.unwrap();
+
+        // Published from inside the first topic's handler, which is to say
+        // between the two drains.
+        let publisher = scratch(&broker).await;
+        let (paths, deployed) = Fold::new((Vec::new(), Vec::new()))
+            .on::<Event>(
+                move |(_, deployed): &mut (Vec<String>, Vec<EndpointId>), record| {
+                    deployed_endpoints(deployed, record);
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current()
+                            .block_on(publisher.publish(&path_info("aa")))
+                    })
+                    .unwrap();
+                },
+            )
+            .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
+                paths.push(record.payload.store_hash);
+            })
+            .replay(&log)
+            .await
+            .unwrap();
+
+        assert_eq!(deployed, [endpoint(1)]);
+        assert_eq!(
+            paths,
+            ["aa"],
+            "the second drain reads what the first topic's fold published"
+        );
     }
 
     // The live half neither repeats what the replay folded nor skips what

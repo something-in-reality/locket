@@ -166,7 +166,9 @@ impl Store {
     /// Marks on demand: a connection of its own, a replay of its own, the
     /// liveness derived from it, and the root tags reconciled against it.
     ///
-    /// Every blob named here must survive the sweep.
+    /// Every blob named here must survive the sweep. A mark short of its
+    /// fixpoint answers with the refusal instead, and no tag is reconciled
+    /// against it.
     ///
     /// # Panics
     ///
