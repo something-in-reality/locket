@@ -5,8 +5,8 @@
 //! carries. The host's own configuration arrives by converging.
 //!
 //! The nix expressions ship embedded in the binary: nix receives a rendered
-//! [`lock::Spec`] and the cluster's topology and reads neither the lock nor
-//! the tree, and every invocation goes out through [`proc::Command`].
+//! [`lock::Input`] and reads neither the lock nor the tree, and every
+//! invocation goes out through [`proc::Command`].
 //!
 //! # Examples
 //!

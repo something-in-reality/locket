@@ -35,7 +35,7 @@
 }:
 let
   # The names and addresses this host's units spell: protocol/machine.json is
-  # the one copy, and protocol::sockets pins the daemon's own constants to it,
+  # what protocol::Machine renders, and a pinning test holds the two together,
   # so a unit here and the program it starts cannot drift apart.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob reaches the daemon's config exactly
@@ -46,11 +46,12 @@ let
   builder = config.belmont.builder or null;
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, build/nix/compose.nix). The config file says where the
-  # log is — from the config the closure carries, superseding the values the credential
-  # bootstraps with, so a relocated log reaches this host as an ordinary
-  # deploy. Object placement is carried in each Deploy fact instead, which is where the
-  # daemon reads it. A host with no topology is the generic image's: bootstrap
-  # values alone.
+  # log is — from the config the closure carries, superseding the values the
+  # credential bootstraps with. The topology rides lock::Input, which
+  # lock::digest hashes, so relocating the log moves every host's digest and
+  # reaches each of them as an ordinary deploy. Object placement is carried in
+  # each Deploy fact instead, which is where the daemon reads it. A host with no
+  # topology is the generic image's: bootstrap values alone.
   topology = config.belmont.topology;
   settings = {
     log = if topology == null then [ ] else topology.log;

@@ -5,7 +5,7 @@
 use std::fmt;
 
 use identity::{EndpointId, Name};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::manifest;
 
@@ -158,11 +158,24 @@ impl From<&manifest::BuilderDecl> for Builder {
 /// Where the cluster's services are.
 ///
 /// Endpoint ids derived from the cards, which is what a host is told at boot
-/// and what an operator dials.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// and what an operator dials. It rides the build input nix evaluates, so an
+/// endpoint id renders as the text [`identity::EndpointId`] displays — the
+/// text the daemon's option parses back — under every serializer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Topology {
     /// The log hosts' endpoint ids.
+    #[serde(serialize_with = "displayed")]
     pub log: Vec<EndpointId>,
     /// The object replicas' endpoint ids.
+    #[serde(serialize_with = "displayed")]
     pub object: Vec<EndpointId>,
+}
+
+/// Renders endpoint ids as the text they display.
+///
+/// iroh's key type asks the serializer whether it is human-readable and emits
+/// its bytes where it is not, so the rendering is fixed here rather than left
+/// to the format the caller reached for.
+fn displayed<S: Serializer>(ids: &[EndpointId], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(ids.iter().map(EndpointId::to_string))
 }

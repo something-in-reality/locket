@@ -1,4 +1,6 @@
 {
+  "broker-credential": "IGGY_ROOT_PASSWORD",
+  "broker-user": "IGGY_ROOT_USERNAME",
   "cache": "127.0.0.1:8090",
   "credential": "belmont",
   "log": "127.0.0.1:8012",

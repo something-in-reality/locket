@@ -1,0 +1,104 @@
+{
+  "spec": {
+    "files": [
+      {
+        "group": "users",
+        "owner": "dyl",
+        "path": "/home/dyl/.zshrc",
+        "src": "features/shell/zsh/home/.zshrc"
+      },
+      {
+        "group": "root",
+        "owner": "root",
+        "path": "/etc/issue",
+        "src": "settings/tuning/root/etc/issue"
+      },
+      {
+        "dirs": [
+          {
+            "mode": "0755",
+            "path": "/var/lib"
+          },
+          {
+            "mode": "0755",
+            "path": "/var/lib/secrets"
+          }
+        ],
+        "group": "root",
+        "owner": "root",
+        "path": "/var/lib/secrets/token",
+        "secret": true,
+        "src": "settings/tuning/root/var/lib/secrets/token.secret"
+      },
+      {
+        "dirs": [
+          {
+            "mode": "0700",
+            "path": "/home/dyl/.config"
+          },
+          {
+            "mode": "0700",
+            "path": "/home/dyl/.config/git"
+          }
+        ],
+        "group": "users",
+        "owner": "dyl",
+        "path": "/home/dyl/.config/git/config",
+        "src": "users/dyl/home/.config/git/config"
+      },
+      {
+        "dirs": [
+          {
+            "mode": "0700",
+            "path": "/home/dyl/.config"
+          },
+          {
+            "mode": "0700",
+            "path": "/home/dyl/.config/git"
+          }
+        ],
+        "group": "users",
+        "owner": "dyl",
+        "path": "/home/dyl/.config/git/credentials",
+        "secret": true,
+        "src": "users/dyl/home/.config/git/credentials.secret"
+      }
+    ],
+    "host": "dev-3",
+    "location": "metal",
+    "modules": [
+      "features/base/firewall.nix",
+      "features/base/openssh.nix",
+      "features/shell/tmux.nix",
+      "features/shell/zsh",
+      "settings/tuning",
+      "users/dyl"
+    ],
+    "nixpkgs": {
+      "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
+      "owner": "nixos",
+      "repo": "nixpkgs",
+      "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+      "type": "github"
+    },
+    "packages": [
+      "eza",
+      "zsh"
+    ],
+    "persist": [
+      "/home/dyl"
+    ],
+    "services": {
+      "log": true
+    },
+    "system": "aarch64-linux"
+  },
+  "topology": {
+    "log": [
+      "8d996ab4bda52decacfc6d1b0f867a5ae7683d7c64368206c45add4659338298"
+    ],
+    "object": [
+      "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
+    ]
+  }
+}

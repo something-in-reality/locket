@@ -94,8 +94,8 @@ pub struct Store {
     /// The log folded into what this host knows about them.
     pub index: Index,
     dial: Dial,
-    /// The retention window, μs. Zero under [`Retention::Rooted`].
-    grace: u64,
+    /// The retention window past rootedness. Zero under [`Retention::Rooted`].
+    grace: std::time::Duration,
 }
 
 /// Prints the index and the retention window: the dial is a boxed closure,

@@ -9,8 +9,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Latest, Log, Trigger};
+use belmont_log::{Fold, Latest, Log, Record, Trigger};
 use identity::EndpointId;
+use lock::Hash;
 use object::Peers;
 use protocol::{Deploy, Event, Status, event, status::Outcome};
 use tracing::{info, trace, warn};
@@ -82,8 +83,8 @@ impl TopologyWatch {
 struct State {
     /// This host's endpoint. Facts naming anyone else fold to nothing.
     endpoint: EndpointId,
-    /// The newest Deploy naming this host.
-    deployed: Latest<Deploy>,
+    /// The newest instruction naming this host.
+    deployed: Latest<Instruction>,
     /// The newest Status from this host, which is what the log already records
     /// and what a pass decides against.
     published: Latest<Report>,
@@ -94,12 +95,23 @@ struct State {
     topology: Latest<protocol::Topology>,
 }
 
+/// One Deploy naming this host, as the fold holds it: the generation to
+/// converge on and the digest a Status reports it under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Instruction {
+    /// The build input's digest, parsed. A Deploy naming anything else names
+    /// no build this host can report on.
+    digest: Hash,
+    /// The closure to converge on.
+    store_path: String,
+}
+
 /// One Status this host published, as the fold holds it: the Deploy it
 /// reports on and what this host came to on it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Report {
     /// The Deploy digest it reports on.
-    digest: Vec<u8>,
+    digest: Hash,
     /// What this host came to.
     outcome: Outcome,
 }
@@ -120,71 +132,94 @@ impl State {
         endpoint == self.endpoint.as_bytes()
     }
 
+    /// Folds one event in.
+    ///
+    /// The log's delivery and this daemon's own publish both arrive here: a
+    /// publish answers with the position the broker assigned it, so folding
+    /// what was just published is folding the record.
+    fn fold(&mut self, record: Record<Event>) {
+        let (envelope, event) = record.into_parts();
+        match event.kind {
+            Some(event::Kind::Deploy(deploy)) => self.deploy(deploy, envelope),
+            Some(event::Kind::Status(status)) => self.status(&status, envelope),
+            Some(event::Kind::Head(_) | event::Kind::Build(_) | event::Kind::Refusal(_)) => {}
+            None => trace!(offset = envelope.offset, "an event this belmont predates"),
+        }
+    }
+
     /// Folds one `Deploy` in, and the topology it carries.
-    fn deploy(&mut self, deploy: Deploy, offset: u64) {
+    ///
+    /// The two are independent facts: an instruction whose digest does not
+    /// parse still carries the addresses this host dials.
+    fn deploy(&mut self, deploy: Deploy, envelope: Record<()>) {
         if !self.names_me(&deploy.endpoint) {
             return;
         }
-        if let Some(topology) = &deploy.topology {
-            self.topology.observe(offset, topology.clone());
+        if let Some(topology) = deploy.topology {
+            self.topology
+                .observe(Record::from_parts(envelope, topology));
         }
-        self.deployed.observe(offset, deploy);
+        match Hash::try_from(deploy.digest.as_slice()) {
+            Ok(digest) => self.deployed.observe(Record::from_parts(
+                envelope,
+                Instruction {
+                    digest,
+                    store_path: deploy.store_path,
+                },
+            )),
+            Err(e) => warn!(
+                offset = envelope.offset,
+                error = format!("{e:#}"),
+                "a deploy names no digest"
+            ),
+        }
     }
 
-    /// Folds one `Status` in, its outcome parsed.
+    /// Folds one `Status` in, its digest and outcome parsed.
     ///
-    /// A Status naming an outcome this daemon does not know reports nothing it
-    /// can decide against, so it is warned about and dropped.
-    fn status(&mut self, status: Status, offset: u64) {
+    /// A Status naming a digest this daemon cannot read, or an outcome it does
+    /// not know, reports nothing it can decide against, so it is warned about
+    /// and dropped.
+    fn status(&mut self, status: &Status, envelope: Record<()>) {
         if !self.names_me(&status.endpoint) {
             return;
         }
-        match Outcome::try_from(status.outcome) {
-            Ok(outcome) => self.published.observe(
-                offset,
-                Report {
-                    digest: status.digest,
-                    outcome,
-                },
-            ),
-            Err(e) => warn!(
-                offset,
-                error = format!("{e:#}"),
+        let digest = match Hash::try_from(status.digest.as_slice()) {
+            Ok(digest) => digest,
+            Err(e) => {
+                warn!(
+                    offset = envelope.offset,
+                    error = format!("{e:#}"),
+                    "a status names no digest"
+                );
+                return;
+            }
+        };
+        let Ok(outcome) = Outcome::try_from(status.outcome) else {
+            warn!(
+                offset = envelope.offset,
+                outcome = status.outcome,
                 "a status names no outcome"
-            ),
-        }
+            );
+            return;
+        };
+        self.published
+            .observe(Record::from_parts(envelope, Report { digest, outcome }));
     }
 
     /// Returns whether the log already says `outcome` for the Deploy
     /// `digest` names from this host.
-    fn already_published(&self, digest: &[u8], outcome: Outcome) -> bool {
+    fn already_published(&self, digest: &Hash, outcome: Outcome) -> bool {
         self.published
             .get()
-            .is_some_and(|said| said.digest == digest && said.outcome == outcome)
-    }
-
-    /// Folds a report this pass just published, ahead of the log handing it
-    /// back: the publish succeeded, so this is the log's newest.
-    ///
-    /// Only its offset is still in flight, and anything later is genuinely
-    /// later.
-    fn record_published(&mut self, report: Report) {
-        let next = self.published.offset().map_or(0, |offset| offset + 1);
-        self.published.observe(next, report);
+            .is_some_and(|said| said.digest == *digest && said.outcome == outcome)
     }
 }
 
 /// Returns the daemon's one read of the log: this host's own instructions
 /// and its own reports.
 fn reduce(endpoint: EndpointId) -> Fold<State> {
-    Fold::new(State::new(endpoint)).on::<Event>(|state: &mut State, record| {
-        match record.payload.kind {
-            Some(event::Kind::Deploy(deploy)) => state.deploy(deploy, record.offset),
-            Some(event::Kind::Status(status)) => state.status(status, record.offset),
-            Some(event::Kind::Head(_) | event::Kind::Build(_) | event::Kind::Refusal(_)) => {}
-            None => trace!(offset = record.offset, "an event this belmont predates"),
-        }
-    })
+    Fold::new(State::new(endpoint)).on::<Event>(State::fold)
 }
 
 /// Converges forever: dial, replay, follow with the pace, a pass per
@@ -248,11 +283,11 @@ async fn pass<S: Switch>(
 
     // No facts yet: genesis's business is the disk, and this pass has no
     // instruction to derive an outcome from.
-    let Some(deploy) = state.deployed.get() else {
+    let Some(instruction) = state.deployed.get() else {
         return Ok(());
     };
-    let deploy = deploy.clone();
-    let closure = Path::new(&deploy.store_path);
+    let instruction = instruction.clone();
+    let closure = Path::new(&instruction.store_path);
     let status = switch.status(closure).await?;
 
     if status.running {
@@ -276,7 +311,7 @@ async fn pass<S: Switch>(
             Some(failure) => format!("switched; the activation reported a failure — {failure}"),
             None => "switched".into(),
         };
-        publish_status(state, &deploy, Outcome::Switched, &detail, publisher).await?;
+        publish_status(state, &instruction, Outcome::Switched, &detail, publisher).await?;
         // A dead attempt still loaded turns every later activation's exit
         // code to 4; nothing is running here, so sweep the failed instances.
         if status.loaded {
@@ -289,9 +324,9 @@ async fn pass<S: Switch>(
         // The unit's result and journal tail, captured before any sweep
         // destroys them and published once per (digest, outcome). Retries that
         // fail the same way add journal, not facts.
-        publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
+        publish_status(state, &instruction, Outcome::Failed, detail, publisher).await?;
         if matches!(trigger, Trigger::ReplayComplete | Trigger::Tick) {
-            info!(store_path = %deploy.store_path, "retrying the failed switch");
+            info!(store_path = %instruction.store_path, "retrying the failed switch");
             switch.start(closure).await?;
         }
         return Ok(());
@@ -300,7 +335,7 @@ async fn pass<S: Switch>(
     // Due and unattempted: a fresh instruction, a rebooted machine, or an
     // attempt an operator cleared. Launch now, on any trigger; only re-tries
     // are paced.
-    info!(store_path = %deploy.store_path, "switching");
+    info!(store_path = %instruction.store_path, "switching");
     switch.start(closure).await?;
     Ok(())
 }
@@ -312,29 +347,31 @@ async fn pass<S: Switch>(
 /// so a retry failing with a fresh journal republishes nothing.
 async fn publish_status(
     state: &mut State,
-    deploy: &Deploy,
+    instruction: &Instruction,
     outcome: Outcome,
     detail: &str,
     publisher: &Log,
 ) -> Result<()> {
-    if state.already_published(&deploy.digest, outcome) {
+    if state.already_published(&instruction.digest, outcome) {
         return Ok(());
     }
-    let status = Status::new(&state.endpoint, deploy.digest.clone(), outcome, detail);
-    publisher
-        .publish(&Event::from(status))
+    let event = Event::from(Status::new(
+        &state.endpoint,
+        instruction.digest.as_bytes().to_vec(),
+        outcome,
+        detail,
+    ));
+    let at = publisher
+        .publish(&event)
         .await
         .context("publishing status")?;
     match outcome {
-        Outcome::Switched => info!(store_path = %deploy.store_path, "converged"),
+        Outcome::Switched => info!(store_path = %instruction.store_path, "converged"),
         Outcome::Failed => {
-            warn!(store_path = %deploy.store_path, detail = %detail, "converge failed");
+            warn!(store_path = %instruction.store_path, detail = %detail, "converge failed");
         }
     }
-    state.record_published(Report {
-        digest: deploy.digest.clone(),
-        outcome,
-    });
+    state.fold(Record::from_parts(at, event));
     Ok(())
 }
 
@@ -452,6 +489,20 @@ mod tests {
         )
     }
 
+    // Returns the envelope of a record at `offset`.
+    fn at(offset: u64) -> Record<()> {
+        Record {
+            offset,
+            timestamp: belmont_log::Published::micros(100 + offset),
+            payload: (),
+        }
+    }
+
+    // Returns the digest of generation `n`, as a Deploy names it.
+    fn digest(n: u8) -> Hash {
+        Hash::try_from([n; 32].as_slice()).expect("a digest")
+    }
+
     #[test]
     fn shuffled_replay_folds_to_the_newest_own_facts() {
         let deploys = [
@@ -468,18 +519,18 @@ mod tests {
 
         let mut ordered = State::new(endpoint(b'a'));
         for (d, offset) in &deploys {
-            ordered.deploy(d.clone(), *offset);
+            ordered.deploy(d.clone(), at(*offset));
         }
         for (s, offset) in &published {
-            ordered.status(s.clone(), *offset);
+            ordered.status(s, at(*offset));
         }
 
         let mut shuffled = State::new(endpoint(b'a'));
         for (d, offset) in deploys.iter().rev().chain(&deploys) {
-            shuffled.deploy(d.clone(), *offset);
+            shuffled.deploy(d.clone(), at(*offset));
         }
         for (s, offset) in published.iter().rev().chain(&published) {
-            shuffled.status(s.clone(), *offset);
+            shuffled.status(s, at(*offset));
         }
 
         assert_eq!(ordered, shuffled);
@@ -495,22 +546,22 @@ mod tests {
     #[test]
     fn status_naming_no_outcome_folds_to_nothing() {
         let mut state = State::new(endpoint(b'a'));
-        state.status(status(b'a', 1, Outcome::Switched), 0);
+        state.status(&status(b'a', 1, Outcome::Switched), at(0));
         state.status(
-            Status {
+            &Status {
                 outcome: 7,
                 ..status(b'a', 1, Outcome::Failed)
             },
-            1,
+            at(1),
         );
-        assert!(state.already_published(&[1; 32], Outcome::Switched));
+        assert!(state.already_published(&digest(1), Outcome::Switched));
     }
 
     #[test]
     fn foreign_facts_fold_to_nothing() {
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'b', 1), 7);
-        state.status(status(b'b', 1, Outcome::Switched), 7);
+        state.deploy(deploy(b'b', 1), at(7));
+        state.status(&status(b'b', 1, Outcome::Switched), at(7));
         assert_eq!(state.deployed.get(), None);
         assert_eq!(state.published.get(), None);
     }
@@ -525,10 +576,10 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 1), 0);
+        state.deploy(deploy(b'a', 1), at(0));
         state.status(
-            Status::new(&endpoint(b'a'), vec![1; 32], Outcome::Switched, "switched"),
-            0,
+            &Status::new(&endpoint(b'a'), vec![1; 32], Outcome::Switched, "switched"),
+            at(0),
         );
 
         pass(
@@ -554,7 +605,7 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 1), 0);
+        state.deploy(deploy(b'a', 1), at(0));
 
         for _ in 0..2 {
             pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
@@ -626,7 +677,7 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), 1);
+        state.deploy(deploy(b'a', 2), at(1));
 
         // Batches publish the observation and pace the retry out.
         for _ in 0..2 {
@@ -667,7 +718,7 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), 1);
+        state.deploy(deploy(b'a', 2), at(1));
 
         pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
@@ -696,7 +747,7 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), 1);
+        state.deploy(deploy(b'a', 2), at(1));
 
         pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
             .await
@@ -716,7 +767,7 @@ mod tests {
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), 1);
+        state.deploy(deploy(b'a', 2), at(1));
 
         let activating = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
@@ -780,8 +831,8 @@ mod tests {
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), 1);
-        state.status(status(b'a', 2, Outcome::Switched), 0);
+        state.deploy(deploy(b'a', 2), at(1));
+        state.status(&status(b'a', 2, Outcome::Switched), at(0));
 
         pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
             .await
@@ -805,7 +856,7 @@ mod tests {
                 }),
                 ..deploy(b'a', 1)
             },
-            0,
+            at(0),
         );
 
         pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
@@ -841,7 +892,7 @@ mod tests {
                 topology: Some(Topology::new(&[endpoint(1)], &[endpoint(9), endpoint(2)])),
                 ..deploy(b'a', 1)
             },
-            0,
+            at(0),
         );
         pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
@@ -860,7 +911,7 @@ mod tests {
 
         // A newer instruction that says nothing about topology supersedes
         // the switch without demoting the addresses.
-        state.deploy(deploy(b'a', 2), 5);
+        state.deploy(deploy(b'a', 2), at(5));
         pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
             .await
             .unwrap();

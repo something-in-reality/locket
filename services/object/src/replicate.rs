@@ -6,9 +6,10 @@
 //! fetched only rooted blobs would wait on the builder waiting on it.
 //! Nothing pushes. A host that lacks bytes goes and gets them.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
+use belmont_log::Published;
 use iroh_blobs::Hash;
 use mesh::{Endpoint, EndpointAddr};
 use tracing::{info, warn};
@@ -70,13 +71,7 @@ pub async fn sync(
 ) -> Result<usize> {
     // Fact-time decides liveness; the wall clock enters only to ask "has
     // grace elapsed", the same one honest read GC's mark takes.
-    let now = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("the clock predates the epoch")?
-            .as_micros(),
-    )
-    .context("the clock is past the microsecond epoch")?;
+    let now = Published::now()?;
     let wanted: Vec<Hash> = {
         let state = store.index.read().expect("index lock");
         let live = state.liveness(store.grace, now);

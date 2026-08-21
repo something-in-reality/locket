@@ -82,9 +82,9 @@
           # must survive it: the `.proto` schemas protocol's build script
           # compiles, build/tests' credential fixtures its assembly tests hold
           # byte for byte, lock/tests' data repo and the documents it holds
-          # authoring to, protocol/pool.json and protocol/machine.json — the
-          # two documents nix reads and a pinning test holds the constants to
-          # — and every crate's nix/, which build embeds in its binary.
+          # authoring to, protocol/{pool,machine,layout}.json — the documents
+          # nix reads and a pinning test holds each declaring type to — and
+          # every crate's nix/, which build embeds in its binary.
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)
@@ -92,6 +92,7 @@
             || (lib.hasInfix "/lock/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)
             || (lib.hasSuffix "/protocol/machine.json" path)
+            || (lib.hasSuffix "/protocol/layout.json" path)
             || (lib.hasInfix "/nix/" path && lib.hasSuffix ".nix" path)
             || craneLib.filterCargoSources path type;
         };

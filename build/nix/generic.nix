@@ -14,7 +14,6 @@
   nixpkgs,
   belmont,
   system,
-  layout,
   modules ? [ ],
 }:
 let
@@ -24,8 +23,16 @@ let
 
   # What the pool carries, by name — the agreement between the filesystem
   # build lays down and the daemon that converges from it. protocol/pool.json
-  # is the one copy; protocol::pool pins the daemon's constants to it.
+  # is the one copy; protocol::Pool pins the daemon's constants to it.
   contract = builtins.fromJSON (builtins.readFile (src + "/protocol/pool.json"));
+
+  # The disk the image is partitioned into and the pool module mounts, in
+  # repart's own key spellings. protocol/layout.json is the one copy;
+  # protocol::Layout renders it, and the assembly that writes the partitions
+  # reads the same declaration. It is a constant of the belmont this
+  # composition evaluates, read from it rather than handed in, so what nix
+  # evaluates is the layout the pinned revision declares.
+  layout = builtins.fromJSON (builtins.readFile (src + "/protocol/layout.json"));
 in
 nixosSystem {
   system = null;

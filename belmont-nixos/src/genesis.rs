@@ -11,7 +11,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use protocol::pool;
+use protocol::Pool;
 
 use crate::switch;
 
@@ -33,16 +33,19 @@ pub(crate) struct Genesis {
 /// [`switch::set_profile`] writes, which is what makes the check and the
 /// commit point the same fact.
 pub(crate) fn due() -> Option<Genesis> {
-    due_at(Path::new(pool::MOUNT), Path::new(switch::PROFILE))
+    due_at(
+        Path::new(Pool::declared().mount),
+        Path::new(switch::PROFILE),
+    )
 }
 
 /// Returns the genesis due, reading the pool at `pool_root` against
 /// `profile`.
 fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
-    let toplevel = std::fs::read_link(pool_root.join(pool::TOPLEVEL)).ok()?;
+    let toplevel = std::fs::read_link(pool_root.join(Pool::declared().toplevel)).ok()?;
     (!profile.exists()).then(|| Genesis {
         toplevel,
-        registration: pool_root.join(pool::REGISTRATION),
+        registration: pool_root.join(Pool::declared().registration),
     })
 }
 
@@ -80,11 +83,17 @@ mod tests {
         // A pool with no pointer is a log-converged host's.
         assert_eq!(due_at(&pool_root, &profile), None);
 
-        std::os::unix::fs::symlink("/nix/store/x-toplevel", pool_root.join(pool::TOPLEVEL))
-            .unwrap();
+        std::os::unix::fs::symlink(
+            "/nix/store/x-toplevel",
+            pool_root.join(Pool::declared().toplevel),
+        )
+        .unwrap();
         let due = due_at(&pool_root, &profile).unwrap();
         assert_eq!(due.toplevel, Path::new("/nix/store/x-toplevel"));
-        assert_eq!(due.registration, pool_root.join(pool::REGISTRATION));
+        assert_eq!(
+            due.registration,
+            pool_root.join(Pool::declared().registration)
+        );
 
         // The switch wrote the profile: the same check now finds nothing due.
         std::fs::create_dir_all(profile.parent().unwrap()).unwrap();

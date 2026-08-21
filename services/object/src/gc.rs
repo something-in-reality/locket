@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
-use belmont_log::Log;
+use belmont_log::{Log, Published};
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
 use iroh_blobs::store::fs::FsStore;
@@ -36,17 +36,18 @@ pub enum Retention {
 }
 
 impl Retention {
-    /// Returns the window in μs. This is fact time, which the mark compares
-    /// against fact time.
+    /// Returns the window past rootedness, which the mark adds to fact time.
     ///
     /// Saturating: the manifest bounds the declaration to ten years, and
     /// saturation keeps the arithmetic total for a lock written by hand, so a
     /// wide window stays wide instead of wrapping to a short one that
     /// collects bytes no host can fetch back.
-    pub(crate) fn window(self) -> u64 {
+    pub(crate) fn window(self) -> Duration {
         match self {
-            Retention::Rooted => 0,
-            Retention::GraceDays(days) => u64::from(days).saturating_mul(24 * 60 * 60 * 1_000_000),
+            Retention::Rooted => Duration::ZERO,
+            Retention::GraceDays(days) => {
+                Duration::from_secs(u64::from(days).saturating_mul(24 * 60 * 60))
+            }
         }
     }
 }
@@ -104,7 +105,7 @@ pub fn root_tag(blob: &Hash) -> String {
 pub(crate) fn protect(
     dial: crate::Dial,
     blobs: Arc<OnceLock<FsStore>>,
-    grace: u64,
+    grace: Duration,
     runtime: tokio::runtime::Handle,
 ) -> ProtectCb {
     Arc::new(move |live| {
@@ -152,20 +153,14 @@ pub(crate) fn protect(
 /// # Panics
 ///
 /// Panics if the index lock was poisoned by a panicking fold handler.
-pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashSet<Hash>> {
+pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
     let index = index::replay(log).await?;
     // Fact-time against fact-time decides rooting and supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
     // the publish, so the daemon may read clocks, honestly.
-    let now = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("the clock predates the epoch")?
-            .as_micros(),
-    )
-    .context("the clock is past the microsecond epoch")?;
+    let now = Published::now()?;
     let marks = read(&index.read().expect("index lock"), grace, now);
 
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
@@ -221,7 +216,7 @@ struct Marks {
 /// Skipping is safe because it withholds no protection: a store hash with no
 /// fact is a blob this replay knows nothing about, and [`Marks::known`] is
 /// what keeps such a blob's ingest tag alive.
-fn read(state: &index::State, grace: u64, now: u64) -> Marks {
+fn read(state: &index::State, grace: Duration, now: Published) -> Marks {
     let live = state.liveness(grace, now);
     for held in &live.held {
         warn!(
@@ -253,8 +248,8 @@ mod tests {
     // all, and the service's is exactly what the cluster declared.
     #[test]
     fn rootedness_is_a_window_of_zero() {
-        assert_eq!(Retention::Rooted.window(), 0);
-        assert_eq!(Retention::GraceDays(1).window(), 86_400_000_000);
+        assert_eq!(Retention::Rooted.window(), Duration::ZERO);
+        assert_eq!(Retention::GraceDays(1).window(), Duration::from_hours(24));
         assert_eq!(
             Retention::GraceDays(30).window(),
             30 * Retention::GraceDays(1).window()

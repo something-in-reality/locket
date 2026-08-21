@@ -8,14 +8,14 @@
 //! against the tree: the seed backs only what [`Resolutions::derive`] mints,
 //! and git with content addressing is what holds a revision to its bytes.
 //! [`Selection`] carries the modules nix imports, the packages it resolves by
-//! name and the files it places, so nix reads a [`Spec`] and walks nothing. A
+//! name and the files it places, so nix reads an [`Input`] and walks nothing. A
 //! [`Remote`] reaches the same clusters over a git url. This crate is the
 //! workspace's one reader of `cluster.toml`, and no type it exports names one.
 //!
 //! # Examples
 //!
 //! Opening a cluster, verifying its committed lock and rendering one host's
-//! composition:
+//! build input:
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -25,8 +25,8 @@
 //! let cluster = Cluster::open(Path::new("/repo/clusters/dev"))?;
 //! let lock = cluster.read_lock()?;
 //! for (name, _) in lock.hosts() {
-//!     let spec = lock.to_spec(name)?;
-//!     println!("{name}: {} bytes of spec", spec.len());
+//!     let input = lock.to_input(name)?;
+//!     println!("{name}: {} bytes of build input", input.len());
 //! }
 //! # Ok::<(), anyhow::Error>(())
 //! ```
@@ -62,7 +62,7 @@ pub use secret::{SECRET, Secret};
 use selection::Selections;
 pub use selection::{Destination, Placement, Selection};
 pub use service::{Builder, Object, Service, ServiceHosts, Services, Topology};
-pub use spec::Spec;
+pub use spec::{Input, Spec};
 pub use tree::{Root, RootName};
 
 /// The grammar this belmont authors and reads. A lock declaring another

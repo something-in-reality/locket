@@ -6,7 +6,8 @@
 
 use anyhow::{Context, Result};
 use identity::Name;
-use lock::{Cluster, Lock, Nixpkgs, Spec, Topology};
+use lock::{Cluster, Input, Lock, Nixpkgs, spec::Fetch};
+use serde::Serialize;
 
 use crate::nix::{self, Expressions, Options};
 use crate::{Artifact, Build};
@@ -22,9 +23,8 @@ pub struct Nixos;
 impl Build for Nixos {
     /// Composes `host` and realises its toplevel.
     ///
-    /// The spec is the whole of what nix reads of the declaration, the
-    /// topology is where the cluster's services are, and the repo is the tree
-    /// the spec's paths are relative to.
+    /// The build input is the whole of what nix reads of the declaration, and
+    /// the repo is the tree the spec's paths are relative to.
     async fn build(
         &self,
         lock: &Lock,
@@ -36,8 +36,7 @@ impl Build for Nixos {
         let expr = compose(
             &expressions,
             options,
-            &lock.spec(host)?,
-            &lock.to_topology(),
+            &lock.input(host)?,
             cluster.repo().to_string_lossy().as_ref(),
         )?;
         nix::realise(options, &expr)
@@ -108,6 +107,53 @@ impl Closure {
     }
 }
 
+/// The arguments `generic.nix` reads.
+#[derive(Debug, Serialize)]
+struct Generic<'a> {
+    /// The lock's nixpkgs pin as the node `fetchTree` resolves it through.
+    nixpkgs: Fetch<'a>,
+    /// The flake reference this composition evaluates belmont from, held to
+    /// the revision the lock declares.
+    belmont: String,
+    /// The nix system double the closure is for.
+    system: &'a str,
+}
+
+/// The arguments `compose.nix` reads: what the host builds from, and where
+/// this builder read it from.
+///
+/// Every field sits in one half or the other, which is the whole of the digest
+/// audit. [`Input`] is the declaration, whose rendering [`Lock::digest`] hashes
+/// and this document nests verbatim, so a field added there enters every host's
+/// build identity. [`Source`] is where this builder found what the input names,
+/// which a build identity must not carry.
+#[derive(Debug, Serialize)]
+struct Composition<'a> {
+    /// The host's build input, nested whole: the bytes the digest hashes.
+    input: &'a Input<'a>,
+    /// Where this builder reads the input's sources from.
+    #[serde(flatten)]
+    source: Source<'a>,
+}
+
+/// Where a builder reads a composition's sources from.
+///
+/// Paths of the builder host, never of the declaration. The digest holds what
+/// they point at — belmont's own content by the revision it hashes, the data
+/// repo's by the selection hashes — and never the paths, so two builders with
+/// different checkouts derive one digest for one host.
+#[derive(Debug, Serialize)]
+struct Source<'a> {
+    /// The flake reference this composition evaluates belmont from, held to
+    /// the revision the lock declares.
+    belmont: String,
+    /// That reference with no revision held, which a builder host is handed so
+    /// the generations it builds pin their own lock's belmont.
+    unpinned: String,
+    /// The data repo the spec's paths are relative to.
+    tree: &'a str,
+}
+
 /// Renders the generic system's `attr` as one nix expression.
 ///
 /// The arguments travel in `args.json` and the expression interpolates the
@@ -121,12 +167,11 @@ fn generic(
 ) -> Result<String> {
     let args = expressions.document(
         "args.json",
-        &serde_json::json!({
-            "nixpkgs": nix::nixpkgs(nixpkgs)?,
-            "layout": nix::layout()?,
-            "belmont": options.flake()?,
-            "system": system,
-        }),
+        &Generic {
+            nixpkgs: nixpkgs.into(),
+            belmont: options.flake()?,
+            system,
+        },
     )?;
     Ok(format!(
         "(import {generic} (builtins.fromJSON (builtins.readFile {args})))\
@@ -143,20 +188,19 @@ fn generic(
 fn compose(
     expressions: &Expressions,
     options: &Options,
-    spec: &Spec<'_>,
-    topology: &Topology,
+    input: &Input<'_>,
     tree: &str,
 ) -> Result<String> {
     let args = expressions.document(
         "args.json",
-        &serde_json::json!({
-            "spec": serde_json::to_value(spec).context("rendering the spec")?,
-            "topology": endpoints(topology),
-            "layout": nix::layout()?,
-            "belmont": options.flake()?,
-            "unpinned": nix::source(),
-            "tree": tree,
-        }),
+        &Composition {
+            input,
+            source: Source {
+                belmont: options.flake()?,
+                unpinned: nix::source(),
+                tree,
+            },
+        },
     )?;
     Ok(format!(
         "(import {compose} (builtins.fromJSON (builtins.readFile {args})))\
@@ -166,24 +210,11 @@ fn compose(
     ))
 }
 
-/// Renders the topology as the composition's argument.
-///
-/// Endpoint ids as the text [`identity::EndpointId`] renders to, which is what
-/// the daemon's config parses back.
-fn endpoints(topology: &Topology) -> serde_json::Value {
-    let text = |ids: &[identity::EndpointId]| -> Vec<String> {
-        ids.iter().map(ToString::to_string).collect()
-    };
-    serde_json::json!({
-        "log": text(&topology.log),
-        "object": text(&topology.object),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
+    use lock::{Spec, Topology};
     use serde_json::Value;
 
     use super::*;
@@ -221,28 +252,24 @@ mod tests {
         let args = args(&expressions);
         assert_eq!(args["system"], "aarch64-linux");
         assert_eq!(args["nixpkgs"]["rev"], nixpkgs().rev.to_string());
-        assert_eq!(args["spec"], Value::Null, "{args}");
+        assert_eq!(args["input"], Value::Null, "{args}");
         assert_eq!(args["tree"], Value::Null, "{args}");
     }
 
-    // Returns a spec carrying one file, for the composition to render.
-    fn spec<'a>(
+    // Returns a build input carrying one placed file and `topology`, for the
+    // composition to render.
+    fn input<'a>(
         host: &'a Name,
         location: &'a lock::Location,
         pin: &'a Nixpkgs,
         src: &'a str,
-    ) -> Spec<'a> {
-        Spec {
+        topology: Topology,
+    ) -> Input<'a> {
+        let spec = Spec {
             host,
             system: "x86_64-linux",
             location,
-            nixpkgs: lock::spec::Fetch {
-                kind: "github",
-                owner: "nixos",
-                repo: "nixpkgs",
-                rev: &pin.rev,
-                nar_hash: &pin.hash,
-            },
+            nixpkgs: pin.into(),
             modules: Vec::new(),
             packages: BTreeSet::new(),
             files: vec![lock::spec::File {
@@ -259,6 +286,16 @@ mod tests {
                 object: None,
                 builder: None,
             },
+        };
+        Input { spec, topology }
+    }
+
+    // Returns the empty topology, which is what a cluster running no service
+    // composes with.
+    fn nowhere() -> Topology {
+        Topology {
+            log: Vec::new(),
+            object: Vec::new(),
         }
     }
 
@@ -272,18 +309,14 @@ mod tests {
         let expr = compose(
             &expressions,
             &Options::default(),
-            &spec(&host, &location, &pin, src),
-            &Topology {
-                log: Vec::new(),
-                object: Vec::new(),
-            },
+            &input(&host, &location, &pin, src, nowhere()),
             "/repo/${weird}",
         )
         .unwrap();
         assert!(!expr.contains("weird"), "{expr}");
         let composed = args(&expressions);
-        assert_eq!(composed["spec"]["host"], "dev-3");
-        assert_eq!(composed["spec"]["files"][0]["src"], src);
+        assert_eq!(composed["input"]["spec"]["host"], "dev-3");
+        assert_eq!(composed["input"]["spec"]["files"][0]["src"], src);
         assert_eq!(composed["tree"], "/repo/${weird}");
 
         let expressions = Expressions::open().unwrap();
@@ -330,14 +363,68 @@ mod tests {
         assert!(expr.contains("generic.nix"), "{expr}");
     }
 
+    // The document nix evaluates is two halves and nothing else: the build
+    // input, nested verbatim so the bytes `Lock::digest` hashes are the bytes
+    // nix evaluates, and the paths this builder found the input's sources at.
+    // A field added to the composition lands in one half or the other, and
+    // fails here until it does.
     #[test]
-    fn topology_reaches_nix_as_endpoint_ids() {
+    fn every_argument_is_the_hashed_input_or_a_path_this_builder_supplies() {
+        let expressions = Expressions::open().unwrap();
+        let (host, location) = ("dev-3".parse().unwrap(), lock::Location::Metal);
+        let pin = nixpkgs();
+        let input = input(
+            &host,
+            &location,
+            &pin,
+            "features/shell/zsh/home/.zshrc",
+            nowhere(),
+        );
+        compose(&expressions, &Options::default(), &input, "/repo").unwrap();
+
+        let document = std::fs::read_to_string(expressions.at("args.json")).unwrap();
+        let hashed = serde_json::to_string(&input).unwrap();
+        assert!(document.contains(&hashed), "{document}");
+
+        let read: Value = serde_json::from_str(&document).unwrap();
+        let keys: Vec<&str> = read
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["belmont", "input", "tree", "unpinned"], "{document}");
+    }
+
+    // The composition's arguments are one document with one type, so a
+    // topology reaches nix as the endpoint ids the daemon's option parses
+    // back and a pin as the node fetchTree resolves.
+    #[test]
+    fn composition_document_is_what_the_expression_reads() {
         let id = identity::SecretKey::from_bytes(&[3; 32]).public();
-        let rendered = endpoints(&Topology {
-            log: vec![id],
-            object: Vec::new(),
-        });
-        assert_eq!(rendered["log"][0], id.to_string());
-        assert_eq!(rendered["object"], serde_json::json!([]));
+        let expressions = Expressions::open().unwrap();
+        let (host, location) = ("dev-3".parse().unwrap(), lock::Location::Metal);
+        let pin = nixpkgs();
+        compose(
+            &expressions,
+            &Options::default(),
+            &input(
+                &host,
+                &location,
+                &pin,
+                "features/shell/zsh/home/.zshrc",
+                Topology {
+                    log: vec![id],
+                    object: Vec::new(),
+                },
+            ),
+            "/repo",
+        )
+        .unwrap();
+
+        let args = args(&expressions);
+        assert_eq!(args["input"]["topology"]["log"][0], id.to_string());
+        assert_eq!(args["input"]["topology"]["object"], serde_json::json!([]));
+        assert_eq!(args["input"]["spec"]["nixpkgs"]["narHash"], pin.hash);
     }
 }

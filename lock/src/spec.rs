@@ -1,8 +1,9 @@
-//! The spec: one host's composition, the document nix reads. Every derivation
-//! the lock leaves to composition happens here: a `~` expanded for the users
-//! that carry it, ownership and mode from tree position, the home each user
-//! persists, and the services this host holds. compose renders and walks
-//! nothing.
+//! The build input: one host's composition and where the cluster's services
+//! are, which is the whole of what nix reads of the declaration and the whole
+//! of what its digest hashes. Every derivation the lock leaves to composition
+//! happens here: a `~` expanded for the users that carry it, ownership and
+//! mode from tree position, the home each user persists, and the services this
+//! host holds. compose renders and walks nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,7 +14,7 @@ use serde::Serialize;
 use crate::hash::field;
 use crate::host::{Host, ROOT, Selects, UserName};
 use crate::selection::{Destination, Placement};
-use crate::{Hash, Location, Lock, Rev, Root, RootName, Selection, Service};
+use crate::{Hash, Location, Lock, Nixpkgs, Rev, Root, RootName, Selection, Service, Topology};
 
 /// The mode an ancestor directory is created with.
 ///
@@ -29,6 +30,21 @@ const USERS: &str = "users";
 ///
 /// A digest moves when what the host builds from moves, and never otherwise.
 const DIGEST: &str = "belmont lock v1 digest";
+
+/// What one host builds from: the whole of the declaration nix evaluates.
+///
+/// [`Lock::digest`] hashes this rendering and the composition's argument
+/// document nests it verbatim, so every field here decides that host's build
+/// identity and a field added here reaches nix hashed with nothing else to
+/// write.
+#[derive(Debug, Serialize)]
+pub struct Input<'a> {
+    /// The host's composition.
+    pub spec: Spec<'a>,
+    /// Where the cluster's services are: the endpoints this host dials, which
+    /// the composition renders into the host's own configuration.
+    pub topology: Topology,
+}
 
 /// One host's composition.
 #[derive(Debug, Serialize)]
@@ -57,6 +73,9 @@ pub struct Spec<'a> {
 }
 
 /// The `fetchTree` node nix resolves the pin through.
+///
+/// One spelling of the node: a host's spec and the generic system's arguments
+/// carry the same one, so both fetch one nixpkgs.
 #[derive(Debug, Serialize)]
 pub struct Fetch<'a> {
     /// The fetcher `fetchTree` dispatches on.
@@ -142,6 +161,20 @@ pub struct Builder<'a> {
     pub systems: BTreeSet<&'a str>,
 }
 
+impl<'a> From<&'a Nixpkgs> for Fetch<'a> {
+    /// Returns the pin as the node `fetchTree` resolves it through, which
+    /// verifies the hash against what it fetches.
+    fn from(pin: &'a Nixpkgs) -> Self {
+        Fetch {
+            kind: "github",
+            owner: "nixos",
+            repo: "nixpkgs",
+            rev: &pin.rev,
+            nar_hash: &pin.hash,
+        }
+    }
+}
+
 impl Lock {
     /// Returns the composition `host` builds from.
     ///
@@ -168,13 +201,7 @@ impl Lock {
             host,
             system: &declared.system,
             location: &declared.location,
-            nixpkgs: Fetch {
-                kind: "github",
-                owner: "nixos",
-                repo: "nixpkgs",
-                rev: &self.nixpkgs().rev,
-                nar_hash: &self.nixpkgs().hash,
-            },
+            nixpkgs: self.nixpkgs().into(),
             modules,
             packages,
             files: self.placed(host, declared)?,
@@ -202,29 +229,50 @@ impl Lock {
         })
     }
 
-    /// Returns the JSON `host` composes from: [`Lock::spec`] as the document
-    /// nix reads.
-    pub fn to_spec(&self, host: &Name) -> Result<String> {
-        serde_json::to_string_pretty(&self.spec(host)?).context("rendering the spec")
+    /// Returns the build input `host` composes from: its spec, and where the
+    /// cluster's services are.
+    pub fn input<'a>(&'a self, host: &'a Name) -> Result<Input<'a>> {
+        Ok(Input {
+            spec: self.spec(host)?,
+            topology: self.to_topology(),
+        })
     }
 
-    /// Returns the build input `host` composes from.
+    /// Returns [`Lock::input`] rendered: the one rendering of a host's build
+    /// input there is.
     ///
-    /// The belmont revision that evaluates it, the spec nix reads, then the
-    /// content hash of every selection the host names, in placement order.
+    /// These are the bytes the composition's argument document nests and nix
+    /// evaluates, so a change to the rendering moves [`Lock::digest`] — which
+    /// is correct, because it changes what nix evaluates.
+    pub fn to_input(&self, host: &Name) -> Result<String> {
+        serde_json::to_string(&self.input(host)?).context("rendering the build input")
+    }
+
+    /// Returns the digest of what `host` composes from.
     ///
-    /// The pin carries the evaluator, the spec carries the composition, the
-    /// hashes carry the bytes below them, so two revisions whose digests agree
-    /// for a host build that host identically. The builder compares digests
-    /// and walks no trees. Two facts the lock records are deliberate
-    /// non-inputs: an identity card, because a card is dialled and never enters
-    /// the closure, and a sealed blob's address, because opening a secret is
-    /// the daemon's and resealing rebuilds nothing.
+    /// The belmont revision that evaluates it, the build input nix evaluates,
+    /// then the content hash of every selection the host names, in placement
+    /// order.
+    ///
+    /// The pin carries the evaluator, the input carries everything nix reads
+    /// of the declaration, the hashes carry the bytes below them, so two
+    /// revisions whose digests agree for a host build that host identically.
+    /// The builder compares digests and walks no trees. Two facts the lock
+    /// records are deliberate non-inputs: an identity card, because a card is
+    /// dialled and never enters the closure, and a sealed blob's address,
+    /// because opening a secret is the daemon's and resealing rebuilds
+    /// nothing.
+    ///
+    /// The argument document nix reads carries [`Input`] and, beside it, the
+    /// paths this builder found belmont and the data repo at. Those paths are
+    /// excluded here: the revision below holds belmont's own content and the
+    /// selection hashes hold the data repo's, so two builders with different
+    /// checkouts derive one digest for one host.
     pub fn digest(&self, host: &Name) -> Result<Hash> {
         let declared = self.declared(host)?;
         let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
         field(&mut hasher, self.belmont().rev.to_string().as_bytes());
-        field(&mut hasher, self.to_spec(host)?.as_bytes());
+        field(&mut hasher, self.to_input(host)?.as_bytes());
         for selected in declared.selected() {
             let selection = self.selection(host, selected.root, selected.name)?;
             field(&mut hasher, selection.hash.as_bytes());

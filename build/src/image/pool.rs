@@ -15,8 +15,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use protocol::pool::{REGISTRATION, TOPLEVEL};
-use protocol::{Format, Label, Partition};
+use protocol::{Format, Label, Partition, Pool};
 use walkdir::WalkDir;
 
 use crate::Artifact;
@@ -83,9 +82,10 @@ async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u
 
     let registration = registration(closure).await?;
     bytes += registration.len() as u64;
-    std::fs::write(root.join(REGISTRATION), &registration).context("writing the registration")?;
+    std::fs::write(root.join(Pool::declared().registration), &registration)
+        .context("writing the registration")?;
 
-    std::os::unix::fs::symlink(closure.path(), root.join(TOPLEVEL))
+    std::os::unix::fs::symlink(closure.path(), root.join(Pool::declared().toplevel))
         .context("writing the pointer to the closure")?;
     Ok(bytes)
 }
