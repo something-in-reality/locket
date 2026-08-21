@@ -7,6 +7,9 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+# The chunks a pipe delivers, in the one spelling every consumer of a byte
+# stream in this workspace takes.
+bytes.workspace = true
 thiserror.workspace = true
 # On top of the workspace spelling: `process` for the child, `io-util` for the
 # line readers behind `stream`.

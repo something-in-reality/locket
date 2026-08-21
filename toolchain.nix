@@ -80,14 +80,17 @@
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; the sets the build reads
           # must survive it: the `.proto` schemas protocol's build script
-          # compiles, build/tests' credential fixtures its assembly tests hold
-          # byte for byte, lock/tests' data repo and the documents it holds
-          # authoring to, protocol/{pool,machine,layout}.json (the documents
-          # nix reads and a pinning test holds each declaring type to), and
-          # every crate's nix/, which build embeds in its binary.
+          # compiles, belmont-nix/tests' narinfo and path-info documents its
+          # format tests hold byte for byte, build/tests' credential fixtures
+          # its assembly tests hold byte for byte, lock/tests' data repo and
+          # the documents it holds authoring to, protocol/{pool,machine,
+          # layout}.json (the documents nix reads and a pinning test holds each
+          # declaring type to), and every crate's nix/, which build embeds in
+          # its binary.
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)
+            || (lib.hasInfix "/belmont-nix/tests/" path)
             || (lib.hasInfix "/build/tests/" path)
             || (lib.hasInfix "/lock/tests/" path)
             || (lib.hasSuffix "/protocol/pool.json" path)

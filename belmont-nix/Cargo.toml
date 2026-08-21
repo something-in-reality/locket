@@ -1,0 +1,35 @@
+[package]
+name = "belmont-nix"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# SRI, which is the spelling a `NarHash` renders in.
+base64.workspace = true
+# The chunks `dump` yields, in the spelling a blob store takes.
+bytes.workspace = true
+# The stream `dump` is: `unfold` turns a pipe into one without a hand-written
+# `Stream` impl.
+futures-util.workspace = true
+# `algo:base16`, one of the four spellings a hash arrives in.
+hex.workspace = true
+# nix's own base32, alphabet and bit order both: the digest of a store path and
+# the hash a `CA` line renders.
+nix-base32 = "0.2"
+proc.workspace = true
+# `path-info` answers JSON, and the composition's arguments carry a system.
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The sink a build's words travel to while it is still going.
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

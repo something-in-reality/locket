@@ -1,0 +1,7 @@
+StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0
+URL: nar/0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b.nar
+Compression: none
+NarHash: sha256-3HqjksZRNn6+KfY+8BAZXu3AmdR3Ndy+vlpYzw7wQi8=
+NarSize: 8848
+References: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-glibc-2.39 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0
+Sig: cluster:yAmLy1DqHoaHyx+cNR/7ak9szhj7zh7WL5A1maqH/9Q=

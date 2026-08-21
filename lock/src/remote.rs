@@ -138,6 +138,10 @@ impl Remote {
     }
 
     /// Fetches the revision's tree into the nix store.
+    // TODO: this verb belongs in `belmont-nix` beside the others, held out
+    // until the ruling on where a flake reference's revision lives: a
+    // `FlakeRef` carrying one would put `lock::Rev` under a crate `lock`
+    // depends on.
     fn prefetch(&self, rev: &Rev) -> Result<PathBuf> {
         /// What `nix flake prefetch --json` prints of the tree it fetched.
         #[derive(Debug, Deserialize)]
