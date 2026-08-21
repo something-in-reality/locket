@@ -18,7 +18,7 @@
               file = lib.mkOption {
                 type = nullOr str;
                 default = null;
-                description = "A single file that survives — what the ssh host keys need, where persisting the parent directory would shadow generated siblings.";
+                description = "A single file that survives: what the ssh host keys need, where persisting the parent directory would shadow generated siblings.";
               };
               user = lib.mkOption {
                 type = str;
@@ -36,7 +36,7 @@
           })
         );
       default = [ ];
-      description = "What survives a reboot — declared by the module that owns each path, merged by composition, consumed by the pool.";
+      description = "What survives a reboot, declared by the module that owns each path, merged by composition, consumed by the pool.";
     };
     topology = lib.mkOption {
       type =
@@ -51,7 +51,7 @@
           };
         });
       default = null;
-      description = "Where the cluster's services are: endpoint ids, minted from the cluster seed by whoever publishes the build and rendered into the closure — never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
+      description = "Where the cluster's services are: endpoint ids, minted from the cluster seed by whoever publishes the build and rendered into the closure, never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
     };
   };
 }

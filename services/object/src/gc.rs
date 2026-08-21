@@ -1,7 +1,7 @@
 //! GC: mark-and-sweep over the fold, through the blob store's own tags. The
 //! mark is a fresh bounded replay; a replay that cannot complete aborts the
 //! sweep by construction, because deleting on a partial state is the one
-//! unrecoverable move. A fact the fold cannot resolve names no blob, so it
+//! unrecoverable move. A record the fold cannot resolve names no blob, so it
 //! protects none, and [`read`] warns and marks the rest.
 
 use std::collections::{BTreeSet, HashSet};
@@ -21,22 +21,24 @@ use crate::index;
 /// How often a sweep fires. Grace is measured in days; hourly is dense.
 pub const SWEEP: Duration = Duration::from_hours(1);
 
-/// What a host keeps beyond what the deploy facts root.
+/// What a host keeps beyond what the deploys root.
 ///
 /// Rootedness is the rule every host follows; a window past it is the object
 /// service's retention policy, and the only knob the service has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retention {
-    /// A host keeps exactly what the deploy facts root, and nothing else.
+    /// A host keeps exactly what the deploys root, and nothing else.
     Rooted,
-    /// An unrooted blob survives this many days past the fact that unrooted it.
+    /// An unrooted blob survives this many days past the record that unrooted
+    /// it.
     ///
     /// Its other expression is `grace-days` in `nix/`, one directory away.
     GraceDays(u32),
 }
 
 impl Retention {
-    /// Returns the window past rootedness, which the mark adds to fact time.
+    /// Returns the window past rootedness, which the mark adds to publication
+    /// time.
     ///
     /// Saturating: the manifest bounds the declaration to ten years, and
     /// saturation keeps the arithmetic total for a lock written by hand, so a
@@ -62,7 +64,7 @@ impl Retention {
 pub struct Policy {
     /// How the mark reaches the log, dialed afresh per sweep.
     pub dial: crate::Dial,
-    /// What this host keeps beyond what the deploy facts root.
+    /// What this host keeps beyond what the deploys root.
     pub retention: Retention,
     /// How often a sweep fires.
     pub sweep: Duration,
@@ -157,7 +159,8 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
     let index = index::replay(log).await?;
-    // Fact-time against fact-time decides rooting and supersession; the one
+    // Publication time against publication time decides rooting and
+    // supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
     // the publish, so the daemon may read clocks, honestly.
     let now = Published::now()?;
@@ -193,28 +196,28 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<
 struct Marks {
     /// Every blob that must survive the sweep.
     keep: HashSet<Hash>,
-    /// Those of them the deploy facts root, which carry a persistent tag.
+    /// Those of them the deploys root, which carry a persistent tag.
     rooted: BTreeSet<Hash>,
-    /// Every blob some fact names: the only tags this replay may judge.
+    /// Every blob some record names: the only tags this replay may judge.
     ///
-    /// A `root/…` tag on a blob no fact names belongs to work this replay is
-    /// simply too old to see: an ingest whose facts landed after the replay was
+    /// A `root/…` tag on a blob no record names belongs to work this replay is
+    /// simply too old to see: an ingest whose records landed after the replay was
     /// taken, or a replica that just arrived. Deleting it deletes bytes no host
-    /// can fetch back. A fact naming no blob names no tag either way.
+    /// can fetch back. A record naming no blob names no tag either way.
     known: HashSet<Hash>,
 }
 
 /// Returns what the mark phase concluded, read tolerantly.
 ///
-/// A deploy still awaiting its facts, or a fact naming no blob,
+/// A deploy still awaiting its path info, or a record naming no blob,
 /// is warned about and skipped: it names no blob, so it protects none, and
 /// the sweep proceeds on what the log does say. Failing here instead would
-/// abort every sweep on every host for as long as the fact stood, and the
+/// abort every sweep on every host for as long as the record stood, and the
 /// topics never expire and hosts are denied purge, so only the seed owner
 /// could ever clear it.
 ///
 /// Skipping is safe because it withholds no protection: a store hash with no
-/// fact is a blob this replay knows nothing about, and [`Marks::known`] is
+/// record is a blob this replay knows nothing about, and [`Marks::known`] is
 /// what keeps such a blob's ingest tag alive.
 fn read(state: &index::State, grace: Duration, now: Published) -> Marks {
     let live = state.liveness(grace, now);
@@ -223,7 +226,7 @@ fn read(state: &index::State, grace: Duration, now: Published) -> Marks {
             endpoint = %held.endpoint,
             store_path = %held.store_path,
             missing = held.missing.len(),
-            "a deploy awaits facts — the sweep marks what the log names and no more"
+            "a deploy awaits its path info; the sweep marks what the log names and no more"
         );
     }
     let rooted: BTreeSet<Hash> = live

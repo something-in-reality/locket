@@ -1,5 +1,5 @@
-//! The embedded register: reserved by the lock's grammar, composed by
-//! nothing. It implements [`Build`] so the register set is complete at the
+//! The embedded category: reserved by the lock's grammar, composed by
+//! nothing. It implements [`Build`] so the category set is complete at the
 //! type level, and reaching it refuses by name.
 
 use anyhow::{Result, bail};
@@ -22,7 +22,7 @@ impl Build for Embedded {
         host: &Name,
         _options: &Options,
     ) -> Result<Artifact> {
-        bail!("the embedded register is not implemented for host `{host}`")
+        bail!("the embedded category is not implemented for host `{host}`")
     }
 }
 
@@ -45,7 +45,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("embedded register"), "{err}");
+        assert!(err.contains("embedded category"), "{err}");
         assert!(err.contains("not implemented"), "{err}");
         assert!(err.contains("dev-3"), "{err}");
     }

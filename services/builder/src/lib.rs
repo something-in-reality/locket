@@ -1,7 +1,7 @@
 //! The builder service, level-triggered: it folds the event topic, polls
 //! remote main, resolves the revision the log records, and builds every host
 //! of its cluster whose declaration has no instruction behind it. Every
-//! attempt becomes a `Build` record, every closure becomes `PathInfo` facts
+//! attempt becomes a `Build` record, every closure becomes `PathInfo` records
 //! and blobs this host serves, and a host that is ready becomes a `Deploy`.
 //!
 //! A library the daemon composes. Its whole state is its fold: no cursor, no
@@ -9,7 +9,7 @@
 //! reads, so a restarted builder replays from offset zero and re-derives
 //! everything it knows. It is scoped to the one cluster its credential names,
 //! and it dials nothing it was not handed: the bytes it built are served from
-//! its own store, and object hosts pull by folding the facts it publishes.
+//! its own store, and object hosts pull by folding the records it publishes.
 //!
 //! # Examples
 //!
@@ -18,10 +18,10 @@
 //! use builder::{Builder, Config};
 //! use identity::Name;
 //!
-//! # async fn watch(cluster: Name, store: object::Store, facts: &Log, publisher: Log)
+//! # async fn watch(cluster: Name, store: object::Store, events: &Log, publisher: Log)
 //! # -> anyhow::Result<()> {
 //! let builder = Builder::new(cluster, Config::new("https://example.invalid/infra", 4, 0), store);
-//! builder.follow(facts, publisher).await
+//! builder.follow(events, publisher).await
 //! # }
 //! ```
 
@@ -61,8 +61,8 @@ const CONSUMER: &str = "builder";
 /// The pace: how often a pass runs with nothing landing.
 ///
 /// It carries the poll of remote main and the retry of a failed digest, so a
-/// busy log, with other hosts' facts arriving as batches, cannot drive either
-/// without delay.
+/// busy log, with other hosts' records arriving as batches, cannot drive
+/// either without delay.
 const POLL: Duration = Duration::from_secs(30);
 
 /// How many of a build's items may be waiting to be published.
@@ -175,7 +175,7 @@ impl Builder {
     /// forever.
     ///
     /// `log` is this fold's own connection and `publisher` is the one every
-    /// fact goes out on, taken by value: one connection serialises every
+    /// record goes out on, taken by value: one connection serialises every
     /// exchange on it, so a shared handle would stall the fold's tail behind
     /// every publish. Two handles of one connection are refused here.
     pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {

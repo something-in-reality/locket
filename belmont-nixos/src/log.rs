@@ -1,7 +1,7 @@
 //! The daemon's way to the log. [`LogDialer`] holds the local-broker rule: a
 //! log host uses the broker's own loopback socket under the account its units
 //! share, and every other host takes the same wire over the mesh. It dials the
-//! newest deploy fact's addresses ahead of the closure's. Across the mesh
+//! newest Deploy's addresses ahead of the closure's. Across the mesh
 //! nothing is presented: the connection is the credential, and the log host's
 //! front logs the carried stream in. One bounded round per request, so a log
 //! outage costs attempts and the caller's backoff, never a hang.
@@ -26,19 +26,19 @@ pub(crate) struct LogDialer {
     /// The config the closure carries where one was rendered, the credential's
     /// bootstrap values on the generic image.
     pub fallback: Vec<EndpointId>,
-    /// The log hosts the newest deploy fact names, written by the converge
-    /// fold and empty until a fact names one.
-    pub fact: tokio::sync::watch::Receiver<Vec<EndpointId>>,
+    /// The log hosts the newest Deploy names, written by the converge fold
+    /// and empty until a Deploy names one.
+    pub log: tokio::sync::watch::Receiver<Vec<EndpointId>>,
 }
 
 impl LogDialer {
     /// Dials the log in one bounded round: loopback on a log host, and the mesh
     /// everywhere else.
     ///
-    /// Each named host is tried once, the newest fact's list first and then
+    /// Each named host is tried once, the newest Deploy's list first and then
     /// whatever of the fallback it does not name.
     ///
-    /// The fallback stays in the round because a log transition's fact names
+    /// The fallback stays in the round because a log transition's Deploy names
     /// the new log host before that host answers, and the outgoing log keeps
     /// this host reachable until the incoming one is. Every leg is deadlined
     /// below this call, so the round costs attempts, never a hang.
@@ -48,15 +48,15 @@ impl LogDialer {
                 .await
                 .context("the broker beside this daemon");
         }
-        let mut hosts = self.fact.borrow().clone();
+        let mut hosts = self.log.borrow().clone();
         for id in &self.fallback {
             if !hosts.contains(id) {
                 hosts.push(*id);
             }
         }
         let mut outcome = Err(anyhow!(
-            "no log host to dial: no deploy fact names one and the closure carries no fallback \
-             — publish a build to the cluster's log"
+            "no log host to dial: no Deploy names one and the closure carries no fallback; \
+             publish a build to the cluster's log"
         ));
         for id in hosts {
             outcome = Log::open(At::Mesh(self.endpoint.clone(), EndpointAddr::new(id)))

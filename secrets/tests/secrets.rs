@@ -82,7 +82,7 @@ fn reread(text: &str) -> anyhow::Result<Lock> {
     fs::write(repo.path().join("clusters/dev/cluster.lock"), text).expect("the patched lock");
     Cluster::open(&repo.path().join("clusters/dev"))
         .expect("the cluster")
-        .read_lock()
+        .lock()
 }
 
 // Every `.secret` intake the tree holds, opened with the root-derived intake
@@ -101,7 +101,7 @@ fn rewrapped(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Blob>> {
                 .expect("walked under the repo")
                 .to_string_lossy()
                 .into_owned();
-            let audience = cluster.read_audience(&src).expect("the audience");
+            let audience = cluster.audience(&src).expect("the audience");
             let intake = fs::read(&path).expect("the intake");
             let plaintext = secrets::open(&root.secret_key(), src.as_bytes(), &intake)
                 .expect("the intake opens with the root-derived key");
@@ -151,17 +151,17 @@ fn committed_seals_are_the_pipelines() {
         }
     }
 
-    let committed = cluster.read_lock().expect("the committed lock verifies");
+    let committed = cluster.lock().expect("the committed lock verifies");
     assert_eq!(
         committed.to_resolutions().sealed,
         lock.to_resolutions().sealed,
-        "the committed sealed tables are the rewrap's — BLESS=1 re-authors them after an \
+        "the committed sealed tables are the rewrap's; BLESS=1 re-authors them after an \
          intentional change"
     );
     for (src, blobs) in rewrapped(&cluster) {
         for (host, blob) in blobs {
             let bytes = cluster
-                .read_sealed(blob.hash())
+                .sealed(blob.hash())
                 .unwrap_or_else(|e| panic!("{src} for {host}: {e:#}"));
             assert_eq!(bytes, blob.as_bytes(), "{src} for {host}");
         }
@@ -215,7 +215,7 @@ fn sealed_table_covers_its_audience_exactly() {
     let intake = fs::read(cluster.repo().join(src)).expect("the intake");
     let plaintext =
         secrets::open(&root.secret_key(), src.as_bytes(), &intake).expect("the intake opens");
-    let audience = cluster.read_audience(src).expect("the audience");
+    let audience = cluster.audience(src).expect("the audience");
     for (host, blob) in secrets::rewrap(&seed, src, &audience, &plaintext) {
         assert_eq!(
             *secrets::open(

@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 /// that carries it.
 const PREFIX: &str = "blake3-";
 
-/// A BLAKE3 digest: `blake3-` and 64 hex characters as the lock writes it, the
-/// 32 bytes themselves once parsed.
+/// A content hash: the algorithm and its digest. `blake3-` and 64 hex
+/// characters as the lock writes it, the 32 bytes themselves once parsed.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hash([u8; 32]);
@@ -27,12 +27,12 @@ impl Hash {
     /// ```
     /// use lock::Hash;
     ///
-    /// let address = Hash::of(b"a sealed blob");
+    /// let address = Hash::new(b"a sealed blob");
     /// assert_eq!(address, address.to_string().parse()?);
     /// # Ok::<(), anyhow::Error>(())
     /// ```
     #[must_use]
-    pub fn of(bytes: &[u8]) -> Self {
+    pub fn new(bytes: &[u8]) -> Self {
         Hash(*blake3::hash(bytes).as_bytes())
     }
 
@@ -119,7 +119,7 @@ mod tests {
     // lookup by 32 bytes could not reach.
     #[test]
     fn digest_of_another_length_is_refused_by_length() {
-        let digest = Hash::of(b"a sealed blob");
+        let digest = Hash::new(b"a sealed blob");
         assert_eq!(
             Hash::try_from(digest.as_bytes().as_slice()).unwrap(),
             digest

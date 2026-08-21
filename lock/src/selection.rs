@@ -67,7 +67,7 @@ pub enum Destination {
     /// `~/<path>`: resolved onto every user that carries the placement.
     Home(String),
     /// `/<path>`: one absolute path, owned by root.
-    Root(String),
+    Absolute(String),
 }
 
 impl Destination {
@@ -75,7 +75,7 @@ impl Destination {
     pub(crate) fn tree(&self) -> Tree {
         match self {
             Destination::Home(_) => Tree::Home,
-            Destination::Root(_) => Tree::Root,
+            Destination::Absolute(_) => Tree::Root,
         }
     }
 }
@@ -87,7 +87,7 @@ impl TryFrom<String> for Destination {
         if let Some(sub) = text.strip_prefix("~/") {
             Ok(Destination::Home(sub.to_string()))
         } else if let Some(sub) = text.strip_prefix('/') {
-            Ok(Destination::Root(sub.to_string()))
+            Ok(Destination::Absolute(sub.to_string()))
         } else {
             bail!(
                 "expected a home path (`~/<path>`) or an absolute path (`/<path>`), found \
@@ -115,7 +115,7 @@ impl fmt::Display for Destination {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Destination::Home(sub) => write!(f, "~/{sub}"),
-            Destination::Root(sub) => write!(f, "/{sub}"),
+            Destination::Absolute(sub) => write!(f, "/{sub}"),
         }
     }
 }

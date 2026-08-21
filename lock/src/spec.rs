@@ -51,7 +51,7 @@ pub struct Input<'a> {
 pub struct Spec<'a> {
     /// The host this composition is for.
     pub host: &'a Name,
-    /// The nix double the host builds for.
+    /// The nix system the host builds for.
     pub system: &'a str,
     /// Where the host exists.
     pub location: &'a Location,
@@ -92,8 +92,8 @@ pub struct Fetch<'a> {
     pub nar_hash: &'a str,
 }
 
-/// One placed file, resolved: the bytes, the destination, the principal that
-/// owns both, and the ancestors created on the way.
+/// One placed file, resolved: the bytes, the destination, the owner of both,
+/// and the ancestors created on the way.
 ///
 /// Mode follows what the file is. A placed file is a link into the store, and
 /// the daemon sets the mode as it opens a sealed one into tmpfs.
@@ -104,7 +104,7 @@ pub struct File<'a> {
     /// Where the file lands on the host: [`Placement::destination`] with its
     /// `~` expanded, absolute.
     pub path: String,
-    /// The principal that owns the destination.
+    /// The owner of the destination.
     pub owner: &'a str,
     /// The group the destination belongs to.
     pub group: &'static str,
@@ -142,7 +142,7 @@ pub struct Services<'a> {
 /// The object store as this host runs it.
 #[derive(Debug, Serialize)]
 pub struct Object {
-    /// The days a tombstoned object is kept before collection.
+    /// The days an unrooted object is kept before collection.
     #[serde(rename = "grace-days")]
     pub grace_days: u32,
 }
@@ -242,8 +242,8 @@ impl Lock {
     /// input there is.
     ///
     /// These are the bytes the composition's argument document nests and nix
-    /// evaluates, so a change to the rendering moves [`Lock::digest`] — which
-    /// is correct, because it changes what nix evaluates.
+    /// evaluates, so a change to the rendering moves [`Lock::digest`], which is
+    /// correct: it changes what nix evaluates.
     pub fn to_input(&self, host: &Name) -> Result<String> {
         serde_json::to_string(&self.input(host)?).context("rendering the build input")
     }
@@ -257,9 +257,9 @@ impl Lock {
     /// The pin carries the evaluator, the input carries everything nix reads
     /// of the declaration, the hashes carry the bytes below them, so two
     /// revisions whose digests agree for a host build that host identically.
-    /// The builder compares digests and walks no trees. Two facts the lock
-    /// records are deliberate non-inputs: an identity card, because a card is
-    /// dialled and never enters the closure, and a sealed blob's address,
+    /// The builder compares digests and walks no trees. Two resolutions the
+    /// lock records are deliberate non-inputs: an identity card, because a card
+    /// is dialled and never enters the closure, and a sealed blob's address,
     /// because opening a secret is the daemon's and resealing rebuilds
     /// nothing.
     ///
@@ -358,7 +358,7 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
                 }
             })
             .collect(),
-        Destination::Root(sub) => vec![File {
+        Destination::Absolute(sub) => vec![File {
             src: &placed.src,
             path: format!("/{sub}"),
             owner: ROOT,

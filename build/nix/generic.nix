@@ -1,12 +1,12 @@
-# The generic system: the composition every host of a system double boots
-# into, and the whole of what a disk image carries. It is nix, the mesh and
-# the daemon — the boot contract, the pool, and belmont-nixos with its options
-# — and no host's configuration at all, so one system double has one toplevel
-# and one UKI naming it. A host reaches its own configuration by converging;
+# The generic system: the composition every host of a system boots into, and
+# the whole of what a disk image carries. It is nix, the mesh and the daemon
+# (the boot contract, the pool, and belmont-nixos with its options) and no
+# host's configuration at all, so one system has one toplevel and one UKI
+# naming it. A host reaches its own configuration by converging;
 # `modules` is what compose.nix adds to make that host's closure, and the
 # generic system adds nothing.
 #
-# `nixpkgs` is the lock's pin as a fetchTree node — fetchTree verifies the
+# `nixpkgs` is the lock's pin as a fetchTree node, and fetchTree verifies the
 # hash against what it fetches. `belmont` is a flake ref to the belmont that
 # evaluates this file: the running binary's own provenance, which the builder
 # holds to the revision the lock pins.
@@ -21,7 +21,7 @@ let
   pkgs = (builtins.fetchTree nixpkgs).outPath;
   nixosSystem = import (pkgs + "/nixos/lib/eval-config.nix");
 
-  # What the pool carries, by name — the agreement between the filesystem
+  # What the pool carries, by name: the agreement between the filesystem
   # build lays down and the daemon that converges from it. protocol/pool.json
   # is the one copy; protocol::Pool pins the daemon's constants to it.
   contract = builtins.fromJSON (builtins.readFile (src + "/protocol/pool.json"));

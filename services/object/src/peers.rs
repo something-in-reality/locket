@@ -19,14 +19,14 @@ pub struct Peers {
 
 impl Peers {
     /// Returns the object hosts a [`Topology`] names, read against
-    /// `local_id`.
-    pub fn new(topology: &Topology, local_id: EndpointId) -> Result<Self> {
+    /// `endpoint`.
+    pub fn new(topology: &Topology, endpoint: EndpointId) -> Result<Self> {
         Ok(Self::among(
             topology
                 .object_endpoints()?
                 .into_iter()
                 .map(EndpointAddr::new),
-            local_id,
+            endpoint,
         ))
     }
 
@@ -35,10 +35,10 @@ impl Peers {
     ///
     /// An address carrying more than an id is the caller's to supply and this
     /// crate's to use verbatim.
-    pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, local_id: EndpointId) -> Self {
+    pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, endpoint: EndpointId) -> Self {
         let mut peers = Self::default();
         for host in hosts {
-            if host.id == local_id {
+            if host.id == endpoint {
                 peers.hosting = true;
             } else {
                 peers.others.push(host);

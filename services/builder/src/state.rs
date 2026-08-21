@@ -2,7 +2,7 @@
 //! is at, what has been attempted, what each host has been told, and which
 //! revisions this builder has already refused.
 //!
-//! Handlers are a fold and never a transition: they see every fact the topic
+//! Handlers are a fold and never a transition: they see every record the topic
 //! holds, in any order a redelivery can produce, so a restarted builder
 //! reaches the same state from the same log.
 
@@ -40,20 +40,20 @@ pub(crate) struct State {
 /// What the log records of one digest.
 #[derive(Debug, Default)]
 struct Attempts {
-    /// The newest attempt: its outcome, at the fact time the retry's wait is
-    /// measured from, so a busy log cannot drive a retry early.
+    /// The newest attempt: its outcome, at the publication time the retry's
+    /// wait is measured from, so a busy log cannot drive a retry early.
     newest: Latest<Outcome>,
     /// The offset of every attempt that ended in a failure, which is what the
     /// retry's wait grows with.
     ///
     /// Keyed by offset, so the count is a function of the log: one record
-    /// folded twice — redelivered, or folded by the pass that published it and
-    /// again when the log hands it back — folds to the count one delivery
+    /// folded twice, redelivered or folded by the pass that published it and
+    /// again when the log hands it back, folds to the count one delivery
     /// reaches.
     failures: BTreeSet<u64>,
 }
 
-/// Returns the builder's one read of the log: the fleet's own facts, in one
+/// Returns the builder's one read of the log: the cluster's own events, in one
 /// order.
 pub(crate) fn reduce() -> Fold<State> {
     Fold::new(State::default()).on::<Event>(State::fold)
@@ -222,7 +222,7 @@ mod tests {
 
     // Returns the digest of the one-byte input `n`.
     fn digest(n: u8) -> Hash {
-        Hash::of(&[n])
+        Hash::new(&[n])
     }
 
     fn folded() -> State {
@@ -234,7 +234,7 @@ mod tests {
     fn at(at: u64) -> Record<()> {
         Record {
             offset: at,
-            timestamp: Published::micros(at),
+            published: Published::micros(at),
             payload: (),
         }
     }
@@ -327,7 +327,7 @@ mod tests {
         assert!(!state.instructed(&endpoint, &digest(2)));
     }
 
-    // The wait is never spent on the batches other hosts' facts drive, and a
+    // The wait is never spent on the batches other hosts' records drive, and a
     // paced wake acts only once the wait measured from the record's own
     // publication time has elapsed.
     #[test]

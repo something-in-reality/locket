@@ -102,9 +102,9 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
-fn head_is_the_default_branchs_tip() {
+fn head_is_the_default_branchs_newest_revision() {
     let (_dir, remote, rev) = fixture_remote();
-    assert_eq!(remote.head().expect("the tip"), rev);
+    assert_eq!(remote.head().expect("the head"), rev);
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn fetched_revision_is_the_clusters_it_declares() {
     let names: Vec<String> = clusters.iter().map(|c| c.name().to_string()).collect();
     assert_eq!(names, ["dev"]);
 
-    let lock = clusters[0].read_lock().expect("the fetched lock verifies");
+    let lock = clusters[0].lock().expect("the fetched lock verifies");
     assert_eq!(lock.repo(), "https://github.com/012-dev/fixture.git");
     let host: Name = "dev-3".parse().expect("a name");
     assert!(lock.digest(&host).is_ok());

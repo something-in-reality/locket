@@ -27,7 +27,7 @@ const JOURNAL_TAIL: u32 = 15;
 /// The longest detail a Failed carries. The journal's newest end wins.
 const DETAIL_MAX: usize = 2000;
 
-/// Every transient switch unit matches this. It is the sweep's address.
+/// Every transient switch unit matches this. It is what a clear addresses.
 const UNIT_GLOB: &str = "belmont-switch-*.service";
 
 /// The system profile: the commit point of a converge.
@@ -142,7 +142,7 @@ pub(crate) struct SwitchStatus {
     /// Any switch unit is loaded at all, failed instances included, whoever
     /// they belonged to.
     ///
-    /// A converged pass sweeps these, because a lingering failed unit turns
+    /// A converged pass clears these, because a lingering failed unit turns
     /// every later activation's exit code to 4.
     pub loaded: bool,
 }
@@ -150,7 +150,7 @@ pub(crate) struct SwitchStatus {
 /// The machine as a pass observes and drives it.
 ///
 /// The generation on the disk, one read of the switch attempt for a closure,
-/// the sweep of dead attempts, the start of one.
+/// the clearing of dead attempts, the start of one.
 ///
 /// [`Systemd`] is the real one; a pass test substitutes its own.
 pub(crate) trait Switch: Send + Sync {
@@ -161,7 +161,7 @@ pub(crate) trait Switch: Send + Sync {
     fn status(&self, closure: &Path) -> impl Future<Output = Result<SwitchStatus>> + Send;
 
     /// Clears every dead switch attempt from the manager's memory.
-    fn sweep(&self) -> impl Future<Output = Result<()>> + Send;
+    fn clear(&self) -> impl Future<Output = Result<()>> + Send;
 
     /// Starts the switch to `closure`.
     fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
@@ -180,14 +180,14 @@ pub(crate) trait Switch: Send + Sync {
 /// readable until `reset-failed` unloads it; a unit that succeeds unloads
 /// itself, so success is read from the disk (`current == deployed`), never
 /// from the unit; a loaded name refuses `systemd-run` reuse, so every start
-/// sweeps first; `RuntimeMaxSec` fails a hung switch as `timeout`, and needs
+/// clears first; `RuntimeMaxSec` fails a hung switch as `timeout`, and needs
 /// `Type=exec` because oneshot ignores it; a name's `LoadState` is the
 /// manager's record of whether a unit exists under it, so a refusal is read from
 /// the name rather than from `systemd-run`'s message; switch-to-configuration
 /// touches only units whose fragments live under /etc/systemd/system, so the
 /// transient unit survives the activation it performs; and a lingering
 /// failed unit turns every later activation's exit code to 4, which is why a
-/// converged pass sweeps failed instances too.
+/// converged pass clears failed instances too.
 #[derive(Debug)]
 pub(crate) struct Systemd;
 
@@ -202,7 +202,7 @@ impl Switch for Systemd {
     ///
     /// One `list-units` over the switch glob decides everything cheap; the
     /// asked unit failing is the one case that reads deeper, taking its result
-    /// and journal tail before any sweep destroys them. Every loaded unit that
+    /// and journal tail before any clear destroys them. Every loaded unit that
     /// has not failed reads as running: `--no-block` leaves the just-enqueued
     /// unit `inactive` with a pending job for a moment, and a pass landing in
     /// that window returns without acting.
@@ -230,16 +230,16 @@ impl Switch for Systemd {
     /// Clears every dead switch attempt from the manager's memory.
     ///
     /// The glob matches in-memory units only and matching nothing is silent
-    /// success, so the sweep is idempotent; a running unit is untouched by
+    /// success, so the clear is idempotent; a running unit is untouched by
     /// `reset-failed`.
-    async fn sweep(&self) -> Result<()> {
+    async fn clear(&self) -> Result<()> {
         systemctl(&["reset-failed", UNIT_GLOB])
             .await
-            .context("sweeping the switch units")?;
+            .context("clearing the switch units")?;
         Ok(())
     }
 
-    /// Sweeps, then hands the switch to PID 1.
+    /// Clears, then hands the switch to PID 1.
     ///
     /// This binary's own `switch` subcommand as a transient unit the daemon
     /// does not parent, named for the closure so the restarted daemon finds the
@@ -248,7 +248,7 @@ impl Switch for Systemd {
     /// A unit already loaded under that name is an attempt already in hand,
     /// and so a success: the pass and the enqueue can race by a moment.
     async fn start(&self, closure: &Path) -> Result<()> {
-        self.sweep().await?;
+        self.clear().await?;
         let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
         let mut cmd = tokio::process::Command::new("systemd-run");

@@ -1,9 +1,9 @@
-# belmont-nixos: this host's place in the cluster — one daemon owning the mesh
-# endpoint and every task the facts hand it: bridge the log on its host, serve
-# blobs everywhere, fold deploy facts and switch the system.
+# belmont-nixos: this host's place in the cluster. One daemon owning the mesh
+# endpoint and every task the log hands it: bridge the log on its host, serve
+# blobs everywhere, fold the deploys and switch the system.
 #
 # The credential's whole path, verified against systemd v257:
-#   1. Image assembly writes ESP:/loader/credentials/belmont.cred — the
+#   1. Image assembly writes ESP:/loader/credentials/belmont.cred, the
 #      belmont.v1.Credential bytes encrypted as
 #      `systemd-creds encrypt --with-key=null --name=belmont` produces them,
 #      written in-tree by build/src/image/encrypted.rs. Null-key mode is systemd's
@@ -12,19 +12,19 @@
 #      every encrypted credential systemd reads is.
 #   2. systemd-stub packs /loader/credentials/*.cred into a cpio placed at
 #      /.extra/global_credentials/ in the initrd, measured into TPM PCR 12.
-#   3. The initrd's PID 1 imports them — `.cred` stripped, so the name is
-#      protocol::CREDENTIAL — into /run/credentials/@encrypted. Always that
+#   3. The initrd's PID 1 imports them, `.cred` stripped so the name is
+#      protocol::CREDENTIAL, into /run/credentials/@encrypted. Always that
 #      bucket: the ESP is untrusted, so systemd refuses to treat its files as
 #      plain system credentials. Requires the systemd initrd, which boot.nix
 #      enables.
 #   4. LoadCredentialEncrypted= below opens the credential from the manager's
-#      encrypted set — un-base64ing it, verifying the AES-256-GCM tag, and
-#      checking the name the file embeds against the one asked for — and lays
+#      encrypted set, un-base64ing it, verifying the AES-256-GCM tag, and
+#      checking the name the file embeds against the one asked for, and lays
 #      the plaintext at $CREDENTIALS_DIRECTORY/belmont, read-only, in
 #      non-swappable memory.
 # A present-but-malformed credential fails the unit right here, loudly. A
-# *missing* one is quiet by design in systemd — nothing built-in shouts for
-# us — so the loud, named failure on absence is the daemon's own first act
+# *missing* one is quiet by design in systemd, where nothing built-in shouts
+# for us, so the loud, named failure on absence is the daemon's own first act
 # (`protocol::Credential::from_boot`, which every unit reading this
 # credential begins with).
 {
@@ -41,16 +41,16 @@ let
   # The object service's one knob reaches the daemon's config exactly
   # where the composer selected the object module (services/object/nix), and
   # the builder's declared remote and knobs exactly where the builder module
-  # (services/builder/nix) was — presence in the config enables the task.
+  # (services/builder/nix) was: presence in the config enables the task.
   grace = config.belmont.object.grace-days or null;
   builder = config.belmont.builder or null;
   # Where the cluster's services are, from the one option composition writes
   # (`belmont.topology`, build/nix/compose.nix). The config file says where the
-  # log is — from the config the closure carries, superseding the values the
+  # log is, from the config the closure carries, superseding the values the
   # credential bootstraps with. The topology rides lock::Input, which
-  # lock::digest hashes, so relocating the log moves every host's digest and
-  # reaches each of them as an ordinary deploy. Object placement is carried in
-  # each Deploy fact instead, which is where the daemon reads it. A host with no
+  # lock::Lock::digest hashes, so relocating the log moves every host's digest
+  # and reaches each of them as an ordinary deploy. Object placement is carried
+  # in each Deploy instead, which is where the daemon reads it. A host with no
   # topology is the generic image's: bootstrap values alone.
   topology = config.belmont.topology;
   settings = {
@@ -78,28 +78,28 @@ in
       machine.mesh-port
     ];
 
-    # Every host substitutes through its own daemon's loopback cache —
+    # Every host substitutes through its own daemon's loopback cache, and
     # closures cross the mesh as blobs, never HTTP. The address is where
     # `object::cache` binds; http is how nix dials a substituter. The cache's
     # own priority (30, under cache.nixos.org's 40) decides that public paths
     # cost it a 404 and cluster closures never leave the mesh.
     #
     # `trusted=true`: this substituter is the daemon beside it, serving bytes
-    # iroh-blobs verified against the hash the PathInfo fact names — one trust
+    # iroh-blobs verified against the hash the PathInfo names: one trust
     # domain, and a signature over the same bytes would add nothing. The
     # upstream cache keeps nix's stock trust, its own key and its own checks.
     nix.settings.extra-substituters = [ "http://${machine.cache}?trusted=true" ];
 
     # Root, no sandbox: converging is switching the system. No ordering on
-    # the broker — the daemon waits out a log that is not up yet.
+    # the broker, because the daemon waits out a log that is not up yet.
     systemd.services."belmont-nixos" = {
       description = "belmont host daemon";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # The daemon's whole PATH, spelled: the nix this cluster declared —
+      # The daemon's whole PATH, spelled: the nix this cluster declared, so
       # the daemon builds and switches with the same package the system it
-      # converges to carries — and the systemd whose systemctl/journalctl a
+      # converges to carries, and the systemd whose systemctl/journalctl a
       # switch drives, named from the same authority.
       path = [
         config.nix.package
@@ -111,7 +111,7 @@ in
         # gc root holding a just-built closure through the window between the
         # build and the blobs that carry it being rooted.
         StateDirectory = "belmont-builder";
-        # The credential's name, from the document above — where the initrd
+        # The credential's name, from the document above: where the initrd
         # import leaves the ESP credential (step 4 above).
         LoadCredentialEncrypted = machine.credential;
         # The build task writes the nix expressions it composes through a

@@ -1,7 +1,7 @@
 # The aggregator: every crate's nix/ contributes its own module, and this
 # file only names them.
 {
-  description = "belmont — declared clusters, a mesh, one log";
+  description = "belmont: declared clusters, a mesh, one log";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -52,8 +52,8 @@
           ./services/builder/nix/flake-module.nix
         ];
 
-        # The operator's declared linux builder (services/builder/nix/darwin.nix)
-        # — imported by the operator's own nix-darwin flake; activation is that
+        # The operator's declared linux builder (services/builder/nix/darwin.nix),
+        # imported by the operator's own nix-darwin flake. Activation is that
         # flake's deliberate step, documented in the module's header.
         flake.darwinModules.builder = ./services/builder/nix/darwin.nix;
       }

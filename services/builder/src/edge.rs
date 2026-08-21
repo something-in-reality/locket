@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use build::{Build, Options, Register};
+use build::{Build, Category, Options};
 use futures_util::future::BoxFuture;
 use identity::Name;
 use lock::{Cluster, Lock, Remote, Rev};
@@ -45,12 +45,12 @@ pub(crate) enum Unresolved {
 /// it until the blobs that carry it are rooted.
 pub(crate) struct Realised {
     pub(crate) path: PathBuf,
-    pub(crate) root: Root,
+    pub(crate) root: GcRoot,
 }
 
 /// The edge itself.
 pub(crate) trait Edge: Send + Sync {
-    /// Returns the tip of the data repo's default branch: the sensor a pass
+    /// Returns the head of the data repo's default branch: the sensor a pass
     /// reads main with.
     fn head(&self) -> BoxFuture<'_, Result<Rev>>;
 
@@ -68,7 +68,7 @@ pub(crate) trait Edge: Send + Sync {
     ) -> BoxFuture<'a, Result<Realised>>;
 
     /// Ingests `toplevel`'s closure into the store this host serves, pinned
-    /// in `pins`, and returns the facts it produced.
+    /// in `pins`, and returns the path info it produced.
     fn ingest<'a>(
         &'a self,
         pins: &'a mut Pins,
@@ -79,7 +79,7 @@ pub(crate) trait Edge: Send + Sync {
     ///
     /// A link is a gc root, so one left behind by a host dropped from the lock
     /// holds its last generation in the store forever.
-    fn sweep(&self, lock: &Lock) -> Result<()>;
+    fn release(&self, lock: &Lock) -> Result<()>;
 }
 
 /// A gc root over a built path: nix links what it realises here, so its own
@@ -89,16 +89,16 @@ pub(crate) trait Edge: Send + Sync {
 /// blobs hold the bytes. The default is the root of a build that linked
 /// nothing.
 #[derive(Default)]
-pub(crate) struct Root(Option<PathBuf>);
+pub(crate) struct GcRoot(Option<PathBuf>);
 
-impl Root {
+impl GcRoot {
     /// Returns the root a build's out-link is.
     fn held(link: PathBuf) -> Self {
-        Root(Some(link))
+        GcRoot(Some(link))
     }
 }
 
-impl Drop for Root {
+impl Drop for GcRoot {
     fn drop(&mut self) {
         if let Some(link) = &self.0 {
             // A build that failed leaves no link, which is the ordinary
@@ -166,7 +166,7 @@ impl Edge for Nix {
                         format!("expected a cluster `{}` at {rev}, found none", self.cluster)
                     })
                     .map_err(Unresolved::Declaration)?;
-                let lock = cluster.read_lock().map_err(Unresolved::Declaration)?;
+                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: *rev,
                     cluster,
@@ -189,8 +189,8 @@ impl Edge for Nix {
                 options(&self.roots, host, &at.lock, self.jobs, self.cores, items);
             // Taken before the build so a build that fails part way releases
             // whatever nix did link.
-            let root = Root::held(link);
-            let artifact = Register::new(&at.lock, host)?
+            let root = GcRoot::held(link);
+            let artifact = Category::new(&at.lock, host)?
                 .build(&at.lock, &at.cluster, host, &options)
                 .await?;
             Ok(Realised {
@@ -208,8 +208,8 @@ impl Edge for Nix {
         Box::pin(async move { object::ingest::closure(&self.store, pins, toplevel).await })
     }
 
-    fn sweep(&self, lock: &Lock) -> Result<()> {
-        sweep(&self.roots, lock)
+    fn release(&self, lock: &Lock) -> Result<()> {
+        release(&self.roots, lock)
     }
 }
 
@@ -236,12 +236,12 @@ fn options(
     (link, options)
 }
 
-/// Removes every out-link under `roots` naming a host `lock` does not
+/// Releases every out-link under `roots` naming a host `lock` does not
 /// declare.
 ///
 /// A directory that does not exist yet holds no roots; the first build makes
 /// it.
-fn sweep(roots: &Path, lock: &Lock) -> Result<()> {
+fn release(roots: &Path, lock: &Lock) -> Result<()> {
     let entries = match std::fs::read_dir(roots) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -282,7 +282,7 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lock/tests/fixture/clusters/dev");
         Cluster::open(&dir)
             .expect("the fixture cluster opens")
-            .read_lock()
+            .lock()
             .expect("the fixture lock verifies")
     }
 
@@ -308,14 +308,14 @@ mod tests {
     }
 
     #[test]
-    fn sweep_keeps_the_roots_of_declared_hosts() {
+    fn release_keeps_the_roots_of_declared_hosts() {
         let lock = locked();
         let roots = tempfile::tempdir().unwrap();
         for name in ["dev-3", "local-server", "retired", "dev-3.tmp"] {
             std::fs::write(roots.path().join(name), name).unwrap();
         }
 
-        sweep(roots.path(), &lock).unwrap();
+        release(roots.path(), &lock).unwrap();
 
         let mut kept: Vec<String> = std::fs::read_dir(roots.path())
             .unwrap()
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(kept, ["dev-3", "local-server"]);
 
         // A roots directory the first build has not made yet holds no roots.
-        sweep(&roots.path().join("absent"), &lock).unwrap();
+        release(&roots.path().join("absent"), &lock).unwrap();
     }
 
     // Releasing the link hands the generation to nix's own collector once the
@@ -336,10 +336,10 @@ mod tests {
         let link = roots.path().join("dev-3");
         std::fs::write(&link, "toplevel").unwrap();
 
-        drop(Root::held(link.clone()));
+        drop(GcRoot::held(link.clone()));
         assert!(!link.exists());
 
         // A build that linked nothing releases nothing.
-        drop(Root::default());
+        drop(GcRoot::default());
     }
 }

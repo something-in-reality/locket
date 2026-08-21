@@ -5,7 +5,7 @@
 //! difference.
 //!
 //! The UKI is every host's and the credential is one host's: two disks of one
-//! system double differ in the credential alone, which is why the name below
+//! system differ in the credential alone, which is why the name below
 //! carries the UKI's address rather than the whole disk's.
 
 mod disk;
@@ -45,7 +45,7 @@ const NAMED: usize = 8;
 #[derive(Debug)]
 pub struct Parts<'a> {
     /// The generic UKI: its cmdline names the generic toplevel, and every
-    /// host of its system double carries these same bytes.
+    /// host of its system carries these same bytes.
     pub uki: &'a Uki,
     /// This host's identity: the seed every key is minted from, and the log
     /// endpoints it bootstraps with.
@@ -151,7 +151,7 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
 /// Returns the name an image is stored under: the cluster and host it
 /// carries the credential of, and the generic system it boots.
 ///
-/// Two hosts of one system double share the last field, which is the generic
+/// Two hosts of one system share the last field, which is the generic
 /// property made visible.
 fn name(uki: Hash, cluster: &str, host: &str) -> Result<String> {
     let name = format!(
@@ -305,7 +305,7 @@ mod tests {
 
     // `tests/belmont.cred` and `tests/belmont` are held byte for byte because
     // they are the pair systemd's own reader has to accept: a UKI that is every
-    // host's of its system double, and a credential that is one host's, at the
+    // host's of its system, and a credential that is one host's, at the
     // path systemd-stub reads on every boot.
     #[tokio::test]
     async fn esp_carries_the_uki_and_the_credential() {
@@ -454,7 +454,7 @@ mod tests {
         assert_eq!(
             once.name().rsplit_once('-').unwrap().1,
             other.name().rsplit_once('-').unwrap().1,
-            "one system double, one generic half"
+            "one system, one generic half"
         );
         assert!(
             once.name().starts_with("belmont-dev-dev-3-"),
@@ -462,7 +462,7 @@ mod tests {
             once.name()
         );
 
-        // A second system double is a second UKI, and the generic half moves.
+        // A second system is a second UKI, and the generic half moves.
         let aarch64 = uki_of(dir.path(), 0xaa64, 1 << 20);
         let elsewhere = Image::assemble(
             &Layout::declared(),
@@ -587,7 +587,7 @@ mod tests {
     // name, rather than truncated into a name that collides.
     #[test]
     fn name_too_wide_to_store_is_refused() {
-        let digest = Hash::of(b"a uki");
+        let digest = Hash::new(b"a uki");
         let named = name(digest, "dev", "cloud-1").unwrap();
         assert!(named.starts_with("belmont-dev-cloud-1-"), "{named}");
         assert!(named.len() <= MAX_LEN, "{named}");

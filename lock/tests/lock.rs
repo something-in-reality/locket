@@ -116,7 +116,7 @@ fn resolutions(cluster: &Cluster) -> Resolutions {
 // moved.
 fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
     fixture()
-        .read_lock()
+        .lock()
         .expect("the committed lock verifies")
         .to_resolutions()
         .sealed
@@ -127,7 +127,7 @@ fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
 fn reread(text: &str) -> anyhow::Result<Lock> {
     let repo = scratch();
     write(repo.path(), "clusters/dev/cluster.lock", text.as_bytes());
-    open(&repo.path().join("clusters/dev")).read_lock()
+    open(&repo.path().join("clusters/dev")).lock()
 }
 
 // `BLESS=1` writes the documents this suite commits beside the fixture.
@@ -160,14 +160,14 @@ fn committed_documents_are_what_authoring_writes() {
         assert_eq!(
             committed,
             authored,
-            "{} is not what authoring writes — BLESS=1 re-authors it after an intentional change",
+            "{} is not what authoring writes; BLESS=1 re-authors it after an intentional change",
             path.display()
         );
     }
 
     // Verification lifts the resolutions from the committed lock and builds
     // again. No seed enters, and `Eq` is the whole of the check.
-    let committed = cluster.read_lock().expect("the committed lock verifies");
+    let committed = cluster.lock().expect("the committed lock verifies");
     assert_eq!(committed, lock);
     assert_eq!(
         Lock::build(&cluster, committed.to_resolutions()).expect("build"),
@@ -250,7 +250,7 @@ fn selections_hash_is_its_content() {
         hash(&after, Root::Settings, "tuning"),
         "a selection's hash covers that selection"
     );
-    let err = format!("{:#}", cluster.read_lock().unwrap_err());
+    let err = format!("{:#}", cluster.lock().unwrap_err());
     assert!(
         err.contains("is not the lock this declaration and tree author"),
         "{err}"
@@ -338,7 +338,8 @@ fn moved_service_placement_moves_every_hosts_digest() {
 // the input renders in the order of the instance that holds it, so the same
 // declaration would hash two ways and two hosts with different declarations
 // could share a digest. Each render below builds the input afresh, so an
-// unordered collection shows up here rather than in a fleet rebuilding itself.
+// unordered collection shows up here rather than in a cluster rebuilding
+// itself.
 #[test]
 fn build_input_renders_one_way() {
     let lock = author(&fixture());
@@ -380,11 +381,11 @@ fn fixture_states_the_build_input_of_each_host() {
 #[test]
 fn committed_audience_is_the_declarations() {
     let cluster = fixture();
-    let lock = cluster.read_lock().expect("the committed lock verifies");
+    let lock = cluster.lock().expect("the committed lock verifies");
     assert!(!lock.secrets().is_empty(), "the fixture carries secrets");
     for secret in lock.secrets() {
         assert_eq!(
-            cluster.read_audience(&secret.src).expect("the audience"),
+            cluster.audience(&secret.src).expect("the audience"),
             secret.audience.iter().cloned().collect::<BTreeSet<_>>(),
             "{}: the two pipelines share the rule",
             secret.src
@@ -418,7 +419,7 @@ fn lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
             .path();
         damage(&blob);
 
-        let err = format!("{:#}", cluster.read_lock().expect_err(context));
+        let err = format!("{:#}", cluster.lock().expect_err(context));
         assert!(err.contains(named), "{context}: {err}");
         assert!(err.contains("the lock seals"), "{context}: {err}");
     }
@@ -428,19 +429,16 @@ fn lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
 fn blob_reads_back_by_its_address() {
     let cluster = fixture();
     for secret in cluster
-        .read_lock()
+        .lock()
         .expect("the committed lock verifies")
         .secrets()
     {
         for hash in secret.sealed.values() {
-            let bytes = cluster.read_sealed(*hash).expect("the committed blob");
-            assert_eq!(Hash::of(&bytes), *hash, "{}", secret.src);
+            let bytes = cluster.sealed(*hash).expect("the committed blob");
+            assert_eq!(Hash::new(&bytes), *hash, "{}", secret.src);
         }
     }
-    let err = format!(
-        "{:#}",
-        cluster.read_sealed(Hash::of(b"nothing")).unwrap_err()
-    );
+    let err = format!("{:#}", cluster.sealed(Hash::new(b"nothing")).unwrap_err());
     assert!(err.contains("no blob is committed at"), "{err}");
 }
 

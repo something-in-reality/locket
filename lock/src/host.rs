@@ -140,9 +140,9 @@ pub(crate) trait Selects {
 pub struct Host {
     /// Where the host exists.
     pub location: Location,
-    /// The nix double, derived from the declared architecture.
+    /// The nix system, derived from the declared architecture.
     ///
-    /// nix consumes the double and the manifest never writes one down.
+    /// nix consumes the system and the manifest never writes one down.
     pub system: String,
     /// The names the host selects from `features/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

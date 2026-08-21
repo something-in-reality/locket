@@ -2,11 +2,11 @@
 //! its resolutions, and what its tree walks to. Every verb takes a
 //! [`Cluster`]: authoring mints the identity cards from a
 //! `Seed<identity::Cluster>` and calls [`Lock::build`], and
-//! [`Cluster::read_lock`] lifts the resolutions from the committed lock, builds
+//! [`Cluster::lock`] lifts the resolutions from the committed lock, builds
 //! again and compares by `Eq`. Those are the two public paths to a `Lock`, so
-//! one in hand is authored or proven. That proof is correctness
-//! against the tree: the seed backs only what [`Resolutions::derive`] mints,
-//! and git with content addressing is what holds a revision to its bytes.
+//! one in hand is authored or proven. That proof is correctness against the
+//! tree: the seed backs only what [`Resolutions::derive`] mints, and git with
+//! content addressing is what holds a revision to its bytes.
 //! [`Selection`] carries the modules nix imports, the packages it resolves by
 //! name and the files it places, so nix reads an [`Input`] and walks nothing. A
 //! [`Remote`] reaches the same clusters over a git url. This crate is the
@@ -23,7 +23,7 @@
 //! use lock::Cluster;
 //!
 //! let cluster = Cluster::open(Path::new("/repo/clusters/dev"))?;
-//! let lock = cluster.read_lock()?;
+//! let lock = cluster.lock()?;
 //! for (name, _) in lock.hosts() {
 //!     let input = lock.to_input(name)?;
 //!     println!("{name}: {} bytes of build input", input.len());
@@ -74,7 +74,7 @@ pub const VERSION: u32 = 1;
 ///
 /// Parsing and rendering are deliberately asymmetric. `Deserialize` is
 /// withheld, so a document reaches a `Lock` only through the validating parse
-/// behind [`Lock::build`] and [`Cluster::read_lock`]:
+/// behind [`Lock::build`] and [`Cluster::lock`]:
 ///
 /// ```compile_fail,E0277
 /// fn deserializes<T: for<'de> serde::Deserialize<'de>>() {}
@@ -138,7 +138,7 @@ impl Lock {
     /// The tree decides everything the resolutions do not, so two builds of one
     /// tree are one lock.
     pub fn build(cluster: &Cluster, resolutions: Resolutions) -> Result<Self> {
-        let manifest = cluster.read_manifest()?;
+        let manifest = cluster.manifest()?;
         let Resolutions {
             belmont,
             nixpkgs,
@@ -165,7 +165,7 @@ impl Lock {
                     name.clone(),
                     Host {
                         location: declared.location.clone(),
-                        system: declared.architecture.linux_double().to_string(),
+                        system: declared.architecture.linux_system().to_string(),
                         features: declared.features.clone(),
                         settings: declared.settings.clone(),
                         users: declared.users.clone(),
@@ -198,7 +198,7 @@ impl Lock {
     /// the validation behind it.
     ///
     /// Interior to the crate: the public paths to a [`Lock`] are
-    /// [`Lock::build`] and [`Cluster::read_lock`], so one in hand is authored
+    /// [`Lock::build`] and [`Cluster::lock`], so one in hand is authored
     /// or proven.
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let lock = toml::Deserializer::parse(text)

@@ -107,12 +107,12 @@ impl Cluster {
     /// Returns where the cluster commits a sealed blob: `<dir>/secrets/<hash>`.
     ///
     /// The one spelling of the layout the lock's hashes address: a verb that
-    /// seals writes here, and [`Cluster::read_sealed`] reads.
+    /// seals writes here, and [`Cluster::sealed`] reads.
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
         self.dir.join(SECRETS).join(hash.to_string())
     }
 
-    /// Reads the cluster's committed lock, verified.
+    /// Returns the cluster's committed lock, verified.
     ///
     /// It parses, it is the lock this declaration and this tree build under its
     /// own resolutions, and every blob it names is committed at the address it
@@ -126,7 +126,7 @@ impl Cluster {
     /// themselves. A substituted card that is a well-formed endpoint id
     /// verifies clean and moves no digest; only the seed holder's re-authoring
     /// derives the cards afresh and shows the substitution as a difference.
-    pub fn read_lock(&self) -> Result<Lock> {
+    pub fn lock(&self) -> Result<Lock> {
         let path = self.lock_path();
         let committed = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
@@ -141,23 +141,23 @@ impl Cluster {
         // verification has none by design, so the address is the whole check.
         for secret in lock.secrets() {
             for (host, hash) in &secret.sealed {
-                self.read_sealed(*hash)
+                self.sealed(*hash)
                     .with_context(|| format!("the lock seals `{}` for `{host}`", secret.src))?;
             }
         }
         Ok(lock)
     }
 
-    /// Reads the sealed blob `hash` addresses, as the cluster commits it.
+    /// Returns the sealed blob `hash` addresses, as the cluster commits it.
     ///
     /// The bytes are held to the address, so a blob that travelled or was
     /// edited is a refusal here. This is the one public reading of sealed
     /// bytes.
-    pub fn read_sealed(&self, hash: Hash) -> Result<Vec<u8>> {
+    pub fn sealed(&self, hash: Hash) -> Result<Vec<u8>> {
         let path = self.secret_path(hash);
         let bytes = std::fs::read(&path)
             .with_context(|| format!("no blob is committed at {}", path.display()))?;
-        let found = Hash::of(&bytes);
+        let found = Hash::new(&bytes);
         if found != hash {
             bail!(
                 "expected the blob at {} to hash to {hash}, found {found}",
@@ -167,16 +167,16 @@ impl Cluster {
         Ok(bytes)
     }
 
-    /// Reads every sealed blob `host` carries: where each lands, and the bytes
-    /// committed for it.
+    /// Returns every sealed blob `host` carries: where each lands, and the
+    /// bytes committed for it.
     ///
     /// The one join between a host's spec, the lock's `[[secrets]]` and the
     /// blobs on disk. Placement decides the audience, so a host's own spec is
-    /// the whole of what it is sealed. Against a lock [`Cluster::read_lock`]
+    /// the whole of what it is sealed. Against a lock [`Cluster::lock`]
     /// verified, neither refusal below can fire: the walk derives
     /// `[[secrets]]` from the same placements the spec renders, and validation
     /// holds every seal to its audience exactly.
-    pub fn read_sealed_for(&self, lock: &Lock, host: &Name) -> Result<Vec<(String, Vec<u8>)>> {
+    pub fn sealed_for(&self, lock: &Lock, host: &Name) -> Result<Vec<(String, Vec<u8>)>> {
         let spec = lock.spec(host)?;
         spec.files
             .iter()
@@ -191,25 +191,17 @@ impl Cluster {
                     .sealed
                     .get(host)
                     .with_context(|| format!("`{}` is not sealed for `{host}`", file.src))?;
-                Ok((file.path.clone(), self.read_sealed(hash)?))
+                Ok((file.path.clone(), self.sealed(hash)?))
             })
             .collect()
     }
 
-    /// Reads the nixpkgs branch the declaration names.
-    ///
-    /// The one value a pin is resolved from, and the only reason a verb reads
-    /// the declaration.
-    pub fn read_nixpkgs(&self) -> Result<String> {
-        Ok(self.read_manifest()?.nixpkgs().to_string())
-    }
-
-    /// Reads the hosts a tree-relative `src` is placed on.
+    /// Returns the hosts a tree-relative `src` is placed on.
     ///
     /// Pure in the declaration and the path, so it answers for a file being
     /// sealed for the first time, before any lock has walked it.
-    pub fn read_audience(&self, src: &str) -> Result<BTreeSet<Name>> {
-        let manifest = self.read_manifest()?;
+    pub fn audience(&self, src: &str) -> Result<BTreeSet<Name>> {
+        let manifest = self.manifest()?;
         Ok(manifest
             .nixos
             .hosts
@@ -219,8 +211,8 @@ impl Cluster {
             .collect())
     }
 
-    /// Reads the cluster's declaration. The crate's one reader of it.
-    pub(crate) fn read_manifest(&self) -> Result<Manifest> {
+    /// Returns the cluster's declaration. The crate's one reader of it.
+    pub(crate) fn manifest(&self) -> Result<Manifest> {
         Manifest::read(&self.dir)
     }
 }
@@ -236,7 +228,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the cluster directory");
         std::fs::write(dir.join(MANIFEST), "").expect("the declaration");
         let cluster = Cluster::open(&dir).expect("the cluster");
-        let hash = Hash::of(b"a sealed blob");
+        let hash = Hash::new(b"a sealed blob");
         assert!(
             cluster
                 .secret_path(hash)

@@ -3,7 +3,7 @@
 //! converges into. Preparation lays the closure's store paths, the
 //! registration that makes them valid to nix and the pointer naming the
 //! toplevel into an ext4 filesystem, under the directories the layout is
-//! formatted with. It runs as the principal the store belongs to, so the
+//! formatted with. It runs as the owner the store belongs to, so the
 //! paths land root-owned on the builder host that realised them.
 //!
 //! With no closure to ship there is no partition at all, and first boot

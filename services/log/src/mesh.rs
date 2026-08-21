@@ -28,10 +28,10 @@ pub(crate) const RESPONSE_HEADER_LENGTH: usize = 8;
 /// The largest response this transport will allocate for.
 ///
 /// The length is a `u32` off the wire and the peer is whichever endpoint a
-/// Deploy fact named, so a bare `as usize` zero-fills up to 4 GiB of this
-/// host's memory on one header. The bound clears every real answer by orders of
-/// magnitude, since a poll draws a thousand records of protobuf facts, so
-/// exceeding it is a peer claiming something the log does not hold.
+/// Deploy named, so a bare `as usize` zero-fills up to 4 GiB of this host's
+/// memory on one header. The bound clears every real answer by orders of
+/// magnitude, since a poll draws a thousand protobuf records, so exceeding it
+/// is a peer claiming something the log does not hold.
 const MAX_RESPONSE: u32 = 64 * 1024 * 1024;
 
 /// How long reaching the broker across the mesh may take: the connect and the
@@ -292,7 +292,7 @@ impl MeshClient {
                 // exchange held, so the one-reconnect contract opens a
                 // fresh one.
                 Err(_) => {
-                    error!("the log did not answer within {deadline:?} — failing the connection");
+                    error!("the log did not answer within {deadline:?}; failing the connection");
                     if let Some(stream) = guard.take() {
                         stream.connection.close(0u32.into(), b"exchange deadline");
                     }
@@ -420,7 +420,7 @@ fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> 
     if length > MAX_RESPONSE {
         error!(
             "the log host {broker} claims a {length}-byte response, past the \
-             {MAX_RESPONSE}-byte bound — failing the connection"
+             {MAX_RESPONSE}-byte bound; failing the connection"
         );
         return Err(IggyError::InvalidBytesResponse);
     }
@@ -545,7 +545,7 @@ mod tests {
     }
 
     // The length is a `u32` a peer chose, and the peer is whichever endpoint a
-    // Deploy fact named. A claim past the bound is refused before a byte is
+    // Deploy named. A claim past the bound is refused before a byte is
     // allocated for it, and the claim itself is named in the refusal.
     #[test]
     fn response_past_the_bound_is_refused_rather_than_allocated() {

@@ -89,17 +89,17 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
 /// Publication time: when the broker took a record, μs since the epoch.
 ///
 /// The quantity `iggy_common::IggyTimestamp` names on the wire, kept in
-/// belmont's own type so a fold compares fact time against fact time and a
-/// duration can never stand where an instant belongs.
+/// belmont's own type so a fold compares publication time against publication
+/// time and a duration can never stand where an instant belongs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Published(u64);
 
 impl Published {
     /// Returns this host's clock reading.
     ///
-    /// A reader compares a wait against fact time with it. That comparison is
-    /// this host's clock against the broker's, so a wait is off by the skew
-    /// between the two.
+    /// A reader compares a wait against publication time with it. That
+    /// comparison is this host's clock against the broker's, so a wait is off
+    /// by the skew between the two.
     pub fn now() -> Result<Self> {
         Ok(Published(
             u64::try_from(
@@ -137,21 +137,21 @@ impl Add<Duration> for Published {
 
 /// An appended record: the broker's envelope, generic over its payload.
 ///
-/// The broker assigns `offset` and `timestamp`; a consumer is a position in
+/// The broker assigns `offset` and `published`; a consumer is a position in
 /// this sequence. A fold keeps the envelope whole, so a state that compares
-/// fact time reads it here rather than copying it into a payload.
+/// publication time reads it here rather than copying it into a payload.
 ///
-/// `Record<()>` is the envelope alone — the parts, as `http::Response` means
-/// them — which [`into_parts`](Record::into_parts) hands a handler before it
+/// `Record<()>` is the envelope alone, the parts as `http::Response` means
+/// them, which [`into_parts`](Record::into_parts) hands a handler before it
 /// destructures the payload, and [`from_parts`](Record::from_parts) puts back
 /// around a value derived from that payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record<P> {
     /// The record's position in its topic, assigned by the broker.
     pub offset: u64,
-    /// When the broker took the record. This is fact time, which a fold may
-    /// compare against fact time.
-    pub timestamp: Published,
+    /// The record's publication time, which a fold may compare against
+    /// another record's.
+    pub published: Published,
     /// The record's body.
     pub payload: P,
 }
@@ -161,13 +161,13 @@ impl<P> Record<P> {
     pub fn into_parts(self) -> (Record<()>, P) {
         let Record {
             offset,
-            timestamp,
+            published,
             payload,
         } = self;
         (
             Record {
                 offset,
-                timestamp,
+                published,
                 payload: (),
             },
             payload,
@@ -179,7 +179,7 @@ impl<P> Record<P> {
     pub fn from_parts(envelope: Record<()>, payload: P) -> Self {
         Record {
             offset: envelope.offset,
-            timestamp: envelope.timestamp,
+            published: envelope.published,
             payload,
         }
     }
@@ -468,7 +468,7 @@ impl Log {
 
     /// Appends every message to the topic their type binds, as one exchange.
     ///
-    /// This is what a closure's thousands of facts are published through. A
+    /// This is what a closure's thousands of records are published through. A
     /// batch occupies a range of the topic rather than a position, so none is
     /// answered here; a reader that folds what it published appends one at a
     /// time.
@@ -611,7 +611,7 @@ impl Log {
                         tokio::time::sleep(POLL_INTERVAL).await;
                     }
                     Err(_) => {
-                        tracing::warn!(topic = %topic_name, "the log stopped answering within {EXCHANGE:?} — ending the tail");
+                        tracing::warn!(topic = %topic_name, "the log stopped answering within {EXCHANGE:?}, ending the tail");
                         return;
                     }
                 }
@@ -737,7 +737,7 @@ fn record(m: &IggyMessage) -> Record<Encoded> {
     }
     Record {
         offset: m.header.offset,
-        timestamp: Published::micros(m.header.timestamp),
+        published: Published::micros(m.header.timestamp),
         payload: Encoded {
             content_type,
             bytes: m.payload.to_vec(),
@@ -775,7 +775,7 @@ mod tests {
     fn record(content_type: Option<String>, bytes: Vec<u8>) -> Record<Encoded> {
         Record {
             offset: 3,
-            timestamp: Published::micros(0),
+            published: Published::micros(0),
             payload: Encoded {
                 content_type,
                 bytes,
@@ -1032,7 +1032,7 @@ mod tests {
     }
 
     // A batch is one exchange and one record per message, each on its own
-    // offset. That is the closure's thousands of facts, published as the
+    // offset. That is the closure's thousands of records, published as the
     // broker's own API takes them. An empty batch appends nothing and creates
     // no topic.
     #[tokio::test]

@@ -43,7 +43,7 @@ struct Registration<S> {
 /// One handler per topic, run either as the bounded [`replay`](Fold::replay) or
 /// as [`follow`](Fold::follow), which replays and then keeps folding.
 ///
-/// Handlers are a fold, never a transition: they see every fact the topic
+/// Handlers are a fold, never a transition: they see every record the topic
 /// holds, in any order a redelivery can produce, so the state they build is a
 /// function of the log and not of the reading. Everything derived from it is
 /// a query over that state.
@@ -94,7 +94,7 @@ impl<S> Fold<S> {
                         topic = M::TOPIC,
                         offset,
                         error = %format!("{e:#}"),
-                        "a record is not the message its topic carries — skipped and logged, not folded"
+                        "a record is not the message its topic carries; skipped and logged, not folded"
                     ),
                 }
             }),
@@ -116,14 +116,14 @@ impl<S> Fold<S> {
         Ok(self.state)
     }
 
-    /// Replays, then keeps folding as facts land, forever.
+    /// Replays, then keeps folding as records land, forever.
     ///
     /// `derive` runs once when the replay reaches the head, once after every
     /// batch, and, when `pace` is given, once per tick while nothing lands. A
-    /// batch folds whole, so a fact superseded inside one never derives. Each
+    /// batch folds whole, so a record superseded inside one never derives. Each
     /// run is told its [`Trigger`]: retry work keys on [`Trigger::Tick`] (and
     /// [`Trigger::ReplayComplete`], the fresh start), never on the batches
-    /// other hosts' facts drive, so a busy log cannot retry without delay.
+    /// other hosts' records drive, so a busy log cannot retry without delay.
     /// `consumer` names this reader at the broker; the fold commits no
     /// position, because its recovery is the replay.
     pub async fn follow(
@@ -138,7 +138,7 @@ impl<S> Fold<S> {
         for (registration, topic) in self.topics().into_iter().enumerate() {
             // The replay's head is where the live read starts, so the
             // boundary holds whatever lands between the two: an absolute offset can
-            // neither skip a fact nor repeat one.
+            // neither skip a record nor repeat one.
             let (records, next) = log.drain(topic).await?;
             self.fold(registration, records);
             // The registration rides with the tail it was opened for, so an
@@ -170,7 +170,7 @@ impl<S> Fold<S> {
             }
             derive(&mut self.state, trigger).await?;
             let landed = match pace.as_mut() {
-                // Biased: a record that landed outranks the pace, so a fact
+                // Biased: a record that landed outranks the pace, so a record
                 // waiting to be folded is never left for the next tick.
                 Some(pace) => tokio::select! {
                     biased;
@@ -244,14 +244,14 @@ impl<S> Fold<S> {
 /// A value the log's newest record for it decides: the fold every latest-wins
 /// state is, and the one place supersession is decided.
 ///
-/// What main is at, a host's newest instruction, the newest fact for a store
-/// path. One partition totally orders a topic, so the offset decides and any
+/// What main is at, a host's newest `Deploy`, the newest `PathInfo` for a
+/// store path. One partition totally orders a topic, so the offset decides and any
 /// delivery order folds to one value.
 ///
-/// The record is kept whole, so a state that reads fact time reads
-/// [`Record::timestamp`] rather than a copy of it carried in the payload.
+/// The record is kept whole, so a state that reads publication time reads
+/// [`Record::published`] rather than a copy of it carried in the payload.
 ///
-/// Every record it holds is the broker's. A reader folding a fact it just
+/// Every record it holds is the broker's. A reader folding a record it just
 /// published folds the position [`Log::publish`] answered with, so there is
 /// one kind of record here and one rule over it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,10 +284,10 @@ impl<T> Latest<T> {
         Some(&self.0.as_ref()?.payload)
     }
 
-    /// Returns when the newest record was published: the fact time a state
-    /// measures a wait from.
+    /// Returns the newest record's publication time, which a state measures a
+    /// wait from.
     pub fn published(&self) -> Option<Published> {
-        Some(self.0.as_ref()?.timestamp)
+        Some(self.0.as_ref()?.published)
     }
 }
 
@@ -295,7 +295,7 @@ impl<T> Latest<T> {
 /// arriving.
 fn ended(tails: usize, alive: usize) -> anyhow::Error {
     anyhow::anyhow!(
-        "expected {tails} log tails, found {alive} — {} stopped arriving",
+        "expected {tails} log tails, found {alive}; {} stopped arriving",
         tails - alive
     )
 }
@@ -330,7 +330,7 @@ mod tests {
         .into()
     }
 
-    // Returns a path fact for the store path `store_hash` names.
+    // Returns a PathInfo for the store path `store_hash` names.
     fn path_info(store_hash: &str) -> PathInfo {
         PathInfo {
             store_path: format!("/nix/store/{store_hash}-hi"),
@@ -348,7 +348,7 @@ mod tests {
     fn record(offset: u64, payload: Vec<u8>, content_type: &str) -> Record<Encoded> {
         Record {
             offset,
-            timestamp: Published::micros(100 + offset),
+            published: Published::micros(100 + offset),
             payload: Encoded {
                 content_type: Some(content_type.into()),
                 bytes: payload,
@@ -426,7 +426,7 @@ mod tests {
 
     // The topics never expire and no host may purge them, so a fold that failed
     // on one corrupt payload would stop every reader of the log until the seed
-    // owner intervened. The facts behind it still fold, including the topics
+    // owner intervened. The records behind it still fold, including the topics
     // registered after the one carrying it.
     #[test]
     fn record_that_does_not_parse_is_skipped_not_folded() {
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn ended_tail_names_how_many_tails_it_took() {
         let err = format!("{:#}", ended(2, 1));
-        assert_eq!(err, "expected 2 log tails, found 1 — 1 stopped arriving");
+        assert_eq!(err, "expected 2 log tails, found 1; 1 stopped arriving");
         assert!(format!("{:#}", ended(2, 0)).contains("2 stopped arriving"));
     }
 
@@ -601,7 +601,7 @@ mod tests {
                         break;
                     }
                 }
-                // The first derivation is the replay's head: exactly the fact
+                // The first derivation is the replay's head: exactly the record
                 // that existed before the follow began.
                 assert_eq!(derivations.first().unwrap(), &[endpoint(1)]);
                 assert_eq!(
@@ -644,14 +644,14 @@ mod tests {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let events = scratch(&broker).await;
-        let facts = scratch(&broker).await;
+        let path_infos = scratch(&broker).await;
         let hash = |n: u8| format!("{}{n:x}", "c".repeat(31));
 
         let feed = tokio::spawn(async move {
             for n in [1u8, 2] {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 events.publish(&deploy(n, "rev-1")).await?;
-                facts
+                path_infos
                     .publish(&path_info(&format!("{}{n:x}", "c".repeat(31))))
                     .await?;
             }
@@ -719,7 +719,7 @@ mod tests {
                 // Nothing lands; the pace fires anyway.
                 let (trigger, seen) = rx.recv().await.unwrap();
                 assert_eq!((trigger, seen), (Trigger::Tick, 1));
-                // A fact lands; the next derive is its batch.
+                // A record lands; the next derive is its batch.
                 publisher.publish(&deploy(1, "rev-2")).await.unwrap();
                 loop {
                     let (trigger, seen) = rx.recv().await.unwrap();
@@ -742,13 +742,13 @@ mod tests {
         for (offset, value) in [(2, "two"), (0, "zero"), (2, "two"), (1, "one")] {
             latest.observe(Record {
                 offset,
-                timestamp: Published::micros(100 + offset),
+                published: Published::micros(100 + offset),
                 payload: value,
             });
         }
         assert_eq!(latest.get(), Some(&"two"));
-        // The envelope is kept whole: the fact time a state compares is the
-        // winning record's own.
+        // The envelope is kept whole: the publication time a state compares
+        // is the winning record's own.
         assert_eq!(latest.published(), Some(Published::micros(102)));
     }
 

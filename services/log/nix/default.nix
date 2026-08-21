@@ -1,8 +1,8 @@
 # belmont-log: the cluster's log, bound to loopback on the host the cluster names.
 # belmont-nixos fronts it on the log ALPN, so every other host reaches it over
-# the mesh. Palm selects this module for that host, so it carries no guard
-# asking whether it is one — and no options: placement is the composer's, and
-# the log has no knobs of its own.
+# the mesh. The composer selects this module for that host, so it carries no
+# guard asking whether it is one, and no options: placement is the composer's,
+# and the log has no knobs of its own.
 { pkgs, ... }:
 let
   # Where the broker binds, the name systemd hands the credential under, and
@@ -12,8 +12,8 @@ let
   # apart.
   machine = builtins.fromJSON (builtins.readFile ../../../protocol/machine.json);
   # Where the broker's account is written: tmpfs, root-only, generated afresh
-  # at every boot. The manager reads it — never the broker's dynamic user —
-  # so 0400 root is what it needs to be.
+  # at every boot. The manager reads it, never the broker's dynamic user, so
+  # 0400 root is what it needs to be.
   env = "/run/belmont-log/env";
   # The account, generated. It is unit-local: the broker starts under it, the
   # daemon beside it dials loopback with it, and the daemon's mesh front logs
@@ -36,7 +36,7 @@ in
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
   #
   # A schema break is therefore an operational step. `belmont.v1` retires a
-  # field number rather than reusing it, so a reader skips what it predates —
+  # field number rather than reusing it, so a reader skips what it predates,
   # but a record written under a field whose meaning has since moved is a
   # record no belmont may read. Wipe the directory before landing one:
   #
@@ -44,14 +44,14 @@ in
   #   rm -rf /var/lib/private/belmont-log
   #   systemctl start belmont-log
   #
-  # Every reader replays from the head and commits no position, so the fleet
+  # Every reader replays from the head and commits no position, so the cluster
   # re-derives what it lost and the builder republishes on its next poll.
   # `PathInfo.blob` moving from field 8 to field 9 is such a break: the log
   # this belmont reads must have been wiped since the belmont before it.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
   # The broker's account, generated at start. Its own unit, because systemd
-  # reads EnvironmentFile= before a unit's first Exec — a file the broker
+  # reads EnvironmentFile= before a unit's first Exec: a file the broker
   # rendered could never be a file the broker reads, and the same holds for
   # the daemon beside it.
   systemd.services."belmont-log-credential" = {
@@ -88,7 +88,7 @@ in
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/belmont-log";
       # The root account is passed in the env file below as a username+password
-      # pair — iggy refuses one without the other, so the unit itself names
+      # pair; iggy refuses one without the other, so the unit itself names
       # neither.
     };
     serviceConfig = {

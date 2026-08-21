@@ -1,4 +1,4 @@
-//! The data repo over the network: the tip of its default branch, and a
+//! The data repo over the network: the head of its default branch, and a
 //! revision's tree on disk. [`Remote::head`] lists refs and transfers no
 //! objects, so a poll costs one round trip; [`Remote::fetch`] hands the
 //! revision to the nix fetcher, which content-addresses the tree into the
@@ -70,7 +70,7 @@ impl Remote {
         &self.url
     }
 
-    /// Returns the tip of the remote's default branch.
+    /// Returns the head of the remote's default branch.
     ///
     /// One `ls-refs` for one ref: the probe a builder repeats, transferring no
     /// objects.

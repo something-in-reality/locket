@@ -1,6 +1,6 @@
 # The workspace's native build foundation: toolchain, crane, dev shell, and
-# the flake's checks. `config.workspace` is the interface the crates write into —
-# each declares its packages and test needs in its own nix/, and this module
+# the flake's checks. `config.workspace` is the interface the crates write
+# into: each declares its packages and test needs in its own nix/, and this module
 # folds the union into the one nextest check and the dev shell, so the two
 # runs carry the same binaries and environment and cannot desync. The outer
 # function captures the flake's inputs; the inner is the flake-parts module.
@@ -52,7 +52,7 @@
             hostPackages = lib.mkOption {
               type = lib.types.attrsOf lib.types.package;
               default = { };
-              description = "The binaries composed into every host's pkgs — each crate contributes the packages its NixOS module launches.";
+              description = "The binaries composed into every host's pkgs: each crate contributes the packages its NixOS module launches.";
             };
           };
         };
@@ -82,8 +82,8 @@
           # must survive it: the `.proto` schemas protocol's build script
           # compiles, build/tests' credential fixtures its assembly tests hold
           # byte for byte, lock/tests' data repo and the documents it holds
-          # authoring to, protocol/{pool,machine,layout}.json — the documents
-          # nix reads and a pinning test holds each declaring type to — and
+          # authoring to, protocol/{pool,machine,layout}.json (the documents
+          # nix reads and a pinning test holds each declaring type to), and
           # every crate's nix/, which build embeds in its binary.
           filter =
             path: type:
@@ -139,7 +139,7 @@
       # Cargo.lock substitutes instead of recompiling every dependency.
       packages.deps = cargoArtifacts;
 
-      # `nix run .#fmt` — the whole tree, in the order the gates read it:
+      # `nix run .#fmt`: the whole tree, in the order the gates read it:
       # cargo's own formatter for Rust, then treefmt for everything else.
       apps.fmt = {
         type = "app";
@@ -189,8 +189,8 @@
         # The lock crate's fixture is a data repo, not belmont's source: its
         # bytes are hashed into the lock committed beside it, so a formatter
         # that rewrote them would move every hash the fixture pins. Its
-        # fragments are a declaration's, and one of them is deliberately empty
-        # — under features/ an empty fragment is a package and nothing else.
+        # fragments are a declaration's, and one of them is deliberately empty:
+        # under features/ an empty fragment is a package and nothing else.
         settings.global.excludes = [ "lock/tests/fixture/**" ];
       };
     };
