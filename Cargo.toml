@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "belmont-nix",
   "identity",
   "lock",
   "secrets",
@@ -42,6 +43,7 @@ semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
 
 [workspace.dependencies]
+belmont-nix = { path = "belmont-nix" }
 build = { path = "build" }
 builder = { path = "services/builder" }
 identity = { path = "identity" }

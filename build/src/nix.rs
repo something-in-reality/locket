@@ -147,6 +147,9 @@ impl Options {
 /// daemon's environment. Absent, the workspace answers as a git flake, so a
 /// development build composes from the tree it was compiled in and the source
 /// filter is git's.
+// TODO: the flake reference belongs in `belmont-nix` as a `FlakeRef`, held out
+// until the ruling on where its revision lives: the type wants `lock::Rev`, and
+// `belmont-nix` sits below `lock`.
 pub(crate) fn source() -> String {
     match option_env!("BELMONT_FLAKE")
         .map(str::to_owned)

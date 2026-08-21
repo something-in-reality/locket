@@ -245,3 +245,109 @@ fn error_is_send_and_sync() {
     fn assert<E: std::error::Error + Send + Sync + 'static>() {}
     assert::<Error>();
 }
+
+// The bytes of a pipe, and the refusal it ends on.
+async fn drain(cmd: &mut Command) -> (Vec<u8>, Option<Error>) {
+    let mut pipe = cmd.pipe().expect("spawn");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = pipe.next().await {
+        match chunk {
+            Ok(chunk) => bytes.extend_from_slice(&chunk),
+            Err(err) => return (bytes, Some(err)),
+        }
+    }
+    (bytes, None)
+}
+
+#[tokio::test]
+async fn piped_run_delivers_its_stdout_as_bytes() {
+    let (bytes, err) = drain(Command::new("sh").args(["-c", r"printf 'a\377b'"])).await;
+    assert_eq!(bytes, b"a\xffb");
+    assert!(err.is_none(), "{err:?}");
+}
+
+// The whole point of the shape: a run that died part way ends on a refusal
+// rather than on the end of its bytes, so a consumer never reads a truncated
+// run as a whole one.
+#[tokio::test]
+async fn piped_run_that_exits_nonzero_ends_on_its_refusal() {
+    let (bytes, err) = drain(Command::new("sh").args([
+        "-c",
+        "printf 'partial'; echo 'the tool objects' >&2; exit 4",
+    ]))
+    .await;
+    assert_eq!(bytes, b"partial");
+    let Some(Error::Exit {
+        command,
+        status,
+        stderr,
+        ..
+    }) = &err
+    else {
+        panic!("expected an exit refusal, got {err:?}");
+    };
+    assert!(command.starts_with("\"sh\" \"-c\" "), "{command}");
+    assert_eq!(status.code(), Some(4));
+    assert_eq!(stderr, b"the tool objects\n");
+}
+
+// A child writing more stderr than a pipe buffer holds still finishes, because
+// both streams are drained together.
+#[tokio::test]
+async fn piped_run_drains_stderr_beside_stdout() {
+    let (bytes, err) = drain(Command::new("sh").args([
+        "-c",
+        "for i in $(seq 1 4000); do echo 'padding padding padding padding' >&2; done; \
+         printf 'done'",
+    ]))
+    .await;
+    assert_eq!(bytes, b"done");
+    assert!(err.is_none(), "{err:?}");
+}
+
+#[tokio::test]
+async fn pipe_ends_after_its_child() {
+    let mut pipe = Command::new("echo").arg("done").pipe().expect("spawn");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = pipe.next().await {
+        bytes.extend_from_slice(&chunk.expect("read"));
+    }
+    assert_eq!(bytes, b"done\n");
+    assert!(pipe.next().await.is_none());
+}
+
+#[tokio::test]
+async fn dropped_pipe_kills_its_child() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    drop(
+        Command::new("sh")
+            .args(["-c", "sleep 0.2; touch marker"])
+            .current_dir(dir.path())
+            .pipe()
+            .expect("spawn"),
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !dir.path().join("marker").exists(),
+        "the child outlived its handle"
+    );
+}
+
+#[tokio::test]
+async fn a_file_on_stdin_reaches_the_child() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("document");
+    std::fs::write(&path, "the document\n").expect("write");
+    let out = Command::new("cat")
+        .stdin(std::fs::File::open(&path).expect("open"))
+        .output()
+        .await
+        .expect("run");
+    assert_eq!(String::from_utf8(out).expect("utf-8"), "the document\n");
+}
+
+#[tokio::test]
+async fn a_command_reads_nothing_on_stdin_by_default() {
+    let out = Command::new("cat").output().await.expect("run");
+    assert!(out.is_empty(), "{out:?}");
+}
