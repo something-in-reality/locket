@@ -82,8 +82,9 @@ pub struct Fetch<'a> {
 pub struct File<'a> {
     /// The file's path in the data repo.
     pub src: &'a str,
-    /// Where the file lands on the host, absolute.
-    pub dst: String,
+    /// Where the file lands on the host: [`Placement::destination`] with its
+    /// `~` expanded, absolute.
+    pub path: String,
     /// The principal that owns the destination.
     pub owner: &'a str,
     /// The group the destination belongs to.
@@ -259,10 +260,10 @@ impl Lock {
 
         let mut taken = BTreeMap::new();
         for file in &files {
-            if let Some(other) = taken.insert(file.dst.as_str(), file.src) {
+            if let Some(other) = taken.insert(file.path.as_str(), file.src) {
                 bail!(
                     "host `{host}`: expected one source for `{}`, found {other} and {}",
-                    file.dst,
+                    file.path,
                     file.src
                 );
             }
@@ -289,14 +290,14 @@ fn home(user: &UserName) -> String {
 /// Ownership follows the tree: a home file belongs to its user and a root file
 /// to root. Mode follows what the file is.
 fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
-    match &placed.path {
+    match &placed.destination {
         Destination::Home(sub) => carriers
             .iter()
             .map(|user| {
                 let base = home(user);
                 File {
                     src: &placed.src,
-                    dst: format!("{base}/{sub}"),
+                    path: format!("{base}/{sub}"),
                     owner: user.as_str(),
                     group: USERS,
                     dirs: ancestors(sub)
@@ -311,7 +312,7 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
             .collect(),
         Destination::Root(sub) => vec![File {
             src: &placed.src,
-            dst: format!("/{sub}"),
+            path: format!("/{sub}"),
             owner: ROOT,
             group: ROOT,
             dirs: ancestors(sub)

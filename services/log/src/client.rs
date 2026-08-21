@@ -613,7 +613,7 @@ mod tests {
         IggyError, IggyMessage, IggyMessageHeader,
     };
     use prost::Message;
-    use protocol::{Event, Outcome, PathInfo, Status};
+    use protocol::{Event, PathInfo, Status, status::Outcome};
 
     use super::*;
     use crate::fixture;

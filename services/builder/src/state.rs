@@ -89,7 +89,10 @@ impl State {
 
     /// Folds one `Build` in, keyed by the digest it attempted.
     fn build(&mut self, build: protocol::Build, offset: u64, ts: u64) {
-        let outcome = build.outcome();
+        let Ok(outcome) = Outcome::try_from(build.outcome) else {
+            warn!(offset, outcome = build.outcome, "a Build names no outcome");
+            return;
+        };
         self.builds
             .entry(build.digest)
             .or_default()
@@ -162,8 +165,8 @@ impl State {
             return true;
         };
         match newest.outcome {
-            Outcome::Built | Outcome::Unspecified => true,
-            Outcome::Failed | Outcome::Refused => match trigger {
+            Outcome::Built => true,
+            Outcome::Failed => match trigger {
                 Trigger::Batch => false,
                 Trigger::ReplayComplete | Trigger::Tick => {
                     now >= newest.ts.saturating_add(wait(failures))
@@ -214,7 +217,7 @@ impl Attempts {
     /// Folds one attempt in, keyed by its offset.
     fn record(&mut self, offset: u64, attempt: Attempt) {
         self.newest.observe(offset, attempt);
-        if matches!(attempt.outcome, Outcome::Failed | Outcome::Refused) {
+        if attempt.outcome == Outcome::Failed {
             self.failures.insert(offset);
         }
     }
@@ -265,6 +268,27 @@ mod tests {
         );
     }
 
+    // An outcome this builder does not know is dropped rather than folded as
+    // one it does: the failure before it stays the newest record and keeps
+    // pacing the retry.
+    #[test]
+    fn build_naming_no_outcome_records_no_attempt() {
+        let mut state = folded();
+        record(&mut state, &digest(1), Outcome::Failed, 1_000);
+        state.build(
+            protocol::Build {
+                endpoint: Vec::new(),
+                rev: String::new(),
+                digest: digest(1).as_bytes().to_vec(),
+                outcome: 7,
+            },
+            1,
+            2_000,
+        );
+        assert!(!state.due(&digest(1), Trigger::Tick, 1_000 + wait(1) - 1));
+        assert!(state.due(&digest(1), Trigger::Tick, 1_000 + wait(1)));
+    }
+
     #[test]
     fn digest_with_no_record_is_work_on_any_trigger() {
         let state = folded();
@@ -299,16 +323,6 @@ mod tests {
         assert!(!state.due(&digest(1), Trigger::Tick, 1_000 + wait(1) - 1));
         assert!(state.due(&digest(1), Trigger::Tick, 1_000 + wait(1)));
         assert!(state.due(&digest(1), Trigger::ReplayComplete, 1_000 + wait(1)));
-    }
-
-    // nix never ran, and the reason it did not is as likely to heal as a
-    // failure is.
-    #[test]
-    fn refused_digest_waits_the_same_way() {
-        let mut state = folded();
-        record(&mut state, &digest(1), Outcome::Refused, 1_000);
-        assert!(!state.due(&digest(1), Trigger::Tick, 1_000));
-        assert!(state.due(&digest(1), Trigger::Tick, 1_000 + wait(1)));
     }
 
     // The wait settles at the ceiling, so a permanently broken host is a slow

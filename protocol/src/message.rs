@@ -2,14 +2,160 @@
 //! bytes under a content type naming the message, on the one topic its type
 //! binds.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use iroh_base::EndpointId;
 
-pub use crate::wire::status::Outcome;
+use crate::wire;
 pub use crate::wire::{
-    App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Refusal, Secret, Status, Stream,
-    Topology, build, event, output,
+    App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Refusal, Secret, Status,
+    Topology, event, output,
 };
+
+/// `Build`'s domain: what one attempt of one generation came to.
+pub mod build {
+    use anyhow::{Result, bail};
+
+    use crate::wire;
+
+    /// What a build attempt came to.
+    ///
+    /// The wire carries proto3's mandatory zero and whatever a later belmont
+    /// adds; this is what the workspace reads, and a record carrying anything
+    /// else is a refusal.
+    ///
+    /// `Build.outcome` is declared `int32`, so the generated message offers no
+    /// reading of its own and this is the only one:
+    ///
+    /// ```compile_fail,E0599
+    /// let _ = protocol::Build::default().outcome();
+    /// ```
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// nix built it.
+        Built,
+        /// nix ran and said no, or never ran.
+        Failed,
+    }
+
+    impl TryFrom<i32> for Outcome {
+        type Error = anyhow::Error;
+
+        fn try_from(value: i32) -> Result<Self> {
+            match wire::build::Outcome::try_from(value) {
+                Ok(wire::build::Outcome::Built) => Ok(Outcome::Built),
+                Ok(wire::build::Outcome::Failed) => Ok(Outcome::Failed),
+                Ok(wire::build::Outcome::Unspecified) | Err(_) => {
+                    bail!("expected the build outcome `built` or `failed`, found `{value}`")
+                }
+            }
+        }
+    }
+
+    impl From<Outcome> for i32 {
+        fn from(outcome: Outcome) -> i32 {
+            match outcome {
+                Outcome::Built => wire::build::Outcome::Built,
+                Outcome::Failed => wire::build::Outcome::Failed,
+            }
+            .into()
+        }
+    }
+}
+
+/// `Status`'s domain: what one host came to on the Deploy it was given.
+pub mod status {
+    use anyhow::{Result, bail};
+
+    use crate::wire;
+
+    /// What a host reports it came to.
+    ///
+    /// The wire carries proto3's mandatory zero and whatever a later belmont
+    /// adds; this is what the workspace reads, and a record carrying anything
+    /// else is a refusal.
+    ///
+    /// `Status.outcome` is declared `int32`, so the generated message offers no
+    /// reading of its own and this is the only one:
+    ///
+    /// ```compile_fail,E0599
+    /// let _ = protocol::Status::default().outcome();
+    /// ```
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// The host is running the generation the Deploy names.
+        Switched,
+        /// The switch failed.
+        Failed,
+    }
+
+    impl TryFrom<i32> for Outcome {
+        type Error = anyhow::Error;
+
+        fn try_from(value: i32) -> Result<Self> {
+            match wire::status::Outcome::try_from(value) {
+                Ok(wire::status::Outcome::Switched) => Ok(Outcome::Switched),
+                Ok(wire::status::Outcome::Failed) => Ok(Outcome::Failed),
+                Ok(wire::status::Outcome::Unspecified) | Err(_) => {
+                    bail!("expected the status outcome `switched` or `failed`, found `{value}`")
+                }
+            }
+        }
+    }
+
+    impl From<Outcome> for i32 {
+        fn from(outcome: Outcome) -> i32 {
+            match outcome {
+                Outcome::Switched => wire::status::Outcome::Switched,
+                Outcome::Failed => wire::status::Outcome::Failed,
+            }
+            .into()
+        }
+    }
+}
+
+/// The stream one line of a build's words came from.
+///
+/// The wire carries proto3's mandatory zero and whatever a later belmont adds;
+/// this is what the workspace reads, and a record carrying anything else is a
+/// refusal.
+///
+/// `Line.stream` is declared `int32`, so the generated message offers no
+/// reading of its own and this is the only one:
+///
+/// ```compile_fail,E0599
+/// let _ = protocol::Line::default().stream();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    /// The build's standard output.
+    Stdout,
+    /// The build's standard error.
+    Stderr,
+}
+
+impl TryFrom<i32> for Stream {
+    type Error = anyhow::Error;
+
+    fn try_from(value: i32) -> Result<Self> {
+        match wire::Stream::try_from(value) {
+            Ok(wire::Stream::Stdout) => Ok(Stream::Stdout),
+            Ok(wire::Stream::Stderr) => Ok(Stream::Stderr),
+            Ok(wire::Stream::Unspecified) | Err(_) => {
+                bail!("expected the stream `stdout` or `stderr`, found `{value}`")
+            }
+        }
+    }
+}
+
+impl From<Stream> for i32 {
+    fn from(stream: Stream) -> i32 {
+        match stream {
+            Stream::Stdout => wire::Stream::Stdout,
+            Stream::Stderr => wire::Stream::Stderr,
+        }
+        .into()
+    }
+}
 
 /// A message the log carries, and the topic that carries it.
 ///
@@ -143,13 +289,13 @@ impl Deploy {
 impl Status {
     /// Returns the fact that `endpoint` acted on the Deploy `digest` names.
     ///
-    /// Taking the outcome as an [`Outcome`] is how one is never published as
-    /// `OUTCOME_UNSPECIFIED`.
+    /// Taking the outcome as a [`status::Outcome`] is how one is never
+    /// published as `OUTCOME_UNSPECIFIED`.
     #[must_use]
     pub fn new(
         endpoint: &EndpointId,
         digest: impl Into<Vec<u8>>,
-        outcome: Outcome,
+        outcome: status::Outcome,
         detail: impl Into<String>,
     ) -> Self {
         Status {
@@ -163,6 +309,22 @@ impl Status {
     /// Returns the host this reports for.
     pub fn endpoint(&self) -> Result<EndpointId> {
         endpoint_id(&self.endpoint)
+    }
+}
+
+impl PathInfo {
+    /// Returns the blob holding this path's nar bytes.
+    ///
+    /// A BLAKE3 address is 32 bytes, so the whole of the reading is one array
+    /// conversion, and a fact carrying anything else names no blob.
+    pub fn blob(&self) -> Result<[u8; 32]> {
+        <[u8; 32]>::try_from(self.blob.as_slice()).map_err(|_| {
+            anyhow!(
+                "expected a blob address of 32 bytes, found {} on the fact for `{}`",
+                self.blob.len(),
+                self.store_hash
+            )
+        })
     }
 }
 
@@ -219,7 +381,7 @@ mod tests {
             endpoint: endpoint(1).as_bytes().to_vec(),
             rev: "abc123".into(),
             digest: vec![0xaa; 32],
-            system: "/nix/store/0-toplevel".into(),
+            store_path: "/nix/store/0-toplevel".into(),
             apps: vec![App {
                 name: "hello".into(),
                 path: "/nix/store/0-hello".into(),
@@ -314,7 +476,12 @@ mod tests {
     // one into the other.
     #[test]
     fn status_pins_its_field_numbers() {
-        let status = Status::new(&endpoint(1), vec![0xcd; 2], Outcome::Switched, "switched");
+        let status = Status::new(
+            &endpoint(1),
+            vec![0xcd; 2],
+            status::Outcome::Switched,
+            "switched",
+        );
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
         expected.extend_from_slice(endpoint(1).as_bytes());
@@ -352,7 +519,7 @@ mod tests {
             endpoint: vec![0xab; 32],
             rev: "abc123".into(),
             digest: vec![0xcd; 2],
-            system: "/nix/store/0-toplevel".into(),
+            store_path: "/nix/store/0-toplevel".into(),
             apps: vec![],
             secrets: vec![],
             topology: Some(Topology {
@@ -367,7 +534,7 @@ mod tests {
         expected.extend_from_slice(b"abc123");
         expected.extend_from_slice(&[0x1a, 2]); // 3: digest
         expected.extend_from_slice(&[0xcd, 0xcd]);
-        expected.extend_from_slice(&[0x22, 21]); // 4: system
+        expected.extend_from_slice(&[0x22, 21]); // 4: store_path
         expected.extend_from_slice(b"/nix/store/0-toplevel");
         expected.extend_from_slice(&[0x3a, 34]); // 7: topology
         expected.extend_from_slice(&[0x0a, 32]);
@@ -415,7 +582,7 @@ mod tests {
             references: vec!["bb-lib".into()],
             signatures: vec!["cluster:s".into()],
             ca: Some("fixed:r".into()),
-            blob_hash: "0b".repeat(2),
+            blob: vec![0x0b; 32],
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 16]); // 1: store_path
@@ -431,22 +598,73 @@ mod tests {
         expected.extend_from_slice(b"cluster:s");
         expected.extend_from_slice(&[0x3a, 7]); // 7: ca
         expected.extend_from_slice(b"fixed:r");
-        expected.extend_from_slice(&[0x42, 4]); // 8: blob_hash
-        expected.extend_from_slice(b"0b0b");
+        expected.extend_from_slice(&[0x4a, 32]); // 9: blob, since 8 is retired
+        expected.extend_from_slice(&[0x0b; 32]);
         assert_eq!(info.encode_to_vec(), expected);
+        assert_eq!(info.blob().unwrap(), [0x0b; 32]);
     }
 
-    // The growth the enum buys. An outcome this reader predates decodes and
-    // reads as unspecified, never an error and never someone else's state.
+    // A blob address is 32 bytes and every other length names no blob, with
+    // the store hash of the fact that carried it.
     #[test]
-    fn outcome_from_the_future_reads_as_unspecified() {
+    fn blob_address_of_any_other_length_names_no_blob() {
+        for wrong in [0, 31, 33, 64] {
+            let info = PathInfo {
+                store_hash: "aa".into(),
+                blob: vec![0xab; wrong],
+                ..PathInfo::default()
+            };
+            let err = format!("{:#}", info.blob().unwrap_err());
+            assert!(err.contains("32 bytes"), "{wrong}: {err}");
+            assert!(err.contains("`aa`"), "{wrong}: {err}");
+        }
+    }
+
+    // The growth the open enum buys, and the boundary that makes it safe. A
+    // record a later belmont published decodes whole, and reading its outcome
+    // is a refusal: it is never mistaken for a state this reader knows. The
+    // mandatory zero and the retired `OUTCOME_REFUSED` are refused by the same
+    // boundary, so no wire value reaches a reader as an outcome it did not
+    // publish.
+    #[test]
+    fn outcome_this_reader_predates_is_refused_and_never_read_as_a_known_one() {
         let status = Status {
             outcome: 7,
-            ..Status::new(&endpoint(1), vec![], Outcome::Failed, "")
+            ..Status::new(&endpoint(1), vec![], status::Outcome::Failed, "")
         };
         let decoded = Status::decode(status.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(decoded.outcome(), Outcome::Unspecified);
         assert_eq!(decoded.outcome, 7);
+        let err = format!(
+            "{:#}",
+            status::Outcome::try_from(decoded.outcome).unwrap_err()
+        );
+        assert!(err.contains('7'), "{err}");
+
+        assert!(status::Outcome::try_from(0).is_err());
+        assert!(build::Outcome::try_from(0).is_err());
+        assert!(Stream::try_from(0).is_err());
+        assert!(build::Outcome::try_from(3).is_err());
+    }
+
+    // Every outcome the workspace publishes rides the wire as its own number
+    // and reads back as itself.
+    #[test]
+    fn domain_outcome_rides_the_wire_as_itself() {
+        for outcome in [build::Outcome::Built, build::Outcome::Failed] {
+            assert_eq!(
+                build::Outcome::try_from(i32::from(outcome)).unwrap(),
+                outcome
+            );
+        }
+        for outcome in [status::Outcome::Switched, status::Outcome::Failed] {
+            assert_eq!(
+                status::Outcome::try_from(i32::from(outcome)).unwrap(),
+                outcome
+            );
+        }
+        for stream in [Stream::Stdout, Stream::Stderr] {
+            assert_eq!(Stream::try_from(i32::from(stream)).unwrap(), stream);
+        }
     }
 
     // The content type is the package's full name, the spelling both sides of

@@ -24,19 +24,19 @@
   "files": [
     {
       "src": "features/shell/zsh/home/.zshrc",
-      "dst": "/home/dyl/.zshrc",
+      "path": "/home/dyl/.zshrc",
       "owner": "dyl",
       "group": "users"
     },
     {
       "src": "settings/tuning/root/etc/issue",
-      "dst": "/etc/issue",
+      "path": "/etc/issue",
       "owner": "root",
       "group": "root"
     },
     {
       "src": "settings/tuning/root/var/lib/secrets/token.secret",
-      "dst": "/var/lib/secrets/token",
+      "path": "/var/lib/secrets/token",
       "owner": "root",
       "group": "root",
       "dirs": [
@@ -53,7 +53,7 @@
     },
     {
       "src": "users/dyl/home/.config/git/config",
-      "dst": "/home/dyl/.config/git/config",
+      "path": "/home/dyl/.config/git/config",
       "owner": "dyl",
       "group": "users",
       "dirs": [
@@ -69,7 +69,7 @@
     },
     {
       "src": "users/dyl/home/.config/git/credentials.secret",
-      "dst": "/home/dyl/.config/git/credentials",
+      "path": "/home/dyl/.config/git/credentials",
       "owner": "dyl",
       "group": "users",
       "dirs": [

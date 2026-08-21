@@ -15,23 +15,23 @@ hash     = "blake3-b22acf00ba75477aec7a383fac935f60e198df4d1ccae812a87d2d233b79b
 modules  = ["features/shell/tmux.nix", "features/shell/zsh"]
 packages = ["eza", "zsh"]
 files    = [
-  { src = "features/shell/zsh/home/.zshrc", path = "~/.zshrc" },
+  { src = "features/shell/zsh/home/.zshrc", destination = "~/.zshrc" },
 ]
 
 [settings.tuning]
 hash     = "blake3-7c301e9d6288064603210acc598ed20dcee4b3f728d5c0fe9197a5d1083b001c"
 modules  = ["settings/tuning"]
 files    = [
-  { src = "settings/tuning/root/etc/issue", path = "/etc/issue" },
-  { src = "settings/tuning/root/var/lib/secrets/token.secret", path = "/var/lib/secrets/token", secret = true },
+  { src = "settings/tuning/root/etc/issue", destination = "/etc/issue" },
+  { src = "settings/tuning/root/var/lib/secrets/token.secret", destination = "/var/lib/secrets/token", secret = true },
 ]
 
 [users.dyl]
 hash     = "blake3-f8f81549e713b2ee1d365cc14735113acfdb217ad6ad21e9f04ac3a62195fc4e"
 modules  = ["users/dyl"]
 files    = [
-  { src = "users/dyl/home/.config/git/config", path = "~/.config/git/config" },
-  { src = "users/dyl/home/.config/git/credentials.secret", path = "~/.config/git/credentials", secret = true },
+  { src = "users/dyl/home/.config/git/config", destination = "~/.config/git/config" },
+  { src = "users/dyl/home/.config/git/credentials.secret", destination = "~/.config/git/credentials", secret = true },
 ]
 
 [services.log]

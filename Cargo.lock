@@ -5001,6 +5001,7 @@ dependencies = [
  "anyhow",
  "belmont-log",
  "futures-util",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",

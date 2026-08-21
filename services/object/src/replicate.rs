@@ -83,23 +83,7 @@ pub async fn sync(
         live.rooted
             .iter()
             .chain(live.grace.keys())
-            .filter_map(|hash| state.info(hash))
-            // A blob ref that is not a hash names no blob to fetch. It is
-            // warned about and skipped, never propagated: one malformed fact
-            // would otherwise take the whole wanted set with it and no blob
-            // would ever be fetched again. That is a stall only the seed
-            // owner could clear, on a topic nobody may purge.
-            .filter_map(|info| match crate::index::blob_ref(&info.blob_hash) {
-                Ok(hash) => Some(hash),
-                Err(e) => {
-                    warn!(
-                        store_hash = %info.store_hash,
-                        error = format!("{e:#}"),
-                        "a fact's blob ref names no blob — nothing to fetch for it"
-                    );
-                    None
-                }
-            })
+            .filter_map(|hash| state.blob(hash))
             .collect()
     };
     let started = Instant::now();

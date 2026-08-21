@@ -4,10 +4,9 @@
 //! grace, or a deploy still awaiting its facts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::Result;
 use belmont_log::{Fold, Latest, Log};
 use identity::EndpointId;
 use iroh_blobs::Hash;
@@ -36,45 +35,67 @@ pub struct State {
     deploys: BTreeMap<EndpointId, BTreeMap<u64, Target>>,
 }
 
-#[derive(Debug, PartialEq)]
-struct Fact {
-    info: PathInfo,
+/// One store path as the fold holds it: the fact the log carries, and the
+/// blob its nar bytes live in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Fact {
+    /// The narinfo fields the log carries.
+    pub(crate) info: PathInfo,
+    /// The blob holding the path's nar bytes, read off `info`.
+    blob: Hash,
     /// Its publication time on the log (μs). A rebuild refreshes the expiry
     /// window of a never-deployed path.
     ts: u64,
 }
 
+impl Fact {
+    /// Returns the fact `info` published at `ts` is, its blob address parsed.
+    ///
+    /// The one place a fact and its blob are tied together: a fact naming no
+    /// blob names no bytes to serve, fetch or keep, and never becomes one.
+    pub(crate) fn new(info: PathInfo, ts: u64) -> Result<Self> {
+        let blob = Hash::from(info.blob()?);
+        Ok(Fact { info, blob, ts })
+    }
+
+    /// Returns the blob holding this path's nar bytes.
+    pub(crate) fn blob(&self) -> Hash {
+        self.blob
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Target {
-    system: String,
+    store_path: String,
     ts: u64,
 }
 
 /// What the fold says must live: the mark half of mark-and-sweep, and the
 /// fetch list an object host works from.
 #[derive(Debug, Default, PartialEq)]
-pub struct Liveness {
+pub(crate) struct Liveness {
     /// Store hashes reachable from the newest Deploy per host.
-    pub rooted: BTreeSet<String>,
+    pub(crate) rooted: BTreeSet<String>,
     /// Unrooted store hashes still inside the grace window, with the fact
     /// time (μs) their protection ends.
-    pub grace: BTreeMap<String, u64>,
+    pub(crate) grace: BTreeMap<String, u64>,
     /// Deploys naming paths whose facts have not arrived: re-resolved on every
     /// derivation as facts land, never dropped.
     ///
-    /// A sweep that sees one aborts, because the rooted set is not fully known.
-    pub held: Vec<Held>,
+    /// A sweep that sees one marks what the log does name and sweeps anyway:
+    /// an unresolved path names no blob, so it protects none.
+    pub(crate) held: Vec<Held>,
 }
 
 /// One deploy the fold cannot yet resolve against the facts.
 #[derive(Debug, PartialEq)]
-pub struct Held {
+pub(crate) struct Held {
     /// The host the deploy names.
-    pub endpoint: EndpointId,
+    pub(crate) endpoint: EndpointId,
     /// The toplevel it names.
-    pub system: String,
+    pub(crate) store_path: String,
     /// The store hashes no fact has arrived for yet.
-    pub missing: Vec<String>,
+    pub(crate) missing: Vec<String>,
 }
 
 impl Liveness {
@@ -95,30 +116,33 @@ impl State {
     /// narinfo, because two ingests of one path can differ in the `Sig` lines
     /// the upstream cache supplied, so the fold serves what the latest ingest
     /// read rather than what the first one did.
-    fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
+    fn observe(&mut self, fact: Fact, offset: u64) {
         self.facts
-            .entry(info.store_hash.clone())
+            .entry(fact.info.store_hash.clone())
             .or_default()
-            .observe(offset, Fact { info, ts });
+            .observe(offset, fact);
     }
 
     /// Folds one deploy in, keyed by the endpoint it names.
     ///
     /// The offset totally orders a host's deploys on the one event topic, so
     /// insertion order cannot matter.
-    fn deploy(&mut self, endpoint: EndpointId, system: String, offset: u64, ts: u64) {
+    fn deploy(&mut self, endpoint: EndpointId, store_path: String, offset: u64, ts: u64) {
         self.deploys
             .entry(endpoint)
             .or_default()
-            .insert(offset, Target { system, ts });
+            .insert(offset, Target { store_path, ts });
     }
 
-    /// Returns the fact for a store hash, as the cache and ingest read it.
-    pub fn info(&self, store_hash: &str) -> Option<&PathInfo> {
-        self.facts
-            .get(store_hash)
-            .and_then(Latest::get)
-            .map(|fact| &fact.info)
+    /// Returns the fact for a store hash, as the cache renders it.
+    pub(crate) fn fact(&self, store_hash: &str) -> Option<&Fact> {
+        self.facts.get(store_hash).and_then(Latest::get)
+    }
+
+    /// Returns the blob a store hash's fact names, the question every reader
+    /// but the cache asks of the fold.
+    pub fn blob(&self, store_hash: &str) -> Option<Hash> {
+        Some(self.fact(store_hash)?.blob())
     }
 
     /// Returns every blob a fact names: the blobs this fold is entitled to
@@ -126,11 +150,8 @@ impl State {
     ///
     /// A blob outside it is one the log has said nothing about, which a
     /// replay cannot tell from one whose facts have not landed yet.
-    pub fn blobs(&self) -> impl Iterator<Item = &str> {
-        self.facts
-            .values()
-            .filter_map(Latest::get)
-            .map(|fact| fact.info.blob_hash.as_str())
+    pub(crate) fn blobs(&self) -> impl Iterator<Item = Hash> {
+        self.facts.values().filter_map(Latest::get).map(Fact::blob)
     }
 
     /// Returns the rooted set alone: what an object host must hold, whatever
@@ -150,17 +171,17 @@ impl State {
     /// `grace` after its newest publication. All comparisons are fact-time
     /// against fact-time; `now` enters only to ask "has grace elapsed", the
     /// caller's one honest clock read.
-    pub fn liveness(&self, grace: u64, now: u64) -> Liveness {
+    pub(crate) fn liveness(&self, grace: u64, now: u64) -> Liveness {
         let mut live = Liveness::default();
         for (endpoint, targets) in &self.deploys {
             let mut superseded_by: Option<u64> = None;
             for target in targets.values().rev() {
                 match superseded_by {
-                    None => self.walk(*endpoint, &target.system, None, &mut live),
+                    None => self.walk(*endpoint, &target.store_path, None, &mut live),
                     Some(ts) => {
                         let deadline = ts.saturating_add(grace);
                         if deadline > now {
-                            self.walk(*endpoint, &target.system, Some(deadline), &mut live);
+                            self.walk(*endpoint, &target.store_path, Some(deadline), &mut live);
                         }
                     }
                 }
@@ -224,7 +245,7 @@ impl State {
         if !missing.is_empty() {
             live.held.push(Held {
                 endpoint,
-                system: toplevel.to_string(),
+                store_path: toplevel.to_string(),
                 missing,
             });
         }
@@ -233,7 +254,7 @@ impl State {
 
 /// Returns the 32-character store hash of a base name or full `/nix/store`
 /// path.
-pub fn store_hash(name: &str) -> Option<String> {
+pub(crate) fn store_hash(name: &str) -> Option<String> {
     let base = name.strip_prefix("/nix/store/").unwrap_or(name);
     match base.split_once('-') {
         Some((hash, _)) if hash.len() == 32 => Some(hash.to_string()),
@@ -241,40 +262,32 @@ pub fn store_hash(name: &str) -> Option<String> {
     }
 }
 
-/// Returns the blob a fact's ref names: the one reading of `blob_hash`,
-/// which is a bare string off the wire.
-///
-/// `Hash::from_str` decodes into a fixed 32-byte buffer and its decoder
-/// *panics* rather than erring when the input cannot fill it, so the two
-/// lengths that can are checked first: 64 hex characters, which is what
-/// `Hash` renders itself as, or 52 base32.
-pub fn blob_ref(blob_hash: &str) -> Result<Hash> {
-    if !matches!(blob_hash.len(), 52 | 64) {
-        bail!(
-            "expected a blob ref of 64 hex or 52 base32 characters, found {} in `{blob_hash}`",
-            blob_hash.len()
-        );
-    }
-    Hash::from_str(blob_hash).map_err(|e| anyhow!("blob ref `{blob_hash}`: {e}"))
-}
-
 /// Returns the service's one read of the log: the path facts, and the
 /// deploys that root them.
 fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
         .on::<PathInfo>(|index: &mut Index, record| {
-            index.write().expect("index lock").fact(
-                record.payload,
-                record.offset,
-                record.timestamp,
-            );
+            match Fact::new(record.payload, record.timestamp) {
+                Ok(fact) => index
+                    .write()
+                    .expect("index lock")
+                    .observe(fact, record.offset),
+                // A fact naming no blob names no bytes to serve, fetch or
+                // keep: it is warned about and dropped, and the fold goes on
+                // holding what the log does say.
+                Err(e) => warn!(
+                    offset = record.offset,
+                    error = %format!("{e:#}"),
+                    "a path fact names no blob"
+                ),
+            }
         })
         .on::<Event>(|index: &mut Index, record| {
             match record.payload.kind {
                 Some(event::Kind::Deploy(deploy)) => match deploy.endpoint() {
                     Ok(endpoint) => index.write().expect("index lock").deploy(
                         endpoint,
-                        deploy.system,
+                        deploy.store_path,
                         record.offset,
                         record.timestamp,
                     ),
@@ -343,8 +356,13 @@ mod tests {
                 .collect(),
             signatures: vec![format!("cluster:{n}")],
             ca: None,
-            blob_hash: format!("{n:064x}"),
+            blob: vec![n; 32],
         }
+    }
+
+    // Folds one path fact in, as the reduce does.
+    fn observe(state: &mut State, info: PathInfo, offset: u64, ts: u64) {
+        state.observe(Fact::new(info, ts).expect("a blob address"), offset);
     }
 
     fn endpoint(n: u8) -> EndpointId {
@@ -358,20 +376,18 @@ mod tests {
             .collect()
     }
 
-    // A blob ref is a bare string a publisher chose, and the decoder behind
-    // `Hash::from_str` panics on a length it cannot fill. Every reading of one
-    // goes through the guard, which returns an error the caller can skip and
-    // log.
+    // A fact naming no blob names no bytes to serve, fetch or keep, and never
+    // becomes one the fold holds.
     #[test]
-    fn blob_ref_of_any_length_is_an_error_and_never_a_panic() {
-        let blob = Hash::new(b"nar bytes");
-        assert_eq!(blob_ref(&blob.to_string()).unwrap(), blob);
-        for wrong in ["", "not a blob ref", &"f".repeat(63), &"f".repeat(65)] {
-            let err = format!("{:#}", blob_ref(wrong).unwrap_err());
-            assert!(err.contains("blob ref"), "{err}");
-        }
-        // The right length and the wrong alphabet is the decoder's own error.
-        assert!(blob_ref(&"z".repeat(64)).is_err());
+    fn fact_naming_no_blob_is_no_fact() {
+        let mut state = State::default();
+        let malformed = PathInfo {
+            blob: b"not a blob address".to_vec(),
+            ..fact(1, &[])
+        };
+        assert!(Fact::new(malformed, 100).is_err());
+        observe(&mut state, fact(1, &[]), 0, 100);
+        assert_eq!(state.blob(&hash(1)), Some(Hash::from([1; 32])));
     }
 
     // 1 to 2 to 3 with 4 beside them, deployed at 1. The deploy roots the whole
@@ -379,10 +395,10 @@ mod tests {
     #[test]
     fn newest_deploy_roots_the_references_closure() {
         let mut state = State::default();
-        state.fact(fact(1, &[2]), 0, 100);
-        state.fact(fact(2, &[3, 2]), 1, 100);
-        state.fact(fact(3, &[]), 2, 100);
-        state.fact(fact(4, &[]), 3, 100);
+        observe(&mut state, fact(1, &[2]), 0, 100);
+        observe(&mut state, fact(2, &[3, 2]), 1, 100);
+        observe(&mut state, fact(3, &[]), 2, 100);
+        observe(&mut state, fact(4, &[]), 3, 100);
         state.deploy(endpoint(b'a'), path(1), 0, 200);
 
         let live = state.liveness(GRACE, 300);
@@ -394,9 +410,9 @@ mod tests {
     #[test]
     fn rooted_set_needs_no_clock_and_no_window() {
         let mut state = State::default();
-        state.fact(fact(1, &[2]), 0, 100);
-        state.fact(fact(2, &[]), 1, 100);
-        state.fact(fact(4, &[]), 2, 100);
+        observe(&mut state, fact(1, &[2]), 0, 100);
+        observe(&mut state, fact(2, &[]), 1, 100);
+        observe(&mut state, fact(4, &[]), 2, 100);
         state.deploy(endpoint(b'a'), path(1), 0, 200);
 
         assert_eq!(state.rooted(), state.liveness(GRACE, 300).rooted);
@@ -408,9 +424,9 @@ mod tests {
     #[test]
     fn superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
         let mut state = State::default();
-        state.fact(fact(1, &[2]), 0, 100);
-        state.fact(fact(2, &[]), 1, 100);
-        state.fact(fact(5, &[2]), 2, 100);
+        observe(&mut state, fact(1, &[2]), 0, 100);
+        observe(&mut state, fact(2, &[]), 1, 100);
+        observe(&mut state, fact(5, &[2]), 2, 100);
         state.deploy(endpoint(b'a'), path(1), 0, 1000);
         state.deploy(endpoint(b'a'), path(5), 1, 2000);
 
@@ -436,7 +452,7 @@ mod tests {
     fn held_deploy_resolves_as_facts_arrive() {
         let mut state = State::default();
         state.deploy(endpoint(b'a'), path(1), 0, 200);
-        state.fact(fact(1, &[2]), 0, 100);
+        observe(&mut state, fact(1, &[2]), 0, 100);
 
         let live = state.liveness(GRACE, 300);
         assert_eq!(rooted(&live), vec![1]);
@@ -444,12 +460,12 @@ mod tests {
             live.held,
             vec![Held {
                 endpoint: endpoint(b'a'),
-                system: path(1),
+                store_path: path(1),
                 missing: vec![hash(2)],
             }]
         );
 
-        state.fact(fact(2, &[]), 1, 250);
+        observe(&mut state, fact(2, &[]), 1, 250);
         let live = state.liveness(GRACE, 300);
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![1, 2]);
@@ -458,10 +474,10 @@ mod tests {
     #[test]
     fn never_deployed_fact_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
-        state.fact(fact(4, &[]), 0, 100);
+        observe(&mut state, fact(4, &[]), 0, 100);
         assert!(state.liveness(GRACE, 101 + GRACE).grace.is_empty());
 
-        state.fact(fact(4, &[]), 1, 500);
+        observe(&mut state, fact(4, &[]), 1, 500);
         assert_eq!(
             state.liveness(GRACE, 101 + GRACE).grace,
             BTreeMap::from([(hash(4), 500 + GRACE)])
@@ -495,9 +511,11 @@ mod tests {
                 ])
                 .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
-            Ev::Fact(info, offset, ts) => state.fact(info.clone(), *offset, *ts),
-            Ev::Deploy(endpoint, system, offset, ts) => {
-                state.deploy(*endpoint, system.clone(), *offset, *ts);
+            Ev::Fact(info, offset, ts) => {
+                observe(state, info.clone(), *offset, *ts);
+            }
+            Ev::Deploy(endpoint, store_path, offset, ts) => {
+                state.deploy(*endpoint, store_path.clone(), *offset, *ts);
             }
         };
 
@@ -522,7 +540,7 @@ mod tests {
         // And what converged is the later publication, whatever order it
         // arrived in.
         for state in [&ordered, &shuffled] {
-            assert_eq!(state.info(&hash(3)).unwrap().signatures, ["second:3"]);
+            assert_eq!(state.fact(&hash(3)).unwrap().info.signatures, ["second:3"]);
         }
     }
 }

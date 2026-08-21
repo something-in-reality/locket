@@ -143,7 +143,7 @@ pub(crate) fn protect(
     })
 }
 
-/// Replays both topics to their heads, reads the fold in blob refs,
+/// Replays both topics to their heads, reads the fold in blob addresses,
 /// reconciles the persistent root tags against it, and returns every blob
 /// that must survive.
 ///
@@ -194,7 +194,7 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
     Ok(marks.keep)
 }
 
-/// What the mark phase concluded, in blob refs.
+/// What the mark phase concluded, in blob addresses.
 struct Marks {
     /// Every blob that must survive the sweep.
     keep: HashSet<Hash>,
@@ -205,13 +205,13 @@ struct Marks {
     /// A `root/…` tag on a blob no fact names belongs to work this replay is
     /// simply too old to see: an ingest whose facts landed after the replay was
     /// taken, or a replica that just arrived. Deleting it deletes bytes no host
-    /// can fetch back. An unparsable blob ref names no tag either way.
+    /// can fetch back. A fact naming no blob names no tag either way.
     known: HashSet<Hash>,
 }
 
 /// Returns what the mark phase concluded, read tolerantly.
 ///
-/// A deploy still awaiting its facts, or a fact whose blob ref is not a hash,
+/// A deploy still awaiting its facts, or a fact naming no blob,
 /// is warned about and skipped: it names no blob, so it protects none, and
 /// the sweep proceeds on what the log does say. Failing here instead would
 /// abort every sweep on every host for as long as the fact stood, and the
@@ -226,35 +226,22 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marks {
     for held in &live.held {
         warn!(
             endpoint = %held.endpoint,
-            system = %held.system,
+            store_path = %held.store_path,
             missing = held.missing.len(),
             "a deploy awaits facts — the sweep marks what the log names and no more"
         );
     }
-    let blob = |store_hash: &str| -> Option<Hash> {
-        let info = state.info(store_hash)?;
-        match index::blob_ref(&info.blob_hash) {
-            Ok(hash) => Some(hash),
-            Err(e) => {
-                warn!(
-                    store_hash,
-                    error = format!("{e:#}"),
-                    "a fact's blob ref names no blob — nothing of it to keep"
-                );
-                None
-            }
-        }
-    };
-    let rooted: BTreeSet<Hash> = live.rooted.iter().filter_map(|hash| blob(hash)).collect();
+    let rooted: BTreeSet<Hash> = live
+        .rooted
+        .iter()
+        .filter_map(|hash| state.blob(hash))
+        .collect();
     let mut keep: HashSet<Hash> = rooted.iter().copied().collect();
-    keep.extend(live.grace.keys().filter_map(|hash| blob(hash)));
+    keep.extend(live.grace.keys().filter_map(|hash| state.blob(hash)));
     Marks {
         keep,
         rooted,
-        known: state
-            .blobs()
-            .filter_map(|blob| index::blob_ref(blob).ok())
-            .collect(),
+        known: state.blobs().collect(),
     }
 }
 

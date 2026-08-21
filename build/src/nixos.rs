@@ -247,7 +247,7 @@ mod tests {
             packages: BTreeSet::new(),
             files: vec![lock::spec::File {
                 src,
-                dst: "/etc/motd".into(),
+                path: "/etc/motd".into(),
                 owner: "root",
                 group: "root",
                 dirs: Vec::new(),

@@ -191,7 +191,7 @@ impl Cluster {
                     .sealed
                     .get(host)
                     .with_context(|| format!("`{}` is not sealed for `{host}`", file.src))?;
-                Ok((file.dst.clone(), self.read_sealed(hash)?))
+                Ok((file.path.clone(), self.read_sealed(hash)?))
             })
             .collect()
     }

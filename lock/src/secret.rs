@@ -87,7 +87,7 @@ fn sealed<'a>(host: &'a Host, selections: &'a Selections) -> impl Iterator<Item 
             walked
                 .files
                 .iter()
-                .filter(move |file| file.secret && places(root, file.path.tree(), carried))
+                .filter(move |file| file.secret && places(root, file.destination.tree(), carried))
                 .map(|file| file.src.as_str())
         })
 }

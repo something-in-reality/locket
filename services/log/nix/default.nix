@@ -33,6 +33,20 @@ in
 {
   # The log is durable truth, so its data directory is the only state here that
   # cannot be re-derived. DynamicUser puts StateDirectory under /var/lib/private.
+  #
+  # A schema break is therefore an operational step. `belmont.v1` retires a
+  # field number rather than reusing it, so a reader skips what it predates —
+  # but a record written under a field whose meaning has since moved is a
+  # record no belmont may read. Wipe the directory before landing one:
+  #
+  #   systemctl stop belmont-log
+  #   rm -rf /var/lib/private/belmont-log
+  #   systemctl start belmont-log
+  #
+  # Every reader replays from the head and commits no position, so the fleet
+  # re-derives what it lost and the builder republishes on its next poll.
+  # `PathInfo.blob` moving from field 8 to field 9 is such a break: the log
+  # this belmont reads must have been wiped since the belmont before it.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
   # The broker's account, generated at start. Its own unit, because systemd

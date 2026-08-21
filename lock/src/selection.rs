@@ -46,8 +46,9 @@ pub struct Selection {
 pub struct Placement {
     /// The file's path in the data repo.
     pub src: String,
-    /// Where the tree says the bytes go.
-    pub path: Destination,
+    /// Where the tree says the bytes go, before a `~` is expanded onto the
+    /// users that carry it.
+    pub destination: Destination,
     /// A sealed file: its `src` bytes are sealed in the closure, and
     /// activation opens them into tmpfs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

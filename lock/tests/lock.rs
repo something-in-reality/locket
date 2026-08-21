@@ -193,7 +193,7 @@ fn lock_states_the_walk() {
     );
     assert_eq!(shell.packages, ["eza", "zsh"]);
     assert_eq!(shell.files.len(), 1);
-    assert_eq!(shell.files[0].path.to_string(), "~/.zshrc");
+    assert_eq!(shell.files[0].destination.to_string(), "~/.zshrc");
     assert!(!shell.files[0].secret);
 
     // The convention is features/' own, and a placement's suffix comes off
@@ -210,10 +210,10 @@ fn lock_states_the_walk() {
         sealed.src,
         "settings/tuning/root/var/lib/secrets/token.secret"
     );
-    assert_eq!(sealed.path.to_string(), "/var/lib/secrets/token");
+    assert_eq!(sealed.destination.to_string(), "/var/lib/secrets/token");
     // A destination reads back from the string it renders to.
     assert_eq!(
-        sealed.path,
+        sealed.destination,
         "/var/lib/secrets/token".parse::<Destination>().unwrap()
     );
 }
@@ -299,11 +299,11 @@ fn fixture_states_the_build_input_of_each_host() {
     for (host, digest) in [
         (
             "dev-3",
-            "blake3-1c261284e9d270171eddadb9916617ed4408aeccfbe34f5b9718dff8808ce3bc",
+            "blake3-344e642970e0689a667e60fca99443670ebc6bca9b26f960c629a6e0a16027ec",
         ),
         (
             "local-server",
-            "blake3-d119ead0a504e75ce82671da6df2bee9d3c5763bf3cc4e7b2d7e1ba5ee6ae0d0",
+            "blake3-9729c53f70f7c3092209dc14dabfabf53174cf71702105276b81067db01bcdd5",
         ),
     ] {
         assert_eq!(
@@ -454,7 +454,7 @@ fn spec_is_the_composition() {
         .iter()
         .find(|f| f["src"] == "features/shell/zsh/home/.zshrc")
         .expect("the placed .zshrc");
-    assert_eq!(zshrc["dst"], "/home/dyl/.zshrc");
+    assert_eq!(zshrc["path"], "/home/dyl/.zshrc");
     assert_eq!(zshrc["owner"], "dyl");
     assert_eq!(zshrc["group"], "users");
 
@@ -462,7 +462,7 @@ fn spec_is_the_composition() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["dst"] == "/home/dyl/.config/git/credentials")
+        .find(|f| f["path"] == "/home/dyl/.config/git/credentials")
         .expect("the placed credentials");
     assert_eq!(credentials["secret"], true);
     assert_eq!(
