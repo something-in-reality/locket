@@ -94,7 +94,7 @@ impl State {
             Err(e) => {
                 warn!(
                     offset = envelope.offset,
-                    error = %format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "a Build names no digest"
                 );
                 return;
@@ -125,7 +125,7 @@ impl State {
             Err(e) => {
                 warn!(
                     offset = envelope.offset,
-                    error = %format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "a Deploy names no digest"
                 );
                 return;

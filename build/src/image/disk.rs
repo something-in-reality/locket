@@ -4,15 +4,17 @@
 //! coming out.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+
 use std::os::unix::fs::FileExt;
 
-use anyhow::{Context, Result, bail};
+use fs_err::File;
 use gpt::{GptConfig, disk::LogicalBlockSize, mbr::ProtectiveMBR, partition_types};
 use uuid::Uuid;
 
 use protocol::Partition;
+
+use crate::error::{Error, Result};
 
 /// The logical block every offset in the table counts.
 const SECTOR: u64 = 512;
@@ -64,11 +66,11 @@ pub(super) fn place<'a>(sized: &[(&'a Partition, u64)]) -> (Vec<Placed<'a>>, u64
 /// host assembled twice is one image and a content-addressed name names one
 /// thing. systemd-repart derives its own from a seed for the same reason.
 pub(super) fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()> {
-    let blocks = file.metadata().context("measuring the disk")?.len() / SECTOR;
+    let blocks = file.metadata()?.len() / SECTOR;
     let mut device = file;
     ProtectiveMBR::with_lb_size(u32::try_from(blocks - 1).unwrap_or(u32::MAX))
         .overwrite_lba0(&mut device)
-        .context("writing the protective MBR")?;
+        .map_err(Error::assembly("writing the protective mbr"))?;
 
     let entries = placed
         .iter()
@@ -92,18 +94,22 @@ pub(super) fn table(file: &File, host: &str, placed: &[Placed<'_>]) -> Result<()
         .writable(true)
         .logical_block_size(LogicalBlockSize::Lb512)
         .create_from_device(file, Some(guid(host, "disk")))
-        .context("opening the disk")?;
+        .map_err(Error::assembly("opening the disk"))?;
     disk.update_partitions(entries)
-        .context("laying the partition table")?;
-    disk.write().context("writing the partition table")?;
+        .map_err(Error::assembly("laying the partition table"))?;
+    disk.write()
+        .map_err(Error::assembly("writing the partition table"))?;
     Ok(())
 }
 
 /// Returns a repart size in bytes, read in systemd's spelling: `1G` is
 /// 1024³ bytes.
 pub(super) fn bytes(size: &str) -> Result<u64> {
-    let refused =
-        || format!("expected a repart size such as `4096`, `512M` or `1G`, found `{size}`");
+    let refused = || {
+        Error::declared(format!(
+            "expected a repart size such as `4096`, `512M` or `1G`, found `{size}`"
+        ))
+    };
     let scale = |unit: char| match unit.to_ascii_uppercase() {
         'B' => Some(1),
         'K' => Some(1u64 << 10),
@@ -114,7 +120,7 @@ pub(super) fn bytes(size: &str) -> Result<u64> {
     };
     let (count, scale) = match size.chars().next_back() {
         Some(unit) if unit.is_ascii_alphabetic() => {
-            (&size[..size.len() - 1], scale(unit).with_context(refused)?)
+            (&size[..size.len() - 1], scale(unit).ok_or_else(refused)?)
         }
         _ => (size, 1),
     };
@@ -122,14 +128,14 @@ pub(super) fn bytes(size: &str) -> Result<u64> {
         .parse::<u64>()
         .ok()
         .and_then(|count| count.checked_mul(scale))
-        .with_context(refused)
+        .ok_or_else(refused)
 }
 
 /// A window on the disk: one partition's bytes, addressed from zero and
 /// bounded, so a filesystem written into it cannot reach past its partition.
 #[derive(Debug)]
 pub(super) struct Region<'a> {
-    file: &'a File,
+    file: &'a std::fs::File,
     start: u64,
     size: u64,
     at: u64,
@@ -137,7 +143,10 @@ pub(super) struct Region<'a> {
 
 impl<'a> Region<'a> {
     /// Returns the window of `size` bytes starting at `start` of `file`.
-    pub(super) fn new(file: &'a File, start: u64, size: u64) -> Self {
+    ///
+    /// The handle is the raw one: a region is addressed positionally, so a
+    /// refusal here names an offset and never a path.
+    pub(super) fn new(file: &'a std::fs::File, start: u64, size: u64) -> Self {
         Region {
             file,
             start,
@@ -204,7 +213,11 @@ fn kind(name: &str) -> Result<partition_types::Type> {
     Ok(match name {
         "esp" => partition_types::EFI,
         "linux-generic" => partition_types::LINUX_FS,
-        other => bail!("expected the partition type `esp` or `linux-generic`, found `{other}`"),
+        other => {
+            return Err(Error::declared(format!(
+                "expected the partition type `esp` or `linux-generic`, found `{other}`"
+            )));
+        }
     })
 }
 

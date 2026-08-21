@@ -7,7 +7,6 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 # The events channel iggy's `Client::subscribe_events` is typed with.
 async-broadcast = "0.7"
 async-stream = "0.3"
@@ -29,6 +28,7 @@ mesh = { path = "../../mesh" }
 prost.workspace = true
 protocol.workspace = true
 tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zeroize.workspace = true

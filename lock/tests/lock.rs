@@ -1,7 +1,7 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
 //! lock and build inputs authoring writes from it are committed beside it.
 //! Every test here goes through the public surface: `Cluster`, build,
-//! `Cluster::lock`, `Cluster::sealed`, `Display`, `Eq`, `spec`/`input`/
+//! `Cluster::lock`, `Cluster::sealed`, `render`, `Eq`, `spec`/`input`/
 //! `to_input`, `digest`, `to_topology` and `audience`, which is the whole of
 //! what a consumer sees. `BLESS=1` re-authors the committed build inputs;
 //! `cluster.lock` and the blobs beside it are the secrets suite's to write,
@@ -13,8 +13,17 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Seed};
 use lock::{
-    Belmont, Cluster, Destination, Hash, Lock, Nixpkgs, Pins, Resolutions, Rev, Root, RootName,
+    Belmont, Cluster, Destination, Error, Hash, Lock, Nixpkgs, Pins, Resolutions, Rev, Root,
+    RootName,
 };
+
+// A refusal and its causes, as `tracing` renders one.
+fn chain(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
 
 // The root of trust the fixture is minted from. Fixed, so the cards the
 // committed lock carries are stable; a seed's one entry is a file, and this
@@ -124,7 +133,7 @@ fn sealed() -> BTreeMap<String, BTreeMap<Name, Hash>> {
 
 // A scratch repo whose `cluster.lock` is `text`, read back through the one
 // verification: the only way into a `Lock` that authoring did not write.
-fn reread(text: &str) -> anyhow::Result<Lock> {
+fn reread(text: &str) -> Result<Lock, Error> {
     let repo = scratch();
     write(repo.path(), "clusters/dev/cluster.lock", text.as_bytes());
     open(&repo.path().join("clusters/dev")).lock()
@@ -178,7 +187,7 @@ fn committed_documents_are_what_authoring_writes() {
 #[test]
 fn lock_survives_its_own_rendering() {
     let lock = author(&fixture());
-    let rendered = lock.to_string();
+    let rendered = lock.render().expect("the lock renders");
     assert_eq!(reread(&rendered).expect("the rendering reads back"), lock);
     for line in [
         "version = 1",
@@ -250,7 +259,7 @@ fn selections_hash_is_its_content() {
         hash(&after, Root::Settings, "tuning"),
         "a selection's hash covers that selection"
     );
-    let err = format!("{:#}", cluster.lock().unwrap_err());
+    let err = chain(&cluster.lock().unwrap_err());
     assert!(
         err.contains("is not the lock this declaration and tree author"),
         "{err}"
@@ -401,7 +410,7 @@ fn lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
         (
             "an absent blob",
             (|path: &Path| fs::remove_file(path).expect("removing the blob")) as fn(&Path),
-            "no blob is committed",
+            "No such file or directory",
         ),
         (
             "a damaged blob",
@@ -419,9 +428,12 @@ fn lock_whose_blob_is_absent_or_damaged_refuses_to_verify() {
             .path();
         damage(&blob);
 
-        let err = format!("{:#}", cluster.lock().expect_err(context));
+        let err = chain(&cluster.lock().expect_err(context));
         assert!(err.contains(named), "{context}: {err}");
-        assert!(err.contains("the lock seals"), "{context}: {err}");
+        assert!(
+            err.contains(&blob.display().to_string()),
+            "{context}: {err}"
+        );
     }
 }
 
@@ -438,8 +450,9 @@ fn blob_reads_back_by_its_address() {
             assert_eq!(Hash::new(&bytes), *hash, "{}", secret.src);
         }
     }
-    let err = format!("{:#}", cluster.sealed(Hash::new(b"nothing")).unwrap_err());
-    assert!(err.contains("no blob is committed at"), "{err}");
+    let err = chain(&cluster.sealed(Hash::new(b"nothing")).unwrap_err());
+    assert!(err.contains("No such file or directory"), "{err}");
+    assert!(err.contains("/secrets/blake3-"), "{err}");
 }
 
 #[test]
@@ -476,7 +489,7 @@ fn host_without_a_card_names_the_seed_that_mints_one() {
         .as_bytes(),
     );
 
-    let err = format!("{:#}", Lock::build(&cluster, resolutions).unwrap_err());
+    let err = chain(&Lock::build(&cluster, resolutions).unwrap_err());
     assert!(err.contains("dev-4"), "{err}");
     assert!(err.contains("identity card"), "{err}");
 }
@@ -588,12 +601,12 @@ fn destination_placed_twice_is_refused() {
         "features/base/home/.zshrc",
         b"export EDITOR=vi\n",
     );
-    let err = format!("{:#}", author_err(&cluster));
+    let err = chain(&author_err(&cluster));
     assert!(err.contains("/home/dyl/.zshrc"), "{err}");
     assert!(err.contains("expected one source"), "{err}");
 }
 
-fn author_err(cluster: &Cluster) -> anyhow::Error {
+fn author_err(cluster: &Cluster) -> Error {
     Lock::build(cluster, resolutions(cluster)).expect_err("build refuses")
 }
 
@@ -612,7 +625,7 @@ fn selection_no_root_holds_is_refused() {
             )
             .as_bytes(),
     );
-    let err = format!("{:#}", author_err(&cluster));
+    let err = chain(&author_err(&cluster));
     assert!(err.contains("`ghost`"), "{err}");
     assert!(err.contains("features/"), "{err}");
     assert!(err.contains("host `dev-3`"), "{err}");
@@ -622,7 +635,7 @@ fn selection_no_root_holds_is_refused() {
 // does a lock another grammar version wrote.
 #[test]
 fn grammar_refuses_what_it_does_not_name() {
-    let rendered = author(&fixture()).to_string();
+    let rendered = author(&fixture()).render().expect("the lock renders");
     for (context, patched, named) in [
         (
             "an unknown key",
@@ -655,7 +668,7 @@ fn grammar_refuses_what_it_does_not_name() {
             "expected a user name",
         ),
     ] {
-        let err = format!("{:#}", reread(&patched).expect_err(context));
+        let err = chain(&reread(&patched).expect_err(context));
         assert!(err.contains(named), "{context}: {err}");
     }
 }

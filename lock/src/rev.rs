@@ -4,8 +4,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
 
 /// The characters an object id is written in.
 ///
@@ -21,27 +22,37 @@ pub struct Rev([u8; LEN / 2]);
 
 impl Rev {
     /// Returns the object id itself.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8; LEN / 2] {
         &self.0
     }
 }
 
 impl FromStr for Rev {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is not forty lowercase hex characters.
     fn from_str(text: &str) -> Result<Self> {
         let mut bytes = [0u8; LEN / 2];
         let lowercase = !text.bytes().any(|b| b.is_ascii_uppercase());
         if !lowercase || hex::decode_to_slice(text, &mut bytes).is_err() {
-            bail!("expected {LEN} lowercase hex characters, found `{text}`");
+            return Err(Error::Value {
+                expected: "forty lowercase hex characters",
+                found: text.to_owned(),
+            });
         }
         Ok(Rev(bytes))
     }
 }
 
 impl TryFrom<String> for Rev {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is not forty lowercase hex characters.
     fn try_from(text: String) -> Result<Self> {
         text.parse()
     }

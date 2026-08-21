@@ -7,8 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use lock::Hash;
+
+use crate::error::{Error, Result};
 
 use crate::{Closure, Options};
 
@@ -28,13 +29,17 @@ impl Uki {
     /// closure itself was realised with.
     ///
     /// It is the same evaluation, so the cmdline names that closure's toplevel.
+    /// # Errors
+    ///
+    /// [`Error::Realised`](crate::Error::Realised) when the attribute holds
+    /// no single `.efi`, and whatever realising it refuses with.
     pub async fn build(closure: &Closure, options: &Options) -> Result<Self> {
         Self::read(efi(closure.attribute(UKI, options).await?.path())?)
     }
 
     /// Reads the UKI at `path`, addressed by its bytes.
     pub(crate) fn read(path: PathBuf) -> Result<Self> {
-        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = fs_err::read(&path)?;
         Ok(Uki {
             digest: Hash::new(&bytes),
             path,
@@ -42,6 +47,7 @@ impl Uki {
     }
 
     /// Returns the UKI file itself.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -50,6 +56,7 @@ impl Uki {
     ///
     /// Every host of one system shares it, which is the generic image
     /// made visible in its name.
+    #[must_use]
     pub fn digest(&self) -> Hash {
         self.digest
     }
@@ -58,19 +65,18 @@ impl Uki {
 /// Returns the UKI inside the realised attribute: `system.build.uki` is a
 /// directory holding exactly one `.efi`, named by nixpkgs.
 fn efi(dir: &Path) -> Result<PathBuf> {
-    let found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading the uki {}", dir.display()))?
+    let found: Vec<PathBuf> = fs_err::read_dir(dir)?
         .map(|entry| Ok(entry?.path()))
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .filter(|path| path.extension().is_some_and(|ext| ext == "efi"))
         .collect();
     let [uki] = found.as_slice() else {
-        bail!(
+        return Err(Error::realised(format!(
             "expected one `.efi` in {}, found {}",
             dir.display(),
             found.len()
-        )
+        )));
     };
     Ok(uki.clone())
 }
@@ -87,10 +93,10 @@ mod tests {
         let err = efi(dir.path()).unwrap_err().to_string();
         assert!(err.contains("expected one `.efi`"), "{err}");
 
-        std::fs::write(dir.path().join("nixos.efi"), b"pe").unwrap();
+        fs_err::write(dir.path().join("nixos.efi"), b"pe").unwrap();
         assert_eq!(efi(dir.path()).unwrap(), dir.path().join("nixos.efi"));
 
-        std::fs::write(dir.path().join("other.efi"), b"pe").unwrap();
+        fs_err::write(dir.path().join("other.efi"), b"pe").unwrap();
         assert!(efi(dir.path()).is_err());
     }
 }

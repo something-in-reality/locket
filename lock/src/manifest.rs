@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
 use identity::Name;
 use serde::Deserialize;
 
 use crate::cluster::MANIFEST;
+use crate::error::{Error, Result};
 use crate::host::{Location, Selects, UserName};
 use crate::secret::places;
 use crate::service;
@@ -249,13 +249,15 @@ impl Manifest {
     /// Reads the declaration in `dir`, the cluster directory.
     pub(crate) fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(MANIFEST);
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        Manifest::parse(&text).with_context(|| path.display().to_string())
+        let text = fs_err::read_to_string(&path)?;
+        Manifest::parse(&path, &text)
     }
 
-    fn parse(text: &str) -> Result<Self> {
-        let manifest: Manifest = toml::from_str(text).context("parsing cluster manifest")?;
+    fn parse(path: &Path, text: &str) -> Result<Self> {
+        let manifest: Manifest = toml::from_str(text).map_err(|source| Error::Toml {
+            path: path.to_owned(),
+            source,
+        })?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -271,22 +273,28 @@ impl Manifest {
     /// fields.
     fn validate(&self) -> Result<()> {
         if self.apps.is_some() {
-            bail!("[apps] is not implemented");
+            return Err(Error::declared("[apps] is not implemented"));
         }
         if self.cluster.app_services.is_some() {
-            bail!("[cluster.app-services] is not implemented");
+            return Err(Error::declared("[cluster.app-services] is not implemented"));
         }
         if self.cluster.relay.is_some() {
-            bail!("[cluster] relay is not implemented");
+            return Err(Error::declared("[cluster] relay is not implemented"));
         }
         if self.cluster.nixpkgs.trim().is_empty() {
-            bail!("expected a nixpkgs branch in [cluster], found an empty value");
+            return Err(Error::declared(
+                "expected a nixpkgs branch in [cluster], found an empty value",
+            ));
         }
         if self.cluster.repo.trim().is_empty() {
-            bail!("expected a data repo git url in [cluster], found an empty value");
+            return Err(Error::declared(
+                "expected a data repo git url in [cluster], found an empty value",
+            ));
         }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
-            bail!("expected at least one host in cluster.toml, found none");
+            return Err(Error::declared(
+                "expected at least one host in cluster.toml, found none",
+            ));
         }
         if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
             self.embedded
@@ -294,49 +302,57 @@ impl Manifest {
                 .contains_key(h.as_str())
                 .then_some(h.as_str())
         }) {
-            bail!(
+            return Err(Error::declared(format!(
                 "expected `{name}` in one host table, found it in both [nixos.hosts] and \
                  [embedded.hosts]"
-            );
+            )));
         }
         if let Some(object) = &self.cluster.services.object {
             if object.grace_days == 0 {
-                bail!("expected [cluster.services.object] `grace-days` above 0, found 0");
+                return Err(Error::declared(
+                    "expected [cluster.services.object] `grace-days` above 0, found 0",
+                ));
             }
             if object.grace_days > GRACE_DAYS_MAX {
-                bail!(
+                return Err(Error::declared(format!(
                     "expected [cluster.services.object] `grace-days` of at most \
                      {GRACE_DAYS_MAX}, found {}",
                     object.grace_days
-                );
+                )));
             }
         }
         for (service, hosts) in self.declared_services() {
             if hosts.is_empty() {
-                bail!("expected at least one host for service `{service}`, found none");
+                return Err(Error::declared(format!(
+                    "expected at least one host for service `{service}`, found none"
+                )));
             }
             if !service.replicated() && hosts.len() > 1 {
-                bail!(
+                return Err(Error::declared(format!(
                     "multiple hosts for {service} is not implemented, found {} hosts",
                     hosts.len()
-                );
+                )));
             }
             if let Some(dup) = first_duplicate(hosts.iter().map(Name::as_str)) {
-                bail!("expected each host once for service `{service}`, found `{dup}` twice");
+                return Err(Error::declared(format!(
+                    "expected each host once for service `{service}`, found `{dup}` twice"
+                )));
             }
             for host in hosts {
                 if !self.nixos.hosts.contains_key(host.as_str()) {
-                    bail!(
+                    return Err(Error::declared(format!(
                         "service `{service}` names host `{host}` and [nixos.hosts] declares no \
                          such host"
-                    );
+                    )));
                 }
             }
         }
         for (host, decl) in &self.nixos.hosts {
             for root in Root::ALL {
                 if let Some(dup) = first_duplicate(decl.names(root).map(RootName::as_str)) {
-                    bail!("host `{host}`: expected each name once in {root}, found `{dup}` twice");
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected each name once in {root}, found `{dup}` twice"
+                    )));
                 }
             }
         }
@@ -348,6 +364,20 @@ impl Manifest {
 mod tests {
     use super::*;
     use crate::Provider;
+
+    /// Parses a declaration as [`Manifest::read`] does, naming the file the
+    /// grammar is written in.
+    fn parse(text: &str) -> Result<Manifest> {
+        Manifest::parse(Path::new(MANIFEST), text)
+    }
+
+    /// A refusal and its causes, as `tracing` renders one.
+    fn chain(error: &Error) -> String {
+        std::iter::successors(Some(error as &dyn std::error::Error), |e| e.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ")
+    }
 
     // The grammar's own example, in the 1.1 multi-line inline style the
     // cluster file is written in.
@@ -380,7 +410,7 @@ mod tests {
 
     #[test]
     fn grammar_parses_its_own_example() {
-        let m = Manifest::parse(CLUSTER).unwrap();
+        let m = parse(CLUSTER).unwrap();
         assert_eq!(m.cluster.nixpkgs, "nixos-unstable");
         let host = &m.nixos.hosts["dev-3"];
         assert_eq!(host.architecture.linux_system(), "aarch64-linux");
@@ -394,7 +424,7 @@ mod tests {
 
     #[test]
     fn cloud_host_is_a_tagged_table() {
-        let m = Manifest::parse(
+        let m = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -429,7 +459,7 @@ mod tests {
 
     #[test]
     fn nested_feature_path_is_refused_by_the_named_group_rule() {
-        let err = Manifest::parse(
+        let err = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -441,8 +471,8 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("top-level only"), "{err}");
+        let err = chain(&err);
+        assert!(err.contains("a top-level selection name"), "{err}");
         assert!(err.contains("unnamed set"), "{err}");
     }
 
@@ -451,9 +481,8 @@ mod tests {
     #[test]
     fn reserved_slots_parse_and_refuse() {
         let refusal = |body: &str| {
-            format!(
-                "{:#}",
-                Manifest::parse(&format!(
+            chain(
+                &parse(&format!(
                     r#"
                     [cluster]
                     nixpkgs = "nixos-unstable"
@@ -464,7 +493,7 @@ mod tests {
                     architecture = "aarch64"
                     "#
                 ))
-                .unwrap_err()
+                .unwrap_err(),
             )
         };
         for (body, named) in [
@@ -491,7 +520,7 @@ mod tests {
             "architecture = \"x86_64-linux\"",
         ] {
             assert!(
-                Manifest::parse(&format!(
+                parse(&format!(
                     r#"
                     [cluster]
                     nixpkgs = "nixos-unstable"
@@ -510,11 +539,11 @@ mod tests {
 
     #[test]
     fn cluster_states_its_pin_and_its_remote() {
-        let m = Manifest::parse(CLUSTER).unwrap();
+        let m = parse(CLUSTER).unwrap();
         assert_eq!(m.cluster.repo, "https://github.com/012-dev/fixture.git");
         for body in ["repo = \" \"", "nixpkgs = \"\""] {
             assert!(
-                Manifest::parse(&format!(
+                parse(&format!(
                     r#"
                     [cluster]
                     nixpkgs = "nixos-unstable"
@@ -536,7 +565,7 @@ mod tests {
     // configure.
     #[test]
     fn embedded_host_parses_and_selects_nothing() {
-        let m = Manifest::parse(
+        let m = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -553,7 +582,7 @@ mod tests {
         .unwrap();
         assert_eq!(m.embedded.hosts["esp32-1"].architecture, "xtensa");
 
-        let err = Manifest::parse(
+        let err = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -563,16 +592,15 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("features"), "{err:#}");
+        assert!(chain(&err).contains("features"), "{}", chain(&err));
     }
 
     // A root-owned file is placed by absolute path, which renders with root's
     // own ownership, so the declaration refuses the name where it is written.
     #[test]
     fn root_is_no_user_a_host_declares() {
-        let err = format!(
-            "{:#}",
-            Manifest::parse(
+        let err = chain(
+            &parse(
                 r#"
                 [cluster]
                 nixpkgs = "nixos-unstable"
@@ -581,16 +609,16 @@ mod tests {
                 location = "metal"
                 architecture = "aarch64"
                 users = ["root"]
-                "#
+                "#,
             )
-            .unwrap_err()
+            .unwrap_err(),
         );
         assert!(err.contains("expected a user name, found `root`"), "{err}");
     }
 
     #[test]
     fn name_cannot_sit_in_both_categories() {
-        let err = Manifest::parse(
+        let err = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -604,12 +632,12 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("both"), "{err:#}");
+        assert!(chain(&err).contains("both"), "{}", chain(&err));
     }
 
     #[test]
     fn service_must_name_a_declared_host() {
-        let err = Manifest::parse(
+        let err = parse(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
@@ -622,7 +650,7 @@ mod tests {
             "#,
         )
         .unwrap_err();
-        assert!(format!("{err:#}").contains("ghost"), "{err:#}");
+        assert!(chain(&err).contains("ghost"), "{}", chain(&err));
     }
 
     #[test]
@@ -644,13 +672,14 @@ mod tests {
                 "#
             )
         };
-        let err = Manifest::parse(&cluster(r#"log = { hosts = ["a", "b"] }"#)).unwrap_err();
+        let err = parse(&cluster(r#"log = { hosts = ["a", "b"] }"#)).unwrap_err();
         assert!(
-            format!("{err:#}").contains("multiple hosts for log"),
-            "{err:#}"
+            chain(&err).contains("multiple hosts for log"),
+            "{}",
+            chain(&err)
         );
 
-        let m = Manifest::parse(&cluster(
+        let m = parse(&cluster(
             r#"object = { hosts = ["a", "b"], grace-days = 30 }"#,
         ))
         .unwrap();
@@ -689,10 +718,10 @@ mod tests {
                 "at most 3650",
             ),
         ] {
-            let err = format!("{:#}", Manifest::parse(&cluster(object)).unwrap_err());
+            let err = chain(&parse(&cluster(object)).unwrap_err());
             assert!(err.contains(named), "{err}");
         }
-        assert!(Manifest::parse(&cluster(r#"{ hosts = ["a"], grace-days = 3650 }"#)).is_ok());
+        assert!(parse(&cluster(r#"{ hosts = ["a"], grace-days = 3650 }"#)).is_ok());
     }
 
     // A host's name becomes its `networking.hostName`, so the declaration
@@ -700,7 +729,7 @@ mod tests {
     #[test]
     fn host_name_is_the_label_identity_holds_it_to() {
         let name = |host: &str| {
-            Manifest::parse(&format!(
+            parse(&format!(
                 r#"
                 [cluster]
                 nixpkgs = "nixos-unstable"
@@ -712,7 +741,7 @@ mod tests {
             ))
         };
         assert!(name(&"a".repeat(63)).is_ok());
-        let err = format!("{:#}", name(&"a".repeat(64)).unwrap_err());
+        let err = chain(&name(&"a".repeat(64)).unwrap_err());
         assert!(err.contains("DNS label"), "{err}");
     }
 }

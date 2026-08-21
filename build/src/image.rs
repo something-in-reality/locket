@@ -14,15 +14,15 @@ mod esp;
 mod pool;
 mod uki;
 
-use std::fs::OpenOptions;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use fs_err::OpenOptions;
+use fs_err::os::unix::fs::OpenOptionsExt;
 use lock::Hash;
 use protocol::{Credential, Label, Layout, Partition};
 
 use crate::Artifact;
+use crate::error::{Error, Result};
 
 pub use uki::Uki;
 
@@ -69,13 +69,20 @@ pub struct Image {
 
 impl Image {
     /// Assembles `parts` into a disk at `out`, shaped by `layout`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`](crate::Error::Declared) when the layout carries no
+    /// partition for a part, [`Error::Realised`](crate::Error::Realised) when
+    /// a part does not fit, and [`Error::Assembly`](crate::Error::Assembly)
+    /// when a filesystem does not take what is written into it.
     pub async fn assemble(layout: &Layout, parts: &Parts<'_>, out: &Path) -> Result<Self> {
         let section = layout.partition(Label::Pool);
         if parts.closure.is_some() && section.is_none() {
-            bail!(
+            return Err(Error::declared(format!(
                 "expected a `{}` partition to carry the closure, found none",
                 Label::Pool
-            );
+            )));
         }
         let prepared = match (parts.closure, section) {
             (Some(closure), Some(section)) => Some(pool::prepare(closure, section).await?),
@@ -99,11 +106,13 @@ impl Image {
     }
 
     /// Returns the assembled disk.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Returns what this image is called wherever it is stored.
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -126,13 +135,11 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(out)
-        .with_context(|| format!("creating {}", out.display()))?;
-    file.set_len(total)
-        .with_context(|| format!("sizing {} to {total} bytes", out.display()))?;
+        .open(out)?;
+    file.set_len(total)?;
 
     for part in &placed {
-        let mut region = disk::Region::new(&file, part.start, part.size);
+        let mut region = disk::Region::new(file.file(), part.start, part.size);
         match part.section.label {
             Label::Esp => esp::write(&mut region, part.section, parts.uki, parts.credential)?,
             Label::Pool => pool::write(
@@ -144,8 +151,7 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
 
     let host = format!("{}/{}", parts.credential.cluster, parts.credential.host);
     disk::table(&file, &host, &placed)?;
-    file.sync_all()
-        .with_context(|| format!("flushing {}", out.display()))
+    Ok(file.sync_all()?)
 }
 
 /// Returns the name an image is stored under: the cluster and host it
@@ -159,10 +165,10 @@ fn name(uki: Hash, cluster: &str, host: &str) -> Result<String> {
         hex::encode(&uki.as_bytes()[..NAMED])
     );
     if name.len() > MAX_LEN {
-        bail!(
+        return Err(Error::declared(format!(
             "expected an image name of at most {MAX_LEN} characters, found {} in `{name}`",
             name.len()
-        );
+        )));
     }
     Ok(name)
 }
@@ -189,9 +195,12 @@ fn sizes<'a>(layout: &'a Layout, pool: Option<&Path>) -> Result<Vec<(&'a Partiti
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::fs::{self, File};
     use std::io::Read as _;
-    use std::os::unix::fs::{FileExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
+
+    use fs_err::os::unix::fs::FileExt;
+
+    use fs_err::{self as fs, File};
 
     use gpt::partition_types;
     use identity::{Host, Seed};
@@ -246,7 +255,7 @@ mod tests {
             .expect("the disk carries an esp");
         let file = File::open(image).unwrap();
         let region = disk::Region::new(
-            &file,
+            file.file(),
             part.first_lba * SECTOR,
             (part.last_lba - part.first_lba + 1) * SECTOR,
         );
@@ -512,20 +521,18 @@ mod tests {
         let mut esp = Layout::declared().partition(Label::Esp).unwrap().clone();
         esp.size_min_bytes = None;
         layout.partitions.insert("10-esp".into(), esp);
-        let err = format!(
-            "{:#}",
-            Image::assemble(
-                &layout,
-                &Parts {
-                    uki: &uki(dir.path(), 0x8664),
-                    credential: &credential("dev-3"),
-                    closure: None,
-                },
-                &dir.path().join("disk.raw"),
-            )
-            .await
-            .unwrap_err()
-        );
+        let err = Image::assemble(
+            &layout,
+            &Parts {
+                uki: &uki(dir.path(), 0x8664),
+                credential: &credential("dev-3"),
+                closure: None,
+            },
+            &dir.path().join("disk.raw"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("no minimum size"), "{err}");
     }
 
@@ -541,20 +548,18 @@ mod tests {
         for section in layout.partitions.values_mut() {
             section.size_min_bytes = Some("64M".into());
         }
-        let err = format!(
-            "{:#}",
-            Image::assemble(
-                &layout,
-                &Parts {
-                    uki: &uki_of(dir.path(), 0x8664, 65 << 20),
-                    credential: &credential("dev-3"),
-                    closure: None,
-                },
-                &dir.path().join("disk.raw"),
-            )
-            .await
-            .unwrap_err()
-        );
+        let err = Image::assemble(
+            &layout,
+            &Parts {
+                uki: &uki_of(dir.path(), 0x8664, 65 << 20),
+                credential: &credential("dev-3"),
+                closure: None,
+            },
+            &dir.path().join("disk.raw"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("into the esp"), "{err}");
     }
 

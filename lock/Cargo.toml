@@ -7,10 +7,11 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 # The selection hash: one call over the selection's paths and bytes, under a
 # derivation context of its own.
 blake3.workspace = true
+# The path an `io::Error` drops, folded back in where the read happens.
+fs-err.workspace = true
 # `Remote::head`: the remote's refs over `ls-refs`, no local repository.
 gix.workspace = true
 hex.workspace = true
@@ -20,6 +21,7 @@ proc.workspace = true
 serde.workspace = true
 # `to_spec` renders the document nix reads; the lock itself is TOML.
 serde_json.workspace = true
+thiserror.workspace = true
 toml.workspace = true
 walkdir.workspace = true
 

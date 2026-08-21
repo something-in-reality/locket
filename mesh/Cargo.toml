@@ -7,12 +7,12 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 # The workspace's one path to a key or an endpoint id; this crate names them
 # from there rather than publishing iroh's under its own roof.
 identity.workspace = true
 iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

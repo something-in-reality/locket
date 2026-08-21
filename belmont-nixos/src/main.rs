@@ -210,7 +210,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         object::Policy::new(
             object::dial(move || {
                 let dialer = gc_dialer.clone();
-                async move { dialer.dial().await }
+                async move { dialer.dial().await.map_err(Into::into) }
             }),
             config.retention(),
         ),
@@ -274,10 +274,16 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
                         peers_rx.clone(),
                     );
                     if let Err(e) = object::cache::serve(listener, cache).await {
-                        warn!(error = format!("{e:#}"), "the binary cache died; rebinding");
+                        warn!(
+                            error = &e as &dyn std::error::Error,
+                            "the binary cache died; rebinding"
+                        );
                     }
                 }
-                Err(e) => warn!(error = %e, "the binary cache cannot bind"),
+                Err(e) => warn!(
+                    error = &e as &dyn std::error::Error,
+                    "the binary cache cannot bind"
+                ),
             }
             tokio::time::sleep(backoff.after(started.elapsed())).await;
         }
@@ -328,11 +334,14 @@ async fn run_tasks(
             match index_dialer.dial().await {
                 Ok(log) => {
                     if let Err(e) = index_store.follow(&log).await {
-                        warn!(error = format!("{e:#}"), "the index fold died; re-deriving");
+                        warn!(
+                            error = &e as &dyn std::error::Error,
+                            "the index fold died; re-deriving"
+                        );
                     }
                 }
                 Err(e) => warn!(
-                    error = format!("{e:#}"),
+                    error = &*e as &dyn std::error::Error,
                     "the index fold cannot reach the log"
                 ),
             }
@@ -359,7 +368,7 @@ async fn run_tasks(
                 let started = std::time::Instant::now();
                 if let Err(e) = build_round(&builder_dialer, &builder).await {
                     warn!(
-                        error = format!("{e:#}"),
+                        error = &*e as &dyn std::error::Error,
                         "the builder round died; re-deriving"
                     );
                 }
@@ -382,5 +391,5 @@ async fn run_tasks(
 async fn build_round(dialer: &log::LogDialer, builder: &builder::Builder) -> Result<()> {
     let events = dialer.dial().await?;
     let publisher = dialer.dial().await?;
-    builder.follow(&events, publisher).await
+    Ok(builder.follow(&events, publisher).await?)
 }

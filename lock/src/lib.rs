@@ -28,10 +28,11 @@
 //!     let input = lock.to_input(name)?;
 //!     println!("{name}: {} bytes of build input", input.len());
 //! }
-//! # Ok::<(), anyhow::Error>(())
+//! # Ok::<(), lock::Error>(())
 //! ```
 
 mod cluster;
+mod error;
 mod hash;
 mod host;
 mod manifest;
@@ -47,11 +48,11 @@ mod tree;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use anyhow::{Context, Result, bail};
 use identity::{EndpointId, Name};
 use serde::{Deserialize, Serialize};
 
 pub use cluster::Cluster;
+pub use error::{Error, Result};
 pub use hash::Hash;
 use host::Selects;
 pub use host::{Host, Location, Provider, UserName};
@@ -83,10 +84,8 @@ pub const VERSION: u32 = 1;
 ///
 /// `Serialize` is withheld for the same reason in reverse: the committed
 /// rendering is a stable, human-diffable document with its own key order and
-/// column alignment, which serde's data model does not express, so [`Display`]
-/// writes it and is the one rendering there is.
-///
-/// [`Display`]: fmt::Display
+/// column alignment, which serde's data model does not express, so
+/// [`Lock::render`] writes it and is the one rendering there is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     version: u32,
@@ -137,6 +136,12 @@ impl Lock {
     ///
     /// The tree decides everything the resolutions do not, so two builds of one
     /// tree are one lock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when the declaration, the resolutions and the tree
+    /// do not answer for one another, and [`Error::Io`] when the tree does not
+    /// read.
     pub fn build(cluster: &Cluster, resolutions: Resolutions) -> Result<Self> {
         let manifest = cluster.manifest()?;
         let Resolutions {
@@ -154,12 +159,12 @@ impl Lock {
             .hosts
             .iter()
             .map(|(name, declared)| {
-                let identity = cards.get(name).copied().with_context(|| {
-                    format!(
+                let identity = cards.get(name).copied().ok_or_else(|| {
+                    Error::declared(format!(
                         "expected an identity card for host `{name}` in cluster `{}`, found \
                          none",
                         cluster.name()
-                    )
+                    ))
                 })?;
                 Ok((
                     name.clone(),
@@ -200,16 +205,20 @@ impl Lock {
     /// Interior to the crate: the public paths to a [`Lock`] are
     /// [`Lock::build`] and [`Cluster::lock`], so one in hand is authored
     /// or proven.
-    pub(crate) fn parse(text: &str) -> Result<Self> {
+    pub(crate) fn parse(path: &std::path::Path, text: &str) -> Result<Self> {
         let lock = toml::Deserializer::parse(text)
             .and_then(Document::deserialize)
-            .context("parsing the lock")?;
+            .map_err(|source| Error::Toml {
+                path: path.to_owned(),
+                source,
+            })?;
         lock.validate()?;
         Ok(lock)
     }
 
     /// Returns the resolutions this lock holds, which is what a build without
     /// a seed re-authors under.
+    #[must_use]
     pub fn to_resolutions(&self) -> Resolutions {
         Resolutions {
             belmont: self.belmont.clone(),
@@ -229,41 +238,49 @@ impl Lock {
     }
 
     /// Returns the hosts the lock states, by name.
+    #[must_use]
     pub fn hosts(&self) -> &BTreeMap<Name, Host> {
         &self.hosts
     }
 
     /// Returns the data repo's git url, as the declaration wrote it.
+    #[must_use]
     pub fn repo(&self) -> &str {
         &self.repo
     }
 
     /// Returns the services the cluster runs, and where.
+    #[must_use]
     pub fn services(&self) -> &Services {
         &self.services
     }
 
     /// Returns the sealed files the cluster places.
+    #[must_use]
     pub fn secrets(&self) -> &[Secret] {
         &self.secrets
     }
 
     /// Returns the belmont that authored the lock.
+    #[must_use]
     pub fn belmont(&self) -> &Belmont {
         &self.belmont
     }
 
     /// Returns the locked nixpkgs.
+    #[must_use]
     pub fn nixpkgs(&self) -> &Nixpkgs {
         &self.nixpkgs
     }
 
     /// Returns the cluster's card.
+    #[must_use]
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
 
     /// Returns one root's selections, as the walk found them.
+    #[must_use]
     pub fn selections(&self, root: Root) -> &BTreeMap<RootName, Selection> {
         match root {
             Root::Features => &self.features,
@@ -274,6 +291,7 @@ impl Lock {
 
     /// Returns where the cluster's services are, from the cards: the endpoint
     /// a host dials for the log.
+    #[must_use]
     pub fn to_topology(&self) -> Topology {
         let ids = |service| -> Vec<EndpointId> {
             self.services
@@ -296,15 +314,17 @@ impl Lock {
     /// composes.
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
-            bail!(
+            return Err(Error::declared(format!(
                 "expected cluster.lock version {VERSION}, found version {}",
                 self.version
-            );
+            )));
         }
         for (service, hosts) in self.services.declared() {
             for host in hosts {
                 if !self.hosts.contains_key(host.as_str()) {
-                    bail!("the lock places service `{service}` on `{host}` and names no such host");
+                    return Err(Error::declared(format!(
+                        "the lock places service `{service}` on `{host}` and names no such host"
+                    )));
                 }
             }
         }
@@ -312,10 +332,10 @@ impl Lock {
             for selected in host.selected() {
                 let (root, selection) = (selected.root, selected.name);
                 if !self.selections(root).contains_key(selection.as_str()) {
-                    bail!(
+                    return Err(Error::declared(format!(
                         "host `{name}` selects `{selection}` and the lock holds no {root} of \
                          that name"
-                    );
+                    )));
                 }
             }
             // A lock that cannot be composed is not one: the placements every
@@ -324,12 +344,12 @@ impl Lock {
         }
         for secret in &self.secrets {
             if !secret.sealed.keys().eq(&secret.audience) {
-                bail!(
+                return Err(Error::declared(format!(
                     "expected `{}` sealed for [{}], found [{}]",
                     secret.src,
                     names(secret.sealed.keys()),
                     names(&secret.audience)
-                );
+                )));
             }
         }
         Ok(())
@@ -353,96 +373,103 @@ fn walk(cluster: &Cluster, hosts: &BTreeMap<Name, Host>) -> Result<Selections> {
         })
         .into_iter()
         .try_fold(Selections::new(), |mut walked, ((root, name), host)| {
-            let selection = tree::selection(cluster.repo(), root, &name)
-                .with_context(|| format!("host `{host}`"))?;
+            let selection = tree::selection(cluster.repo(), host, root, &name)?;
             walked.entry(root).or_default().insert(name, selection);
             Ok(walked)
         })
 }
 
-impl fmt::Display for Lock {
-    /// Writes the committed rendering: values first, then a table per
+impl Lock {
+    /// Returns the committed rendering: values first, then a table per
     /// selection, per service and per host, in the grammar's own order.
     ///
-    /// Stable in the lock's own ordering, so a diff is what changed.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Stable in the lock's own ordering, so a diff is what changed. The one
+    /// rendering there is, and fallible because a TOML value serializer is:
+    /// `Display` cannot carry what a refusal here says.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Render`] when a value does not render as a TOML value.
+    pub fn render(&self) -> Result<String> {
+        let mut out = String::new();
         for (key, rendered) in [
             ("version", value(&self.version)?),
             ("repo", value(&self.repo)?),
             ("belmont", value(&self.belmont)?),
             ("nixpkgs", value(&self.nixpkgs)?),
         ] {
-            writeln!(f, "{key} = {rendered}")?;
+            row(&mut out, 0, key, &rendered);
         }
-        writeln!(f, "\n[identity]")?;
-        writeln!(f, "cluster = {}", value(&self.identity.cluster)?)?;
+        table(&mut out, "identity");
+        row(&mut out, 0, "cluster", &value(&self.identity.cluster)?);
 
         for root in Root::ALL {
             for (name, selection) in self.selections(root) {
                 const WIDTH: usize = "packages".len();
-                writeln!(f, "\n[{root}.{name}]")?;
-                row(f, WIDTH, "hash", &value(&selection.hash)?)?;
+                table(&mut out, &format!("{root}.{name}"));
+                row(&mut out, WIDTH, "hash", &value(&selection.hash)?);
                 for (key, list) in [
                     ("modules", &selection.modules),
                     ("packages", &selection.packages),
                 ] {
                     if !list.is_empty() {
-                        row(f, WIDTH, key, &value(list)?)?;
+                        row(&mut out, WIDTH, key, &value(list)?);
                     }
                 }
                 if !selection.files.is_empty() {
-                    use fmt::Write as _;
                     let mut files = String::from("[\n");
                     for file in &selection.files {
-                        writeln!(files, "  {},", value(file)?)?;
+                        files.push_str("  ");
+                        files.push_str(&value(file)?);
+                        files.push_str(",\n");
                     }
                     files.push(']');
-                    row(f, WIDTH, "files", &files)?;
+                    row(&mut out, WIDTH, "files", &files);
                 }
             }
         }
 
         if let Some(log) = &self.services.log {
             const WIDTH: usize = "hosts".len();
-            writeln!(f, "\n[services.log]")?;
-            row(f, WIDTH, "hosts", &value(&log.hosts)?)?;
+            table(&mut out, "services.log");
+            row(&mut out, WIDTH, "hosts", &value(&log.hosts)?);
         }
         if let Some(object) = &self.services.object {
             const WIDTH: usize = "grace-days".len();
-            writeln!(f, "\n[services.object]")?;
-            row(f, WIDTH, "hosts", &value(&object.hosts)?)?;
-            row(f, WIDTH, "grace-days", &value(&object.grace_days)?)?;
+            table(&mut out, "services.object");
+            row(&mut out, WIDTH, "hosts", &value(&object.hosts)?);
+            row(&mut out, WIDTH, "grace-days", &value(&object.grace_days)?);
         }
         if let Some(builder) = &self.services.builder {
             const WIDTH: usize = "cores".len();
-            writeln!(f, "\n[services.builder]")?;
-            row(f, WIDTH, "hosts", &value(&builder.hosts)?)?;
-            row(f, WIDTH, "jobs", &value(&builder.jobs)?)?;
-            row(f, WIDTH, "cores", &value(&builder.cores)?)?;
+            table(&mut out, "services.builder");
+            row(&mut out, WIDTH, "hosts", &value(&builder.hosts)?);
+            row(&mut out, WIDTH, "jobs", &value(&builder.jobs)?);
+            row(&mut out, WIDTH, "cores", &value(&builder.cores)?);
         }
 
         for (name, host) in &self.hosts {
             const WIDTH: usize = "location".len();
-            writeln!(f, "\n[hosts.{name}]")?;
-            row(f, WIDTH, "location", &value(&host.location)?)?;
-            row(f, WIDTH, "system", &value(&host.system)?)?;
+            table(&mut out, &format!("hosts.{name}"));
+            row(&mut out, WIDTH, "location", &value(&host.location)?);
+            row(&mut out, WIDTH, "system", &value(&host.system)?);
             for root in Root::ALL {
                 let names: Vec<&RootName> = host.names(root).collect();
                 if !names.is_empty() {
-                    row(f, WIDTH, root.as_str(), &value(&names)?)?;
+                    row(&mut out, WIDTH, root.as_str(), &value(&names)?);
                 }
             }
-            row(f, WIDTH, "identity", &value(&host.identity)?)?;
+            row(&mut out, WIDTH, "identity", &value(&host.identity)?);
         }
 
         for secret in &self.secrets {
             const WIDTH: usize = "audience".len();
-            writeln!(f, "\n[[secrets]]")?;
-            row(f, WIDTH, "src", &value(&secret.src)?)?;
-            row(f, WIDTH, "audience", &value(&secret.audience)?)?;
-            row(f, WIDTH, "sealed", &value(&secret.sealed)?)?;
+            out.push_str("\n[[secrets]]\n");
+            row(&mut out, WIDTH, "src", &value(&secret.src)?);
+            row(&mut out, WIDTH, "audience", &value(&secret.audience)?);
+            row(&mut out, WIDTH, "sealed", &value(&secret.sealed)?);
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -460,16 +487,24 @@ fn names<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
 ///
 /// The width of that table's longest key, so its values line up whatever a
 /// record holds.
-fn row(f: &mut fmt::Formatter<'_>, width: usize, key: &str, rendered: &str) -> fmt::Result {
-    writeln!(f, "{key:<width$} = {rendered}")
+fn row(out: &mut String, width: usize, key: &str, rendered: &str) {
+    use fmt::Write as _;
+
+    // `fmt::Write` on a `String` never refuses.
+    writeln!(out, "{key:<width$} = {rendered}").expect("a String takes every write");
+}
+
+/// Opens a table, preceded by the blank line the document separates tables
+/// with.
+fn table(out: &mut String, header: &str) {
+    out.push_str("\n[");
+    out.push_str(header);
+    out.push_str("]\n");
 }
 
 /// Returns one TOML value, inline: the rendering the grammar is written in.
-///
-/// A value the serializer refuses is a formatting failure, not a panic.
-pub(crate) fn value<T: Serialize + ?Sized>(v: &T) -> Result<String, fmt::Error> {
+pub(crate) fn value<T: Serialize + ?Sized>(v: &T) -> Result<String> {
     let mut out = String::new();
-    v.serialize(toml::ser::ValueSerializer::new(&mut out))
-        .map_err(|_| fmt::Error)?;
+    v.serialize(toml::ser::ValueSerializer::new(&mut out))?;
     Ok(out)
 }

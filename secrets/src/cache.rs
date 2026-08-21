@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use lock::Hash;
 
+use crate::error::Result;
 use crate::rewrap::Blob;
 
 /// A directory of sealed blobs, addressed by content.
@@ -21,14 +21,18 @@ pub struct Cache {
 
 impl Cache {
     /// Opens the cache at `dir`, creating it if it is absent.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`](crate::Error::Io) when the directory cannot be made.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("creating the secret cache at {}", dir.display()))?;
+        fs_err::create_dir_all(&dir)?;
         Ok(Cache { dir })
     }
 
     /// Returns the directory the cache holds its entries in.
+    #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -38,12 +42,16 @@ impl Cache {
     /// An entry whose bytes no longer address it is a miss too: content
     /// addressing is the whole of the check, and a fetch replaces what it
     /// finds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`](crate::Error::Io) when the entry exists and does not read.
     pub fn get(&self, hash: Hash) -> Result<Option<Blob>> {
         let path = self.path(hash);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match fs_err::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            Err(e) => return Err(e.into()),
         };
         let blob = Blob::from(bytes);
         Ok((blob.hash() == hash).then_some(blob))
@@ -54,14 +62,16 @@ impl Cache {
     /// The bytes are written to a temporary file in the same directory and
     /// renamed onto the entry, so a concurrent reader sees a whole blob or no
     /// blob.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`](crate::Error::Io) when the blob cannot be staged, written or
+    /// renamed onto its entry.
     pub fn insert(&self, blob: &Blob) -> Result<()> {
         let path = self.path(blob.hash());
-        let mut file = tempfile::NamedTempFile::new_in(&self.dir)
-            .with_context(|| format!("staging a blob in {}", self.dir.display()))?;
-        std::io::Write::write_all(&mut file, blob.as_bytes())
-            .with_context(|| format!("writing {}", path.display()))?;
-        file.persist(&path)
-            .with_context(|| format!("renaming onto {}", path.display()))?;
+        let mut file = tempfile::NamedTempFile::new_in(&self.dir)?;
+        std::io::Write::write_all(&mut file, blob.as_bytes())?;
+        file.persist(&path).map_err(std::io::Error::from)?;
         Ok(())
     }
 

@@ -77,7 +77,7 @@ fn scratch() -> tempfile::TempDir {
 
 // A scratch repo whose `cluster.lock` is `text`, read back through the one
 // verification: the only way into a `Lock` that authoring did not write.
-fn reread(text: &str) -> anyhow::Result<Lock> {
+fn reread(text: &str) -> Result<Lock, lock::Error> {
     let repo = scratch();
     fs::write(repo.path().join("clusters/dev/cluster.lock"), text).expect("the patched lock");
     Cluster::open(&repo.path().join("clusters/dev"))
@@ -141,7 +141,11 @@ fn committed_seals_are_the_pipelines() {
     let lock = author(&cluster);
 
     if std::env::var_os("BLESS").is_some() {
-        fs::write(cluster.lock_path(), lock.to_string()).expect("blessing the lock");
+        fs::write(
+            cluster.lock_path(),
+            lock.render().expect("the lock renders"),
+        )
+        .expect("blessing the lock");
         for blobs in rewrapped(&cluster).values() {
             for blob in blobs.values() {
                 let path = cluster.secret_path(blob.hash());
@@ -162,7 +166,7 @@ fn committed_seals_are_the_pipelines() {
         for (host, blob) in blobs {
             let bytes = cluster
                 .sealed(blob.hash())
-                .unwrap_or_else(|e| panic!("{src} for {host}: {e:#}"));
+                .unwrap_or_else(|e| panic!("{src} for {host}: {e}"));
             assert_eq!(bytes, blob.as_bytes(), "{src} for {host}");
         }
     }
@@ -229,7 +233,7 @@ fn sealed_table_covers_its_audience_exactly() {
         assert!(secrets::open(&seed.secret_key(), src.as_bytes(), blob.as_bytes()).is_err());
     }
 
-    let rendered = lock.to_string();
+    let rendered = lock.render().expect("the lock renders");
     let line = rendered
         .lines()
         .find(|line| line.starts_with("sealed") && !line.contains("local-server"))
@@ -245,10 +249,9 @@ fn sealed_table_covers_its_audience_exactly() {
             format!("sealed   = {{ local-server = \"{hash}\" }}"),
         ),
     ] {
-        let err = format!(
-            "{:#}",
-            reread(&rendered.replace(line, &patched)).expect_err(context)
-        );
+        let err = reread(&rendered.replace(line, &patched))
+            .expect_err(context)
+            .to_string();
         assert!(
             err.contains("expected") && err.contains("sealed for"),
             "{context}: {err}"

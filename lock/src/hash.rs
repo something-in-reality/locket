@@ -5,8 +5,9 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
 
 /// The algorithm every hash in the grammar is written under, and the separator
 /// that carries it.
@@ -29,7 +30,7 @@ impl Hash {
     ///
     /// let address = Hash::new(b"a sealed blob");
     /// assert_eq!(address, address.to_string().parse()?);
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), lock::Error>(())
     /// ```
     #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
@@ -41,6 +42,7 @@ impl Hash {
     }
 
     /// Returns the digest itself.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -62,31 +64,45 @@ pub(crate) fn field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 /// bytes of another length name no digest, and an entry filed under them is
 /// one no lookup can reach.
 impl TryFrom<&[u8]> for Hash {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the bytes are not 32.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let digest = <[u8; 32]>::try_from(bytes)
-            .map_err(|_| anyhow!("expected a 32-byte digest, found {} bytes", bytes.len()))?;
+        let digest = <[u8; 32]>::try_from(bytes).map_err(|_| Error::Value {
+            expected: "a 32-byte digest",
+            found: format!("{} bytes", bytes.len()),
+        })?;
         Ok(Hash(digest))
     }
 }
 
 impl FromStr for Hash {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is not `blake3-` and 64 hex characters.
     fn from_str(text: &str) -> Result<Self> {
         let mut bytes = [0u8; 32];
         let digest = text.strip_prefix(PREFIX).unwrap_or_default();
         if hex::decode_to_slice(digest, &mut bytes).is_err() {
-            bail!("expected `{PREFIX}` and 64 hex characters, found `{text}`");
+            return Err(Error::Value {
+                expected: "`blake3-` and 64 hex characters",
+                found: text.to_owned(),
+            });
         }
         Ok(Hash(bytes))
     }
 }
 
 impl TryFrom<String> for Hash {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is not `blake3-` and 64 hex characters.
     fn try_from(text: String) -> Result<Self> {
         text.parse()
     }
@@ -127,7 +143,7 @@ mod tests {
         let err = Hash::try_from([7u8; 31].as_slice())
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "expected a 32-byte digest, found 31 bytes");
+        assert_eq!(err, "expected a 32-byte digest, found `31 bytes`");
         assert!(Hash::try_from([0u8; 0].as_slice()).is_err());
     }
 

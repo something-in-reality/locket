@@ -14,7 +14,7 @@
 //!
 //! use object::{Policy, Retention, Store};
 //!
-//! # async fn open(dial: object::Dial) -> anyhow::Result<()> {
+//! # async fn open(dial: object::Dial) -> object::Result<()> {
 //! let store = Store::open(Path::new(object::STATE), Policy::new(dial, Retention::Rooted)).await?;
 //! let live = store.mark().await?;
 //! println!("{} blobs survive the sweep", live.len());
@@ -23,6 +23,7 @@
 //! ```
 
 pub mod cache;
+mod error;
 mod gc;
 pub mod index;
 pub mod ingest;
@@ -34,14 +35,15 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{Context, Result};
 use belmont_log::Log;
 use futures_util::future::BoxFuture;
+use iroh_blobs::api::Error as BlobsError;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::{BlobsProtocol, Hash};
 
+pub use error::{Error, Result};
 pub use gc::{Policy, Retention, SWEEP, root_tag};
 pub use index::Index;
 /// The object service's wire: iroh-blobs' own protocol, served and dialed
@@ -60,13 +62,17 @@ pub const STATE: &str = "/var/lib/belmont-object";
 /// pass alone.
 ///
 /// [`dial`] builds one from an async closure.
-pub type Dial = Arc<dyn Fn() -> BoxFuture<'static, Result<Log>> + Send + Sync>;
+pub type Dial = Arc<
+    dyn Fn() -> BoxFuture<'static, Result<Log, Box<dyn std::error::Error + Send + Sync>>>
+        + Send
+        + Sync,
+>;
 
 /// Returns the [`Dial`] `f` is: the constructor.
 pub fn dial<F, Fut>(f: F) -> Dial
 where
     F: Fn() -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Log>> + Send + 'static,
+    Fut: Future<Output = Result<Log, Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
 {
     Arc::new(move || Box::pin(f()))
 }
@@ -120,6 +126,10 @@ impl Store {
     ///
     /// Panics unless a tokio runtime is running: the sweep's mark is
     /// delegated to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Blobs`] when the store does not load.
     pub async fn open(dir: &Path, policy: Policy) -> Result<Self> {
         // The protect callback has to exist before the store it protects, so
         // the store reaches itself through a cell filled the instant `load`
@@ -138,7 +148,7 @@ impl Store {
         });
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
-            .with_context(|| format!("opening the blob store at {}", dir.display()))?;
+            .map_err(BlobsError::other)?;
         let _ = opened.set(blobs.clone());
         Ok(Self {
             blobs,
@@ -150,6 +160,7 @@ impl Store {
 
     /// Returns the provider half, for the daemon's handler table: a host
     /// serves whatever blobs it holds, to anyone who asks.
+    #[must_use]
     pub fn protocol(&self) -> BlobsProtocol {
         BlobsProtocol::new(&self.blobs, None)
     }
@@ -159,6 +170,10 @@ impl Store {
     ///
     /// `log` is this read's own handle: one connection serialises every
     /// exchange on it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Log`] when the fold's read stops.
     pub async fn follow(&self, log: &Log) -> Result<()> {
         index::follow(log, self.index.clone()).await
     }
@@ -173,10 +188,15 @@ impl Store {
     /// # Panics
     ///
     /// Panics if the index lock was poisoned by a panicking fold handler.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Dial`] when the store reaches no log,
+    /// [`Error::Log`] when the replay does not finish, and
+    /// [`Error::Record`] when a rooting deploy leaves
+    /// the mark short of its fixpoint.
     pub async fn mark(&self) -> Result<HashSet<Hash>> {
-        let log = (self.dial)()
-            .await
-            .context("dialing the log for the mark")?;
+        let log = (self.dial)().await.map_err(Error::Dial)?;
         gc::mark(&log, &self.blobs, self.grace).await
     }
 }

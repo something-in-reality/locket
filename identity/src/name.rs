@@ -6,12 +6,13 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
 
 /// The longest a label may be: RFC 1035's ceiling, which GCE's resource
 /// names take verbatim.
-const MAX_LEN: usize = 63;
+pub(crate) const MAX_LEN: usize = 63;
 
 /// A name in the hierarchy: a cluster's, a host's, and whatever level comes
 /// next.
@@ -31,18 +32,23 @@ impl Name {
     ///
     /// let name: Name = "dev-3".parse()?;
     /// assert_eq!(name.as_str(), "dev-3");
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), identity::Error>(())
     /// ```
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl FromStr for Name {
-    type Err = anyhow::Error;
+    type Err = Error;
 
     /// Parses a DNS label: a lowercase letter, then lowercase letters, digits
     /// and dashes, ending on a letter or a digit.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Name`] when the text is no label.
     fn from_str(s: &str) -> Result<Self> {
         let label = s.len() <= MAX_LEN
             && s.starts_with(|c: char| c.is_ascii_lowercase())
@@ -52,10 +58,9 @@ impl FromStr for Name {
         if label {
             Ok(Name(s.to_owned()))
         } else {
-            bail!(
-                "expected a DNS label of a lowercase letter, then lowercase letters, digits \
-                 and dashes, at most {MAX_LEN} characters, found `{s}`"
-            );
+            Err(Error::Name {
+                found: s.to_owned(),
+            })
         }
     }
 }
@@ -76,8 +81,11 @@ impl std::borrow::Borrow<str> for Name {
 }
 
 impl TryFrom<String> for Name {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Name`] when the text is no label.
     fn try_from(text: String) -> Result<Self> {
         text.parse()
     }

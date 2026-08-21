@@ -8,11 +8,11 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::Hash;
+use crate::error::{Error, Result};
 use crate::hash::field;
 use crate::secret::SECRET;
 use crate::selection::{Destination, Placement, Selection};
@@ -36,6 +36,7 @@ impl Root {
     pub const ALL: [Root; 3] = [Root::Features, Root::Settings, Root::Users];
 
     /// Returns the directory the root is, at the data repo's top level.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Root::Features => "features",
@@ -70,36 +71,44 @@ pub struct RootName(String);
 
 impl RootName {
     /// Returns the name as the selection spells it.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl TryFrom<String> for RootName {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the name is not a top-level name of lowercase
+    /// letters, digits and dashes.
     fn try_from(s: String) -> Result<Self> {
         let plain = !s.is_empty()
             && s.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if plain {
-            Ok(RootName(s))
-        } else if s.contains('/') {
-            bail!(
-                "`{s}` is no selection: selection is top-level only, and a nested path composes \
-                 an unnamed set"
-            )
-        } else {
-            bail!(
-                "`{s}` is no selection: a selection name is lowercase letters, digits and dashes"
-            );
+            return Ok(RootName(s));
         }
+        Err(Error::Value {
+            expected: if s.contains('/') {
+                "a top-level selection name; a nested path composes an unnamed set"
+            } else {
+                "a selection name of lowercase letters, digits and dashes"
+            },
+            found: s,
+        })
     }
 }
 
 impl std::str::FromStr for RootName {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the name is not a top-level name of lowercase
+    /// letters, digits and dashes.
     fn from_str(s: &str) -> Result<Self> {
         RootName::try_from(s.to_owned())
     }
@@ -166,15 +175,23 @@ const DEFAULT: &str = "default.nix";
 /// A hash moves when the selection's bytes or paths move, and never otherwise.
 const SELECTION: &str = "belmont lock v1 selection";
 
-/// Walks `root/name` under `repo`: its modules, its packages, its placements
-/// and its hash.
+/// Walks `root/name` under `repo`, as `host` selects it: its modules, its
+/// packages, its placements and its hash.
 ///
 /// Deterministic in the tree alone, so the verifier recomputes every field of
-/// this from a checkout.
-pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Selection> {
+/// this from a checkout. `host` is the one that names the selection first,
+/// and the one a refusal reports against.
+pub(crate) fn selection(
+    repo: &Path,
+    host: &identity::Name,
+    root: Root,
+    name: &RootName,
+) -> Result<Selection> {
     let dir = repo.join(root.as_str()).join(name.as_str());
     if !dir.is_dir() {
-        bail!("expected a directory `{name}` at the top level of {root}/, found none");
+        return Err(Error::declared(format!(
+            "host `{host}`: expected a directory `{name}` at the top level of {root}/, found none"
+        )));
     }
     // One walk of the selection, every file read once: the hash, the module
     // grammar and the placements are three readings of the one list.
@@ -355,20 +372,20 @@ fn walk(repo: &Path, dir: &Path) -> Result<(Vec<File>, Hash)> {
     let mut hasher = blake3::Hasher::new_derive_key(SELECTION);
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).sort_by_file_name() {
-        let entry = entry.with_context(|| format!("walking {}", dir.display()))?;
+        let entry = entry.map_err(std::io::Error::from)?;
         let kind = entry.file_type();
         if kind.is_dir() {
             continue;
         }
         if !kind.is_file() {
-            bail!(
+            return Err(Error::declared(format!(
                 "expected a file or a directory, found the {} `{}`",
                 kind_of(kind),
                 entry.path().display()
-            );
+            )));
         }
         let path = entry.into_path();
-        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let bytes = fs_err::read(&path)?;
         field(&mut hasher, relative(repo, &path)?.as_bytes());
         field(&mut hasher, &bytes);
         files.push(File {
@@ -403,7 +420,13 @@ fn kind_of(kind: std::fs::FileType) -> &'static str {
 fn relative(repo: &Path, path: &Path) -> Result<String> {
     Ok(path
         .strip_prefix(repo)
-        .with_context(|| format!("{} lies outside {}", path.display(), repo.display()))?
+        .map_err(|_| {
+            Error::declared(format!(
+                "expected a path under {}, found {}",
+                repo.display(),
+                path.display()
+            ))
+        })?
         .to_string_lossy()
         .into_owned())
 }
@@ -419,7 +442,8 @@ mod tests {
     }
 
     fn select(repo: &Path, root: Root, name: &str) -> Result<Selection> {
-        selection(repo, root, &name.parse().unwrap())
+        let host = "dev-3".parse().unwrap();
+        selection(repo, &host, root, &name.parse().unwrap())
     }
 
     #[test]

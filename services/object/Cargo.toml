@@ -7,7 +7,6 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 belmont-log = { path = "../log" }
 futures-util.workspace = true
 hex.workspace = true
@@ -20,6 +19,7 @@ mesh = { path = "../../mesh" }
 protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

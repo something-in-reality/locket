@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use crate::error::{Error, Result};
 use futures_util::StreamExt;
 use futures_util::future::poll_immediate;
 use futures_util::stream::select_all;
@@ -93,7 +93,7 @@ impl<S> Fold<S> {
                     Err(e) => warn!(
                         topic = M::TOPIC,
                         offset,
-                        error = %format!("{e:#}"),
+                        error = &e as &dyn std::error::Error,
                         "a record is not the message its topic carries; skipped and logged, not folded"
                     ),
                 }
@@ -113,6 +113,11 @@ impl<S> Fold<S> {
     /// A fold whose topics reference each other registers the referencing
     /// topic first, and every reference it observed then resolves against the
     /// drain that follows.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Fold`] when the fold takes no read, and whatever the drain
+    /// of a topic refuses with.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
         self.ready()?;
         for (registration, topic) in self.topics().into_iter().enumerate() {
@@ -132,13 +137,21 @@ impl<S> Fold<S> {
     /// other hosts' records drive, so a busy log cannot retry without delay.
     /// `consumer` names this reader at the broker; the fold commits no
     /// position, because its recovery is the replay.
-    pub async fn follow(
+    ///
+    /// The refusal is the caller's: a fold carries whatever `derive` refuses
+    /// with, and the log's own refusals convert into it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Fold`] when the fold takes no read, [`Error::Record`] when a
+    /// tail stops arriving, and whatever `derive` refuses with.
+    pub async fn follow<E: From<Error>>(
         mut self,
         log: &Log,
         consumer: &str,
         pace: Option<Duration>,
-        mut derive: impl AsyncFnMut(&mut S, Trigger) -> Result<()>,
-    ) -> Result<()> {
+        mut derive: impl AsyncFnMut(&mut S, Trigger) -> Result<(), E>,
+    ) -> Result<(), E> {
         self.ready()?;
         let mut live = Vec::new();
         for (registration, topic) in self.topics().into_iter().enumerate() {
@@ -172,7 +185,7 @@ impl<S> Fold<S> {
             // whether a batch or a tick woke the loop. Tearing the follow down
             // is what makes the caller's retry replay the whole of it afresh.
             if live.len() < tails {
-                return Err(ended(tails, live.len()));
+                return Err(ended(tails, live.len()).into());
             }
             derive(&mut self.state, trigger).await?;
             let landed = match pace.as_mut() {
@@ -189,7 +202,7 @@ impl<S> Fold<S> {
                 None => live.next().await,
             };
             let Some((registration, record)) = landed else {
-                return Err(ended(tails, 0));
+                return Err(ended(tails, 0).into());
             };
             self.apply(registration, record);
             while let Some(Some((registration, record))) = poll_immediate(live.next()).await {
@@ -207,15 +220,17 @@ impl<S> Fold<S> {
     /// the same way.
     fn ready(&self) -> Result<()> {
         if self.registrations.is_empty() {
-            bail!("expected at least one topic, found a fold with no handlers");
+            return Err(Error::fold(
+                "expected at least one topic, found a fold with no handlers",
+            ));
         }
         let mut seen = BTreeSet::new();
         for registration in &self.registrations {
             if !seen.insert(registration.topic) {
-                bail!(
+                return Err(Error::fold(format!(
                     "expected one handler per topic, found two on `{}`",
                     registration.topic
-                );
+                )));
             }
         }
         Ok(())
@@ -300,11 +315,11 @@ impl<T> Latest<T> {
 
 /// Returns the error a shrunken tail set is, naming how many tails stopped
 /// arriving.
-fn ended(tails: usize, alive: usize) -> anyhow::Error {
-    anyhow::anyhow!(
+fn ended(tails: usize, alive: usize) -> Error {
+    Error::record(format!(
         "expected {tails} log tails, found {alive}; {} stopped arriving",
         tails - alive
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -493,9 +508,9 @@ mod tests {
 
     #[test]
     fn ended_tail_names_how_many_tails_it_took() {
-        let err = format!("{:#}", ended(2, 1));
+        let err = ended(2, 1).to_string();
         assert_eq!(err, "expected 2 log tails, found 1; 1 stopped arriving");
-        assert!(format!("{:#}", ended(2, 0)).contains("2 stopped arriving"));
+        assert!(ended(2, 0).to_string().contains("2 stopped arriving"));
     }
 
     // A replay is a fold over a whole topic, so redelivery and any order
@@ -621,7 +636,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 publisher.publish(&deploy(host, "rev-1")).await?;
             }
-            anyhow::Ok(())
+            Ok::<(), Error>(())
         });
 
         // Every derivation records the state it saw; the fold stops once the
@@ -634,8 +649,8 @@ mod tests {
                 "follower",
                 None,
                 async |seen: &mut Vec<EndpointId>, _| {
-                    tx.send(seen.clone())?;
-                    Ok(())
+                    tx.send(seen.clone()).expect("the receiver");
+                    Ok::<(), Error>(())
                 },
             );
         tokio::select! {
@@ -702,7 +717,7 @@ mod tests {
                     .publish(&path_info(&format!("{}{n:x}", "c".repeat(31))))
                     .await?;
             }
-            anyhow::Ok(())
+            Ok::<(), Error>(())
         });
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -714,8 +729,8 @@ mod tests {
                 paths.push(record.payload.store_hash);
             })
             .follow(&log, "interleaved", None, async |seen: &mut Seen, _| {
-                tx.send(seen.clone())?;
-                Ok(())
+                tx.send(seen.clone()).expect("the receiver");
+                Ok::<(), Error>(())
             });
         let read = async {
             while let Some((deployed, paths)) = rx.recv().await {
@@ -754,8 +769,8 @@ mod tests {
                 "ticker",
                 Some(Duration::from_millis(100)),
                 async |seen: &mut Vec<EndpointId>, trigger| {
-                    tx.send((trigger, seen.len()))?;
-                    Ok(())
+                    tx.send((trigger, seen.len())).expect("the receiver");
+                    Ok::<(), Error>(())
                 },
             );
         tokio::select! {
@@ -819,7 +834,7 @@ mod tests {
                 .unwrap_err(),
         ] {
             assert_eq!(
-                format!("{err:#}"),
+                err.to_string(),
                 "expected one handler per topic, found two on `event`"
             );
         }
@@ -839,7 +854,7 @@ mod tests {
                 .unwrap_err(),
         ] {
             assert_eq!(
-                format!("{err:#}"),
+                err.to_string(),
                 "expected at least one topic, found a fold with no handlers"
             );
         }

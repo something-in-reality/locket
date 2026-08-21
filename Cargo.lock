@@ -449,7 +449,6 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 name = "belmont-log"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "async-broadcast",
  "async-stream",
  "async-trait",
@@ -466,6 +465,7 @@ dependencies = [
  "prost",
  "protocol",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "zeroize",
@@ -664,9 +664,9 @@ name = "build"
 version = "0.23.0"
 dependencies = [
  "aes-gcm",
- "anyhow",
  "base64",
  "fatfs",
+ "fs-err",
  "gpt",
  "hex",
  "identity",
@@ -677,6 +677,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "uuid",
  "walkdir",
@@ -686,9 +687,9 @@ dependencies = [
 name = "builder"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "belmont-log",
  "build",
+ "fs-err",
  "futures-util",
  "identity",
  "lock",
@@ -696,6 +697,7 @@ dependencies = [
  "proc",
  "protocol",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]
@@ -1996,6 +1998,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs-err"
+version = "3.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b91aa448ca50d7e79433bdf3ee8d99215430d2ec02ade5aefab2a073a1822e8a"
+dependencies = [
+ "autocfg",
+ "tokio",
 ]
 
 [[package]]
@@ -3496,14 +3508,15 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 name = "identity"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "blake3",
+ "fs-err",
  "getrandom 0.3.4",
  "hex",
  "iroh-base",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "zeroize",
 ]
 
@@ -4271,8 +4284,8 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 name = "lock"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "blake3",
+ "fs-err",
  "gix",
  "hex",
  "identity",
@@ -4280,6 +4293,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "toml",
  "walkdir",
 ]
@@ -4450,10 +4464,10 @@ dependencies = [
 name = "mesh"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "identity",
  "iroh",
  "iroh-mdns-address-lookup",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]
@@ -5000,7 +5014,6 @@ dependencies = [
 name = "object"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "belmont-log",
  "futures-util",
  "hex",
@@ -5015,6 +5028,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tokio-util",
  "tracing",
@@ -5394,6 +5408,7 @@ name = "proc"
 version = "0.23.0"
 dependencies = [
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
 ]
 
@@ -5523,7 +5538,7 @@ dependencies = [
 name = "protocol"
 version = "0.23.0"
 dependencies = [
- "anyhow",
+ "fs-err",
  "identity",
  "iroh-base",
  "prost",
@@ -5532,6 +5547,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.18",
  "zeroize",
 ]
 
@@ -6269,12 +6285,13 @@ dependencies = [
 name = "secrets"
 version = "0.23.0"
 dependencies = [
- "anyhow",
  "blake3",
  "chacha20poly1305",
+ "fs-err",
  "identity",
  "lock",
  "tempfile",
+ "thiserror 2.0.18",
  "walkdir",
  "zeroize",
 ]

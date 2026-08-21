@@ -30,13 +30,15 @@
 //! let key = cluster.child(host).secret_key();
 //! let plaintext = open(&key, SRC.as_bytes(), blobs[host].as_bytes())?;
 //! assert_eq!(plaintext.as_slice(), b"hunter2");
-//! # Ok::<(), anyhow::Error>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod cache;
 mod envelope;
+mod error;
 mod rewrap;
 
 pub use cache::Cache;
 pub use envelope::{open, seal};
+pub use error::{Error, Result};
 pub use rewrap::{Blob, rewrap};

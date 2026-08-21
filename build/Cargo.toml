@@ -11,7 +11,6 @@ workspace = true
 # off with the rest of the defaults: the IV is derived from what it covers, so
 # one credential encrypts to one file.
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
-anyhow.workspace = true
 base64.workspace = true
 # The ESP is a FAT volume written into a region of a file: no loop device, no
 # mount, and nothing the operator's machine has to be Linux to do. `alloc`
@@ -25,6 +24,9 @@ fatfs = { version = "0.3", default-features = false, features = [
 # The table, its CRCs and the backup header: a format with one spelling.
 # `tracing` because the workspace has one subscriber, and it is not `log`'s.
 gpt = { version = "4", features = ["tracing"] }
+# The path an `io::Error` drops, folded back in where the read or write
+# happens: half the crate's refusals used to add it by hand.
+fs-err.workspace = true
 hex.workspace = true
 identity.workspace = true
 lock.workspace = true
@@ -34,6 +36,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
+thiserror.workspace = true
 # The build's words as they arrive: the sink a caller streams them through is
 # an mpsc channel, and nothing else here names a runtime.
 tokio.workspace = true

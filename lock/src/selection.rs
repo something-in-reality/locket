@@ -5,10 +5,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::Hash;
+use crate::error::{Error, Result};
 use crate::tree::{Root, RootName, Tree};
 
 /// Every selection a build walks, by the root that names it: what a lock
@@ -81,25 +81,31 @@ impl Destination {
 }
 
 impl TryFrom<String> for Destination {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is neither a home nor an absolute path.
     fn try_from(text: String) -> Result<Self> {
         if let Some(sub) = text.strip_prefix("~/") {
             Ok(Destination::Home(sub.to_string()))
         } else if let Some(sub) = text.strip_prefix('/') {
             Ok(Destination::Absolute(sub.to_string()))
         } else {
-            bail!(
-                "expected a home path (`~/<path>`) or an absolute path (`/<path>`), found \
-                 `{text}`"
-            );
+            Err(Error::Value {
+                expected: "a home path (`~/<path>`) or an absolute path (`/<path>`)",
+                found: text,
+            })
         }
     }
 }
 
 impl std::str::FromStr for Destination {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text is neither a home nor an absolute path.
     fn from_str(s: &str) -> Result<Self> {
         Destination::try_from(s.to_owned())
     }

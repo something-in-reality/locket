@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result, bail};
 use identity::Name;
 use serde::Serialize;
 
+use crate::error::{Error, Result};
 use crate::hash::field;
 use crate::host::{Host, ROOT, Selects, UserName};
 use crate::selection::{Destination, Placement};
@@ -180,6 +180,11 @@ impl Lock {
     ///
     /// Every host the lock names has one, and a host it does not name is a
     /// refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when the lock names no such host, or walked none of
+    /// a selection it names.
     pub fn spec<'a>(&'a self, host: &'a Name) -> Result<Spec<'a>> {
         let declared = self.declared(host)?;
         let services = self.services();
@@ -231,6 +236,10 @@ impl Lock {
 
     /// Returns the build input `host` composes from: its spec, and where the
     /// cluster's services are.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Lock::spec`] refuses with.
     pub fn input<'a>(&'a self, host: &'a Name) -> Result<Input<'a>> {
         Ok(Input {
             spec: self.spec(host)?,
@@ -244,8 +253,13 @@ impl Lock {
     /// These are the bytes the composition's argument document nests and nix
     /// evaluates, so a change to the rendering moves [`Lock::digest`], which is
     /// correct: it changes what nix evaluates.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Json`] when the input does not render, and whatever
+    /// [`Lock::spec`] refuses with.
     pub fn to_input(&self, host: &Name) -> Result<String> {
-        serde_json::to_string(&self.input(host)?).context("rendering the build input")
+        Ok(serde_json::to_string(&self.input(host)?)?)
     }
 
     /// Returns the digest of what `host` composes from.
@@ -268,6 +282,10 @@ impl Lock {
     /// excluded here: the revision below holds belmont's own content and the
     /// selection hashes hold the data repo's, so two builders with different
     /// checkouts derive one digest for one host.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Lock::to_input`] refuses with.
     pub fn digest(&self, host: &Name) -> Result<Hash> {
         let declared = self.declared(host)?;
         let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
@@ -284,7 +302,7 @@ impl Lock {
     fn declared(&self, host: &Name) -> Result<&Host> {
         self.hosts()
             .get(host)
-            .with_context(|| format!("the lock declares no host `{host}`"))
+            .ok_or_else(|| Error::declared(format!("the lock declares no host `{host}`")))
     }
 
     /// Returns the files a host places, resolved onto it.
@@ -309,11 +327,10 @@ impl Lock {
         let mut taken = BTreeMap::new();
         for file in &files {
             if let Some(other) = taken.insert(file.path.as_str(), file.src) {
-                bail!(
+                return Err(Error::declared(format!(
                     "host `{host}`: expected one source for `{}`, found {other} and {}",
-                    file.path,
-                    file.src
-                );
+                    file.path, file.src
+                )));
             }
         }
         Ok(files)
@@ -321,8 +338,10 @@ impl Lock {
 
     /// Returns one of a host's selections, as the walk found it.
     fn selection(&self, host: &Name, root: Root, name: &RootName) -> Result<&Selection> {
-        self.selections(root).get(name.as_str()).with_context(|| {
-            format!("host `{host}` selects `{name}` and the lock walked no such {root}")
+        self.selections(root).get(name.as_str()).ok_or_else(|| {
+            Error::declared(format!(
+                "host `{host}` selects `{name}` and the lock walked no such {root}"
+            ))
         })
     }
 }

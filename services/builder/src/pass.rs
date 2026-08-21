@@ -4,19 +4,19 @@
 //! remote, never on what a previous pass remembered, so a torn-down round
 //! re-derives rather than resuming.
 
-use anyhow::{Context, Result};
 use belmont_log::{Log, Published, Record, Trigger};
 use identity::{EndpointId, Name};
 use lock::{Hash, Rev};
 use object::ingest::Pins;
 use protocol::{
-    Deploy, End, Event, Head, Line, Output, Refusal, Secret, Stream, Topology, build::Outcome,
-    output,
+    Deploy, End, Event, Head, Line, Output, Refusal, Report, Secret, Stream, Topology,
+    build::Outcome, output,
 };
 use tokio::sync::mpsc::{Receiver, channel};
 use tracing::{info, warn};
 
-use crate::edge::{Realised, Resolved, Unresolved};
+use crate::edge::{Realised, Resolved};
+use crate::error::{Error, Result};
 use crate::state::State;
 use crate::{BACKLOG, Builder};
 
@@ -60,29 +60,30 @@ impl Builder {
             // revision main is still sitting on. A refusal is permanent until
             // the repo moves, and pacing a blip as one would strand that
             // revision for good.
-            Err(Unresolved::Fetch(e)) => {
+            Err(e @ Error::Fetch(_)) => {
                 warn!(
                     %rev,
-                    error = format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "the revision was not fetched; the next tick fetches it again"
                 );
                 return Ok(());
             }
-            Err(Unresolved::Declaration(e)) => {
-                return self.refuse(state, &rev, &e, publisher).await;
-            }
+            Err(e) => return self.refuse(state, &rev, &e, publisher).await,
         };
         // The roots of hosts this revision no longer declares, released. A
         // roots directory that cannot be read costs a release, never a pass.
         if let Err(e) = self.edge.release(&at.lock) {
-            warn!(error = format!("{e:#}"), "releasing the build roots");
+            warn!(
+                error = &e as &dyn std::error::Error,
+                "releasing the build roots"
+            );
         }
 
         for (host, declared) in at.lock.hosts() {
             let digest = match at.lock.digest(host) {
                 Ok(digest) => digest,
                 Err(e) => {
-                    warn!(%host, error = format!("{e:#}"), "the host has no build input");
+                    warn!(%host, error = &e as &dyn std::error::Error, "the host has no build input");
                     continue;
                 }
             };
@@ -99,7 +100,7 @@ impl Builder {
             // retry is derived from it, and the cluster is never frozen by one
             // broken subject.
             if let Err(e) = self.generation(state, &subject, publisher).await {
-                warn!(%host, error = format!("{e:#}"), "the host did not deploy");
+                warn!(%host, error = &e as &dyn std::error::Error, "the host did not deploy");
             }
         }
         Ok(())
@@ -115,7 +116,7 @@ impl Builder {
             Ok(head) => head,
             Err(e) => {
                 warn!(
-                    error = format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "the data repo did not answer; the pass runs on the revision the log records"
                 );
                 return;
@@ -130,7 +131,7 @@ impl Builder {
         let at = match publisher.publish(&event).await {
             Ok(at) => at,
             Err(e) => {
-                warn!(error = format!("{e:#}"), "publishing the head");
+                warn!(error = &e as &dyn std::error::Error, "publishing the head");
                 return;
             }
         };
@@ -145,19 +146,20 @@ impl Builder {
         &self,
         state: &mut State,
         rev: &Rev,
-        error: &anyhow::Error,
+        error: &Error,
         publisher: &Log,
     ) -> Result<()> {
-        let detail = format!("{error:#}");
-        warn!(%rev, %detail, "the revision does not resolve");
+        let detail = Report::from(error).to_string();
+        warn!(
+            %rev,
+            error = error as &dyn std::error::Error,
+            "the revision does not resolve"
+        );
         let event = Event::from(Refusal {
             rev: rev.to_string(),
             detail,
         });
-        let at = publisher
-            .publish(&event)
-            .await
-            .context("publishing the refusal")?;
+        let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
         Ok(())
     }
@@ -184,7 +186,8 @@ impl Builder {
         // The builder's own refusal words, on the stream the digest keys: a
         // build that never reached nix has no other words at all.
         if let Err(e) = &built {
-            for text in format!("{e:#}").lines() {
+            let words = Report::from(e).to_string();
+            for text in words.lines() {
                 line(publisher, digest, Stream::Stderr, text).await;
             }
         }
@@ -208,12 +211,11 @@ impl Builder {
                 digest: digest.as_bytes().to_vec(),
                 kind: Some(output::Kind::End(End {})),
             }])
-            .await
-            .context("closing the output stream")?;
+            .await?;
         let realised = match built {
             Ok(realised) => realised,
             Err(e) => {
-                warn!(%host, error = format!("{e:#}"), "the build answered with no generation");
+                warn!(%host, error = &e as &dyn std::error::Error, "the build answered with no generation");
                 return Ok(());
             }
         };
@@ -226,7 +228,7 @@ impl Builder {
         // backoff paces the next attempt. `Built` with no `Deploy` behind it
         // then means the process died mid-chain, which is work at once.
         if let Err(e) = self.instruct(state, subject, realised, publisher).await {
-            warn!(%host, error = format!("{e:#}"), "the generation did not reach the cluster");
+            warn!(%host, error = &e as &dyn std::error::Error, "the generation did not reach the cluster");
             return self
                 .attempt(state, subject, Outcome::Failed, publisher)
                 .await;
@@ -258,10 +260,7 @@ impl Builder {
         // abandoned build leaves no bytes a sweep cannot account for.
         let mut closure = Pins::default();
         let path_infos = self.edge.ingest(&mut closure, &path).await?;
-        publisher
-            .publish_all(&path_infos)
-            .await
-            .context("publishing the closure's path info")?;
+        publisher.publish_all(&path_infos).await?;
         closure.persist(&self.store).await?;
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
@@ -280,11 +279,8 @@ impl Builder {
             secrets,
             topology: Some(Topology::new(&topology.log, &topology.object)),
         });
-        let published = publisher
-            .publish(&event)
-            .await
-            .context("publishing the deploy")?;
-        state.fold(Record::from_parts(published, event));
+        let at = publisher.publish(&event).await?;
+        state.fold(Record::from_parts(at, event));
         // One rule for both handoffs, the one [`Pins`] documents: a blob is
         // rooted once the record naming it is on the log. The `Deploy` is the
         // sealed blobs' only record, so it lands first and they root behind
@@ -308,11 +304,8 @@ impl Builder {
             digest: subject.digest.as_bytes().to_vec(),
             outcome: outcome.into(),
         });
-        let published = publisher
-            .publish(&event)
-            .await
-            .context("publishing the attempt")?;
-        state.fold(Record::from_parts(published, event));
+        let at = publisher.publish(&event).await?;
+        state.fold(Record::from_parts(at, event));
         Ok(())
     }
 
@@ -370,7 +363,10 @@ async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
         })),
     };
     if let Err(e) = publisher.publish_all([&output]).await {
-        warn!(error = format!("{e:#}"), "publishing a build's words");
+        warn!(
+            error = &e as &dyn std::error::Error,
+            "publishing a build's words"
+        );
     }
 }
 
@@ -383,7 +379,6 @@ mod tests {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use anyhow::{Result, anyhow, bail};
     use belmont_log::fixture::Broker;
     use belmont_log::{At, Log};
     use futures_util::future::BoxFuture;
@@ -394,7 +389,7 @@ mod tests {
     use tokio::sync::mpsc::Sender;
 
     use super::*;
-    use crate::edge::{Edge, GcRoot, Realised, Resolved, Unresolved};
+    use crate::edge::{Edge, GcRoot, Realised, Resolved};
 
     // The revisions the fixture remote answers with, in the order a test
     // moves main through them.
@@ -502,18 +497,20 @@ mod tests {
             Box::pin(async move { Ok(*self.0.head.lock().expect("the head")) })
         }
 
-        fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>> {
+        fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>> {
             Box::pin(async move {
                 if !*self.0.fetches.lock().expect("the fetch") {
-                    return Err(Unresolved::Fetch(anyhow!("the remote did not answer")));
+                    return Err(Error::Fetch("the remote did not answer".into()));
                 }
                 if !*self.0.resolves.lock().expect("the resolution") {
-                    return Err(Unresolved::Declaration(anyhow!(
-                        "the lock at {rev} does not verify"
-                    )));
+                    return Err(Error::Declaration(
+                        format!("the lock at {rev} does not verify").into(),
+                    ));
                 }
                 let cluster = cluster();
-                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
+                let lock = cluster
+                    .lock()
+                    .map_err(|e| Error::Declaration(Box::new(e)))?;
                 Ok(Resolved {
                     rev: *rev,
                     cluster,
@@ -559,9 +556,14 @@ mod tests {
                             .send(Item::Exit(ExitStatus::from_raw(1 << 8)))
                             .await
                             .ok();
-                        Err(anyhow!("`nix build` exited with exit status: 1"))
+                        Err(
+                            build::Error::Realised("`nix build` exited with exit status: 1".into())
+                                .into(),
+                        )
                     }
-                    Ending::Unstarted => Err(anyhow!("embedded: not implemented")),
+                    Ending::Unstarted => {
+                        Err(build::Error::Declared("embedded: not implemented".into()).into())
+                    }
                 }
             })
         }
@@ -573,7 +575,11 @@ mod tests {
         ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
             Box::pin(async move {
                 if !*self.0.ingests.lock().expect("the ingest") {
-                    bail!("the store did not take {}", toplevel.display());
+                    return Err(object::Error::Record(format!(
+                        "the store did not take {}",
+                        toplevel.display()
+                    ))
+                    .into());
                 }
                 let store_hash = toplevel
                     .file_name()
@@ -651,7 +657,9 @@ mod tests {
     // Returns a builder over a scratch store, with `edge` in nix's place.
     async fn service(broker: &Broker, dir: &Path, edge: Fake) -> Builder {
         let addr = broker.addr;
-        let dial = object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())));
+        let dial = object::dial(move || async move {
+            Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?)
+        });
         let store = Store::open(dir, Policy::new(dial, Retention::Rooted))
             .await
             .expect("the blob store");
@@ -742,7 +750,7 @@ mod tests {
         let builder = service(&broker, dir.path(), Fake::new()).await;
         let log = scratch(&broker).await;
         let err = builder.follow(&log, log.clone()).await.unwrap_err();
-        assert_eq!(format!("{err:#}"), "expected two connections, found one");
+        assert_eq!(err.to_string(), "expected two connections, found one");
     }
 
     #[tokio::test(flavor = "multi_thread")]

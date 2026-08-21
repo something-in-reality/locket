@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
 use identity::{EndpointId, Name, Seed};
 use serde::{Deserialize, Serialize};
 
+use crate::error::Result;
 use crate::{Cluster, Hash, Rev};
 
 /// The belmont that authored the lock: the version it reports and the revision
@@ -83,6 +83,10 @@ impl Resolutions {
     ///
     /// The seed decides every identity in the cluster, so this is the whole of
     /// what a lock needs a seed for.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the cluster's declaration refuses with.
     pub fn derive(
         seed: &Seed<identity::Cluster>,
         cluster: &Cluster,

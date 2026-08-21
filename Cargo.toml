@@ -40,15 +40,6 @@ doc_markdown = "warn"
 wildcard_enum_match_arm = "warn"
 semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
-# 48 of 53 sites return `anyhow::Result`, whose message is the error's
-# documentation; a `# Errors` section can only restate the refusal.
-missing_errors_doc = "allow"
-# `#[must_use]` on every borrowing accessor is noise; C-MUST-USE asks for it
-# where discarding the value is a bug, which `return_self_not_must_use` catches.
-must_use_candidate = "allow"
-# Fires on domain pairs the vocabulary fixes (`digest`/`digests`); renaming to
-# satisfy it fights the naming rule.
-similar_names = "allow"
 
 [workspace.dependencies]
 build = { path = "build" }
@@ -62,6 +53,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1.4"
 anyhow = "1"
+# The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
+# `Display` line, with the chain left to `std::error::Error`.
+thiserror = "2"
+# `std::fs` drops the path from `io::Error`; this folds it back in at the
+# source, which is what a refusal has to name.
+fs-err = { version = "3", features = ["tokio"] }
 sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"

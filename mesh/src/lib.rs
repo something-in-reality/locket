@@ -10,7 +10,7 @@
 //! use identity::SecretKey;
 //! use mesh::Handlers;
 //!
-//! # async fn serve(key: SecretKey) -> anyhow::Result<()> {
+//! # async fn serve(key: SecretKey) -> Result<(), Box<dyn std::error::Error>> {
 //! let endpoint = mesh::bind(key, 0).await?;
 //! let router = Handlers::new().serve(endpoint)?;
 //! router.shutdown().await?;
@@ -20,6 +20,8 @@
 
 pub mod dispatch;
 pub mod endpoint;
+mod error;
 
 pub use dispatch::{AcceptError, Handlers, ProtocolHandler, Router};
 pub use endpoint::{Connection, Endpoint, EndpointAddr, RecvStream, SendStream, bind, dial};
+pub use error::{Error, Result};

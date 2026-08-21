@@ -9,16 +9,16 @@
 //! With no closure to ship there is no partition at all, and first boot
 //! instantiates one from the same layout.
 
-use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use fs_err::File;
+use fs_err::os::unix::fs::FileExt;
 use protocol::{Format, Label, Partition, Pool};
 use walkdir::WalkDir;
 
 use crate::Artifact;
+use crate::error::{Error, Result};
 use crate::image::disk::Region;
 
 /// The ext superblock's magic, at the offset every ext filesystem carries it.
@@ -40,22 +40,22 @@ pub(super) async fn prepare(
     section: &Partition,
 ) -> Result<tempfile::NamedTempFile> {
     if section.format != Format::Ext4 {
-        bail!(
+        return Err(Error::declared(format!(
             "expected the pool formatted `ext4`, found `{}`",
             section.format
-        );
+        )));
     }
     if section.make_directories.is_empty() {
-        bail!("the layout's `pool` partition declares no MakeDirectories");
+        return Err(Error::declared(
+            "the layout's `pool` partition declares no MakeDirectories",
+        ));
     }
 
-    let staged = tempfile::tempdir().context("a directory to stage the pool in")?;
+    let staged = tempfile::tempdir()?;
     let bytes = stage(closure, section, staged.path()).await?;
 
-    let file = tempfile::NamedTempFile::new().context("a file for the pool")?;
-    file.as_file()
-        .set_len(bytes + SLACK)
-        .context("sizing the pool")?;
+    let file = tempfile::NamedTempFile::new()?;
+    file.as_file().set_len(bytes + SLACK)?;
     mkfs(section.label, staged.path(), file.path()).await?;
     Ok(file)
 }
@@ -67,26 +67,25 @@ pub(super) async fn prepare(
 async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u64> {
     for dir in &section.make_directories {
         let dir = root.join(dir.trim_start_matches('/'));
-        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        fs_err::create_dir_all(&dir)?;
     }
 
     let store = root.join("nix/store");
-    std::fs::create_dir_all(&store).with_context(|| format!("making {}", store.display()))?;
+    fs_err::create_dir_all(&store)?;
     let mut bytes = 0;
     for path in requisites(closure).await? {
         let name = path
             .file_name()
-            .with_context(|| format!("{} names no store path", path.display()))?;
+            .ok_or_else(|| Error::realised(format!("{} names no store path", path.display())))?;
         bytes += copy(&path, &store.join(name))?;
     }
 
     let registration = registration(closure).await?;
     bytes += registration.len() as u64;
-    std::fs::write(root.join(Pool::declared().registration), &registration)
-        .context("writing the registration")?;
+    fs_err::write(root.join(Pool::declared().registration), &registration)?;
 
     std::os::unix::fs::symlink(closure.path(), root.join(Pool::declared().toplevel))
-        .context("writing the pointer to the closure")?;
+        .map_err(Error::assembly("writing the pointer to the closure"))?;
     Ok(bytes)
 }
 
@@ -97,7 +96,9 @@ async fn requisites(closure: &Artifact) -> Result<Vec<PathBuf>> {
         .arg(closure.path())
         .output()
         .await?;
-    let printed = String::from_utf8(out).context("nix printed a path that is not UTF-8")?;
+    let printed = String::from_utf8(out).map_err(|_| {
+        Error::realised("expected store paths from `nix path-info`, found no UTF-8")
+    })?;
     Ok(printed.split_whitespace().map(PathBuf::from).collect())
 }
 
@@ -133,18 +134,16 @@ async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
 fn copy(src: &Path, dst: &Path) -> Result<u64> {
     let mut bytes = 0;
     for entry in WalkDir::new(src).sort_by_file_name() {
-        let entry = entry.with_context(|| format!("walking {}", src.display()))?;
+        let entry = entry.map_err(io::Error::from)?;
         let to = dst.join(entry.path().strip_prefix(src).expect("walked under src"));
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&to).with_context(|| format!("making {}", to.display()))?;
+            fs_err::create_dir_all(&to)?;
         } else if entry.file_type().is_symlink() {
-            let target = std::fs::read_link(entry.path())
-                .with_context(|| format!("reading the link {}", entry.path().display()))?;
+            let target = fs_err::read_link(entry.path())?;
             std::os::unix::fs::symlink(&target, &to)
-                .with_context(|| format!("linking {}", to.display()))?;
+                .map_err(Error::assembly("linking a store path into the pool"))?;
         } else {
-            bytes += std::fs::copy(entry.path(), &to)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
+            bytes += fs_err::copy(entry.path(), &to)?;
         }
     }
     Ok(bytes)
@@ -154,27 +153,26 @@ fn copy(src: &Path, dst: &Path) -> Result<u64> {
 /// filesystem the layout declares.
 pub(super) fn size(path: &Path, format: Format) -> Result<u64> {
     if format != Format::Ext4 {
-        bail!("expected the pool formatted `ext4`, found `{format}`");
+        return Err(Error::declared(format!(
+            "expected the pool formatted `ext4`, found `{format}`"
+        )));
     }
-    let file = File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
+    let file = File::open(path)?;
     let mut magic = [0u8; 2];
-    file.read_exact_at(&mut magic, MAGIC.0)
-        .with_context(|| format!("reading the pool {}", path.display()))?;
+    file.read_exact_at(&mut magic, MAGIC.0)?;
     if magic != MAGIC.1 {
-        bail!(
+        return Err(Error::realised(format!(
             "expected an ext4 superblock in {}, found none",
             path.display()
-        );
+        )));
     }
-    Ok(file.metadata().context("measuring the pool")?.len())
+    Ok(file.metadata()?.len())
 }
 
 /// Copies the filesystem into its partition, byte for byte.
 pub(super) fn write(path: &Path, region: &mut Region<'_>) -> Result<()> {
-    let mut source =
-        File::open(path).with_context(|| format!("opening the pool {}", path.display()))?;
-    io::copy(&mut source, region)
-        .with_context(|| format!("writing the pool {} into the disk", path.display()))?;
+    let mut source = File::open(path)?;
+    io::copy(&mut source, region).map_err(Error::assembly("writing the pool into the disk"))?;
     Ok(())
 }
 
@@ -186,13 +184,14 @@ pub(super) fn ext4(bytes: usize) -> tempfile::NamedTempFile {
     let mut image = vec![0u8; bytes];
     let magic = usize::try_from(MAGIC.0).expect("the superblock offset fits a usize");
     image[magic..][..2].copy_from_slice(&MAGIC.1);
-    std::fs::write(file.path(), &image).unwrap();
+    fs_err::write(file.path(), &image).unwrap();
     file
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::os::unix::fs::FileExt as _;
 
     use super::*;
 
@@ -226,14 +225,14 @@ mod tests {
 
         let mut read = vec![0u8; 1 << 16];
         disk.as_file().read_exact_at(&mut read, 1 << 12).unwrap();
-        assert_eq!(read, std::fs::read(pool.path()).unwrap());
+        assert_eq!(read, fs_err::read(pool.path()).unwrap());
     }
 
     #[test]
     fn store_path_is_copied_with_its_links() {
         let src = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(src.path().join("bin")).unwrap();
-        std::fs::write(src.path().join("bin/belmont-nixos"), b"elf").unwrap();
+        fs_err::create_dir_all(src.path().join("bin")).unwrap();
+        fs_err::write(src.path().join("bin/belmont-nixos"), b"elf").unwrap();
         std::os::unix::fs::symlink("bin/belmont-nixos", src.path().join("init")).unwrap();
 
         let dst = tempfile::tempdir().unwrap();
@@ -241,10 +240,7 @@ mod tests {
         let bytes = copy(src.path(), &dst).unwrap();
 
         assert_eq!(bytes, 3);
-        assert_eq!(
-            std::fs::read(dst.join("bin/belmont-nixos")).unwrap(),
-            b"elf"
-        );
+        assert_eq!(fs_err::read(dst.join("bin/belmont-nixos")).unwrap(), b"elf");
         assert!(
             dst.join("init")
                 .symlink_metadata()

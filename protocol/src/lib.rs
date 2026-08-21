@@ -24,6 +24,7 @@
 //! ```
 
 mod credential;
+mod error;
 mod layout;
 mod machine;
 mod message;
@@ -43,6 +44,7 @@ mod wire {
 }
 
 pub use credential::{CREDENTIAL, Credential};
+pub use error::{Error, Report, Result};
 pub use layout::{Format, Label, Layout, Partition};
 pub use machine::Machine;
 pub use message::{

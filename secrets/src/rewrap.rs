@@ -21,17 +21,20 @@ pub struct Blob {
 
 impl Blob {
     /// Returns the blob's content address.
+    #[must_use]
     pub fn hash(&self) -> Hash {
         self.hash
     }
 
     /// Returns the sealed bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// Returns the sealed bytes, consuming the blob: what a verb commits and
     /// what the cache writes.
+    #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }

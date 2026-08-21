@@ -111,7 +111,10 @@ fn head_is_the_default_branchs_newest_revision() {
 fn url_naming_no_repository_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = url(&dir.path().join("absent.git"));
-    let err = format!("{:#}", Remote::new(&url).head().expect_err("no repository"));
+    let err = Remote::new(&url)
+        .head()
+        .expect_err("no repository")
+        .to_string();
     assert!(err.contains(&url), "{err}");
 }
 
@@ -133,6 +136,9 @@ fn fetched_revision_is_the_clusters_it_declares() {
 fn revision_the_remote_does_not_hold_is_refused() {
     let (_dir, remote, _rev) = fixture_remote();
     let absent: Rev = "0".repeat(40).parse().expect("a revision");
-    let err = format!("{:#}", remote.fetch(&absent).expect_err("no such revision"));
-    assert!(err.contains("nix flake prefetch"), "{err}");
+    let err = remote
+        .fetch(&absent)
+        .expect_err("no such revision")
+        .to_string();
+    assert!(err.contains("\"flake\" \"prefetch\""), "{err}");
 }

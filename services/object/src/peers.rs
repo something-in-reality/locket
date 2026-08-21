@@ -1,7 +1,7 @@
 //! The other object hosts: an input, never a discovery. A host reads them
 //! from the topology its closure was rendered with and holds them as a value.
 
-use anyhow::Result;
+use crate::error::Result;
 use identity::EndpointId;
 use mesh::EndpointAddr;
 use protocol::Topology;
@@ -20,6 +20,11 @@ pub struct Peers {
 impl Peers {
     /// Returns the object hosts a [`Topology`] names, read against
     /// `endpoint`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Protocol`](crate::Error::Protocol) when an endpoint field is
+    /// no public key.
     pub fn new(topology: &Topology, endpoint: EndpointId) -> Result<Self> {
         Ok(Self::among(
             topology
@@ -49,6 +54,7 @@ impl Peers {
 
     /// Returns whether this host runs the object service: read from its own
     /// presence in the host list, never a flag of its own.
+    #[must_use]
     pub fn hosting(&self) -> bool {
         self.hosting
     }
@@ -56,6 +62,7 @@ impl Peers {
     /// Returns the hosts to ask, in declaration order.
     ///
     /// Empty, a blob this host lacks is simply one it does not have.
+    #[must_use]
     pub fn others(&self) -> &[EndpointAddr] {
         &self.others
     }

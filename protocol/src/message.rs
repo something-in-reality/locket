@@ -2,9 +2,9 @@
 //! bytes under a content type naming the message, on the one topic its type
 //! binds.
 
-use anyhow::{Context, Result, anyhow, bail};
 use iroh_base::EndpointId;
 
+use crate::error::{Error, Result};
 use crate::wire;
 pub use crate::wire::{
     App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Refusal, Secret, Status,
@@ -13,8 +13,7 @@ pub use crate::wire::{
 
 /// `Build`'s domain: what one attempt of one generation came to.
 pub mod build {
-    use anyhow::{Result, bail};
-
+    use crate::error::{Error, Result};
     use crate::wire;
 
     /// What a build attempt came to.
@@ -38,15 +37,19 @@ pub mod build {
     }
 
     impl TryFrom<i32> for Outcome {
-        type Error = anyhow::Error;
+        type Error = Error;
 
+        /// # Errors
+        ///
+        /// [`Error::Wire`] when the record carries any other outcome.
         fn try_from(value: i32) -> Result<Self> {
             match wire::build::Outcome::try_from(value) {
                 Ok(wire::build::Outcome::Built) => Ok(Outcome::Built),
                 Ok(wire::build::Outcome::Failed) => Ok(Outcome::Failed),
-                Ok(wire::build::Outcome::Unspecified) | Err(_) => {
-                    bail!("expected the build outcome `built` or `failed`, found `{value}`")
-                }
+                Ok(wire::build::Outcome::Unspecified) | Err(_) => Err(Error::Wire {
+                    expected: "the build outcome `built` or `failed`",
+                    found: value.to_string(),
+                }),
             }
         }
     }
@@ -64,8 +67,7 @@ pub mod build {
 
 /// `Status`'s domain: what one host came to on the Deploy it was given.
 pub mod status {
-    use anyhow::{Result, bail};
-
+    use crate::error::{Error, Result};
     use crate::wire;
 
     /// What a host reports it came to.
@@ -89,15 +91,19 @@ pub mod status {
     }
 
     impl TryFrom<i32> for Outcome {
-        type Error = anyhow::Error;
+        type Error = Error;
 
+        /// # Errors
+        ///
+        /// [`Error::Wire`] when the record carries any other outcome.
         fn try_from(value: i32) -> Result<Self> {
             match wire::status::Outcome::try_from(value) {
                 Ok(wire::status::Outcome::Switched) => Ok(Outcome::Switched),
                 Ok(wire::status::Outcome::Failed) => Ok(Outcome::Failed),
-                Ok(wire::status::Outcome::Unspecified) | Err(_) => {
-                    bail!("expected the status outcome `switched` or `failed`, found `{value}`")
-                }
+                Ok(wire::status::Outcome::Unspecified) | Err(_) => Err(Error::Wire {
+                    expected: "the status outcome `switched` or `failed`",
+                    found: value.to_string(),
+                }),
             }
         }
     }
@@ -134,15 +140,19 @@ pub enum Stream {
 }
 
 impl TryFrom<i32> for Stream {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Wire`] when the record carries any other stream.
     fn try_from(value: i32) -> Result<Self> {
         match wire::Stream::try_from(value) {
             Ok(wire::Stream::Stdout) => Ok(Stream::Stdout),
             Ok(wire::Stream::Stderr) => Ok(Stream::Stderr),
-            Ok(wire::Stream::Unspecified) | Err(_) => {
-                bail!("expected the stream `stdout` or `stderr`, found `{value}`")
-            }
+            Ok(wire::Stream::Unspecified) | Err(_) => Err(Error::Wire {
+                expected: "the stream `stdout` or `stderr`",
+                found: value.to_string(),
+            }),
         }
     }
 }
@@ -222,6 +232,7 @@ pub(crate) fn content_type_for(full_name: &str) -> String {
 /// producer that adds its own still names its message, and a parameter whose
 /// name merely ends in `type`, or one whose value spells `type=`, names
 /// nothing.
+#[must_use]
 pub fn message_name(content_type: &str) -> Option<&str> {
     content_type
         .split(';')
@@ -273,15 +284,23 @@ impl From<Refusal> for Event {
 
 impl Build {
     /// Returns the host this generation is for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Endpoint`] when the field is no public key.
     pub fn endpoint(&self) -> Result<EndpointId> {
-        endpoint_id(&self.endpoint)
+        endpoint_id("endpoint", &self.endpoint)
     }
 }
 
 impl Deploy {
     /// Returns the host this desired state is for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Endpoint`] when the field is no public key.
     pub fn endpoint(&self) -> Result<EndpointId> {
-        endpoint_id(&self.endpoint)
+        endpoint_id("endpoint", &self.endpoint)
     }
 }
 
@@ -306,8 +325,12 @@ impl Status {
     }
 
     /// Returns the host this reports for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Endpoint`] when the field is no public key.
     pub fn endpoint(&self) -> Result<EndpointId> {
-        endpoint_id(&self.endpoint)
+        endpoint_id("endpoint", &self.endpoint)
     }
 }
 
@@ -316,13 +339,18 @@ impl PathInfo {
     ///
     /// A BLAKE3 address is 32 bytes, so the whole of the reading is one array
     /// conversion, and a `PathInfo` carrying anything else names no blob.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Wire`] when the field is not 32 bytes.
     pub fn blob(&self) -> Result<[u8; 32]> {
-        <[u8; 32]>::try_from(self.blob.as_slice()).map_err(|_| {
-            anyhow!(
-                "expected a blob address of 32 bytes, found {} on the path info for `{}`",
+        <[u8; 32]>::try_from(self.blob.as_slice()).map_err(|_| Error::Wire {
+            expected: "a blob address of 32 bytes",
+            found: format!(
+                "{} bytes on the path info for `{}`",
                 self.blob.len(),
                 self.store_hash
-            )
+            ),
         })
     }
 }
@@ -340,28 +368,34 @@ impl Topology {
     }
 
     /// Returns the log hosts' endpoints, parsed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Endpoint`] when one of them is no public key.
     pub fn log_endpoints(&self) -> Result<Vec<EndpointId>> {
         endpoints("log", &self.log)
     }
 
     /// Returns the object replicas' endpoints, parsed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Endpoint`] when one of them is no public key.
     pub fn object_endpoints(&self) -> Result<Vec<EndpointId>> {
         endpoints("object", &self.object)
     }
 }
 
-fn endpoints(field: &str, raw: &[Vec<u8>]) -> Result<Vec<EndpointId>> {
-    raw.iter()
-        .map(|bytes| endpoint_id(bytes).with_context(|| format!("in the `{field}` endpoints")))
-        .collect()
+fn endpoints(field: &'static str, raw: &[Vec<u8>]) -> Result<Vec<EndpointId>> {
+    raw.iter().map(|bytes| endpoint_id(field, bytes)).collect()
 }
 
 /// Returns an endpoint id off the wire: 32 bytes that are an ed25519 public
 /// key.
 ///
 /// The one reading of every `endpoint` field the log carries.
-pub(crate) fn endpoint_id(bytes: &[u8]) -> Result<EndpointId> {
-    Ok(EndpointId::try_from(bytes)?)
+pub(crate) fn endpoint_id(field: &'static str, bytes: &[u8]) -> Result<EndpointId> {
+    EndpointId::try_from(bytes).map_err(|source| Error::Endpoint { field, source })
 }
 
 #[cfg(test)]
@@ -413,7 +447,7 @@ mod tests {
             log: vec![vec![7; 31]],
             object: vec![],
         };
-        let err = format!("{:#}", topology.log_endpoints().unwrap_err());
+        let err = crate::Report::from(&topology.log_endpoints().unwrap_err()).to_string();
         assert!(err.contains("`log`"), "{err}");
         assert!(err.contains("not a valid public key"), "{err}");
     }
@@ -613,7 +647,7 @@ mod tests {
                 blob: vec![0xab; wrong],
                 ..PathInfo::default()
             };
-            let err = format!("{:#}", info.blob().unwrap_err());
+            let err = info.blob().unwrap_err().to_string();
             assert!(err.contains("32 bytes"), "{wrong}: {err}");
             assert!(err.contains("`aa`"), "{wrong}: {err}");
         }
@@ -633,10 +667,9 @@ mod tests {
         };
         let decoded = Status::decode(status.encode_to_vec().as_slice()).unwrap();
         assert_eq!(decoded.outcome, 7);
-        let err = format!(
-            "{:#}",
-            status::Outcome::try_from(decoded.outcome).unwrap_err()
-        );
+        let err = status::Outcome::try_from(decoded.outcome)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains('7'), "{err}");
 
         assert!(status::Outcome::try_from(0).is_err());

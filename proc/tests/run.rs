@@ -49,6 +49,7 @@ async fn failing_command_carries_its_stderr() {
         command,
         status,
         stderr,
+        ..
     } = &err
     else {
         panic!("expected an exit refusal, got {err:?}");
