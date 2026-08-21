@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
-use crate::index::Fact;
+use crate::index::PathInfo;
 use crate::{ALPN, Peers, Store};
 
 /// Where the cache binds: every host's own substituter, from the one copy
@@ -46,7 +46,8 @@ pub struct Cache {
     /// Where a nar miss reads through to.
     ///
     /// The object hosts, tried in order, read at each miss from the watch the
-    /// deploy fold writes, which is the newest fact's list and not the boot's.
+    /// deploy fold writes, which is the newest Deploy's list and not the
+    /// boot's.
     ///
     /// With none, a miss is a real miss.
     peers: tokio::sync::watch::Receiver<Peers>,
@@ -112,33 +113,33 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
         .strip_prefix('/')
         .and_then(|p| p.strip_suffix(".narinfo"))
     {
-        let fact = cache
+        let held = cache
             .store
             .index
             .read()
             .expect("index lock")
-            .fact(store_hash)
+            .path_info(store_hash)
             .cloned();
-        return match fact {
-            Some(fact) => text(narinfo(&fact)),
+        return match held {
+            Some(held) => text(narinfo(&held)),
             None => not_found(),
         };
     }
     not_found()
 }
 
-/// Renders one fact as its narinfo: the exact text nix parses.
+/// Renders one path info as its narinfo: the exact text nix parses.
 ///
-/// `NarHash` stays SRI as the fact carries it; signatures verify against
-/// nix's canonical fingerprint, not this rendering.
-fn narinfo(fact: &Fact) -> String {
+/// `NarHash` stays SRI as the log carries it; signatures verify against nix's
+/// canonical fingerprint, not this rendering.
+fn narinfo(held: &PathInfo) -> String {
     use std::fmt::Write as _;
 
-    let info = &fact.info;
+    let info = &held.info;
     let mut out = format!(
         "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
         info.store_path,
-        fact.blob().to_hex(),
+        held.blob().to_hex(),
         info.nar_hash,
         info.nar_size,
         info.references.join(" "),
@@ -243,19 +244,17 @@ fn not_found() -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::PathInfo;
-
     use super::*;
 
-    // Returns the fold's fact over `info`, its blob parsed as the fold parses
+    // Returns `info` as the fold holds it, its blob parsed as the fold parses
     // it.
-    fn held(info: PathInfo) -> Fact {
-        Fact::new(info).expect("a blob address")
+    fn held(info: protocol::PathInfo) -> PathInfo {
+        PathInfo::new(info).expect("a blob address")
     }
 
     #[test]
     fn narinfo_renders_the_exact_text() {
-        let fact = held(PathInfo {
+        let info = held(protocol::PathInfo {
             store_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0".into(),
             store_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             nar_hash: "sha256-3HqjksZRNn6+KfY+8BAZXu3AmdR3Ndy+vlpYzw7wQi8=".into(),
@@ -269,7 +268,7 @@ mod tests {
             blob: vec![0x0b; 32],
         });
         assert_eq!(
-            narinfo(&fact),
+            narinfo(&info),
             "StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0\n\
              URL: nar/0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b.nar\n\
              Compression: none\n\
@@ -282,7 +281,7 @@ mod tests {
 
     #[test]
     fn narinfo_renders_empty_references_and_a_ca() {
-        let fact = held(PathInfo {
+        let info = held(protocol::PathInfo {
             store_path: "/nix/store/cccccccccccccccccccccccccccccccc-src".into(),
             store_hash: "cccccccccccccccccccccccccccccccc".into(),
             nar_hash: "sha256-AAAA".into(),
@@ -293,7 +292,7 @@ mod tests {
             blob: vec![0x0c; 32],
         });
         assert_eq!(
-            narinfo(&fact),
+            narinfo(&info),
             "StorePath: /nix/store/cccccccccccccccccccccccccccccccc-src\n\
              URL: nar/0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c.nar\n\
              Compression: none\n\

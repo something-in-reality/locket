@@ -22,7 +22,7 @@ fatfs = { version = "0.3", default-features = false, features = [
   "std",
   "alloc",
 ] }
-# The table, its CRCs and the backup header — a format with one spelling.
+# The table, its CRCs and the backup header: a format with one spelling.
 # `tracing` because the workspace has one subscriber, and it is not `log`'s.
 gpt = { version = "4", features = ["tracing"] }
 hex.workspace = true

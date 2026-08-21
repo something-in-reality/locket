@@ -21,7 +21,7 @@ fn switched(host: u8) -> Event {
 }
 
 // Returns the endpoint a record's Status names, or `None` when the event
-// carries another family.
+// carries another message type.
 fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
     match &record.payload.kind {
         Some(event::Kind::Status(status)) => status.endpoint().ok(),

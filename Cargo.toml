@@ -87,7 +87,7 @@ iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
 iroh-blobs = "0.103"
 iroh-mdns-address-lookup = "0.4.0"
-# The substituter face is three fixed routes on loopback: hyper directly —
+# The substituter face is three fixed routes on loopback: hyper directly, since
 # no router earns its place, and hyper/http-body-util are already in the
 # tree via iggy.
 hyper = { version = "1", features = ["server", "http1"] }

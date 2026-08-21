@@ -31,7 +31,7 @@ pub(crate) struct Genesis {
 /// Anything else needs nothing here: a log-converged host, or a genesis host
 /// on its second boot. The profile read here is the one
 /// [`switch::set_profile`] writes, which is what makes the check and the
-/// commit point the same fact.
+/// commit point one reading.
 pub(crate) fn due() -> Option<Genesis> {
     due_at(
         Path::new(Pool::declared().mount),

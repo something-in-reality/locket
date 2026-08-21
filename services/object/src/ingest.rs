@@ -1,5 +1,5 @@
 //! Ingest: after a build, every store path of a closure enters the blob
-//! store as its NAR and becomes one closure fact, and the sealed blobs the
+//! store as its NAR and becomes one `PathInfo`, and the sealed blobs the
 //! host's `Deploy` names enter beside them. The metadata channel is the log,
 //! and no registration protocol exists.
 
@@ -31,19 +31,19 @@ struct Info {
 
 /// The blobs an ingest wrote or reused, pinned for as long as this value lives.
 ///
-/// Dropping it releases them, so an ingest that failed part way, or whose facts
-/// never reached the log, leaves nothing rooted and the sweep collects the
-/// bytes on its own schedule. A persistent tag, by contrast, is an
+/// Dropping it releases them, so an ingest that failed part way, or whose
+/// records never reached the log, leaves nothing rooted and the sweep collects
+/// the bytes on its own schedule. A persistent tag, by contrast, is an
 /// unconditional GC root with no age and no expiry: written before the publish
 /// it would outlive every abandoned build, invisible to a mark that can account
-/// for neither the blob nor a fact naming it.
+/// for neither the blob nor a record naming it.
 #[derive(Debug, Default)]
 pub struct Pins {
     held: Vec<TempTag>,
 }
 
 impl Pins {
-    /// Roots every pinned blob: the facts have landed, so each takes its
+    /// Roots every pinned blob: the records have landed, so each takes its
     /// persistent tag and the pins are released.
     pub async fn persist(self, store: &Store) -> Result<()> {
         for pin in &self.held {
@@ -61,9 +61,9 @@ impl Pins {
 
 /// Ingests one sealed blob, pinned in `pins`, and returns its hash.
 ///
-/// A sealed blob carries no narinfo and publishes no fact of its own: the
-/// `Deploy` naming its destination is the fact, so the pin is what holds the
-/// bytes until that Deploy is on the log.
+/// A sealed blob carries no narinfo and publishes no `PathInfo` of its own:
+/// the `Deploy` naming its destination is the record, so the pin is what holds
+/// the bytes until that Deploy is on the log.
 pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Hash> {
     let held = store
         .blobs
@@ -77,11 +77,11 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
 }
 
 /// Ingests `toplevel`'s closure, pinned in `pins`, and returns the whole
-/// closure's facts.
+/// closure's path info.
 ///
 /// One per store path, publishable as they are.
 ///
-/// The record is always the fresh `nix path-info` one, so a fact states what
+/// The narinfo is always the fresh `nix path-info` one, so a record states what
 /// this store just read rather than what an earlier ingest recorded. What the
 /// index buys is the dump: a store path's NAR is a function of the path, so a
 /// blob this store already holds under the indexed ref is the same bytes.
@@ -93,7 +93,7 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
 /// queries run on.
 pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
-    let mut facts = Vec::new();
+    let mut path_infos = Vec::new();
     for (path, info) in paths {
         let store_hash =
             index::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
@@ -123,7 +123,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
                 blob
             }
         };
-        facts.push(PathInfo {
+        path_infos.push(PathInfo {
             store_hash,
             nar_hash: info.nar_hash,
             nar_size: info.nar_size,
@@ -138,7 +138,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
             store_path: path,
         });
     }
-    Ok(facts)
+    Ok(path_infos)
 }
 
 /// Returns the whole closure's narinfo fields in one query.

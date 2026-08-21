@@ -1,15 +1,15 @@
 # The pool: the lock's layout mounted, a tmpfs root so a reboot is a
 # reinstall, /nix and /persist bound out of the pool, and the derived
-# persist set — belmont.persist, contributed by the module that owns each
+# persist set: belmont.persist, contributed by the module that owns each
 # path, never declared by a host. Everything else starts empty.
 #
 # One image format, so one pool: a machine whose disk was written directly and
 # a machine stood up from an uploaded image mount the same layout the same
 # way, and the boot module beside this one is one contract for both.
 #
-# repart runs in the initrd on every boot with the same layout: it grows
-# the pool into the machine's disk, and on a disk whose image carried no
-# pool — a host that converges from the log — it creates and formats one.
+# repart runs in the initrd on every boot with the same layout: it grows the
+# pool into the machine's disk, and on a disk whose image carried no pool,
+# which is a host that converges from the log, it creates and formats one.
 # The filesystem grows to match at mount time (autoResize renders as
 # x-systemd.growfs).
 {
@@ -25,7 +25,7 @@
   ...
 }:
 let
-  # The layout is protocol's declared one — the copy disk assembly also reads,
+  # The layout is protocol's declared one, the copy disk assembly also reads,
   # so the disk that was written and the disk being mounted cannot drift.
   byLabel =
     label:
@@ -34,7 +34,7 @@ let
     );
   device = label: "/dev/disk/by-partlabel/${(byLabel label).Label}";
 
-  # Where the pool lands — protocol/pool.json's path, the same one the
+  # Where the pool lands: protocol/pool.json's path, the same one the
   # daemon's first converge reads paths under.
   mount = contract.mount;
 
@@ -52,7 +52,7 @@ let
     udevadm settle
     var=/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
     if [ ! -r "$var" ]; then
-      echo "belmont: no LoaderDevicePartUUID — the boot disk is unnamed, so none is repartitioned" >&2
+      echo "belmont: no LoaderDevicePartUUID; the boot disk is unnamed, so none is repartitioned" >&2
       exit 1
     fi
     # efivarfs prefixes four attribute bytes; the value is UTF-16LE, so
@@ -93,7 +93,7 @@ let
   files = [ "/etc/machine-id" ] ++ map (p: p.file) (declared "file");
 
   # The binds impermanence lays in the initrd, for the persisted paths stage 2
-  # is too late for (/var/lib/nixos among them — the uid/gid map the first
+  # is too late for (/var/lib/nixos among them, the uid/gid map the first
   # activation writes). Read back out of its own output, so this list is the
   # mounts themselves and not a second reading of which paths are needed for
   # boot.
@@ -177,7 +177,7 @@ in
 
   # The persist binds' sources, made on the pool itself: after the pool's own
   # bind carries /sysroot/persist, before each mount that reads a directory
-  # under it, and required by the activation those mounts serve — so a pool
+  # under it, and required by the activation those mounts serve, so a pool
   # that cannot carry them refuses the boot instead of losing the state.
   boot.initrd.systemd.services."belmont-persist-sources" = {
     description = "belmont: make the persist binds' sources on the pool";
@@ -198,7 +198,7 @@ in
   # On this layout the store reaches /sysroot through the pool's binds,
   # well after the tmpfs root itself is up. initrd-parse-etc is the
   # synchronization point whose completion starts the cleanup/switch-root
-  # chain, and that chain cancels whatever has not run yet — including
+  # chain, and that chain cancels whatever has not run yet, including
   # finding the NixOS closure, which must wait for the store. Holding
   # parse-etc until the closure is found keeps the whole handoff ordered.
   boot.initrd.systemd.services.initrd-parse-etc = {
@@ -208,7 +208,7 @@ in
 
   # The machine's own identity, and every path a composed module declared:
   # the pool renders what belmont.persist carries, and each feature owns its
-  # own entries — the ssh host keys are the ssh feature's declaration.
+  # own entries: the ssh host keys are the ssh feature's declaration.
   environment.persistence.${persist} = {
     hideMounts = true;
     inherit directories files;

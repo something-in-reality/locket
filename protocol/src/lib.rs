@@ -9,7 +9,7 @@
 //!
 //! # Examples
 //!
-//! A fact, the topic it binds and the content type it travels under:
+//! A message, the topic it binds and the content type it travels under:
 //!
 //! ```
 //! use protocol::{Event, Head, Payload, content_type, event};

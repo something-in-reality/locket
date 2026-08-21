@@ -104,15 +104,15 @@ pub struct ServiceHosts {
     pub hosts: Vec<Name>,
 }
 
-impl From<&manifest::ServiceDecl> for ServiceHosts {
-    fn from(declared: &manifest::ServiceDecl) -> Self {
+impl From<&manifest::Service> for ServiceHosts {
+    fn from(declared: &manifest::Service) -> Self {
         ServiceHosts {
             hosts: declared.hosts.clone(),
         }
     }
 }
 
-/// The object store: its replicas and the days a tombstoned object is kept.
+/// The object store: its replicas and the days an unrooted object is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Object {
@@ -124,8 +124,8 @@ pub struct Object {
     pub grace_days: u32,
 }
 
-impl From<&manifest::ObjectDecl> for Object {
-    fn from(declared: &manifest::ObjectDecl) -> Self {
+impl From<&manifest::Object> for Object {
+    fn from(declared: &manifest::Object) -> Self {
         Object {
             hosts: declared.hosts.clone(),
             grace_days: declared.grace_days,
@@ -145,8 +145,8 @@ pub struct Builder {
     pub cores: u32,
 }
 
-impl From<&manifest::BuilderDecl> for Builder {
-    fn from(declared: &manifest::BuilderDecl) -> Self {
+impl From<&manifest::Builder> for Builder {
+    fn from(declared: &manifest::Builder) -> Self {
         Builder {
             hosts: declared.hosts.clone(),
             jobs: declared.jobs,
@@ -159,8 +159,8 @@ impl From<&manifest::BuilderDecl> for Builder {
 ///
 /// Endpoint ids derived from the cards, which is what a host is told at boot
 /// and what an operator dials. It rides the build input nix evaluates, so an
-/// endpoint id renders as the text [`identity::EndpointId`] displays — the
-/// text the daemon's option parses back — under every serializer.
+/// endpoint id renders as the text [`identity::EndpointId`] displays, the text
+/// the daemon's option parses back, under every serializer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Topology {
     /// The log hosts' endpoint ids.

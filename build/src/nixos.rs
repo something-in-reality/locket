@@ -1,4 +1,4 @@
-//! Closures: the generic system every host of a system double boots into,
+//! Closures: the generic system every host of a system boots into,
 //! and the host's own system it converges to. Both are the same composition,
 //! a host's closure being the generic system plus what the lock says that
 //! host is, and both evaluate the belmont their [`Options`] pin, so a caller
@@ -15,7 +15,7 @@ use crate::{Artifact, Build};
 /// The attribute a system's closure is realised from.
 const TOPLEVEL: &str = "toplevel";
 
-/// The NixOS register: a host declared under `[nixos.hosts]`, built into the
+/// The NixOS category: a host declared under `[nixos.hosts]`, built into the
 /// closure the lock composes for it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Nixos;
@@ -48,7 +48,7 @@ impl Build for Nixos {
 /// The generic system's closure: nix, the mesh and the daemon, with no host's
 /// configuration at all.
 ///
-/// One per nix system double, identical for every host of that double, which is
+/// One per nix system, identical for every host of that system, which is
 /// what lets one UKI name it and one image serve them all.
 #[derive(Debug, Clone)]
 pub struct Closure {
@@ -75,7 +75,7 @@ impl Closure {
         })
     }
 
-    /// Returns the nix system double the closure is for.
+    /// Returns the nix system the closure is for.
     pub fn system(&self) -> &str {
         &self.system
     }
@@ -115,7 +115,7 @@ struct Generic<'a> {
     /// The flake reference this composition evaluates belmont from, held to
     /// the revision the lock declares.
     belmont: String,
-    /// The nix system double the closure is for.
+    /// The nix system the closure is for.
     system: &'a str,
 }
 
@@ -139,8 +139,8 @@ struct Composition<'a> {
 /// Where a builder reads a composition's sources from.
 ///
 /// Paths of the builder host, never of the declaration. The digest holds what
-/// they point at — belmont's own content by the revision it hashes, the data
-/// repo's by the selection hashes — and never the paths, so two builders with
+/// they point at, belmont's own content by the revision it hashes and the data
+/// repo's by the selection hashes, and never the paths, so two builders with
 /// different checkouts derive one digest for one host.
 #[derive(Debug, Serialize)]
 struct Source<'a> {
@@ -232,9 +232,9 @@ mod tests {
         serde_json::from_slice(&std::fs::read(expressions.at("args.json")).unwrap()).unwrap()
     }
 
-    // The generic system takes the system double and the nixpkgs pin and
-    // nothing else. That is the whole of why one closure serves every host of a
-    // double.
+    // The generic system takes the system and the nixpkgs pin and nothing
+    // else. That is the whole of why one closure serves every host of a
+    // system.
     #[test]
     fn generic_expression_names_no_host() {
         let expressions = Expressions::open().unwrap();
@@ -300,7 +300,7 @@ mod tests {
     }
 
     // Every argument travels in the document, so a spec, a tree or a system
-    // double holding nix syntax is read as the data it is.
+    // holding nix syntax is read as the data it is.
     #[test]
     fn arguments_travel_as_documents() {
         let expressions = Expressions::open().unwrap();

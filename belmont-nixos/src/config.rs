@@ -40,7 +40,7 @@ struct File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
-    /// How many days an unrooted blob survives the fact that unrooted it.
+    /// How many days an unrooted blob survives the record that unrooted it.
     #[serde(rename = "grace-days")]
     grace_days: u32,
 }

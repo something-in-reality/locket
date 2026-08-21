@@ -30,7 +30,7 @@ pub async fn bind(identity: SecretKey, port: u16) -> Result<Endpoint> {
     {
         Ok(endpoint) => Ok(endpoint),
         Err(e) => {
-            tracing::warn!(error = %e, "mdns unavailable — no local discovery");
+            tracing::warn!(error = %e, "mdns unavailable; no local discovery");
             builder()?.bind().await.context("binding the endpoint")
         }
     }

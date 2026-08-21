@@ -1,6 +1,6 @@
 //! build: what a cluster's declaration produces, which is NixOS closures and
 //! the disk a machine with no log to read boots from. Every host of a system
-//! double boots the same generic system, one closure and one UKI naming its
+//! boots the same generic system, one closure and one UKI naming its
 //! toplevel, and a disk differs from its sibling only in the credential it
 //! carries. The host's own configuration arrives by converging.
 //!
@@ -11,12 +11,12 @@
 //! # Examples
 //!
 //! ```no_run
-//! use build::{Build, Options, Register};
+//! use build::{Build, Options, Category};
 //! use identity::Name;
 //! use lock::{Cluster, Lock};
 //!
 //! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> anyhow::Result<()> {
-//! let artifact = Register::new(lock, host)?
+//! let artifact = Category::new(lock, host)?
 //!     .build(lock, cluster, host, &Options::default())
 //!     .await?;
 //! println!("{}", artifact.path().display());
@@ -43,7 +43,7 @@ pub use nixos::{Closure, Nixos};
 
 /// What a host is built into.
 ///
-/// Each register composes its own kind of subject, and every one of them
+/// Each category composes its own kind of subject, and every one of them
 /// answers with an [`Artifact`].
 pub trait Build {
     /// Builds `host` of `cluster` as `lock` declares it, under `options`.
@@ -56,35 +56,36 @@ pub trait Build {
     ) -> impl Future<Output = Result<Artifact>> + Send;
 }
 
-/// The register a host is built through, read off the lock's own declaration.
+/// The host category a host is built through, read off the lock's own
+/// declaration.
 ///
 /// Every host a lock declares is a `[nixos.hosts]` entry, so every host of a
-/// pass composes a closure and [`Register::Embedded`] is the reserved arm a
+/// pass composes a closure and [`Category::Embedded`] is the reserved arm a
 /// lock reaches once its grammar declares embedded hosts. A subject reaches its
-/// register by construction rather than by a caller choosing one.
+/// category by construction rather than by a caller choosing one.
 #[derive(Debug, Clone, Copy)]
-pub enum Register {
+pub enum Category {
     /// A host declared under `[nixos.hosts]`, built into a closure.
     Nixos,
     /// A host declared under `[embedded]`, which composes no closure.
     Embedded,
 }
 
-impl Register {
-    /// Returns the register `lock` declares `host` under.
+impl Category {
+    /// Returns the category `lock` declares `host` under.
     ///
     /// A name the lock does not declare is refused as one: the grammar has no
-    /// embedded register yet, so a typo'd or retired host would otherwise be
+    /// embedded category yet, so a typo'd or retired host would otherwise be
     /// refused as a kind of host the declaration cannot express.
     pub fn new(lock: &Lock, host: &Name) -> Result<Self> {
         if lock.hosts().contains_key(host) {
-            return Ok(Register::Nixos);
+            return Ok(Category::Nixos);
         }
         bail!("the lock declares no host `{host}`")
     }
 }
 
-impl Build for Register {
+impl Build for Category {
     async fn build(
         &self,
         lock: &Lock,
@@ -93,8 +94,8 @@ impl Build for Register {
         options: &Options,
     ) -> Result<Artifact> {
         match self {
-            Register::Nixos => Nixos.build(lock, cluster, host, options).await,
-            Register::Embedded => Embedded.build(lock, cluster, host, options).await,
+            Category::Nixos => Nixos.build(lock, cluster, host, options).await,
+            Category::Embedded => Embedded.build(lock, cluster, host, options).await,
         }
     }
 }
@@ -103,8 +104,8 @@ impl Build for Register {
 mod tests {
     use super::*;
 
-    // The register is the lock's declaration read back. A name it does not
-    // declare is refused by that name, never as a register the grammar has no
+    // The category is the lock's declaration read back. A name it does not
+    // declare is refused by that name, never as a category the grammar has no
     // table for.
     #[test]
     fn host_the_lock_does_not_declare_is_refused_by_name() {
@@ -112,12 +113,12 @@ mod tests {
         let lock = fixture::lock(&cluster);
         let declared: Name = "dev-3".parse().unwrap();
         assert!(matches!(
-            Register::new(&lock, &declared),
-            Ok(Register::Nixos)
+            Category::new(&lock, &declared),
+            Ok(Category::Nixos)
         ));
 
         let typo: Name = "dev-33".parse().unwrap();
-        let err = Register::new(&lock, &typo).unwrap_err().to_string();
+        let err = Category::new(&lock, &typo).unwrap_err().to_string();
         assert!(err.contains("declares no host `dev-33`"), "{err}");
     }
 }
@@ -162,6 +163,6 @@ pub(crate) mod fixture {
 
     // Returns its committed lock, through the one verification.
     pub(crate) fn lock(cluster: &Cluster) -> Lock {
-        cluster.read_lock().expect("the fixture lock verifies")
+        cluster.lock().expect("the fixture lock verifies")
     }
 }

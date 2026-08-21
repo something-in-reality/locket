@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::cluster::MANIFEST;
 use crate::host::{Location, Selects, UserName};
 use crate::secret::places;
-use crate::service::Service;
+use crate::service;
 use crate::tree::{self, Root, RootName};
 
 /// A machine architecture a NixOS host declares. No OS suffix: the host
@@ -28,9 +28,9 @@ pub(crate) enum Architecture {
 }
 
 impl Architecture {
-    /// Returns the nix double a `[nixos.hosts]` entry builds for: the
+    /// Returns the nix system a `[nixos.hosts]` entry builds for: the
     /// architecture on Linux, derived and never written down.
-    pub(crate) fn linux_double(self) -> &'static str {
+    pub(crate) fn linux_system(self) -> &'static str {
         match self {
             Architecture::X86_64 => "x86_64-linux",
             Architecture::Aarch64 => "aarch64-linux",
@@ -93,19 +93,19 @@ pub(crate) struct Cluster {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Services {
-    pub(crate) log: Option<ServiceDecl>,
-    pub(crate) object: Option<ObjectDecl>,
-    pub(crate) builder: Option<BuilderDecl>,
+    pub(crate) log: Option<Service>,
+    pub(crate) object: Option<Object>,
+    pub(crate) builder: Option<Builder>,
 }
 
 impl Services {
     /// Returns the hosts a service is declared on, or `None` where the cluster
     /// does not declare it.
-    fn hosts(&self, service: Service) -> Option<&[Name]> {
+    fn hosts(&self, service: service::Service) -> Option<&[Name]> {
         match service {
-            Service::Log => self.log.as_ref().map(|s| s.hosts.as_slice()),
-            Service::Object => self.object.as_ref().map(|s| s.hosts.as_slice()),
-            Service::Builder => self.builder.as_ref().map(|s| s.hosts.as_slice()),
+            service::Service::Log => self.log.as_ref().map(|s| s.hosts.as_slice()),
+            service::Service::Object => self.object.as_ref().map(|s| s.hosts.as_slice()),
+            service::Service::Builder => self.builder.as_ref().map(|s| s.hosts.as_slice()),
         }
     }
 }
@@ -113,7 +113,7 @@ impl Services {
 /// A service's placement: the hosts that run it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ServiceDecl {
+pub(crate) struct Service {
     pub(crate) hosts: Vec<Name>,
 }
 
@@ -123,15 +123,15 @@ pub(crate) struct ServiceDecl {
 /// past 213,503 days overflows into an arbitrarily short one.
 const GRACE_DAYS_MAX: u32 = 3650;
 
-/// `object = { hosts, grace-days }`: the durable replicas and the days a
-/// tombstoned object lingers before collection.
+/// `object = { hosts, grace-days }`: the durable replicas and the days an
+/// unrooted object lingers before collection.
 ///
 /// The window is a policy the cluster states: the nix module takes it as a
 /// required option, so the declaration is where it is written and the only
 /// place it lives.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ObjectDecl {
+pub(crate) struct Object {
     pub(crate) hosts: Vec<Name>,
     #[serde(rename = "grace-days")]
     pub(crate) grace_days: u32,
@@ -140,7 +140,7 @@ pub(crate) struct ObjectDecl {
 /// `builder = { hosts, jobs, cores }`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct BuilderDecl {
+pub(crate) struct Builder {
     pub(crate) hosts: Vec<Name>,
     /// nix `--max-jobs`; the default bounds rustc on the smallest host.
     #[serde(default = "default_jobs")]
@@ -225,7 +225,7 @@ struct Embedded {
 
 /// One embedded host.
 ///
-/// `architecture` is free text (`xtensa` has no double to derive). The fields
+/// `architecture` is free text (`xtensa` has no system to derive). The fields
 /// are the parse's own validation: the reserved category is held to its
 /// grammar, and nothing reads it.
 #[expect(
@@ -260,17 +260,9 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Returns the nixpkgs branch the cluster declares.
-    ///
-    /// The one manifest value a resolution is made from, read by the verb that
-    /// resolves it.
-    pub(crate) fn nixpkgs(&self) -> &str {
-        &self.cluster.nixpkgs
-    }
-
     /// Returns each service the declaration runs, with its hosts.
-    fn declared_services(&self) -> impl Iterator<Item = (Service, &[Name])> {
-        Service::ALL
+    fn declared_services(&self) -> impl Iterator<Item = (service::Service, &[Name])> {
+        service::Service::ALL
             .into_iter()
             .filter_map(|service| self.cluster.services.hosts(service).map(|h| (service, h)))
     }
@@ -389,9 +381,9 @@ mod tests {
     #[test]
     fn grammar_parses_its_own_example() {
         let m = Manifest::parse(CLUSTER).unwrap();
-        assert_eq!(m.nixpkgs(), "nixos-unstable");
+        assert_eq!(m.cluster.nixpkgs, "nixos-unstable");
         let host = &m.nixos.hosts["dev-3"];
-        assert_eq!(host.architecture.linux_double(), "aarch64-linux");
+        assert_eq!(host.architecture.linux_system(), "aarch64-linux");
         assert_eq!(host.location, Location::Metal);
         assert_eq!(host.settings, ["base".parse::<RootName>().unwrap()]);
         assert_eq!(m.cluster.services.object.as_ref().unwrap().grace_days, 30);

@@ -317,7 +317,7 @@ fn placements(repo: &Path, dir: &Path, files: &[File]) -> Result<Vec<Placement>>
                 src: relative(repo, path)?,
                 destination: match tree {
                     Tree::Home => Destination::Home(placed),
-                    Tree::Root => Destination::Root(placed),
+                    Tree::Root => Destination::Absolute(placed),
                 },
                 secret,
             })

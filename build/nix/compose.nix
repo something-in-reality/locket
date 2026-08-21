@@ -1,5 +1,5 @@
 # One host's system: the generic system plus what the lock says this host is.
-# `input` is lock::Input as nix reads it — `spec`, the modules the walk
+# `input` is lock::Input as nix reads it: `spec`, the modules the walk
 # resolved, the packages named by leaf convention, the files placed with their
 # ownership and ancestors, the homes that persist and the services this host
 # runs; and `topology`, where the cluster's services are, derived from the
@@ -37,12 +37,12 @@ let
       environment.systemPackages = map (
         name:
         pkgs.${name}
-          or (throw "the lock names package `${name}` — pkgs.${name} does not exist under the pinned nixpkgs")
+          or (throw "the lock names package `${name}`: pkgs.${name} does not exist under the pinned nixpkgs")
       ) spec.packages;
     };
 
   # Symlink each placed file to its destination, creating the ancestors owned
-  # by the file's principal. A plain file links into the pinned tree; a sealed
+  # by the file's owner. A plain file links into the pinned tree; a sealed
   # one links into the tmpfs the daemon opens it into, so consumers see one
   # path either way.
   placed =

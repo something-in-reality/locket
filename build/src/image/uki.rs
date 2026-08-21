@@ -2,8 +2,8 @@
 //! runs. It is the generic system's own boot image. [`Closure::attribute`]
 //! realises it from the same evaluation the generic toplevel comes from, so
 //! its cmdline names that toplevel and a host's toplevel cannot reach a UKI
-//! at all. Per nix system double there is one, byte for byte, and the disks
-//! of every host of that double carry it unchanged.
+//! at all. Per nix system there is one, byte for byte, and the disks
+//! of every host of that system carry it unchanged.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ pub struct Uki {
 }
 
 impl Uki {
-    /// Builds the UKI for `closure`'s system double, under the `options` the
+    /// Builds the UKI for `closure`'s system, under the `options` the
     /// closure itself was realised with.
     ///
     /// It is the same evaluation, so the cmdline names that closure's toplevel.
@@ -36,7 +36,7 @@ impl Uki {
     pub(crate) fn read(path: PathBuf) -> Result<Self> {
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         Ok(Uki {
-            digest: Hash::of(&bytes),
+            digest: Hash::new(&bytes),
             path,
         })
     }
@@ -48,7 +48,7 @@ impl Uki {
 
     /// Returns the address of the UKI's bytes.
     ///
-    /// Every host of one system double shares it, which is the generic image
+    /// Every host of one system shares it, which is the generic image
     /// made visible in its name.
     pub fn digest(&self) -> Hash {
         self.digest

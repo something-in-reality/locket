@@ -41,7 +41,7 @@ impl Blob {
 /// takes a hash a caller carries.
 impl From<Vec<u8>> for Blob {
     fn from(bytes: Vec<u8>) -> Self {
-        let hash = Hash::of(&bytes);
+        let hash = Hash::new(&bytes);
         Blob { bytes, hash }
     }
 }
@@ -145,7 +145,7 @@ mod tests {
         let one = rewrap(&cluster, SRC, &audience(), b"hunter2");
         let two = rewrap(&cluster, SRC, &audience(), b"hunter2");
         for host in audience() {
-            assert_eq!(one[&host].hash(), Hash::of(one[&host].as_bytes()));
+            assert_eq!(one[&host].hash(), Hash::new(one[&host].as_bytes()));
             assert_eq!(one[&host].hash(), two[&host].hash());
         }
     }

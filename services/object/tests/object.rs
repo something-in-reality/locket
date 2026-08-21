@@ -1,6 +1,6 @@
 //! The service test: two hosts' worth of the service. A blob on endpoint A,
-//! its fact published through a scratch broker, the fold and the cache booted
-//! on endpoint B, and the bytes reaching B by pull alone.
+//! its `PathInfo` published through a scratch broker, the fold and the cache
+//! booted on endpoint B, and the bytes reaching B by pull alone.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -37,8 +37,8 @@ fn dial(broker: &Broker) -> object::Dial {
     object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())))
 }
 
-// Returns the path fact naming `blob` for `store_hash`.
-fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
+// Returns the path info naming `blob` for `store_hash`.
+fn path_info(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     PathInfo {
         store_path: format!("/nix/store/{store_hash}-hello-1.0"),
         store_hash: store_hash.into(),
@@ -102,7 +102,7 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
+async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     let broker = Broker::start();
 
     // Host A holds the blob and serves it on the object ALPN, a handler in
@@ -120,11 +120,11 @@ async fn cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
         .serve(ep_a)
         .unwrap();
 
-    // The fact travels the log, never naming a location.
+    // The path info travels the log, never naming a location.
     let log = open(&broker).await;
     let store_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let fact = fact(store_hash, tag.hash, nar.len() as u64);
-    log.publish(&fact).await.unwrap();
+    let info = path_info(store_hash, tag.hash, nar.len() as u64);
+    log.publish(&info).await.unwrap();
 
     // Host B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
@@ -149,7 +149,7 @@ async fn cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     assert_eq!(status, 200);
     assert_eq!(body, b"StoreDir: /nix/store\nPriority: 30\n");
 
-    // The narinfo appears once the fold catches the fact up.
+    // The narinfo appears once the fold catches the path info up.
     until("narinfo never appeared", async || {
         get(addr, &format!("/{store_hash}.narinfo")).await.0 == 200
     })
@@ -196,12 +196,12 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
         .serve(ep_a)
         .unwrap();
 
-    // The log carries the fact and the Deploy that roots it.
+    // The log carries the path info and the Deploy that roots it.
     let log = open(&broker).await;
     let store_hash = "a".repeat(32);
     let path = format!("/nix/store/{store_hash}-hello-1.0");
-    let fact = fact(&store_hash, tag.hash, nar.len() as u64);
-    log.publish(&fact).await.unwrap();
+    let info = path_info(&store_hash, tag.hash, nar.len() as u64);
+    log.publish(&info).await.unwrap();
     log.publish(&deploy(2, &path)).await.unwrap();
 
     // Host B is the other object host: an empty store, the fold, then one
@@ -222,8 +222,8 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     .await;
 
     let ep_b = endpoint().await;
-    let local_id = ep_b.id();
-    let peers = Peers::among([host, ep_b.addr()], local_id);
+    let endpoint_b = ep_b.id();
+    let peers = Peers::among([host, ep_b.addr()], endpoint_b);
     assert!(peers.hosting(), "B reads its role out of the host list");
     assert_eq!(peers.others().len(), 1, "and never asks itself");
     let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
@@ -254,7 +254,7 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     // The mark folds the same log and keeps the rooted blob.
     let keep = store_b.mark().await.unwrap();
     assert!(keep.contains(&tag.hash));
-    // A blob no fact names: the mark neither keeps nor tags it.
+    // A blob no record names: the mark neither keeps nor tags it.
     let stray = store_b.blobs.add_bytes(b"stray".to_vec()).await.unwrap();
     let keep = store_b.mark().await.unwrap();
     assert!(!keep.contains(&stray.hash));
@@ -268,14 +268,14 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
             .is_none(),
         "the mark reconciles stray tags away"
     );
-    let hash = Hash::from(fact.blob().unwrap());
+    let hash = Hash::from(info.blob().unwrap());
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
-    // One fact nobody can resolve is skipped and logged, never a stall. A
-    // Deploy naming a closure whose facts never arrive, and a fact whose blob
+    // One record nobody can resolve is skipped and logged, never a stall. A
+    // Deploy naming a closure whose path info never arrives, and one whose blob
     // is no address and so never enters the fold, each leave a deploy awaiting
-    // facts, and the mark goes on marking what the log does say. Aborting
-    // instead would stop GC on every host for as long as the fact stood, and
+    // records, and the mark goes on marking what the log does say. Aborting
+    // instead would stop GC on every host for as long as the record stood, and
     // the topics never expire and no host may purge them.
     log.publish(&deploy(3, &format!("/nix/store/{}-ghost", "z".repeat(32))))
         .await
@@ -286,7 +286,7 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
         store_hash: malformed.clone(),
         store_path: format!("/nix/store/{malformed}-hello-1.0"),
         references: vec![],
-        ..fact.clone()
+        ..info.clone()
     })
     .await
     .unwrap();
@@ -296,21 +296,21 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let keep = store_b
         .mark()
         .await
-        .expect("an unresolvable fact aborted every sweep on this host");
+        .expect("an unresolvable record aborted every sweep on this host");
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
     assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
 }
 
 // Publication is what obliges a replica and the deploy comes after. The builder
-// publishes a closure's facts and waits for every replica before it publishes
-// the Deploy that roots them, so a replica fetches a fact-named blob while
+// publishes a closure's path info and waits for every replica before it
+// publishes the Deploy that roots them, so a replica fetches a named blob while
 // nothing roots it, and the probe watches it arrive over the same wire the
 // builder's wait uses.
 #[tokio::test(flavor = "multi_thread")]
 async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() {
     let broker = Broker::start();
 
-    // Host A built the closure: the blob, its fact, and no Deploy at all.
+    // Host A built the closure: the blob, its path info, and no Deploy at all.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(
         dir_a.path(),
@@ -329,7 +329,7 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
 
     let log = open(&broker).await;
     let store_hash = "b".repeat(32);
-    log.publish(&fact(&store_hash, tag.hash, nar.len() as u64))
+    log.publish(&path_info(&store_hash, tag.hash, nar.len() as u64))
         .await
         .unwrap();
 
@@ -359,7 +359,7 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
         1
     );
 
-    // One malformed fact must not take the pass with it: a fact whose blob is
+    // One malformed record must not take the pass with it: a record whose blob is
     // no address never enters the fold, and every blob that does have one is
     // still fetched. Folding it instead would leave a narinfo nothing can
     // complete, and propagating the refusal would mean no blob is ever
@@ -367,21 +367,21 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
     let malformed = "c".repeat(32);
     log.publish(&PathInfo {
         blob: b"not a blob address".to_vec(),
-        ..fact(&malformed, tag.hash, 1)
+        ..path_info(&malformed, tag.hash, 1)
     })
     .await
     .unwrap();
-    until("the fact never reached B's fold", async || {
+    until("the path info never reached B's fold", async || {
         store_b.index.read().unwrap().blob(&store_hash).is_some()
     })
     .await;
     assert!(
         store_b.index.read().unwrap().blob(&malformed).is_none(),
-        "a fact naming no blob is dropped at the boundary"
+        "a record naming no blob is dropped at the boundary"
     );
 
     // No Deploy roots the closure, and the replica fetches it anyway. The
-    // grace window is what makes a published fact live.
+    // grace window is what makes a published record live.
     let peers = Peers::among([host_a, host_b.clone()], ep_b.id());
     let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
     assert_eq!(
@@ -397,7 +397,7 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
             .unwrap(),
         0
     );
-    // A blob no fact ever named reads as absent, never as a failure.
+    // A blob no record ever named reads as absent, never as a failure.
     let ghost = Hash::new(b"ghost");
     assert_eq!(
         object::probe::absent(&store_a, &ep_a, &host_b, &[tag.hash, ghost])
@@ -408,12 +408,12 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
 }
 
 // iroh calls the protect callback and reads its roots only afterwards, so a
-// sweep whose replay finished before a build's facts were published sees a tag
-// for a blob no fact names. Those bytes exist nowhere else until the facts
+// sweep whose replay finished before a build's path info was published sees a
+// tag for a blob no record names. Those bytes exist nowhere else until the
 // land, so the sweep must keep them. This drives the real GC loop: the protect
 // callback, the mark, the tag reconcile and the sweep itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
+async fn sweep_keeps_a_blob_ingest_tagged_before_its_path_info_arrived() {
     let broker = Broker::start();
     let log = open(&broker).await;
 
@@ -433,13 +433,13 @@ async fn sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
     let rooted = store.blobs.add_bytes(b"rooted".to_vec()).await.unwrap();
     let store_hash = "a".repeat(32);
     let path = format!("/nix/store/{store_hash}-hello-1.0");
-    log.publish(&fact(&store_hash, rooted.hash, 6))
+    log.publish(&path_info(&store_hash, rooted.hash, 6))
         .await
         .unwrap();
     log.publish(&deploy(2, &path)).await.unwrap();
 
     // A build in flight: ingest has tagged the blob and has not published its
-    // fact yet.
+    // path info yet.
     let ingested = store
         .blobs
         .add_bytes(b"just built".to_vec())
@@ -455,7 +455,7 @@ async fn sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
         .unwrap();
     drop(ingested);
 
-    // A blob nothing tags and no fact names: the sweep's own evidence.
+    // A blob nothing tags and no record names: the sweep's own evidence.
     let untagged = store
         .blobs
         .add_bytes(b"nobody wants this".to_vec())

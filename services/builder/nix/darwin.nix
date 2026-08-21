@@ -1,11 +1,11 @@
-# The operator's declared linux builder — a nix-darwin module for the one
+# The operator's declared linux builder: a nix-darwin module for the one
 # machine outside the cluster. It has no lock to read, so it takes sane
-# defaults instead of required options: the defaults serve any apple-silicon
-# operator machine, and `systems` defaults to every linux double the
-# manifest grammar can express (palm's Architecture::ALL) — "every cluster
-# system" for any cluster a lock could name.
+# defaults instead of required options. The defaults serve any apple-silicon
+# operator machine, and `systems` defaults to every linux system the manifest
+# grammar can express (`lock`'s Architecture), which is "every cluster system"
+# for any cluster a lock could name.
 #
-# Activation is a manual step — landing this file changes nothing. To
+# Activation is a manual step, and landing this file changes nothing. To
 # activate:
 #
 #   1. add belmont as an input to the darwin flake (~/.config/nix):
@@ -29,7 +29,7 @@
 {
   options.belmont.builder = {
     # `vcpus`, not `cores`: on a cluster builder host `belmont.builder.cores`
-    # is nix's per-derivation cores; this is the VM's whole allotment — a
+    # is nix's per-derivation cores; this is the VM's whole allotment, a
     # different thing deserving a different name.
     vcpus = lib.mkOption {
       type = lib.types.ints.unsigned;
@@ -59,7 +59,7 @@
   config =
     let
       cfg = config.belmont.builder;
-      # The VM's native system is the darwin host's linux double.
+      # The VM's native system is the darwin host's linux system.
       native =
         {
           aarch64-darwin = "aarch64-linux";
@@ -83,9 +83,9 @@
             diskSize = 120 * 1024;
           };
           # Emulation is first class: the VM serves every declared system,
-          # the foreign ones through binfmt — the same derivations a native
-          # builder would produce, which is what keeps one closure per
-          # intent fleet-wide.
+          # the foreign ones through binfmt: the same derivations a native
+          # builder would produce, which is what keeps one closure per intent
+          # cluster-wide.
           boot.binfmt.emulatedSystems = lib.filter (s: s != native) cfg.systems;
         };
       };

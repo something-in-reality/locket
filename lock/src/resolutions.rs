@@ -89,7 +89,7 @@ impl Resolutions {
         pins: Pins,
         sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
     ) -> Result<Self> {
-        let manifest = cluster.read_manifest()?;
+        let manifest = cluster.manifest()?;
         Ok(Resolutions {
             belmont: pins.belmont,
             nixpkgs: pins.nixpkgs,

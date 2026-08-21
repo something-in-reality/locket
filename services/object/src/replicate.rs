@@ -1,7 +1,7 @@
 //! Replication is the fold: an object host eagerly fetches every live blob
 //! it lacks from the other object hosts and tags it persistently. Live is
 //! rooted-or-in-grace, not rooted alone, because publication precedes
-//! rooting: the builder publishes a closure's facts and waits for every
+//! rooting: the builder publishes a closure's path info and waits for every
 //! replica before it publishes the Deploy that roots them, and a replica that
 //! fetched only rooted blobs would wait on the builder waiting on it.
 //! Nothing pushes. A host that lacks bytes goes and gets them.
@@ -35,7 +35,7 @@ const PASS: Duration = Duration::from_mins(30);
 ///
 /// Every host runs it; each tick reads the peers the deploy fold currently
 /// derives and pulls exactly when this host is among the object hosts. That
-/// is presence in the newest fact's list, decided per pass, so a host the
+/// is presence in the newest Deploy's list, decided per pass, so a host the
 /// declaration promotes at runtime starts pulling on its next tick. A failed
 /// pass is retried on the next tick, because the fold keeps stating what must
 /// exist.
@@ -54,7 +54,7 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
 /// Fetches every live blob this store lacks, tagging each arrival, and
 /// returns how many arrived.
 ///
-/// Held deploys resolve on later passes as their facts land, so a partial
+/// Held deploys resolve on later passes as their path info lands, so a partial
 /// rooted set only defers fetches. Bounded by [`PASS`], and the peers are
 /// read from the watch at every blob rather than snapshotted: a pass long
 /// enough to matter is a pass long enough for the cluster to have moved, and
@@ -69,7 +69,7 @@ pub async fn sync(
     endpoint: &Endpoint,
     peers: &tokio::sync::watch::Receiver<Peers>,
 ) -> Result<usize> {
-    // Fact-time decides liveness; the wall clock enters only to ask "has
+    // Publication time decides liveness; the wall clock enters only to ask "has
     // grace elapsed", the same one honest read GC's mark takes.
     let now = Published::now()?;
     let wanted: Vec<Hash> = {
@@ -87,7 +87,7 @@ pub async fn sync(
         if started.elapsed() > PASS {
             warn!(
                 fetched,
-                "the replication pass reached {PASS:?} — the next tick continues it"
+                "the replication pass reached {PASS:?}; the next tick continues it"
             );
             break;
         }
@@ -95,7 +95,7 @@ pub async fn sync(
         // the pass began.
         let peers = peers.borrow().clone();
         if !peers.hosting() {
-            info!("this host is no longer an object host — the pass ends here");
+            info!("this host is no longer an object host; the pass ends here");
             break;
         }
         if store.blobs.blobs().has(blob).await? {

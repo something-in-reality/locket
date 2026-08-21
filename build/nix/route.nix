@@ -1,5 +1,5 @@
 # The reading rule for a fragment in the data repo: a fragment states its
-# class halves — system. (every OS) and nixos. (Linux) — and both are returned
+# class halves, system. (every OS) and nixos. (Linux), and both are returned
 # as imports, so the module system merges them: lists concatenate and
 # mkIf/mkForce keep the priority they were written with. The tree walk itself
 # happens once, in Rust, and reaches here as the spec's module list.
@@ -16,7 +16,7 @@
       ] (lib.attrNames raw);
     in
     if unclassed != [ ] then
-      throw "a module has unclassed keys (${lib.concatStringsSep ", " unclassed}) — fragments are system./nixos."
+      throw "a module has unclassed keys (${lib.concatStringsSep ", " unclassed}): fragments are system./nixos."
     else
       {
         imports = [

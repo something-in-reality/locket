@@ -21,7 +21,7 @@ use crate::state::State;
 use crate::{BACKLOG, Builder};
 
 /// The host one pass is building: the revision it resolved, the host itself,
-/// and what the two derive — the endpoint every fact about it names, and the
+/// and what the two derive: the endpoint every record about it names, and the
 /// digest of its build input.
 struct Subject<'a> {
     /// The revision this pass resolved, and the declaration it holds.
@@ -56,7 +56,7 @@ impl Builder {
         let at = match self.edge.resolve(&rev).await {
             Ok(at) => at,
             // A fetch reaches the network, nix and a store write, so a failure
-            // there is a blip and no fact: the next tick fetches again, at the
+            // there is a blip and no record: the next tick fetches again, at the
             // revision main is still sitting on. A refusal is permanent until
             // the repo moves, and pacing a blip as one would strand that
             // revision for good.
@@ -64,7 +64,7 @@ impl Builder {
                 warn!(
                     %rev,
                     error = format!("{e:#}"),
-                    "the revision was not fetched — the next tick fetches it again"
+                    "the revision was not fetched; the next tick fetches it again"
                 );
                 return Ok(());
             }
@@ -73,9 +73,9 @@ impl Builder {
             }
         };
         // The roots of hosts this revision no longer declares, released. A
-        // roots directory that cannot be read costs a sweep, never a pass.
-        if let Err(e) = self.edge.sweep(&at.lock) {
-            warn!(error = format!("{e:#}"), "sweeping the build roots");
+        // roots directory that cannot be read costs a release, never a pass.
+        if let Err(e) = self.edge.release(&at.lock) {
+            warn!(error = format!("{e:#}"), "releasing the build roots");
         }
 
         for (host, declared) in at.lock.hosts() {
@@ -96,7 +96,7 @@ impl Builder {
                 continue;
             }
             // One host's failure is one host's: the record is on the log, the
-            // retry is derived from it, and the fleet is never frozen by one
+            // retry is derived from it, and the cluster is never frozen by one
             // broken subject.
             if let Err(e) = self.generation(state, &subject, publisher).await {
                 warn!(%host, error = format!("{e:#}"), "the host did not deploy");
@@ -107,25 +107,25 @@ impl Builder {
 
     /// Polls remote main: the sensor is git, the record is the log.
     ///
-    /// A tip that differs from what the log records is published as a fact, so
-    /// a restarted builder learns what main was from the log and never from a
-    /// checkout.
+    /// A head that differs from what the log records is published as a `Head`,
+    /// so a restarted builder learns what main was from the log and never from
+    /// a checkout.
     async fn watch(&self, state: &mut State, publisher: &Log) {
-        let tip = match self.edge.head().await {
-            Ok(tip) => tip,
+        let head = match self.edge.head().await {
+            Ok(head) => head,
             Err(e) => {
                 warn!(
                     error = format!("{e:#}"),
-                    "the data repo did not answer — the pass runs on the revision the log records"
+                    "the data repo did not answer; the pass runs on the revision the log records"
                 );
                 return;
             }
         };
-        if state.head_rev() == Some(&tip) {
+        if state.head_rev() == Some(&head) {
             return;
         }
         let event = Event::from(Head {
-            rev: tip.to_string(),
+            rev: head.to_string(),
         });
         let at = match publisher.publish(&event).await {
             Ok(at) => at,
@@ -134,7 +134,7 @@ impl Builder {
                 return;
             }
         };
-        info!(rev = %tip, "main moved");
+        info!(rev = %head, "main moved");
         state.fold(Record::from_parts(at, event));
     }
 
@@ -226,7 +226,7 @@ impl Builder {
         // backoff paces the next attempt. `Built` with no `Deploy` behind it
         // then means the process died mid-chain, which is work at once.
         if let Err(e) = self.instruct(state, subject, realised, publisher).await {
-            warn!(%host, error = format!("{e:#}"), "the generation did not reach the fleet");
+            warn!(%host, error = format!("{e:#}"), "the generation did not reach the cluster");
             return self
                 .attempt(state, subject, Outcome::Failed, publisher)
                 .await;
@@ -237,8 +237,8 @@ impl Builder {
 
     /// Makes the generation reachable and tells the host to converge on it.
     ///
-    /// The closure's facts and the blobs they name, this host's sealed blobs,
-    /// and the `Deploy` that names both.
+    /// The closure's path info and the blobs it names, this host's sealed
+    /// blobs, and the `Deploy` that names both.
     async fn instruct(
         &self,
         state: &mut State,
@@ -253,15 +253,15 @@ impl Builder {
             digest,
         } = subject;
         let Realised { path, root } = realised;
-        // The closure's facts first, then the tags that root the blobs they
-        // name: before the facts land nothing outlives the process, so an
+        // The closure's path info first, then the tags that root the blobs it
+        // names: before those records land nothing outlives the process, so an
         // abandoned build leaves no bytes a sweep cannot account for.
         let mut closure = Pins::default();
-        let facts = self.edge.ingest(&mut closure, &path).await?;
+        let path_infos = self.edge.ingest(&mut closure, &path).await?;
         publisher
-            .publish_all(&facts)
+            .publish_all(&path_infos)
             .await
-            .context("publishing the closure's facts")?;
+            .context("publishing the closure's path info")?;
         closure.persist(&self.store).await?;
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
@@ -286,8 +286,9 @@ impl Builder {
             .context("publishing the deploy")?;
         state.fold(Record::from_parts(published, event));
         // One rule for both handoffs, the one [`Pins`] documents: a blob is
-        // rooted once the fact naming it is on the log. The `Deploy` is the
-        // sealed blobs' only fact, so it lands first and they root behind it.
+        // rooted once the record naming it is on the log. The `Deploy` is the
+        // sealed blobs' only record, so it lands first and they root behind
+        // it.
         sealed.persist(&self.store).await?;
         Ok(())
     }
@@ -318,10 +319,11 @@ impl Builder {
     /// Ingests every sealed blob this host carries: the blob a `Deploy`
     /// names and where it lands.
     ///
-    /// The lock answers which blobs those are; this maps them into the fact.
+    /// The lock answers which blobs those are; this maps them into the
+    /// `Deploy`.
     async fn secrets(&self, at: &Resolved, host: &Name, pins: &mut Pins) -> Result<Vec<Secret>> {
         let mut secrets = Vec::new();
-        for (path, bytes) in at.cluster.read_sealed_for(&at.lock, host)? {
+        for (path, bytes) in at.cluster.sealed_for(&at.lock, host)? {
             let blob = object::ingest::sealed(&self.store, pins, bytes).await?;
             secrets.push(Secret {
                 path,
@@ -392,7 +394,7 @@ mod tests {
     use tokio::sync::mpsc::Sender;
 
     use super::*;
-    use crate::edge::{Edge, Realised, Resolved, Root, Unresolved};
+    use crate::edge::{Edge, GcRoot, Realised, Resolved, Unresolved};
 
     // The revisions the fixture remote answers with, in the order a test
     // moves main through them.
@@ -422,7 +424,7 @@ mod tests {
     struct Fake(std::sync::Arc<Script>);
 
     struct Script {
-        tip: Mutex<Rev>,
+        head: Mutex<Rev>,
         // Whether the revision's tree is fetched at all.
         fetches: Mutex<bool>,
         // Whether the fetched revision resolves to a verified cluster.
@@ -440,7 +442,7 @@ mod tests {
         // Returns a script that fetches, resolves, ingests, and builds.
         fn new() -> Self {
             Fake(std::sync::Arc::new(Script {
-                tip: Mutex::new(REVS[0].parse().unwrap()),
+                head: Mutex::new(REVS[0].parse().unwrap()),
                 fetches: Mutex::new(true),
                 resolves: Mutex::new(true),
                 ingests: Mutex::new(true),
@@ -467,7 +469,7 @@ mod tests {
 
         // Moves the revision the remote answers with.
         fn moves(&self, rev: &str) {
-            *self.0.tip.lock().expect("the tip") = rev.parse().expect("a revision");
+            *self.0.head.lock().expect("the head") = rev.parse().expect("a revision");
         }
 
         // Sets whether the revision's tree is fetched.
@@ -497,7 +499,7 @@ mod tests {
 
     impl Edge for Fake {
         fn head(&self) -> BoxFuture<'_, Result<Rev>> {
-            Box::pin(async move { Ok(*self.0.tip.lock().expect("the tip")) })
+            Box::pin(async move { Ok(*self.0.head.lock().expect("the head")) })
         }
 
         fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>> {
@@ -511,7 +513,7 @@ mod tests {
                     )));
                 }
                 let cluster = cluster();
-                let lock = cluster.read_lock().map_err(Unresolved::Declaration)?;
+                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
                     rev: *rev,
                     cluster,
@@ -545,7 +547,7 @@ mod tests {
                         items.send(Item::Exit(ExitStatus::from_raw(0))).await.ok();
                         Ok(Realised {
                             path: toplevel(host),
-                            root: Root::default(),
+                            root: GcRoot::default(),
                         })
                     }
                     Ending::Failed => {
@@ -593,13 +595,13 @@ mod tests {
         }
 
         // A scripted edge links nothing, so there is nothing to release.
-        fn sweep(&self, _lock: &Lock) -> Result<()> {
+        fn release(&self, _lock: &Lock) -> Result<()> {
             Ok(())
         }
     }
 
     // Returns the toplevel a scripted build answers with: a store path whose
-    // hash is the host's own name, so one host's facts are another's
+    // hash is the host's own name, so one host's records are another's
     // neighbours.
     fn toplevel(host: &Name) -> PathBuf {
         let hash: String = host
@@ -623,7 +625,7 @@ mod tests {
 
     // Returns its committed lock, through the one verification.
     fn locked() -> Lock {
-        cluster().read_lock().expect("the fixture lock verifies")
+        cluster().lock().expect("the fixture lock verifies")
     }
 
     // Returns `name` as a host name.
@@ -656,8 +658,8 @@ mod tests {
         Builder::with(store, std::sync::Arc::new(edge))
     }
 
-    // The facts the log carries, split by family: the one place the sum is
-    // spelled out.
+    // The events the log carries, split by message type: the one place the sum
+    // is spelled out.
     #[derive(Default)]
     struct Seen {
         heads: Vec<Head>,
@@ -667,7 +669,7 @@ mod tests {
     }
 
     impl Seen {
-        // Returns what the event topic holds right now, by family.
+        // Returns what the event topic holds right now, by message type.
         async fn new(log: &Log) -> Self {
             let mut seen = Seen::default();
             for record in log.replay::<Event>().await.expect("the event topic") {
@@ -701,7 +703,7 @@ mod tests {
             .collect()
     }
 
-    // Runs the loop until `ready` holds over the facts the log carries, and
+    // Runs the loop until `ready` holds over the records the log carries, and
     // returns them.
     //
     // The follow runs forever, so the read races it.
@@ -744,7 +746,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn moving_tip_is_published_as_head() {
+    async fn moving_head_is_published_as_a_head_event() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
         let edge = Fake::new();
@@ -818,8 +820,8 @@ mod tests {
         assert_eq!(other.secrets.len(), 1);
 
         // One PathInfo per store path of each closure.
-        let facts = scratch(&broker).await;
-        let published = facts.replay::<PathInfo>().await.unwrap();
+        let path_infos = scratch(&broker).await;
+        let published = path_infos.replay::<PathInfo>().await.unwrap();
         assert_eq!(published.len(), 2);
     }
 
@@ -879,7 +881,7 @@ mod tests {
     }
 
     // The retry is measured from the failure record's own publication time, and
-    // the batches other facts drive cannot bring it forward.
+    // the batches other records drive cannot bring it forward.
     #[tokio::test(flavor = "multi_thread")]
     async fn failed_digest_is_not_retried_before_its_wait() {
         let broker = Broker::start();
@@ -928,7 +930,7 @@ mod tests {
         assert!(seen.deploys.is_empty());
 
         // The wait the record carries is minutes: nothing attempts again
-        // inside it, whatever batches the builder's own facts drive.
+        // inside it, whatever batches the builder's own records drive.
         tokio::time::sleep(Duration::from_secs(2)).await;
         let seen = Seen::new(&scratch(&broker).await).await;
         assert_eq!(

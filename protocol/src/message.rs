@@ -1,4 +1,4 @@
-//! The log's three messages: every fact is carried on the log as protobuf
+//! The log's three messages: every record is carried on the log as protobuf
 //! bytes under a content type naming the message, on the one topic its type
 //! binds.
 
@@ -160,7 +160,7 @@ impl From<Stream> for i32 {
 /// A message the log carries, and the topic that carries it.
 ///
 /// One topic carries one message type: a topic is a subscription, so
-/// everything in it is downloaded by everyone who reads it. Families that
+/// everything in it is downloaded by everyone who reads it. Message types that
 /// need one order share a topic by sharing a sum, and [`Event`] is that sum.
 ///
 /// Sealed: the set of payloads is closed to extension from outside, so a
@@ -177,8 +177,7 @@ mod sealed {
     impl Sealed for super::Output {}
 }
 
-/// The fleet's own facts: Head, Build, Deploy, Status and Refusal in one
-/// order.
+/// The cluster's own Head, Build, Deploy, Status and Refusal in one order.
 impl Payload for Event {
     const TOPIC: &'static str = "event";
 }
@@ -287,7 +286,7 @@ impl Deploy {
 }
 
 impl Status {
-    /// Returns the fact that `endpoint` acted on the Deploy `digest` names.
+    /// Returns the Status that `endpoint` acted on the Deploy `digest` names.
     ///
     /// Taking the outcome as a [`status::Outcome`] is how one is never
     /// published as `OUTCOME_UNSPECIFIED`.
@@ -316,11 +315,11 @@ impl PathInfo {
     /// Returns the blob holding this path's nar bytes.
     ///
     /// A BLAKE3 address is 32 bytes, so the whole of the reading is one array
-    /// conversion, and a fact carrying anything else names no blob.
+    /// conversion, and a `PathInfo` carrying anything else names no blob.
     pub fn blob(&self) -> Result<[u8; 32]> {
         <[u8; 32]>::try_from(self.blob.as_slice()).map_err(|_| {
             anyhow!(
-                "expected a blob address of 32 bytes, found {} on the fact for `{}`",
+                "expected a blob address of 32 bytes, found {} on the path info for `{}`",
                 self.blob.len(),
                 self.store_hash
             )
@@ -419,8 +418,8 @@ mod tests {
         assert!(err.contains("not a valid public key"), "{err}");
     }
 
-    // The five families each take one number, and an event this reader predates
-    // carries no kind at all.
+    // The five message types each take one number, and an event this reader
+    // predates carries no kind at all.
     #[test]
     fn event_pins_its_field_numbers() {
         let head = Event::from(Head {
@@ -452,7 +451,7 @@ mod tests {
         assert_eq!(unknown.kind, None);
     }
 
-    // The cluster's lock refused at a revision. The fact names no cluster
+    // The cluster's lock refused at a revision. A Refusal names no cluster
     // because the log is the cluster's own.
     #[test]
     fn refusal_pins_its_field_numbers() {
@@ -605,7 +604,7 @@ mod tests {
     }
 
     // A blob address is 32 bytes and every other length names no blob, with
-    // the store hash of the fact that carried it.
+    // the store hash of the PathInfo that carried it.
     #[test]
     fn blob_address_of_any_other_length_names_no_blob() {
         for wrong in [0, 31, 33, 64] {

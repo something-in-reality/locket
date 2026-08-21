@@ -1,5 +1,5 @@
 # The log service's build: the foreign broker binary, contributed to every
-# host's pkgs — and the broker again as `IGGY_SERVER`, the log node the
+# host's pkgs, and the broker again as `IGGY_SERVER`, the log node the
 # crate's cross-machine tests spawn on loopback.
 { ... }:
 {
