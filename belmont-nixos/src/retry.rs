@@ -1,8 +1,8 @@
-//! The daemon's backoff: every task loop — the index fold, the builder, the
-//! converge — runs as rounds of dial-and-follow, and this is the wait between
-//! them. A round that held for a while resets to the minimum; one that exited
-//! at once doubles toward the maximum, so a dead log costs a slow retry rather
-//! than a hot loop, and a recovered one is rejoined promptly.
+//! The daemon's backoff. Every task loop runs as rounds of dial-and-follow:
+//! the index fold, the builder, the converge. This is the wait between them. A
+//! round that held for a while resets to the minimum; one that exited at once
+//! doubles toward the maximum, so a dead log costs a slow retry rather than a
+//! hot loop, and a recovered one is rejoined promptly.
 
 use std::time::Duration;
 
@@ -50,7 +50,6 @@ impl Backoff {
 mod tests {
     use super::*;
 
-    /// Early exits double the wait to the maximum; one held round resets it.
     #[test]
     fn early_exits_back_off_and_a_held_round_resets() {
         let mut backoff = Backoff::new();

@@ -1,6 +1,6 @@
 //! The disk layout, declared once: disk assembly writes the partitions from
 //! it, and the module that mounts `/pool` and grows it on first boot reads
-//! the same declaration — neither side owns it, so neither can drift. This is
+//! the same declaration. Neither side owns it, so neither can drift. This is
 //! the one place a second copy means a host that does not boot.
 //!
 //! Sections serialize under systemd-repart's own key spellings, so what lands
@@ -12,8 +12,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// A partition's GPT label: the ESP the firmware reads, and the pool — the
-/// one partition that holds state. Both sides address a section by it.
+/// A partition's GPT label: the ESP the firmware reads, and the pool, which is
+/// the one partition that holds state.
+///
+/// Both sides address a section by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
@@ -65,9 +67,10 @@ impl fmt::Display for Format {
     }
 }
 
-/// The whole disk: `[Partition]` sections keyed by definition name. repart
-/// reads definitions in file-name order and matches them against what the
-/// disk already carries in that same order; a `BTreeMap` holds exactly that
+/// The whole disk: `[Partition]` sections keyed by definition name.
+///
+/// repart reads definitions in file-name order and matches them against what
+/// the disk already carries in that same order; a `BTreeMap` holds exactly that
 /// order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
@@ -88,11 +91,13 @@ pub struct Partition {
     /// repart's `SizeMinBytes=`: the floor the partition is grown to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_min_bytes: Option<String>,
-    /// repart's `SizeMaxBytes=`: the ceiling the partition is capped at. An
-    /// absent ceiling is the partition repart grows into the rest of the disk.
+    /// repart's `SizeMaxBytes=`: the ceiling the partition is capped at.
+    ///
+    /// An absent ceiling is the partition repart grows into the rest of the
+    /// disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_max_bytes: Option<String>,
-    /// Directories formatted into the filesystem — repart's space-separated
+    /// Directories formatted into the filesystem: repart's space-separated
     /// `MakeDirectories=` value.
     #[serde(
         default,
@@ -105,8 +110,8 @@ pub struct Partition {
 impl Layout {
     /// Returns the declared layout.
     ///
-    /// The ESP is fixed at 1 GiB — generations land in it from the first
-    /// converge onward — and pool comes last and unbounded, so it is the one
+    /// The ESP is fixed at 1 GiB, because generations land in it from the
+    /// first converge onward. Pool comes last and unbounded, so it is the one
     /// repart grows into whatever disk the machine turns out to have.
     ///
     /// # Examples
@@ -153,7 +158,7 @@ impl Layout {
     /// with.
     ///
     /// `MakeDirectories` serializes only when it holds something, so a pool
-    /// stating none reaches the module that mounts it as an absent key — and an
+    /// stating none reaches the module that mounts it as an absent key. An
     /// absent key there splits into one empty directory name, which is a pool
     /// with neither bind source and a machine that gets as far as stage 1. A
     /// layout with no pool at all states none and needs none.
@@ -185,12 +190,12 @@ mod tests {
 
     use super::*;
 
-    /// The serialized shape is the agreement: repart's key spellings, the
-    /// definition names carrying the order, `MakeDirectories` as repart's
-    /// space-separated value. A reader of the lock feeds these sections
-    /// through as they are.
+    // The serialized shape is the agreement: repart's key spellings, the
+    // definition names carrying the order, `MakeDirectories` as repart's
+    // space-separated value. A reader of the lock feeds these sections through
+    // as they are.
     #[test]
-    fn the_declared_layout_serializes_as_repart_sections() {
+    fn declared_layout_serializes_as_repart_sections() {
         assert_eq!(
             serde_json::to_value(Layout::declared()).unwrap(),
             json!({
@@ -214,18 +219,17 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_survives_the_lock() {
+    fn layout_survives_the_lock() {
         let rendered = serde_json::to_string(&Layout::declared()).unwrap();
         let read: Layout = serde_json::from_str(&rendered).unwrap();
         assert_eq!(read, Layout::declared());
     }
 
-    /// A pool that states no directories is a pool whose `MakeDirectories`
-    /// vanishes from the lock rather than emptying — and absence is what the
-    /// mounting module turns into a single empty name. The declared layout
-    /// carries the invariant; this is why it has to.
+    // A pool that states no directories loses its `MakeDirectories` from the
+    // lock rather than emptying it, and the mounting module turns that absence
+    // into a single empty name. The declared layout carries the invariant.
     #[test]
-    fn a_declared_pool_states_the_directories_it_is_formatted_with() {
+    fn declared_pool_states_the_directories_it_is_formatted_with() {
         assert!(Layout::declared().pool_states_directories());
 
         let mut empty = Layout::declared();

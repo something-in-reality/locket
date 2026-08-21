@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use crate::Hash;
 use crate::tree::{Root, RootName, Tree};
 
-/// Every selection a build walks, by the root that names it — what a lock
+/// Every selection a build walks, by the root that names it: what a lock
 /// splits into its three tables.
 pub(crate) type Selections = BTreeMap<Root, BTreeMap<RootName, Selection>>;
 
-/// One selection of one root, walked: what nix imports, what it resolves by
-/// name, what it places, and the hash of everything the selection holds.
+/// One selection of one root, walked.
+///
+/// What nix imports, what it resolves by name, what it places, and the hash of
+/// everything the selection holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
@@ -26,7 +28,7 @@ pub struct Selection {
     /// directory: `import` resolves the `default.nix`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<String>,
-    /// The leaf-convention package names — `pkgs.<name>` for each. Under
+    /// The leaf-convention package names, `pkgs.<name>` for each. Under
     /// `features/` alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<String>,
@@ -36,6 +38,7 @@ pub struct Selection {
 }
 
 /// One placed file: the bytes in the tree, and where the tree says they go.
+///
 /// A home destination is resolved onto the carrying users at composition;
 /// ownership and mode derive from the same tree position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,8 +54,11 @@ pub struct Placement {
     pub secret: bool,
 }
 
-/// A placement's destination, one case per placement tree: below each
-/// carrying user's home (`~/<path>`), or at an absolute path (`/<path>`).
+/// A placement's destination, one case per placement tree.
+///
+/// Below each carrying user's home (`~/<path>`), or at an absolute path
+/// (`/<path>`).
+///
 /// Serialized as the string the grammar writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -83,8 +89,8 @@ impl TryFrom<String> for Destination {
             Ok(Destination::Root(sub.to_string()))
         } else {
             bail!(
-                "`{text}` is no destination; a placement lands below a home (`~/<path>`) or at \
-                 an absolute path (`/<path>`)"
+                "expected a home path (`~/<path>`) or an absolute path (`/<path>`), found \
+                 `{text}`"
             );
         }
     }

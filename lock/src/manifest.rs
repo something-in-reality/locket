@@ -1,4 +1,4 @@
-//! The manifest: `clusters/<c>/cluster.toml`, exactly as written — the
+//! The manifest: `clusters/<c>/cluster.toml`, exactly as written. It is the
 //! declaration grammar, and the one reader of it in the workspace. Three keys
 //! mirror the data repo's three roots (`features`, `settings`, `users`), so a
 //! category error is not expressible; two host categories carry the embedded
@@ -17,7 +17,7 @@ use crate::secret::places;
 use crate::service::Service;
 use crate::tree::{self, Root, RootName};
 
-/// A machine architecture a NixOS host declares. No OS suffix — the host
+/// A machine architecture a NixOS host declares. No OS suffix: the host
 /// category supplies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) enum Architecture {
@@ -41,49 +41,55 @@ impl Architecture {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
-    /// `[cluster]` — the pin's source and the service tables.
+    /// `[cluster]`: the pin's source and the service tables.
     pub(crate) cluster: Cluster,
-    /// `[nixos]` — the hosts that hold a closure.
+    /// `[nixos]`: the hosts that hold a closure.
     #[serde(default)]
     pub(crate) nixos: Nixos,
-    /// `[embedded]` — reserved: parsed and validated, acted on by nothing.
+    /// `[embedded]`, reserved: parsed and validated, acted on by nothing.
+    ///
     /// The slot exists so adding embedded later is not a grammar change.
     #[serde(default)]
     embedded: Embedded,
-    /// `[apps.<name>]` — parsed, and refused until the runtime redesign, the
+    /// `[apps.<name>]`, parsed and refused until the runtime redesign, the
     /// same slot `[cluster.app-services]` is.
     #[serde(default)]
     apps: Option<toml::Table>,
 }
 
-/// `[cluster]` — what holds for the whole cluster. There is no defaults level:
+/// `[cluster]`: what holds for the whole cluster. There is no defaults level:
 /// every host names what it gets.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Cluster {
     /// The nixpkgs branch the cluster's hosts build from (`nixos-25.11`).
+    ///
     /// Authoring resolves it to a revision; the lock holds the resolution.
     pub(crate) nixpkgs: String,
-    /// The data repo's git url — where the cluster's declaration lives, and
-    /// where the builder fetches the revisions it publishes as `Head`. The
-    /// lock carries it verbatim.
+    /// The data repo's git url, where the cluster's declaration lives and where
+    /// the builder fetches the revisions it publishes as `Head`.
+    ///
+    /// The lock carries it verbatim.
     pub(crate) repo: String,
-    /// `[cluster.services]` — what the cluster is.
+    /// `[cluster.services]`: what the cluster is.
     #[serde(default)]
     pub(crate) services: Services,
-    /// `[cluster.app-services]` — parsed, and refused until the runtime
-    /// redesign: an app-service backs an app, and apps are refused above.
+    /// `[cluster.app-services]`, parsed and refused until the runtime redesign.
+    ///
+    /// An app-service backs an app, and apps are refused above.
     #[serde(default, rename = "app-services")]
     app_services: Option<toml::Table>,
-    /// The cluster's own relay, reserved: the key parses and `validate`
-    /// refuses it by name, so a declaration reaching for it reads "not
-    /// implemented".
+    /// The cluster's own relay, reserved.
+    ///
+    /// The key parses and `validate` refuses it by name, so a declaration
+    /// reaching for it reads "not implemented".
     #[serde(default)]
     relay: Option<String>,
 }
 
-/// `[cluster.services]` — every service names its hosts the same way; services
-/// with knobs extend that, none escape it.
+/// `[cluster.services]`: every service names its hosts the same way.
+///
+/// Services with knobs extend that, and none escape it.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Services {
@@ -111,15 +117,18 @@ pub(crate) struct ServiceDecl {
     pub(crate) hosts: Vec<Name>,
 }
 
-/// The longest retention window a cluster may state, in days — ten years. The
-/// collector holds the window as microseconds in a `u64`, which a window past
-/// 213,503 days overflows into an arbitrarily short one.
+/// The longest retention window a cluster may state, in days: ten years.
+///
+/// The collector holds the window as microseconds in a `u64`, which a window
+/// past 213,503 days overflows into an arbitrarily short one.
 const GRACE_DAYS_MAX: u32 = 3650;
 
-/// `object = { hosts, grace-days }` — the durable replicas and the days a
-/// tombstoned object lingers before collection. The window is a policy the
-/// cluster states: the nix module takes it as a required option, so the
-/// declaration is where it is written and the only place it lives.
+/// `object = { hosts, grace-days }`: the durable replicas and the days a
+/// tombstoned object lingers before collection.
+///
+/// The window is a policy the cluster states: the nix module takes it as a
+/// required option, so the declaration is where it is written and the only
+/// place it lives.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObjectDecl {
@@ -149,7 +158,7 @@ fn default_cores() -> u32 {
     0
 }
 
-/// `[nixos]` — the NixOS host category.
+/// `[nixos]`: the NixOS host category.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Nixos {
@@ -157,9 +166,10 @@ pub(crate) struct Nixos {
     pub(crate) hosts: BTreeMap<Name, NixosHost>,
 }
 
-/// One NixOS host: where it exists, what it builds for, and its selections
-/// from the three roots — by top-level name only. Persistence is derived:
-/// every module declares its own.
+/// One NixOS host: where it exists, what it builds for, and its selections from
+/// the three roots, by top-level name only.
+///
+/// Persistence is derived: every module declares its own.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NixosHost {
@@ -191,7 +201,7 @@ impl NixosHost {
     /// Returns whether the host's selections place a tree-relative `src` on it.
     ///
     /// Pure in the declaration and the path, so it answers for a file being
-    /// sealed for the first time — before any lock has walked it.
+    /// sealed for the first time, before any lock has walked it.
     pub(crate) fn places(&self, src: &Path) -> bool {
         self.selected().any(|selected| {
             let unit = Path::new(selected.root.as_str()).join(selected.name.as_str());
@@ -201,9 +211,11 @@ impl NixosHost {
     }
 }
 
-/// `[embedded]` — the reserved category: hosts that run mesh and runtime on a
-/// fixed image. An embedded host selects no features, settings or users,
-/// because it has no NixOS to configure.
+/// `[embedded]`, the reserved category: hosts that run mesh and runtime on a
+/// fixed image.
+///
+/// An embedded host selects no features, settings or users, because it has no
+/// NixOS to configure.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Embedded {
@@ -211,9 +223,11 @@ struct Embedded {
     hosts: BTreeMap<Name, EmbeddedHost>,
 }
 
-/// One embedded host. `architecture` is free text (`xtensa` has no double to
-/// derive). The fields are the parse's own validation: the reserved category
-/// is held to its grammar, and nothing reads it.
+/// One embedded host.
+///
+/// `architecture` is free text (`xtensa` has no double to derive). The fields
+/// are the parse's own validation: the reserved category is held to its
+/// grammar, and nothing reads it.
 #[expect(
     dead_code,
     reason = "[embedded.hosts] is parsed and validated, and read by nothing"
@@ -246,8 +260,10 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Returns the nixpkgs branch the cluster declares — the one manifest
-    /// value a resolution is made from, read by the verb that resolves it.
+    /// Returns the nixpkgs branch the cluster declares.
+    ///
+    /// The one manifest value a resolution is made from, read by the verb that
+    /// resolves it.
     pub(crate) fn nixpkgs(&self) -> &str {
         &self.cluster.nixpkgs
     }
@@ -263,28 +279,22 @@ impl Manifest {
     /// fields.
     fn validate(&self) -> Result<()> {
         if self.apps.is_some() {
-            bail!("cluster.toml declares [apps]; apps: not implemented");
+            bail!("[apps] is not implemented");
         }
         if self.cluster.app_services.is_some() {
-            bail!(
-                "cluster.toml declares [cluster.app-services]; app-services back apps, and \
-                 apps: not implemented"
-            );
+            bail!("[cluster.app-services] is not implemented");
         }
         if self.cluster.relay.is_some() {
-            bail!(
-                "cluster.toml names a relay; relay: not implemented and the mesh uses n0's \
-                 default relays"
-            );
+            bail!("[cluster] relay is not implemented");
         }
         if self.cluster.nixpkgs.trim().is_empty() {
-            bail!("[cluster] nixpkgs is empty; it names the branch the hosts build from");
+            bail!("expected a nixpkgs branch in [cluster], found an empty value");
         }
         if self.cluster.repo.trim().is_empty() {
-            bail!("[cluster] repo is empty; it names the data repo's git url");
+            bail!("expected a data repo git url in [cluster], found an empty value");
         }
         if self.nixos.hosts.is_empty() && self.embedded.hosts.is_empty() {
-            bail!("cluster.toml declares no hosts; a cluster is the hosts it names");
+            bail!("expected at least one host in cluster.toml, found none");
         }
         if let Some(name) = self.nixos.hosts.keys().find_map(|h| {
             self.embedded
@@ -293,39 +303,34 @@ impl Manifest {
                 .then_some(h.as_str())
         }) {
             bail!(
-                "`{name}` is declared in both [nixos.hosts] and [embedded.hosts]; a host \
-                 belongs to one"
+                "expected `{name}` in one host table, found it in both [nixos.hosts] and \
+                 [embedded.hosts]"
             );
         }
         if let Some(object) = &self.cluster.services.object {
             if object.grace_days == 0 {
-                bail!(
-                    "[cluster.services.object] declares `grace-days = 0`; the builder's \
-                     durability wait is bounded by the grace window and a zero window deadlocks \
-                     it"
-                );
+                bail!("expected [cluster.services.object] `grace-days` above 0, found 0");
             }
             if object.grace_days > GRACE_DAYS_MAX {
                 bail!(
-                    "[cluster.services.object] declares `grace-days = {}`; the longest window \
-                     the collector holds in microseconds is {GRACE_DAYS_MAX}",
+                    "expected [cluster.services.object] `grace-days` of at most \
+                     {GRACE_DAYS_MAX}, found {}",
                     object.grace_days
                 );
             }
         }
         for (service, hosts) in self.declared_services() {
             if hosts.is_empty() {
-                bail!("service `{service}` names no host; a declared service runs somewhere");
+                bail!("expected at least one host for service `{service}`, found none");
             }
             if !service.replicated() && hosts.len() > 1 {
                 bail!(
-                    "service `{service}` names {} hosts; multiple hosts for {service}: not \
-                     implemented",
+                    "multiple hosts for {service} is not implemented, found {} hosts",
                     hosts.len()
                 );
             }
             if let Some(dup) = first_duplicate(hosts.iter().map(Name::as_str)) {
-                bail!("service `{service}` names `{dup}` twice; a service lists each host once");
+                bail!("expected each host once for service `{service}`, found `{dup}` twice");
             }
             for host in hosts {
                 if !self.nixos.hosts.contains_key(host.as_str()) {
@@ -339,7 +344,7 @@ impl Manifest {
         for (host, decl) in &self.nixos.hosts {
             for root in Root::ALL {
                 if let Some(dup) = first_duplicate(decl.names(root).map(RootName::as_str)) {
-                    bail!("host `{host}`: {root} lists `{dup}` twice; a host lists each name once");
+                    bail!("host `{host}`: expected each name once in {root}, found `{dup}` twice");
                 }
             }
         }
@@ -352,8 +357,8 @@ mod tests {
     use super::*;
     use crate::Provider;
 
-    /// The grammar's own example, in the 1.1 multi-line inline style the
-    /// cluster file is written in.
+    // The grammar's own example, in the 1.1 multi-line inline style the
+    // cluster file is written in.
     const CLUSTER: &str = r#"
         [cluster]
         nixpkgs = "nixos-unstable"
@@ -382,7 +387,7 @@ mod tests {
     "#;
 
     #[test]
-    fn the_grammar_parses_its_own_example() {
+    fn grammar_parses_its_own_example() {
         let m = Manifest::parse(CLUSTER).unwrap();
         assert_eq!(m.nixpkgs(), "nixos-unstable");
         let host = &m.nixos.hosts["dev-3"];
@@ -395,11 +400,8 @@ mod tests {
         assert_eq!(names, ["log", "object", "builder"]);
     }
 
-    /// A host is placed by `location`, and a cloud one is written in the
-    /// provider's own fields, tagged by `cloud`: a size is written as a size,
-    /// because the grammar is the provider's.
     #[test]
-    fn a_cloud_host_is_a_tagged_table() {
+    fn cloud_host_is_a_tagged_table() {
         let m = Manifest::parse(
             r#"
             [cluster]
@@ -433,10 +435,8 @@ mod tests {
         }
     }
 
-    /// Selection is top-level only: the refusal names the rule that replaces
-    /// the nested path.
     #[test]
-    fn a_nested_feature_path_is_refused_by_the_named_group_rule() {
+    fn nested_feature_path_is_refused_by_the_named_group_rule() {
         let err = Manifest::parse(
             r#"
             [cluster]
@@ -454,10 +454,10 @@ mod tests {
         assert!(err.contains("unnamed set"), "{err}");
     }
 
-    /// The reserved slots parse and refuse by name: a declaration reaching for
-    /// something unimplemented is answered differently from a typo.
+    // A declaration reaching for something unimplemented is answered
+    // differently from a typo.
     #[test]
-    fn the_reserved_slots_parse_and_refuse() {
+    fn reserved_slots_parse_and_refuse() {
         let refusal = |body: &str| {
             format!(
                 "{:#}",
@@ -476,14 +476,14 @@ mod tests {
             )
         };
         for (body, named) in [
-            ("relay = \"default\"", "relay: not implemented"),
+            ("relay = \"default\"", "[cluster] relay is not implemented"),
             (
                 "[cluster.app-services]\ndatabase = { hosts = [\"a\"] }",
-                "apps: not implemented",
+                "[cluster.app-services] is not implemented",
             ),
             (
                 "[apps.app-name]\nsource = \"github:012-dev/app-name\"\nhosts = [\"a\"]",
-                "apps: not implemented",
+                "[apps] is not implemented",
             ),
         ] {
             let err = refusal(body);
@@ -492,10 +492,8 @@ mod tests {
         }
     }
 
-    /// No host declares a persist set, and none declares a nix double —
-    /// persistence and the double are both derived.
     #[test]
-    fn the_derived_keys_are_not_declarations() {
+    fn derived_keys_are_not_declarations() {
         for key in [
             "persist = [\"/home/dyl\"]",
             "architecture = \"x86_64-linux\"",
@@ -519,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cluster_states_its_pin_and_its_remote() {
+    fn cluster_states_its_pin_and_its_remote() {
         let m = Manifest::parse(CLUSTER).unwrap();
         assert_eq!(m.cluster.repo, "https://github.com/012-dev/fixture.git");
         for body in ["repo = \" \"", "nixpkgs = \"\""] {
@@ -541,11 +539,11 @@ mod tests {
         }
     }
 
-    /// `[embedded.hosts]` is reserved: it parses, it validates, and nothing
-    /// acts on it. An embedded host selects nothing, because it has no NixOS
-    /// to configure.
+    // `[embedded.hosts]` is reserved: it parses, it validates, and nothing acts
+    // on it. An embedded host selects nothing, because it has no NixOS to
+    // configure.
     #[test]
-    fn an_embedded_host_parses_and_selects_nothing() {
+    fn embedded_host_parses_and_selects_nothing() {
         let m = Manifest::parse(
             r#"
             [cluster]
@@ -576,9 +574,8 @@ mod tests {
         assert!(format!("{err:#}").contains("features"), "{err:#}");
     }
 
-    /// `root` is no user: a root-owned file is placed by absolute path, which
-    /// renders with root's own ownership, so the declaration refuses the name
-    /// where it is written.
+    // A root-owned file is placed by absolute path, which renders with root's
+    // own ownership, so the declaration refuses the name where it is written.
     #[test]
     fn root_is_no_user_a_host_declares() {
         let err = format!(
@@ -596,11 +593,11 @@ mod tests {
             )
             .unwrap_err()
         );
-        assert!(err.contains("`root` is not a user"), "{err}");
+        assert!(err.contains("expected a user name, found `root`"), "{err}");
     }
 
     #[test]
-    fn a_name_cannot_sit_in_both_categories() {
+    fn name_cannot_sit_in_both_categories() {
         let err = Manifest::parse(
             r#"
             [cluster]
@@ -619,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn a_service_must_name_a_declared_host() {
+    fn service_must_name_a_declared_host() {
         let err = Manifest::parse(
             r#"
             [cluster]
@@ -637,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn a_singular_service_refuses_plurality_and_object_accepts_it() {
+    fn singular_service_refuses_plurality_and_object_accepts_it() {
         let cluster = |services: &str| {
             format!(
                 r#"
@@ -670,11 +667,10 @@ mod tests {
         assert_eq!(object.grace_days, 30);
     }
 
-    /// The retention window is the cluster's to state, and it is held to the
-    /// arithmetic the collector performs: a window it cannot hold is refused
-    /// where it is written.
+    // The window is held to the arithmetic the collector performs. One it
+    // cannot hold is refused where it is written.
     #[test]
-    fn the_object_stores_retention_window_is_stated_and_bounded() {
+    fn object_stores_retention_window_is_stated_and_bounded() {
         let cluster = |object: &str| {
             format!(
                 r#"
@@ -693,10 +689,13 @@ mod tests {
             (r#"{ hosts = ["a"] }"#, "grace-days"),
             (
                 r#"{ hosts = ["a"], grace-days = 0 }"#,
-                "a zero window deadlocks",
+                "`grace-days` above 0, found 0",
             ),
-            (r#"{ hosts = ["a"], grace-days = 3651 }"#, "is 3650"),
-            (r#"{ hosts = ["a"], grace-days = 4294967295 }"#, "is 3650"),
+            (r#"{ hosts = ["a"], grace-days = 3651 }"#, "at most 3650"),
+            (
+                r#"{ hosts = ["a"], grace-days = 4294967295 }"#,
+                "at most 3650",
+            ),
         ] {
             let err = format!("{:#}", Manifest::parse(&cluster(object)).unwrap_err());
             assert!(err.contains(named), "{err}");
@@ -704,11 +703,10 @@ mod tests {
         assert!(Manifest::parse(&cluster(r#"{ hosts = ["a"], grace-days = 3650 }"#)).is_ok());
     }
 
-    /// A host's name is the DNS label `identity` holds it to — it becomes the
-    /// host's `networking.hostName` — so the declaration refuses anything else
-    /// where it is written.
+    // A host's name becomes its `networking.hostName`, so the declaration
+    // refuses anything but the DNS label `identity` holds it to.
     #[test]
-    fn a_host_name_is_the_label_identity_holds_it_to() {
+    fn host_name_is_the_label_identity_holds_it_to() {
         let name = |host: &str| {
             Manifest::parse(&format!(
                 r#"

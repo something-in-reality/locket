@@ -1,5 +1,5 @@
-//! The pool: the partition that holds everything a reboot keeps, and — for a
-//! host that bootstraps before its cluster can serve it — the closure it
+//! The pool: the partition that holds everything a reboot keeps, and, for a
+//! host that bootstraps before its cluster can serve it, the closure it
 //! converges into. Preparation lays the closure's store paths, the
 //! registration that makes them valid to nix and the pointer naming the
 //! toplevel into an ext4 filesystem, under the directories the layout is
@@ -25,9 +25,10 @@ use crate::image::disk::Region;
 /// The ext superblock's magic, at the offset every ext filesystem carries it.
 const MAGIC: (u64, [u8; 2]) = (0x438, [0x53, 0xef]);
 
-/// The room the filesystem takes beyond the bytes it carries: metadata, the
-/// journal, and the slack a first boot writes into before repart grows the
-/// partition into the machine's disk.
+/// The room the filesystem takes beyond the bytes it carries.
+///
+/// Metadata, the journal, and the slack a first boot writes into before repart
+/// grows the partition into the machine's disk.
 const SLACK: u64 = 512 << 20;
 
 /// Prepares a filesystem carrying `closure`, shaped by the layout's
@@ -60,8 +61,9 @@ pub(super) async fn prepare(
     Ok(file)
 }
 
-/// Lays the closure out under `root` and returns the bytes it takes: the
-/// store paths under `nix/store`, the registration that makes them valid to
+/// Lays the closure out under `root` and returns the bytes it takes.
+///
+/// The store paths under `nix/store`, the registration that makes them valid to
 /// nix, the pointer naming the toplevel, and the layout's own directories.
 async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u64> {
     for dir in &section.make_directories {
@@ -124,9 +126,10 @@ async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `src` to `dst`, links kept as links and modes carried: a store
-/// path is bytes, permissions and link structure, and the machine that boots
-/// it hashes none of that back.
+/// Copies `src` to `dst`, links kept as links and modes carried.
+///
+/// A store path is bytes, permissions and link structure, and the machine that
+/// boots it hashes none of that back.
 fn copy(src: &Path, dst: &Path) -> Result<u64> {
     let mut bytes = 0;
     for entry in WalkDir::new(src).sort_by_file_name() {
@@ -194,7 +197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pool_is_measured_whole() {
+    fn pool_is_measured_whole() {
         let pool = ext4(4096);
         assert_eq!(size(pool.path(), Format::Ext4).unwrap(), 4096);
     }
@@ -213,10 +216,8 @@ mod tests {
         assert!(err.contains("ext4 superblock"), "{err}");
     }
 
-    /// A pool is placed as it was prepared: the region takes the filesystem's
-    /// bytes and rewrites none of them.
     #[test]
-    fn a_pool_is_written_byte_for_byte() {
+    fn pool_is_written_byte_for_byte() {
         let pool = ext4(1 << 16);
         let disk = tempfile::NamedTempFile::new().unwrap();
         disk.as_file().set_len(1 << 20).unwrap();
@@ -228,10 +229,8 @@ mod tests {
         assert_eq!(read, std::fs::read(pool.path()).unwrap());
     }
 
-    /// A store path is copied whole: its links stay links, so what the
-    /// machine mounts is what nix realised.
     #[test]
-    fn a_store_path_is_copied_with_its_links() {
+    fn store_path_is_copied_with_its_links() {
         let src = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(src.path().join("bin")).unwrap();
         std::fs::write(src.path().join("bin/belmont-nixos"), b"elf").unwrap();

@@ -1,4 +1,4 @@
-//! The object service — closures by hash: a blob store every host serves on
+//! The object service, closures by hash: a blob store every host serves on
 //! the mesh, an index folded from the path-info and event topics, the binary
 //! cache nix substitutes through, the fetch an object host must perform, and
 //! GC over the fold.
@@ -53,13 +53,16 @@ pub use peers::Peers;
 /// in `nix/`, one directory away.
 pub const STATE: &str = "/var/lib/belmont-object";
 
-/// How the store reaches the log at the moment of use: a connection asked
-/// for per pass — the GC mark before each sweep — so the store opens and
-/// serves with no log standing, and a log outage costs the asking pass
-/// alone. [`dial`] builds one from an async closure.
+/// How the store reaches the log at the moment of use.
+///
+/// A connection asked for per pass, the GC mark before each sweep, so the store
+/// opens and serves with no log standing, and a log outage costs the asking
+/// pass alone.
+///
+/// [`dial`] builds one from an async closure.
 pub type Dial = Arc<dyn Fn() -> BoxFuture<'static, Result<Log>> + Send + Sync>;
 
-/// Returns the [`Dial`] `f` is — the constructor.
+/// Returns the [`Dial`] `f` is: the constructor.
 pub fn dial<F, Fut>(f: F) -> Dial
 where
     F: Fn() -> Fut + Send + Sync + 'static,
@@ -68,12 +71,14 @@ where
     Arc::new(move || Box::pin(f()))
 }
 
-/// How long fetching one blob across the mesh may take — replication's pull
-/// and the cache's read-through. A stalled peer costs this much, then the
-/// next peer or the next pass takes over; a healthy transfer of the largest
-/// single nar sits far inside it. Public because the builder's durability
-/// wait must clear it: progress there is counted in whole blobs, so a
-/// legitimately slow nar shows none for the whole of one of these.
+/// How long fetching one blob across the mesh may take: replication's pull and
+/// the cache's read-through.
+///
+/// A stalled peer costs this much, then the next peer or the next pass takes
+/// over; a healthy transfer of the largest single nar sits far inside it.
+/// Public because the builder's durability wait must clear it: progress there
+/// is counted in whole blobs, so a legitimately slow nar shows none for the
+/// whole of one of these.
 pub const FETCH: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// The blobs one host holds, and the index it folded them against. Cloning
@@ -89,7 +94,7 @@ pub struct Store {
     /// The log folded into what this host knows about them.
     pub index: Index,
     dial: Dial,
-    /// The retention window, μs — zero under [`Retention::Rooted`].
+    /// The retention window, μs. Zero under [`Retention::Rooted`].
     grace: u64,
 }
 
@@ -176,12 +181,12 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    /// The ALPN is iroh-blobs' own and this is where it is pinned: an
-    /// iroh-blobs bump that moves it would make hosts mid-rollout mutually
-    /// unreachable on the object wire, and the symptom — "object hosts still
-    /// lack N blobs" — names durability rather than the protocol.
+    // The ALPN is iroh-blobs' own and this is where it is pinned. An iroh-blobs
+    // bump that moves it would make hosts mid-rollout mutually unreachable on
+    // the object wire, and the symptom "object hosts still lack N blobs" names
+    // durability rather than the protocol.
     #[test]
-    fn the_object_wire_is_the_alpn_iroh_blobs_publishes() {
+    fn object_wire_is_the_alpn_iroh_blobs_publishes() {
         assert_eq!(super::ALPN, b"/iroh-bytes/4");
     }
 }

@@ -21,25 +21,26 @@ use crate::index;
 /// How often a sweep fires. Grace is measured in days; hourly is dense.
 pub const SWEEP: Duration = Duration::from_hours(1);
 
-/// What a host keeps beyond what the deploy facts root. Rootedness is the rule
-/// every host follows; a window past it is the object service's retention
-/// policy, and the only knob the service has.
+/// What a host keeps beyond what the deploy facts root.
+///
+/// Rootedness is the rule every host follows; a window past it is the object
+/// service's retention policy, and the only knob the service has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retention {
     /// A host keeps exactly what the deploy facts root, and nothing else.
     Rooted,
-    /// An unrooted blob survives this many days past the fact that unrooted
-    /// it. Its other expression is `grace-days` in `nix/`, one directory
-    /// away.
+    /// An unrooted blob survives this many days past the fact that unrooted it.
+    ///
+    /// Its other expression is `grace-days` in `nix/`, one directory away.
     GraceDays(u32),
 }
 
 impl Retention {
-    /// Returns the window in μs — fact time, which the mark compares against
-    /// fact time.
+    /// Returns the window in μs. This is fact time, which the mark compares
+    /// against fact time.
     ///
     /// Saturating: the manifest bounds the declaration to ten years, and
-    /// saturation keeps the arithmetic total for a lock written by hand — a
+    /// saturation keeps the arithmetic total for a lock written by hand, so a
     /// wide window stays wide instead of wrapping to a short one that
     /// collects bytes no host can fetch back.
     pub(crate) fn window(self) -> u64 {
@@ -97,7 +98,7 @@ pub fn root_tag(blob: &Hash) -> String {
 /// each sweep.
 ///
 /// It runs on the store's private runtime, which has no I/O driver, so the
-/// mark is delegated to `runtime` — the daemon's. Each sweep dials the log
+/// mark is delegated to `runtime`, the daemon's. Each sweep dials the log
 /// afresh at the moment it marks; a log that does not answer aborts that
 /// sweep and costs nothing else.
 pub(crate) fn protect(
@@ -157,7 +158,7 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: u64) -> Result<HashS
     let index = index::replay(log).await?;
     // Fact-time against fact-time decides rooting and supersession; the one
     // wall-clock read asks "has grace elapsed". The determinism boundary is
-    // the publish — the daemon may read clocks, honestly.
+    // the publish, so the daemon may read clocks, honestly.
     let now = u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -199,12 +200,12 @@ struct Marks {
     keep: HashSet<Hash>,
     /// Those of them the deploy facts root, which carry a persistent tag.
     rooted: BTreeSet<Hash>,
-    /// Every blob some fact names — the only tags this replay may judge. A
-    /// `root/…` tag on a blob no fact names belongs to work this replay is
-    /// simply too old to see: an ingest whose facts landed after the replay
-    /// was taken, or a replica that just arrived. Deleting it deletes bytes
-    /// no host can fetch back. An unparsable blob ref names no tag either
-    /// way.
+    /// Every blob some fact names: the only tags this replay may judge.
+    ///
+    /// A `root/…` tag on a blob no fact names belongs to work this replay is
+    /// simply too old to see: an ingest whose facts landed after the replay was
+    /// taken, or a replica that just arrived. Deleting it deletes bytes no host
+    /// can fetch back. An unparsable blob ref names no tag either way.
     known: HashSet<Hash>,
 }
 
@@ -213,7 +214,7 @@ struct Marks {
 /// A deploy still awaiting its facts, or a fact whose blob ref is not a hash,
 /// is warned about and skipped: it names no blob, so it protects none, and
 /// the sweep proceeds on what the log does say. Failing here instead would
-/// abort every sweep on every host for as long as the fact stood — and the
+/// abort every sweep on every host for as long as the fact stood, and the
 /// topics never expire and hosts are denied purge, so only the seed owner
 /// could ever clear it.
 ///
@@ -261,8 +262,8 @@ fn read(state: &index::State, grace: u64, now: u64) -> Marks {
 mod tests {
     use super::*;
 
-    /// The rule and the policy in a single type: a host's window is no window
-    /// at all, and the service's is exactly what the cluster declared.
+    // The rule and the policy in a single type: a host's window is no window at
+    // all, and the service's is exactly what the cluster declared.
     #[test]
     fn rootedness_is_a_window_of_zero() {
         assert_eq!(Retention::Rooted.window(), 0);

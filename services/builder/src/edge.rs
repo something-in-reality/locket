@@ -1,7 +1,7 @@
-//! The pass's edge: everything it touches that is not the log — the data
-//! repo it watches, the revisions it resolves, the closures nix realises and
-//! the bytes they become. [`Nix`] is the service's; the crate's tests stand
-//! their own across it, so the loop runs with no network and no nix.
+//! The pass's edge: everything it touches that is not the log. The data repo
+//! it watches, the revisions it resolves, the closures nix realises and the
+//! bytes they become. [`Nix`] is the service's; the crate's tests stand their
+//! own across it, so the loop runs with no network and no nix.
 
 use std::path::{Path, PathBuf};
 
@@ -50,7 +50,7 @@ pub(crate) struct Realised {
 
 /// The edge itself.
 pub(crate) trait Edge: Send + Sync {
-    /// Returns the tip of the data repo's default branch — the sensor a pass
+    /// Returns the tip of the data repo's default branch: the sensor a pass
     /// reads main with.
     fn head(&self) -> BoxFuture<'_, Result<Rev>>;
 
@@ -113,7 +113,7 @@ impl Drop for Root {
 /// The service's edge: gix lists the remote's refs, nix fetches a revision
 /// and realises a closure, and the store this host serves takes the bytes.
 pub(crate) struct Nix {
-    /// The cluster this builder serves — its credential's, and the one
+    /// The cluster this builder serves: its credential's, and the one
     /// cluster of the data repo it reads.
     cluster: Name,
     remote: Remote,
@@ -168,7 +168,7 @@ impl Edge for Nix {
                     .map_err(Unresolved::Declaration)?;
                 let lock = cluster.read_lock().map_err(Unresolved::Declaration)?;
                 Ok(Resolved {
-                    rev: rev.clone(),
+                    rev: *rev,
                     cluster,
                     lock,
                 })
@@ -273,10 +273,10 @@ mod tests {
 
     use super::*;
 
-    /// Returns the lock crate's committed data repo, read as the workspace's
-    /// authored ground truth.
-    ///
-    /// Nothing here writes to it.
+    // Returns the lock crate's committed data repo, read as the workspace's
+    // authored ground truth.
+    //
+    // Nothing here writes to it.
     fn locked() -> Lock {
         let dir =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lock/tests/fixture/clusters/dev");
@@ -286,18 +286,15 @@ mod tests {
             .expect("the fixture lock verifies")
     }
 
-    /// Returns `name` as a host name.
+    // Returns `name` as a host name.
     fn host(name: &str) -> Name {
         name.parse().expect("a host name")
     }
 
-    /// The options a build runs under name the lock's belmont exactly once,
-    /// and the link nix writes to is this host's under the roots.
-    ///
-    /// nix reads the first `rev` a reference carries and drops the rest, so a
-    /// second would evaluate a belmont the lock does not declare.
+    // nix reads the first `rev` a reference carries and drops the rest, so a
+    // second would evaluate a belmont the lock does not declare.
     #[test]
-    fn a_build_evaluates_the_belmont_the_lock_declares() {
+    fn build_evaluates_the_belmont_the_lock_declares() {
         let lock = locked();
         let roots = Path::new("/var/lib/belmont-builder/roots");
         let (items, _backlog) = channel(1);
@@ -310,11 +307,8 @@ mod tests {
         assert!(flake.ends_with(&format!("rev={rev}")), "{flake}");
     }
 
-    /// The sweep keeps the roots of hosts the lock declares and releases every
-    /// other link — a host dropped from the lock, and whatever a kill mid-pass
-    /// left behind.
     #[test]
-    fn the_sweep_keeps_the_roots_of_declared_hosts() {
+    fn sweep_keeps_the_roots_of_declared_hosts() {
         let lock = locked();
         let roots = tempfile::tempdir().unwrap();
         for name in ["dev-3", "local-server", "retired", "dev-3.tmp"] {
@@ -334,10 +328,10 @@ mod tests {
         sweep(&roots.path().join("absent"), &lock).unwrap();
     }
 
-    /// A root releases its link when it is dropped, which is what hands the
-    /// generation to nix's own collector once the blobs hold the bytes.
+    // Releasing the link hands the generation to nix's own collector once the
+    // blobs hold the bytes.
     #[test]
-    fn a_dropped_root_releases_its_link() {
+    fn dropped_root_releases_its_link() {
         let roots = tempfile::tempdir().unwrap();
         let link = roots.path().join("dev-3");
         std::fs::write(&link, "toplevel").unwrap();

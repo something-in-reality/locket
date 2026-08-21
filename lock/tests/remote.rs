@@ -9,11 +9,11 @@ use std::process::Command;
 use identity::Name;
 use lock::{Remote, Rev};
 
-/// The default branch the fixture remote publishes.
+// The default branch the fixture remote publishes.
 const MAIN: &str = "main";
 
-/// The identity and settings the fixture's one commit is made under, so the
-/// suite is independent of the git configuration around it.
+// The identity and settings the fixture's one commit is made under, so the
+// suite is independent of the git configuration around it.
 const AUTHORED: [&str; 6] = [
     "-c",
     "user.name=fixture",
@@ -23,8 +23,8 @@ const AUTHORED: [&str; 6] = [
     "commit.gpgsign=false",
 ];
 
-/// A bare repository holding the fixture data repo, the remote that names it,
-/// and the revision of its one commit.
+// A bare repository holding the fixture data repo, the remote that names it,
+// and the revision of its one commit.
 fn fixture_remote() -> (tempfile::TempDir, Remote, Rev) {
     let dir = tempfile::tempdir().expect("tempdir");
     let bare = dir.path().join("data.git");
@@ -49,14 +49,14 @@ fn fixture_remote() -> (tempfile::TempDir, Remote, Rev) {
     (dir, remote, rev)
 }
 
-/// The crate's committed fixture data repo.
+// The crate's committed fixture data repo.
 fn fixture() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests", "fixture"]
         .iter()
         .collect()
 }
 
-/// The git url a local path is reached at.
+// The git url a local path is reached at.
 fn url(path: &Path) -> String {
     format!("file://{}", display(path))
 }
@@ -65,7 +65,7 @@ fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Copies every file under `from` into `to`, keeping the layout.
+// Copies every file under `from` into `to`, keeping the layout.
 fn copy(from: &Path, to: &Path) {
     for entry in walkdir::WalkDir::new(from) {
         let entry = entry.expect("walking the fixture");
@@ -78,7 +78,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// Runs git in `dir` and returns its stdout, trimmed.
+// Runs git in `dir` and returns its stdout, trimmed.
 fn printed(dir: &Path, args: &[&str]) -> String {
     let printed = Command::new("git")
         .args(["-C", &display(dir)])
@@ -101,28 +101,23 @@ fn git(dir: &Path, args: &[&str]) {
     printed(dir, args);
 }
 
-/// The tip of the remote's default branch, listed over the wire: the probe a
-/// builder repeats, and the revision its fetch is taken at.
 #[test]
-fn the_head_is_the_default_branchs_tip() {
+fn head_is_the_default_branchs_tip() {
     let (_dir, remote, rev) = fixture_remote();
     assert_eq!(remote.head().expect("the tip"), rev);
 }
 
-/// A url naming no repository is refused, and the refusal names the url.
 #[test]
-fn a_url_naming_no_repository_is_refused() {
+fn url_naming_no_repository_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let url = url(&dir.path().join("absent.git"));
     let err = format!("{:#}", Remote::new(&url).head().expect_err("no repository"));
     assert!(err.contains(&url), "{err}");
 }
 
-/// A fetched revision is the clusters it declares, opened over the tree the
-/// fetcher content-addressed — and each one verifies through the same call a
-/// working tree takes.
+// Each cluster verifies through the same call a working tree takes.
 #[test]
-fn a_fetched_revision_is_the_clusters_it_declares() {
+fn fetched_revision_is_the_clusters_it_declares() {
     let (_dir, remote, rev) = fixture_remote();
     let clusters = remote.fetch(&rev).expect("the revision's clusters");
     let names: Vec<String> = clusters.iter().map(|c| c.name().to_string()).collect();
@@ -134,10 +129,8 @@ fn a_fetched_revision_is_the_clusters_it_declares() {
     assert!(lock.digest(&host).is_ok());
 }
 
-/// A revision the remote does not hold is refused where it is fetched, naming
-/// what nix reported.
 #[test]
-fn a_revision_the_remote_does_not_hold_is_refused() {
+fn revision_the_remote_does_not_hold_is_refused() {
     let (_dir, remote, _rev) = fixture_remote();
     let absent: Rev = "0".repeat(40).parse().expect("a revision");
     let err = format!("{:#}", remote.fetch(&absent).expect_err("no such revision"));

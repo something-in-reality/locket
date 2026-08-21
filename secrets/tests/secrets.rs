@@ -16,7 +16,7 @@ use identity::{Name, Seed};
 use lock::{Belmont, Cluster, Lock, Nixpkgs, Pins, Resolutions};
 use secrets::Blob;
 
-/// The root of trust the fixture is minted from — the lock suite's own.
+// The root of trust the fixture is minted from: the lock suite's own.
 fn seed() -> Seed<identity::Root> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("seed.key");
@@ -24,8 +24,8 @@ fn seed() -> Seed<identity::Root> {
     Seed::<identity::Root>::load(&path).expect("loading the seed")
 }
 
-/// The pins the lock suite authors under — fixed, so the committed lock moves
-/// when the tree moves and never otherwise.
+// The pins the lock suite authors under, fixed so the committed lock moves
+// when the tree moves and never otherwise.
 fn pins() -> Pins {
     Pins {
         belmont: Belmont {
@@ -43,20 +43,20 @@ fn pins() -> Pins {
     }
 }
 
-/// The lock crate's fixture repo.
+// The lock crate's fixture repo.
 fn repo() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "..", "lock", "tests", "fixture"]
         .iter()
         .collect()
 }
 
-/// The lock crate's committed fixture, reached in place: the fixture and its
-/// documents live with the lock suite.
+// The lock crate's committed fixture, reached in place: the fixture and its
+// documents live with the lock suite.
 fn fixture() -> Cluster {
     Cluster::open(&repo().join("clusters/dev")).expect("the cluster")
 }
 
-/// The fixture copied into a tempdir, for the tests that move a document.
+// The fixture copied into a tempdir, for the tests that move a document.
 fn scratch() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     for entry in walkdir::WalkDir::new(repo()) {
@@ -75,8 +75,8 @@ fn scratch() -> tempfile::TempDir {
     dir
 }
 
-/// A scratch repo whose `cluster.lock` is `text`, read back through the one
-/// verification — the only way into a `Lock` that authoring did not write.
+// A scratch repo whose `cluster.lock` is `text`, read back through the one
+// verification: the only way into a `Lock` that authoring did not write.
 fn reread(text: &str) -> anyhow::Result<Lock> {
     let repo = scratch();
     fs::write(repo.path().join("clusters/dev/cluster.lock"), text).expect("the patched lock");
@@ -85,9 +85,9 @@ fn reread(text: &str) -> anyhow::Result<Lock> {
         .read_lock()
 }
 
-/// Every `.secret` intake the tree holds, opened with the root-derived intake
-/// key and rewrapped for the hosts the declaration places it on — the reading
-/// the authoring verb takes, before a lock exists to state it.
+// Every `.secret` intake the tree holds, opened with the root-derived intake
+// key and rewrapped for the hosts the declaration places it on. This is the
+// reading the authoring verb takes, before a lock exists to state it.
 fn rewrapped(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Blob>> {
     let root = seed();
     let cluster_seed = root.child(cluster.name());
@@ -111,8 +111,8 @@ fn rewrapped(cluster: &Cluster) -> BTreeMap<String, BTreeMap<Name, Blob>> {
         .collect()
 }
 
-/// Author the fixture's lock through the real pipeline: cards from the seed,
-/// sealed tables from the rewrap.
+// Author the fixture's lock through the real pipeline: cards from the seed,
+// sealed tables from the rewrap.
 fn author(cluster: &Cluster) -> Lock {
     let sealed = rewrapped(cluster)
         .into_iter()
@@ -131,12 +131,12 @@ fn author(cluster: &Cluster) -> Lock {
     Lock::build(cluster, resolutions).expect("build")
 }
 
-/// The committed sealed tables and blobs are what the pipeline produces: open
-/// the intake with the root key, rewrap for the audience, compare hashes with
-/// the committed lock, and hold each committed blob to its bytes. `BLESS=1`
-/// re-authors the lock and the blobs — the one mechanism that moves them.
+// The pipeline opens the intake with the root key, rewraps for the audience,
+// compares hashes with the committed lock, and holds each committed blob to its
+// bytes. `BLESS=1` re-authors the lock and the blobs, and is the one mechanism
+// that moves them.
 #[test]
-fn the_committed_seals_are_the_pipelines() {
+fn committed_seals_are_the_pipelines() {
     let cluster = fixture();
     let lock = author(&cluster);
 
@@ -168,11 +168,8 @@ fn the_committed_seals_are_the_pipelines() {
     }
 }
 
-/// A sealed file's audience is its placement: the authored lock names exactly
-/// the hosts whose selections carry the file, a root placement and a home
-/// placement each landing where the walk puts it.
 #[test]
-fn a_secrets_audience_is_its_placement() {
+fn secrets_audience_is_its_placement() {
     let cluster = fixture();
     let lock = author(&cluster);
     let audience = |src: &str| -> Vec<String> {
@@ -196,12 +193,8 @@ fn a_secrets_audience_is_its_placement() {
     );
 }
 
-/// The sealed table is the rewrap's, and it covers the audience exactly: a
-/// blob per host that carries the file, opening with that host's seed alone.
-/// A table that names a host outside the audience and one that leaves a host
-/// of it unsealed are both refused.
 #[test]
-fn the_sealed_table_covers_its_audience_exactly() {
+fn sealed_table_covers_its_audience_exactly() {
     let cluster = fixture();
     let lock = author(&cluster);
     let root = seed();
@@ -257,7 +250,7 @@ fn the_sealed_table_covers_its_audience_exactly() {
             reread(&rendered.replace(line, &patched)).expect_err(context)
         );
         assert!(
-            err.contains("covers its audience exactly"),
+            err.contains("expected") && err.contains("sealed for"),
             "{context}: {err}"
         );
     }

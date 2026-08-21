@@ -21,15 +21,18 @@ const HEAD: &str = "HEAD";
 /// How long the connect to a git server waits.
 const CONNECT: Duration = Duration::from_secs(10);
 
-/// How long a ref listing waits for the server. One `ls-refs` is one small
-/// round trip, so a request still unfinished here is a server that accepted
-/// and stopped answering — and a builder's poll is due again shortly after.
+/// How long a ref listing waits for the server.
+///
+/// One `ls-refs` is one small round trip, so a request still unfinished here is
+/// a server that accepted and stopped answering, and a builder's poll is due
+/// again shortly after.
 const LISTING: Duration = Duration::from_secs(20);
 
-/// How long a prefetch waits for nix. The fetcher clones the repository and
-/// content-addresses the tree, so the bound is generous; what it refuses is a
-/// git server that accepted and stopped answering, which would otherwise hold
-/// the caller forever.
+/// How long a prefetch waits for nix.
+///
+/// The fetcher clones the repository and content-addresses the tree, so the
+/// bound is generous; what it refuses is a git server that accepted and stopped
+/// answering, which would otherwise hold the caller forever.
 const PREFETCH: Duration = Duration::from_mins(10);
 
 /// The agent belmont identifies itself to a git server as.
@@ -46,7 +49,7 @@ pub struct Remote {
 }
 
 impl Remote {
-    /// Returns the data repo at `url` — the value `[cluster] repo` states and
+    /// Returns the data repo at `url`: the value `[cluster] repo` states and
     /// the lock carries.
     ///
     /// # Examples
@@ -74,10 +77,7 @@ impl Remote {
     pub fn head(&self) -> Result<Rev> {
         let mut transport = connect::connect(self.url.as_str(), connect::Options::default())
             .with_context(|| {
-                format!(
-                    "cannot reach {}; a data repo is a git url this host dials",
-                    self.url
-                )
+                format!("expected a git url this host can dial, found {}", self.url)
             })?;
         transport
             .configure(&bounds())
@@ -113,13 +113,7 @@ impl Remote {
                 (name, Some(object), _) if name == HEAD => Some(object.to_string()),
                 _ => None,
             })
-            .with_context(|| {
-                format!(
-                    "{} advertises no {HEAD}; a data repo is a repository with a commit on its \
-                     default branch",
-                    self.url
-                )
-            })?
+            .with_context(|| format!("expected {HEAD} on {}, found none", self.url))?
             .parse()
     }
 
@@ -150,12 +144,14 @@ impl Remote {
     }
 }
 
-/// Returns the bounds a ref listing runs under, as gix's own http options: the
-/// connect, and a read that carries no bytes for the listing's whole window.
+/// Returns the bounds a ref listing runs under, as gix's own http options.
+///
+/// The connect, and a read that carries no bytes for the listing's whole
+/// window.
 ///
 /// The reqwest backend this workspace compiles carries its request timeout
-/// through [`http::Options::backend`] — gix documents it as reading none of the
-/// shared options — and curl reads the shared pair. A transport that is not
+/// through [`http::Options::backend`], which gix documents as reading none of
+/// the shared options, and curl reads the shared pair. A transport that is not
 /// http takes no options and answers `Ok`.
 fn bounds() -> http::Options {
     http::Options {
@@ -175,12 +171,12 @@ fn bounds() -> http::Options {
 /// Returns the refusal a failed ref listing carries, in the one spelling both
 /// the handshake and the `ls-refs` command report under.
 fn listing(url: &str) -> String {
-    format!("cannot list the refs of {url}; a data repo is a git repository this host may read")
+    format!("expected a git repository this host may read at {url}, found none")
 }
 
 /// Runs `nix` with `args` under [`PREFETCH`] and returns its stdout.
 ///
-/// The crate's one subprocess of its own — gix runs `git credential fill`
+/// The crate's one subprocess of its own. gix runs `git credential fill`
 /// through its credential helper on an authenticated remote.
 fn nix(args: &[&str]) -> Result<Vec<u8>> {
     proc::Command::new("nix")
@@ -202,11 +198,8 @@ fn nix(args: &[&str]) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// A ref listing runs under belmont's own bounds rather than a backend's
-    /// default: the connect, the low-speed window curl reads, and the request
-    /// timeout carried to the reqwest backend.
     #[test]
-    fn a_ref_listing_is_bounded() {
+    fn ref_listing_is_bounded() {
         let bounds = bounds();
         assert_eq!(bounds.connect_timeout, Some(CONNECT));
         assert_eq!(bounds.low_speed_time_seconds, LISTING.as_secs());

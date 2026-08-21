@@ -1,5 +1,5 @@
 //! Compiles `proto/` into the `belmont.v1` types. protox is the pure-Rust
-//! compiler, so the build is hermetic — no protoc on any machine.
+//! compiler, so the build is hermetic: no protoc on any machine.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto");

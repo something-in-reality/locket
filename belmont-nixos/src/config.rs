@@ -1,8 +1,8 @@
 //! belmont-nixos's configuration: what the closure tells the daemon that the
-//! credential and the log do not. One interface, two expressions — this parser
-//! and the nix module one directory away that renders it. No file at all is a
-//! host running the generic image, which runs on the values it bootstraps
-//! with.
+//! credential and the log do not. One interface has two expressions: this
+//! parser and the nix module one directory away that renders it. No file at
+//! all is a host running the generic image, which runs on the values it
+//! bootstraps with.
 
 use std::path::Path;
 
@@ -15,9 +15,10 @@ use serde::Deserialize;
 /// What the closure tells the daemon that the credential and the log do not.
 #[derive(Debug, Default)]
 pub(crate) struct Config {
-    /// The log hosts as the lock derived them — what supersedes the values
-    /// the credential bootstraps with, so a relocated log reaches this host as
-    /// an ordinary deploy.
+    /// The log hosts as the lock derived them.
+    ///
+    /// These supersede the values the credential bootstraps with, so a
+    /// relocated log reaches this host as an ordinary deploy.
     log: Vec<EndpointId>,
     /// The object service's retention policy, present on its hosts alone.
     object: Option<Object>,
@@ -35,7 +36,7 @@ struct File {
     builder: Option<Builder>,
 }
 
-/// The object service's retention policy — rendered exactly onto its hosts.
+/// The object service's retention policy, rendered exactly onto its hosts.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Object {
@@ -44,16 +45,17 @@ struct Object {
     grace_days: u32,
 }
 
-/// The builder task's configuration — rendered exactly onto the lock's
-/// builder hosts, so its presence enables the task: the same
-/// presence-in-a-list rule every role reads by, materialised through
-/// composition. Its other expression is `belmont.builder` in
+/// The builder task's configuration, rendered exactly onto the lock's builder
+/// hosts, so its presence enables the task.
+///
+/// That is the same presence-in-a-list rule every role reads by, materialised
+/// through composition. Its other expression is `belmont.builder` in
 /// `services/builder/nix`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Builder {
-    /// The data repo's declared git url — where the revisions published as
-    /// `Head` are fetched from.
+    /// The data repo's declared git url. The revisions published as `Head` are
+    /// fetched from it.
     pub repo: String,
     /// nix `--max-jobs`: concurrent derivations.
     pub jobs: u32,
@@ -95,9 +97,10 @@ impl Config {
         }
     }
 
-    /// Returns what this host keeps beyond the rooted set: the declared
-    /// grace window where the closure carries the object policy, rootedness
-    /// everywhere else.
+    /// Returns what this host keeps beyond the rooted set.
+    ///
+    /// The declared grace window where the closure carries the object policy,
+    /// rootedness everywhere else.
     ///
     /// Fixed here, never declared.
     pub(crate) fn retention(&self) -> Retention {
@@ -107,8 +110,8 @@ impl Config {
         }
     }
 
-    /// Returns the builder task's configuration — present exactly when the
-    /// lock names this host a builder.
+    /// Returns the builder task's configuration, present exactly when the lock
+    /// names this host a builder.
     pub(crate) fn builder(&self) -> Option<&Builder> {
         self.builder.as_ref()
     }
@@ -120,12 +123,12 @@ mod tests {
 
     use super::*;
 
-    /// Returns the endpoint id derived from the one-byte key `n`.
+    // Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    /// Returns the credential a fixture host boots with.
+    // Returns the credential a fixture host boots with.
     fn credential() -> Credential {
         Credential {
             seed: Seed::<Host>::from_bytes([7; 32]),
@@ -135,7 +138,7 @@ mod tests {
         }
     }
 
-    /// Returns `text` parsed as a config, through a file on disk.
+    // Returns `text` parsed as a config, through a file on disk.
     fn load(text: &str) -> Result<Config> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("belmont-nixos.toml");
@@ -144,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rendered_config_supersedes_the_bootstrap_values() {
+    fn rendered_config_supersedes_the_bootstrap_values() {
         let config = load(&format!(
             "log = [\"{}\"]\n[object]\ngrace-days = 30\n",
             endpoint(2)
@@ -154,11 +157,8 @@ mod tests {
         assert_eq!(config.retention(), Retention::GraceDays(30));
     }
 
-    /// The builder section enables the task: rendered onto builder hosts
-    /// alone, absent everywhere else, and carrying the knobs its nix runs
-    /// under.
     #[test]
-    fn the_builder_task_is_gated_by_its_section() {
+    fn builder_task_is_gated_by_its_section() {
         let config = load(concat!(
             "[builder]\n",
             "repo = \"https://github.com/012-dev/infra.git\"\n",
@@ -173,8 +173,6 @@ mod tests {
         assert!(Config::default().builder().is_none());
     }
 
-    /// The generic image's system: no file, so no config — the values the
-    /// credential bootstraps with, and the every-host rule.
     #[test]
     fn no_config_is_bootstrap_values_and_rootedness() {
         let config = Config::default();
@@ -187,15 +185,15 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_endpoint_is_refused_by_name() {
+    fn malformed_endpoint_is_refused_by_name() {
         let err = format!("{:#}", load("log = [\"not-a-key\"]\n").unwrap_err());
         assert!(err.contains("not-a-key"), "{err}");
     }
 
-    /// Drift guard: a field the nix module renders that this parser does not
-    /// read would be a silent divergence — refused instead.
+    // A field the nix module renders that this parser does not read is a silent
+    // divergence. The parse refuses it.
     #[test]
-    fn an_unknown_field_is_refused() {
+    fn unknown_field_is_refused() {
         assert!(load("relay = \"default\"\n").is_err());
     }
 }

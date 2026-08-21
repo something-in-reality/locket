@@ -28,8 +28,8 @@ impl Broker {
     /// Spawns a broker under [`Broker::account`] and blocks until it
     /// answers.
     ///
-    /// `IGGY_SERVER` names the binary — the broker's own name, since the
-    /// environment is the vendor's; the CI checks and the dev shell both put
+    /// `IGGY_SERVER` names the binary, the broker's own name, since the
+    /// environment is the vendor's. The CI checks and the dev shell both put
     /// it there.
     ///
     /// # Panics
@@ -69,7 +69,7 @@ impl Broker {
         }
     }
 
-    /// Returns the account this broker runs under — what a log host's unit
+    /// Returns the account this broker runs under: what a log host's unit
     /// generates at start, fixed here so a test can present it.
     #[must_use]
     pub fn account() -> crate::Account {

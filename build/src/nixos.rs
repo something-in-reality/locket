@@ -1,7 +1,7 @@
 //! Closures: the generic system every host of a system double boots into,
-//! and the host's own system it converges to. Both are the same composition —
-//! a host's closure is the generic system plus what the lock says that host
-//! is — and both evaluate the belmont their [`Options`] pin, so a caller
+//! and the host's own system it converges to. Both are the same composition,
+//! a host's closure being the generic system plus what the lock says that
+//! host is, and both evaluate the belmont their [`Options`] pin, so a caller
 //! holding one lock's options builds one boot contract.
 
 use anyhow::{Context, Result};
@@ -47,9 +47,10 @@ impl Build for Nixos {
 }
 
 /// The generic system's closure: nix, the mesh and the daemon, with no host's
-/// configuration at all. One per nix system double, identical for every host
-/// of that double — which is what lets one UKI name it and one image serve
-/// them all.
+/// configuration at all.
+///
+/// One per nix system double, identical for every host of that double, which is
+/// what lets one UKI name it and one image serve them all.
 #[derive(Debug, Clone)]
 pub struct Closure {
     system: String,
@@ -165,9 +166,10 @@ fn compose(
     ))
 }
 
-/// Renders the topology as the composition's argument: endpoint ids as the
-/// text [`identity::EndpointId`] renders to, which is what the daemon's
-/// config parses back.
+/// Renders the topology as the composition's argument.
+///
+/// Endpoint ids as the text [`identity::EndpointId`] renders to, which is what
+/// the daemon's config parses back.
 fn endpoints(topology: &Topology) -> serde_json::Value {
     let text = |ids: &[identity::EndpointId]| -> Vec<String> {
         ids.iter().map(ToString::to_string).collect()
@@ -193,17 +195,17 @@ mod tests {
         }
     }
 
-    /// Returns the arguments an expression was handed, read back from the
-    /// document it reads them out of.
+    // Returns the arguments an expression was handed, read back from the
+    // document it reads them out of.
     fn args(expressions: &Expressions) -> Value {
         serde_json::from_slice(&std::fs::read(expressions.at("args.json")).unwrap()).unwrap()
     }
 
-    /// The generic system takes the system double and the nixpkgs pin and
-    /// nothing else: no host, no cluster, no tree — which is the whole of why
-    /// one closure serves every host of a double.
+    // The generic system takes the system double and the nixpkgs pin and
+    // nothing else. That is the whole of why one closure serves every host of a
+    // double.
     #[test]
-    fn the_generic_expression_names_no_host() {
+    fn generic_expression_names_no_host() {
         let expressions = Expressions::open().unwrap();
         let expr = generic(
             &expressions,
@@ -218,12 +220,12 @@ mod tests {
 
         let args = args(&expressions);
         assert_eq!(args["system"], "aarch64-linux");
-        assert_eq!(args["nixpkgs"]["rev"], nixpkgs().rev.as_str());
+        assert_eq!(args["nixpkgs"]["rev"], nixpkgs().rev.to_string());
         assert_eq!(args["spec"], Value::Null, "{args}");
         assert_eq!(args["tree"], Value::Null, "{args}");
     }
 
-    /// Returns a spec carrying one file, for the composition to render.
+    // Returns a spec carrying one file, for the composition to render.
     fn spec<'a>(
         host: &'a Name,
         location: &'a lock::Location,
@@ -260,10 +262,10 @@ mod tests {
         }
     }
 
-    /// Every argument travels in the document, so a spec, a tree or a system
-    /// double holding nix syntax is read as the data it is.
+    // Every argument travels in the document, so a spec, a tree or a system
+    // double holding nix syntax is read as the data it is.
     #[test]
-    fn the_arguments_travel_as_documents() {
+    fn arguments_travel_as_documents() {
         let expressions = Expressions::open().unwrap();
         let (host, location) = ("dev-3".parse().unwrap(), lock::Location::Metal);
         let (pin, src) = (nixpkgs(), "${weird}/''");
@@ -297,12 +299,11 @@ mod tests {
         assert_eq!(args(&expressions)["system"], "x86_64-linux${weird}");
     }
 
-    /// The generic system evaluates the belmont its options pin, and its
-    /// build knobs are the caller's: the daemon the UKI's cmdline names is
-    /// built from the belmont the lock declares rather than from whatever the
-    /// assembling operator's environment happens to name.
+    // The daemon the UKI's cmdline names is built from the belmont the lock
+    // declares, rather than from whatever the assembling operator's environment
+    // happens to name.
     #[test]
-    fn the_generic_system_evaluates_the_belmont_its_options_pin() {
+    fn generic_system_evaluates_the_belmont_its_options_pin() {
         let rev: lock::Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let options = Options::default().belmont(&rev).jobs(4).cores(2);
         let expressions = Expressions::open().unwrap();
@@ -314,10 +315,8 @@ mod tests {
         assert_eq!(belmont, options.flake().unwrap());
     }
 
-    /// The UKI is realised from the generic system, so nothing composes a
-    /// host's toplevel into one.
     #[test]
-    fn the_uki_attribute_is_the_generic_systems() {
+    fn uki_attribute_is_the_generic_systems() {
         let expressions = Expressions::open().unwrap();
         let expr = generic(
             &expressions,
@@ -331,9 +330,8 @@ mod tests {
         assert!(expr.contains("generic.nix"), "{expr}");
     }
 
-    /// The topology reaches nix as the text an endpoint id renders to.
     #[test]
-    fn the_topology_reaches_nix_as_endpoint_ids() {
+    fn topology_reaches_nix_as_endpoint_ids() {
         let id = identity::SecretKey::from_bytes(&[3; 32]).public();
         let rendered = endpoints(&Topology {
             log: vec![id],

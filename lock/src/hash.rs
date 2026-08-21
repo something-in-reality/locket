@@ -19,7 +19,7 @@ const PREFIX: &str = "blake3-";
 pub struct Hash([u8; 32]);
 
 impl Hash {
-    /// Returns the content address of `bytes` — what a sealed blob is
+    /// Returns the content address of `bytes`, which is what a sealed blob is
     /// committed, ingested and fetched under.
     ///
     /// # Examples
@@ -63,7 +63,7 @@ impl FromStr for Hash {
         let mut bytes = [0u8; 32];
         let digest = text.strip_prefix(PREFIX).unwrap_or_default();
         if hex::decode_to_slice(digest, &mut bytes).is_err() {
-            bail!("`{text}` is no hash; a hash is `{PREFIX}` and 64 hex characters");
+            bail!("expected `{PREFIX}` and 64 hex characters, found `{text}`");
         }
         Ok(Hash(bytes))
     }
@@ -100,10 +100,8 @@ impl fmt::Debug for Hash {
 mod tests {
     use super::*;
 
-    /// A hash is its algorithm and its digest: the grammar carries what
-    /// produced a value, and the text a hash renders to parses back to it.
     #[test]
-    fn a_hash_is_its_algorithm_and_its_digest() {
+    fn hash_is_its_algorithm_and_its_digest() {
         let digest = "ab".repeat(32);
         let good = format!("{PREFIX}{digest}");
         assert_eq!(good.parse::<Hash>().unwrap().to_string(), good);

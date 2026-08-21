@@ -1,11 +1,11 @@
 //! The surface against real processes. `sh` appears as a program among
-//! programs — the crate itself never reaches a shell.
+//! programs, and the crate itself never reaches a shell.
 
 use std::time::Duration;
 
 use proc::{Command, Error, Item, Stream};
 
-/// The items of a run, in arrival order.
+// The items of a run, in arrival order.
 async fn collect(cmd: &mut Command) -> Vec<Item> {
     let mut run = cmd.stream().expect("spawn");
     let mut items = Vec::new();
@@ -16,7 +16,7 @@ async fn collect(cmd: &mut Command) -> Vec<Item> {
 }
 
 #[tokio::test]
-async fn a_successful_run_returns_its_stdout() {
+async fn successful_run_returns_its_stdout() {
     let out = Command::new("echo")
         .arg("hello")
         .output()
@@ -39,7 +39,7 @@ async fn arguments_reach_the_child_unexpanded() {
 }
 
 #[tokio::test]
-async fn a_failing_command_carries_its_stderr() {
+async fn failing_command_carries_its_stderr() {
     let err = Command::new("sh")
         .args(["-c", "echo 'the tool objects' >&2; exit 3"])
         .output()
@@ -60,7 +60,7 @@ async fn a_failing_command_carries_its_stderr() {
 }
 
 #[test]
-fn a_blocking_run_returns_its_stdout() {
+fn blocking_run_returns_its_stdout() {
     let out = Command::new("echo")
         .arg("hello")
         .output_blocking(Duration::from_secs(30))
@@ -68,10 +68,8 @@ fn a_blocking_run_returns_its_stdout() {
     assert_eq!(String::from_utf8(out).expect("utf-8"), "hello\n");
 }
 
-/// The bound is the point: a program that started and stopped answering is
-/// killed at the deadline rather than held forever.
 #[test]
-fn a_blocking_run_past_its_deadline_is_killed() {
+fn blocking_run_past_its_deadline_is_killed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let err = Command::new("sh")
         .args(["-c", "sleep 5; touch marker"])
@@ -91,10 +89,10 @@ fn a_blocking_run_past_its_deadline_is_killed() {
     );
 }
 
-/// A blocking run from inside a runtime — how `lock` fetches, from a builder
-/// pass that announced the block to the runtime.
+// This is how `lock` fetches, from a builder pass that announced the block to
+// the runtime.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blocking_run_is_safe_inside_a_runtime() {
+async fn blocking_run_is_safe_inside_a_runtime() {
     let out = tokio::task::block_in_place(|| {
         Command::new("echo")
             .arg("hello")
@@ -105,7 +103,7 @@ async fn a_blocking_run_is_safe_inside_a_runtime() {
 }
 
 #[tokio::test]
-async fn a_missing_program_reports_that_it_did_not_start() {
+async fn missing_program_reports_that_it_did_not_start() {
     let err = Command::new("belmont-no-such-program")
         .output()
         .await
@@ -114,7 +112,7 @@ async fn a_missing_program_reports_that_it_did_not_start() {
 }
 
 #[tokio::test]
-async fn the_environment_and_working_directory_reach_the_child() {
+async fn environment_and_working_directory_reach_the_child() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("marker"), "").expect("marker");
     let out = Command::new("sh")
@@ -128,7 +126,7 @@ async fn the_environment_and_working_directory_reach_the_child() {
 }
 
 #[tokio::test]
-async fn a_streamed_run_delivers_lines_then_status() {
+async fn streamed_run_delivers_lines_then_status() {
     let items =
         collect(Command::new("sh").args(["-c", "echo one; echo two >&2; echo three; exit 7"]))
             .await;
@@ -151,11 +149,10 @@ async fn a_streamed_run_delivers_lines_then_status() {
     assert_eq!(text(Stream::Stderr), ["two"]);
 }
 
-/// Bytes that are not UTF-8 arrive as text with replacement characters, and
-/// the run still reaches its status: a line is never lost, and an `Err` from a
-/// stream is a genuine I/O failure and nothing else.
+// A line is never lost, and an `Err` from a stream is a genuine I/O failure and
+// nothing else.
 #[tokio::test]
-async fn a_non_utf8_line_arrives_with_replacement_characters() {
+async fn non_utf8_line_arrives_with_replacement_characters() {
     let mut run = Command::new("sh")
         .args(["-c", r"printf 'before\n\377\nafter\n'"])
         .stream()
@@ -173,7 +170,7 @@ async fn a_non_utf8_line_arrives_with_replacement_characters() {
 }
 
 #[tokio::test]
-async fn a_final_line_without_a_newline_arrives_before_the_status() {
+async fn final_line_without_a_newline_arrives_before_the_status() {
     let items = collect(Command::new("sh").args(["-c", "printf 'no terminator'"])).await;
     let (last, lines) = items.split_last().expect("at least the status");
     assert!(matches!(last, Item::Exit(_)), "{last:?}");
@@ -187,7 +184,7 @@ async fn a_final_line_without_a_newline_arrives_before_the_status() {
 }
 
 #[tokio::test]
-async fn a_closed_stdout_leaves_stderr_flowing() {
+async fn closed_stdout_leaves_stderr_flowing() {
     let items = collect(
         Command::new("sh").args(["-c", "exec 1>&-; echo early >&2; sleep 0.1; echo late >&2"]),
     )
@@ -207,7 +204,7 @@ async fn a_closed_stdout_leaves_stderr_flowing() {
 }
 
 #[tokio::test]
-async fn a_stream_ends_after_one_status() {
+async fn stream_ends_after_one_status() {
     let mut run = Command::new("echo").arg("done").stream().expect("spawn");
     let mut statuses = 0;
     while let Some(item) = run.next().await {
@@ -220,7 +217,7 @@ async fn a_stream_ends_after_one_status() {
 }
 
 #[tokio::test]
-async fn a_dropped_run_kills_its_child() {
+async fn dropped_run_kills_its_child() {
     let dir = tempfile::tempdir().expect("tempdir");
     drop(
         Command::new("sh")
@@ -237,13 +234,13 @@ async fn a_dropped_run_kills_its_child() {
 }
 
 #[tokio::test]
-async fn a_stream_names_itself() {
+async fn stream_names_itself() {
     assert_eq!(Stream::Stdout.to_string(), "stdout");
     assert_eq!(Stream::Stderr.to_string(), "stderr");
 }
 
 #[test]
-fn the_error_is_send_and_sync() {
+fn error_is_send_and_sync() {
     fn assert<E: std::error::Error + Send + Sync + 'static>() {}
     assert::<Error>();
 }

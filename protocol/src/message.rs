@@ -15,7 +15,7 @@ pub use crate::wire::{
 ///
 /// One topic carries one message type: a topic is a subscription, so
 /// everything in it is downloaded by everyone who reads it. Families that
-/// need one order share a topic by sharing a sum — [`Event`] is that sum.
+/// need one order share a topic by sharing a sum, and [`Event`] is that sum.
 ///
 /// Sealed: the set of payloads is closed to extension from outside, so a
 /// topic has exactly one message type in the whole workspace.
@@ -31,7 +31,7 @@ mod sealed {
     impl Sealed for super::Output {}
 }
 
-/// The fleet's own facts — Head, Build, Deploy, Status and Refusal in one
+/// The fleet's own facts: Head, Build, Deploy, Status and Refusal in one
 /// order.
 impl Payload for Event {
     const TOPIC: &'static str = "event";
@@ -75,7 +75,7 @@ pub(crate) fn content_type_for(full_name: &str) -> String {
 /// The media type's parameters are parsed, and the one named exactly `type`
 /// carries the name. Every other parameter is tolerated wherever it sits, so a
 /// producer that adds its own still names its message, and a parameter whose
-/// name merely ends in `type` — or one whose value spells `type=` — names
+/// name merely ends in `type`, or one whose value spells `type=`, names
 /// nothing.
 pub fn message_name(content_type: &str) -> Option<&str> {
     content_type
@@ -200,10 +200,7 @@ fn endpoints(field: &str, raw: &[Vec<u8>]) -> Result<Vec<EndpointId>> {
 ///
 /// The one reading of every `endpoint` field the log carries.
 pub(crate) fn endpoint_id(bytes: &[u8]) -> Result<EndpointId> {
-    let bytes: &[u8; 32] = bytes
-        .try_into()
-        .with_context(|| format!("an endpoint id is 32 bytes, not {}", bytes.len()))?;
-    EndpointId::from_bytes(bytes).context("the endpoint id is not an ed25519 public key")
+    Ok(EndpointId::try_from(bytes)?)
 }
 
 #[cfg(test)]
@@ -217,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deploy_survives_the_wire_inside_its_event() {
+    fn deploy_survives_the_wire_inside_its_event() {
         let deploy = Deploy {
             endpoint: endpoint(1).as_bytes().to_vec(),
             rev: "abc123".into(),
@@ -250,20 +247,20 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_endpoint_is_refused_with_its_field_named() {
+    fn malformed_endpoint_is_refused_with_its_field_named() {
         let topology = Topology {
             log: vec![vec![7; 31]],
             object: vec![],
         };
         let err = format!("{:#}", topology.log_endpoints().unwrap_err());
         assert!(err.contains("`log`"), "{err}");
-        assert!(err.contains("32 bytes, not 31"), "{err}");
+        assert!(err.contains("not a valid public key"), "{err}");
     }
 
-    /// The sum's tags, spelled out: the five families each take one number,
-    /// and an event this reader predates carries no kind at all.
+    // The five families each take one number, and an event this reader predates
+    // carries no kind at all.
     #[test]
-    fn an_event_pins_its_field_numbers() {
+    fn event_pins_its_field_numbers() {
         let head = Event::from(Head {
             rev: "abc123".into(),
         });
@@ -293,11 +290,10 @@ mod tests {
         assert_eq!(unknown.kind, None);
     }
 
-    /// The refusal's tags, spelled out — the cluster's lock refused at a
-    /// revision, and the fact names no cluster because the log is the
-    /// cluster's own.
+    // The cluster's lock refused at a revision. The fact names no cluster
+    // because the log is the cluster's own.
     #[test]
-    fn a_refusal_pins_its_field_numbers() {
+    fn refusal_pins_its_field_numbers() {
         let refusal = Refusal {
             rev: "abc123".into(),
             detail: "unresolved".into(),
@@ -314,10 +310,10 @@ mod tests {
         assert_eq!(decoded.kind, Some(event::Kind::Refusal(refusal)));
     }
 
-    /// The status fact's tags, spelled out — the endpoint and the digest are
-    /// raw bytes, so a renumbering cannot move one into the other.
+    // The endpoint and the digest are raw bytes, so a renumbering cannot move
+    // one into the other.
     #[test]
-    fn a_status_pins_its_field_numbers() {
+    fn status_pins_its_field_numbers() {
         let status = Status::new(&endpoint(1), vec![0xcd; 2], Outcome::Switched, "switched");
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
@@ -330,10 +326,10 @@ mod tests {
         assert_eq!(status.encode_to_vec(), expected);
     }
 
-    /// The endpoint list's tags, spelled out: 3 carried the retired `relay`
-    /// and stays retired, so no byte of a Topology ever lands on it.
+    // 3 carried the retired `relay` and stays retired, so no byte of a Topology
+    // ever lands on it.
     #[test]
-    fn a_topology_encodes_past_the_retired_relay() {
+    fn topology_encodes_past_the_retired_relay() {
         let topology = Topology {
             log: vec![vec![0xab; 32]],
             object: vec![vec![0xcd; 32], vec![0xef; 32]],
@@ -341,18 +337,17 @@ mod tests {
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: log
         expected.extend_from_slice(&[0xab; 32]);
-        expected.extend_from_slice(&[0x12, 32]); // 2: object — 3 is retired
+        expected.extend_from_slice(&[0x12, 32]); // 2: object, since 3 is retired
         expected.extend_from_slice(&[0xcd; 32]);
         expected.extend_from_slice(&[0x12, 32]);
         expected.extend_from_slice(&[0xef; 32]);
         assert_eq!(topology.encode_to_vec(), expected);
     }
 
-    /// The deploy's tags, spelled out: the whole desired state, so a
-    /// renumbering cannot move a secret into an app or a digest into a
-    /// revision.
+    // The whole desired state, so a renumbering cannot move a secret into an
+    // app or a digest into a revision.
     #[test]
-    fn a_deploy_pins_its_field_numbers() {
+    fn deploy_pins_its_field_numbers() {
         let deploy = Deploy {
             endpoint: vec![0xab; 32],
             rev: "abc123".into(),
@@ -380,10 +375,10 @@ mod tests {
         assert_eq!(deploy.encode_to_vec(), expected);
     }
 
-    /// The output stream's tags, spelled out: the digest keys every record,
-    /// and the terminal record is a kind of its own rather than a line.
+    // The digest keys every record, and the terminal record is a kind of its
+    // own rather than a line.
     #[test]
-    fn an_output_pins_its_field_numbers() {
+    fn output_pins_its_field_numbers() {
         let line = Output {
             digest: vec![0xcd; 2],
             kind: Some(output::Kind::Line(Line {
@@ -407,11 +402,11 @@ mod tests {
         assert_eq!(end.encode_to_vec(), [0x0a, 2, 0xcd, 0xcd, 0x1a, 0]);
     }
 
-    /// The closure fact's tags, spelled out — every field of the message a
-    /// host's narinfo is rendered from, so a renumbering cannot silently
-    /// move a signature into a reference or a size into a name.
+    // Every field of the message a host's narinfo is rendered from, so a
+    // renumbering cannot silently move a signature into a reference or a size
+    // into a name.
     #[test]
-    fn a_path_info_pins_its_field_numbers() {
+    fn path_info_pins_its_field_numbers() {
         let info = PathInfo {
             store_path: "/nix/store/aa-hi".into(),
             store_hash: "aa".into(),
@@ -441,10 +436,10 @@ mod tests {
         assert_eq!(info.encode_to_vec(), expected);
     }
 
-    /// The growth the enum buys: an outcome this reader predates decodes and
-    /// reads as unspecified — never an error, never someone else's state.
+    // The growth the enum buys. An outcome this reader predates decodes and
+    // reads as unspecified, never an error and never someone else's state.
     #[test]
-    fn an_outcome_from_the_future_reads_as_unspecified() {
+    fn outcome_from_the_future_reads_as_unspecified() {
         let status = Status {
             outcome: 7,
             ..Status::new(&endpoint(1), vec![], Outcome::Failed, "")
@@ -454,10 +449,10 @@ mod tests {
         assert_eq!(decoded.outcome, 7);
     }
 
-    /// Each topic carries one message type, and the content type is the
-    /// package's full name — the spelling both sides of the log agree on.
+    // The content type is the package's full name, the spelling both sides of
+    // the log agree on.
     #[test]
-    fn a_topic_carries_one_message_type() {
+    fn topic_carries_one_message_type() {
         assert_eq!(Event::TOPIC, "event");
         assert_eq!(PathInfo::TOPIC, "path-info");
         assert_eq!(Output::TOPIC, "output");
@@ -472,13 +467,13 @@ mod tests {
         assert_eq!(message_name("application/json"), None);
     }
 
-    /// The type is one media-type parameter among others, so a name that
-    /// merely ends in `type` and a `type=` inside another parameter's quoted
-    /// value both read as what they are. A content type is the one check
-    /// between a topic and its message, and a crafted one must not walk a
-    /// foreign message past it.
+    // The type is one media-type parameter among others, so a name that merely
+    // ends in `type` and a `type=` inside another parameter's quoted value both
+    // read as what they are. A content type is the one check between a topic
+    // and its message, and a crafted one must not walk a foreign message past
+    // it.
     #[test]
-    fn a_crafted_content_type_names_the_message_its_type_parameter_names() {
+    fn crafted_content_type_names_the_message_its_type_parameter_names() {
         // A parameter whose name merely ends in `type`.
         assert_eq!(
             message_name(

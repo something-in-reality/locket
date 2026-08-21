@@ -5,7 +5,7 @@
 //!
 //! The connection is the whole gate, and it is a coarse one: the mesh
 //! connection proves possession of an endpoint key, and this front admits
-//! every peer that dials the ALPN — it holds no member set to check the
+//! every peer that dials the ALPN. It holds no member set to check the
 //! endpoint against, and the pipe carries bytes it does not read, so no
 //! client's rights are narrowed by topic either. Membership arrives when the
 //! lock reaches a host as data; topic-level rights arrive when the log front
@@ -78,8 +78,9 @@ impl ProtocolHandler for Bridge {
 }
 
 /// Authenticates `tcp` as `account`, in the broker's own framing: the login
-/// command, then its answer read off and discarded — the client behind this
-/// socket issues commands, never a login of its own.
+/// command, then its answer read off and discarded.
+///
+/// The client behind this socket issues commands, never a login of its own.
 async fn login(tcp: &mut TcpStream, account: &Account) -> Result<()> {
     let command = LoginUserRequest {
         username: WireName::new(account.user.clone())
@@ -115,10 +116,10 @@ async fn login(tcp: &mut TcpStream, account: &Account) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The frame the broker reads first on every carried stream: the login
-    /// command's code, and a payload naming the account.
+    // The frame the broker reads first on every carried stream: the login
+    // command's code, and a payload naming the account.
     #[test]
-    fn the_login_frame_carries_the_account() {
+    fn login_frame_carries_the_account() {
         let account = Account::new("iggy", "abc123");
         let command = LoginUserRequest {
             username: WireName::new(account.user.clone()).unwrap(),

@@ -1,7 +1,7 @@
-//! identity — the seed hierarchy: a root mints clusters, a cluster mints
+//! identity: the seed hierarchy. A root mints clusters, a cluster mints
 //! hosts, and every seed holds one identity. Each level is a BLAKE3 key
-//! derivation of its parent, so the operator mints from the root what a host mints
-//! from its credential and the two always agree.
+//! derivation of its parent, so the operator mints from the root what a host
+//! mints from its credential and the two always agree.
 //!
 //! One identity per citizen: the ed25519 endpoint key is the dial target, the
 //! attribution key and the membership entry. Sealing is symmetric and never
@@ -11,8 +11,8 @@
 //! One mechanism, recursive: [`Level`] is sealed and carries the derivation
 //! context a parent mints it under; [`Parent`] names a level's child.
 //! [`Seed::child`] and [`Seed::endpoint_key`] are written once and every level
-//! gets them. [`Host`] terminates the chain by holding no [`Parent`] impl —
-//! the fence is the absence of a trait, not a bespoke method set. Adding a
+//! gets them. [`Host`] terminates the chain by holding no [`Parent`] impl.
+//! The fence is the absence of a trait, not a bespoke method set. Adding a
 //! level is a marker enum, a label and a `Child` line.
 //!
 //! # Examples
@@ -46,8 +46,9 @@ pub use name::Name;
 /// A level of the hierarchy. Sealed: the hierarchy is closed to extension
 /// from outside.
 pub trait Level: sealed::Sealed {
-    /// The BLAKE3 derivation context a parent mints this level under. Depth
-    /// is in the label, so a cluster and a host of one name are two
+    /// The BLAKE3 derivation context a parent mints this level under.
+    ///
+    /// Depth is in the label, so a cluster and a host of one name are two
     /// identities; this is the one spelling of that path.
     const LABEL: &'static str;
 }
@@ -102,9 +103,9 @@ const SECRET: &str = "belmont identity v1 secret";
 
 /// 32 secret bytes at one level of the hierarchy, zeroized on drop.
 ///
-/// Not `Clone` — a seed moving is a move, so an accidental duplication of
-/// secret material is a compile error — and not `Serialize`: the one encoding
-/// is the credential's, which spells it out.
+/// Not `Clone`, so a seed moving is a move and an accidental duplication of
+/// secret material is a compile error. Not `Serialize` either: the one
+/// encoding is the credential's, which spells it out.
 pub struct Seed<L: Level> {
     bytes: Zeroizing<[u8; 32]>,
     level: PhantomData<L>,
@@ -125,8 +126,8 @@ impl<L: Level> Seed<L> {
         }
     }
 
-    /// Returns 32 bytes from the operating system — what mints a seed nothing
-    /// derives.
+    /// Returns 32 bytes from the operating system, which is what mints a seed
+    /// nothing derives.
     ///
     /// # Panics
     ///
@@ -158,8 +159,8 @@ impl<L: Level> Seed<L> {
     /// the endpoint key by its own context label.
     ///
     /// Sealing has no public half, so a blob opens for the seed that sealed it
-    /// and for its holders alone — a root seals an intake, a host's seed opens
-    /// what was rewrapped to it.
+    /// and for its holders alone: a root seals an intake, and a host's seed
+    /// opens what was rewrapped to it.
     pub fn secret_key(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(blake3::derive_key(SECRET, self.bytes.as_slice()))
     }
@@ -169,7 +170,7 @@ impl<L: Parent> Seed<L> {
     /// Mints the child named `name`.
     ///
     /// The context is the child level's label and the key material is this
-    /// seed followed by the name — the seed is a fixed 32 bytes, so the two
+    /// seed followed by the name. The seed is a fixed 32 bytes, so the two
     /// never run together.
     #[must_use]
     pub fn child(&self, name: &Name) -> Seed<L::Child> {
@@ -183,7 +184,7 @@ impl<L: Parent> Seed<L> {
 impl Seed<Root> {
     /// Loads the root of trust from `path`: 64 hex characters.
     ///
-    /// The location is the caller's to supply — the seed lives wherever its
+    /// The location is the caller's to supply. The seed lives wherever its
     /// owner keeps it, never a path baked into the tool.
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
@@ -217,7 +218,7 @@ impl Seed<Root> {
 }
 
 impl Seed<Cluster> {
-    /// Returns a cluster minted from nothing — an independent cluster, whose
+    /// Returns a cluster minted from nothing: an independent cluster, whose
     /// seed no root reaches.
     ///
     /// The same type as a minted one, and indistinguishable downstream.
@@ -268,13 +269,12 @@ mod tests {
         cluster().child(&name("dev-3"))
     }
 
-    /// The pinned scheme: `blake3::derive_key` under the level labels, the
-    /// seed and the name as key material, and the endpoint and secret
-    /// contexts above each seed. These vectors move only when the scheme is
-    /// deliberately re-cut, which rotates every identity and every seal in
-    /// every cluster.
+    // The pinned scheme: `blake3::derive_key` under the level labels, the seed
+    // and the name as key material, and the endpoint and secret contexts above
+    // each seed. These vectors move only when the scheme is deliberately
+    // re-cut, which rotates every identity and every seal in every cluster.
     #[test]
-    fn the_scheme_is_pinned() {
+    fn scheme_is_pinned() {
         assert_eq!(
             cluster().endpoint_id().to_string(),
             "46421e78ab5139cff429590c4e853beb0cf4b83cb039957775e590cdd31818c9"
@@ -293,10 +293,10 @@ mod tests {
         );
     }
 
-    /// The two keys of one seed are independent: the sealing key is neither
-    /// the seed nor the endpoint key, and no other seed derives it.
+    // The two keys of one seed are independent. The sealing key is neither the
+    // seed nor the endpoint key, and no other seed derives it.
     #[test]
-    fn the_secret_key_is_the_seeds_alone() {
+    fn secret_key_is_the_seeds_alone() {
         let seed = host();
         assert_ne!(*seed.secret_key(), *seed.as_bytes());
         assert_ne!(
@@ -317,17 +317,15 @@ mod tests {
         );
     }
 
-    /// Depth rides the label: one name at two levels is two identities,
-    /// because the context differs.
+    // Depth rides the label, so one name at two levels is two identities.
     #[test]
-    fn a_name_at_two_levels_is_two_identities() {
+    fn name_at_two_levels_is_two_identities() {
         let as_cluster = root().child(&name("dev"));
         let as_host = cluster().child(&name("dev"));
         assert_ne!(as_cluster.endpoint_id(), as_host.endpoint_id());
         assert_ne!(*as_cluster.bytes, *as_host.bytes);
     }
 
-    /// A name scopes a seed, and a name under another parent is another seed.
     #[test]
     fn names_scope_their_seeds() {
         let other = root().child(&name("prod"));
@@ -342,23 +340,23 @@ mod tests {
         );
     }
 
-    /// The key is not the seed: a leaked endpoint key mints no children.
+    // A leaked endpoint key mints no children.
     #[test]
-    fn the_key_is_not_the_seed() {
+    fn key_is_not_the_seed() {
         assert_ne!(host().endpoint_key().to_bytes(), *host().as_bytes());
         assert_ne!(cluster().endpoint_id(), host().endpoint_id());
     }
 
-    /// Independence is the same type: a randomly minted cluster mints hosts
-    /// the way a derived one does, and nothing downstream can tell.
+    // Independence is the same type. A randomly minted cluster mints hosts the
+    // way a derived one does, and nothing downstream can tell.
     #[test]
-    fn an_independent_cluster_mints_hosts_too() {
+    fn independent_cluster_mints_hosts_too() {
         let minted = Seed::<Cluster>::generate().child(&name("dev-3"));
         assert_ne!(minted.endpoint_id(), host().endpoint_id());
     }
 
     #[test]
-    fn a_generated_root_is_its_own() {
+    fn generated_root_is_its_own() {
         let generated = Seed::<Root>::generate();
         assert_ne!(
             generated.child(&name("dev")).endpoint_id(),
@@ -366,15 +364,14 @@ mod tests {
         );
     }
 
-    /// The wire form round-trips, and carries no more than the bytes.
     #[test]
-    fn a_host_seed_survives_the_credential() {
+    fn host_seed_survives_the_credential() {
         let seed = Seed::<Host>::from_bytes(*host().as_bytes());
         assert_eq!(seed.endpoint_id(), host().endpoint_id());
     }
 
     #[test]
-    fn the_debug_of_a_seed_holds_no_bytes() {
+    fn debug_of_a_seed_holds_no_bytes() {
         let text = format!("{:?}", host());
         assert!(
             text.starts_with("Seed<") && text.ends_with("Host>(..)"),
@@ -384,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_seed_loads_from_hex_and_refuses_the_rest() {
+    fn seed_loads_from_hex_and_refuses_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seed.key");
         std::fs::write(&path, format!("{}\n", "07".repeat(32))).unwrap();

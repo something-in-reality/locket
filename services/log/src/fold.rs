@@ -15,10 +15,11 @@ use tracing::warn;
 
 use crate::{Log, Record};
 
-/// Why a derivation ran: the replay reaching the head, a live batch folded
-/// in, or [`Fold::follow`]'s pace firing with nothing new — the trigger a
-/// deriver keys retry work on, so a busy log never drives retries without
-/// delay.
+/// Why a derivation ran: the replay reaching the head, a live batch folded in,
+/// or [`Fold::follow`]'s pace firing with nothing new.
+///
+/// A handler keys retry work on the trigger, so a busy log never drives retries
+/// without delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     /// The replay reached the head the read began on.
@@ -36,9 +37,10 @@ struct Registration<S> {
     handler: Handler<S>,
 }
 
-/// A reduction of the log into `S`: one handler per topic, run either as the
-/// bounded [`replay`](Fold::replay) or as [`follow`](Fold::follow), which
-/// replays and then keeps folding.
+/// A reduction of the log into `S`.
+///
+/// One handler per topic, run either as the bounded [`replay`](Fold::replay) or
+/// as [`follow`](Fold::follow), which replays and then keeps folding.
 ///
 /// Handlers are a fold, never a transition: they see every fact the topic
 /// holds, in any order a redelivery can produce, so the state they build is a
@@ -116,13 +118,13 @@ impl<S> Fold<S> {
     /// Replays, then keeps folding as facts land, forever.
     ///
     /// `derive` runs once when the replay reaches the head, once after every
-    /// batch — a batch folds whole, so a fact superseded inside one never
-    /// derives — and, when `pace` is given, once per tick while nothing
-    /// lands. Each run is told its [`Trigger`]: retry work keys on
-    /// [`Trigger::Tick`] (and [`Trigger::ReplayComplete`], the fresh start),
-    /// never on the batches other hosts' facts drive, so a busy log cannot
-    /// retry without delay. `consumer` names this reader at the broker; the fold commits
-    /// no position, because its recovery is the replay.
+    /// batch, and, when `pace` is given, once per tick while nothing lands. A
+    /// batch folds whole, so a fact superseded inside one never derives. Each
+    /// run is told its [`Trigger`]: retry work keys on [`Trigger::Tick`] (and
+    /// [`Trigger::ReplayComplete`], the fresh start), never on the batches
+    /// other hosts' facts drive, so a busy log cannot retry without delay.
+    /// `consumer` names this reader at the broker; the fold commits no
+    /// position, because its recovery is the replay.
     pub async fn follow(
         mut self,
         log: &Log,
@@ -152,8 +154,8 @@ impl<S> Fold<S> {
         loop {
             // Every tail this fold reads must still be there on every pass:
             // `select_all` drops an exhausted stream and carries on with the
-            // rest, so a tail that ended — the log stopped answering it —
-            // would leave the deriver running on a log that stopped arriving.
+            // rest, so a tail that ended because the log stopped answering it
+            // would leave the fold running on a log that stopped arriving.
             // The check stands above `derive` so every pass clears it,
             // whether a batch or a tick woke the loop. Tearing the follow down
             // is what makes the caller's retry replay the whole of it afresh.
@@ -162,7 +164,10 @@ impl<S> Fold<S> {
             }
             derive(&mut self.state, trigger).await?;
             let landed = match pace.as_mut() {
+                // Biased: a record that landed outranks the pace, so a fact
+                // waiting to be folded is never left for the next tick.
                 Some(pace) => tokio::select! {
+                    biased;
                     record = live.next() => record,
                     _ = pace.tick() => {
                         trigger = Trigger::Tick;
@@ -186,7 +191,7 @@ impl<S> Fold<S> {
     /// handler per topic.
     ///
     /// Two handlers claiming one topic is a construction error, refused here
-    /// rather than resolved by table order — the mesh's ALPN table refuses
+    /// rather than resolved by table order. The mesh's ALPN table refuses
     /// the same way.
     fn ready(&self) -> Result<()> {
         if self.registrations.is_empty() {
@@ -229,13 +234,15 @@ impl<S> Fold<S> {
     }
 }
 
-/// A value the log's newest record for it decides — the fold every
-/// latest-wins state is: what main is at, a host's newest instruction, the
-/// newest fact for a store path. One partition totally orders a topic, so the
-/// offset decides and any delivery order folds to one value.
+/// A value the log's newest record for it decides: the fold every latest-wins
+/// state is.
 ///
-/// The publish-time fold — a fact this reader just published, ahead of the log
-/// handing it back — observes at [`offset`](Latest::offset) plus one: the
+/// What main is at, a host's newest instruction, the newest fact for a store
+/// path. One partition totally orders a topic, so the offset decides and any
+/// delivery order folds to one value.
+///
+/// The publish-time fold, for a fact this reader just published ahead of the
+/// log handing it back, observes at [`offset`](Latest::offset) plus one: the
 /// publish succeeded, so this is the log's newest and only its offset is still
 /// in flight.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,12 +297,12 @@ mod tests {
     use super::*;
     use crate::fixture;
 
-    /// Returns the endpoint id derived from the one-byte key `n`.
+    // Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    /// Returns a Deploy event placing `host` on `rev`.
+    // Returns a Deploy event placing `host` on `rev`.
     fn deploy(host: u8, rev: &str) -> Event {
         Deploy {
             endpoint: endpoint(host).as_bytes().to_vec(),
@@ -309,7 +316,7 @@ mod tests {
         .into()
     }
 
-    /// Returns a path fact for the store path `store_hash` names.
+    // Returns a path fact for the store path `store_hash` names.
     fn path_info(store_hash: &str) -> PathInfo {
         PathInfo {
             store_path: format!("/nix/store/{store_hash}-hi"),
@@ -323,7 +330,7 @@ mod tests {
         }
     }
 
-    /// Returns a record on `topic` at `offset`, carrying `payload`.
+    // Returns a record on `topic` at `offset`, carrying `payload`.
     fn record(topic: &str, offset: u64, payload: Vec<u8>, content_type: &str) -> Record {
         Record {
             topic: topic.into(),
@@ -334,11 +341,11 @@ mod tests {
         }
     }
 
-    /// The newest system per host, by offset — the state every reader of the
-    /// event topic folds a Deploy to.
+    // The newest system per host, by offset: the state every reader of the
+    // event topic folds a Deploy to.
     type Newest = BTreeMap<EndpointId, (u64, String)>;
 
-    /// Returns the fold that keeps the newest system per host.
+    // Returns the fold that keeps the newest system per host.
     fn newest() -> Fold<Newest> {
         Fold::new(Newest::new()).on::<Event>(|seen: &mut Newest, record| {
             match record.payload.kind {
@@ -362,10 +369,8 @@ mod tests {
         })
     }
 
-    /// The dispatch: a handler sees exactly the records of the topic its
-    /// message type binds, and nothing on any other topic.
     #[test]
-    fn a_handler_reads_the_topic_its_message_type_binds() {
+    fn handler_reads_the_topic_its_message_type_binds() {
         let mut fold = newest();
         fold.apply(record(
             Event::TOPIC,
@@ -406,13 +411,12 @@ mod tests {
         );
     }
 
-    /// One corrupt payload is skipped and logged, never a stall: the topics
-    /// never expire and no host may purge them, so a fold that failed on it
-    /// would stop every reader of the log until the seed owner intervened.
-    /// The facts behind it still fold — including the topics registered
-    /// after the one carrying it.
+    // The topics never expire and no host may purge them, so a fold that failed
+    // on one corrupt payload would stop every reader of the log until the seed
+    // owner intervened. The facts behind it still fold, including the topics
+    // registered after the one carrying it.
     #[test]
-    fn a_record_that_does_not_parse_is_skipped_not_folded() {
+    fn record_that_does_not_parse_is_skipped_not_folded() {
         let mut fold = Fold::new((Newest::new(), Vec::new()))
             .on::<Event>(|(seen, _): &mut (Newest, Vec<String>), record| {
                 match record.payload.kind {
@@ -461,17 +465,15 @@ mod tests {
         assert_eq!(fold.state.1, ["bb"]);
     }
 
-    /// How a shrunken tail set is reported: how many tails stopped
-    /// arriving, out of how many were registered.
     #[test]
-    fn an_ended_tail_names_how_many_tails_it_took() {
+    fn ended_tail_names_how_many_tails_it_took() {
         let err = format!("{:#}", ended(2, 1));
         assert_eq!(err, "expected 2 log tails, found 1 — 1 stopped arriving");
         assert!(format!("{:#}", ended(2, 0)).contains("2 stopped arriving"));
     }
 
-    /// A replay is a fold over a whole topic: redelivery and any order
-    /// converge, because the handler is a fold and not a transition.
+    // A replay is a fold over a whole topic, so redelivery and any order
+    // converge. The handler is a fold and not a transition.
     #[test]
     fn redelivery_and_disorder_fold_to_the_same_state() {
         let records: Vec<Record> = [(1, "rev-1"), (2, "rev-1"), (1, "rev-2")]
@@ -499,15 +501,13 @@ mod tests {
         assert_eq!(ordered.state[&endpoint(1)].1, "/nix/store/rev-2-toplevel");
     }
 
-    /// Returns a handle on `broker`.
+    // Returns a handle on `broker`.
     async fn scratch(broker: &fixture::Broker) -> Log {
         Log::open(broker.at()).await.unwrap()
     }
 
-    /// Two topics, one state: what the builder's fold and the object host's
-    /// fold both do, against a real broker.
     #[tokio::test]
-    async fn a_replay_folds_every_registered_topic() {
+    async fn replay_folds_every_registered_topic() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         log.publish(&path_info("aa")).await.unwrap();
@@ -539,9 +539,8 @@ mod tests {
         assert_eq!(deployed, [endpoint(1), endpoint(2)]);
     }
 
-    /// The boundary: `follow` derives once at the head, then once per batch, and
-    /// the live half neither repeats what the replay folded nor skips what
-    /// landed between the two.
+    // The live half neither repeats what the replay folded nor skips what
+    // landed between the two.
     #[tokio::test]
     async fn follow_derives_at_the_head_and_after_every_batch() {
         let broker = fixture::Broker::start();
@@ -593,8 +592,8 @@ mod tests {
         feed.await.unwrap().unwrap();
     }
 
-    /// Folds every Deploy's endpoint in, in log order — the handler the
-    /// replay and follow tests share.
+    // Folds every Deploy's endpoint in, in log order: the handler the
+    // replay and follow tests share.
     fn deployed_endpoints(seen: &mut Vec<EndpointId>, record: Record<Event>) {
         match record.payload.kind {
             Some(event::Kind::Deploy(deploy)) => {
@@ -612,11 +611,10 @@ mod tests {
         }
     }
 
-    /// The pace: a follower with nothing landing still derives, told so —
-    /// and a fact landing derives as a batch. The interface every follow retry
-    /// loop hangs off.
+    // A follower with nothing landing still derives, and is told so. Every
+    // follow retry loop hangs off this.
     #[tokio::test]
-    async fn the_tick_derives_while_nothing_arrives() {
+    async fn tick_derives_while_nothing_arrives() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         log.publish(&deploy(1, "rev-1")).await.unwrap();
@@ -656,10 +654,8 @@ mod tests {
         }
     }
 
-    /// The offset decides, so any delivery order folds to one value and a
-    /// redelivery folds to itself.
     #[test]
-    fn the_latest_value_is_the_one_at_the_highest_offset() {
+    fn latest_value_is_the_one_at_the_highest_offset() {
         let mut latest = Latest::default();
         assert_eq!(latest.get(), None);
         assert_eq!(latest.offset(), None);
@@ -671,9 +667,9 @@ mod tests {
         assert_eq!(latest.offset(), Some(2));
     }
 
-    /// Two registrations claiming one topic is a construction error, refused
-    /// rather than resolved by table order — a second registration added to a
-    /// fold would otherwise never run and never report it.
+    // Two registrations claiming one topic is a construction error, refused
+    // rather than resolved by table order. A second registration added to a
+    // fold would otherwise never run and never report it.
     #[tokio::test]
     async fn two_handlers_claiming_one_topic_are_refused() {
         let broker = fixture::Broker::start();
@@ -697,10 +693,10 @@ mod tests {
         }
     }
 
-    /// A fold with no handlers reads nothing, so both reads refuse it rather
-    /// than one refusing and the other answering the initial state.
+    // A fold with no handlers reads nothing, so both reads refuse it rather
+    // than one refusing and the other answering the initial state.
     #[tokio::test]
-    async fn a_fold_with_no_handlers_is_refused() {
+    async fn fold_with_no_handlers_is_refused() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         for err in [

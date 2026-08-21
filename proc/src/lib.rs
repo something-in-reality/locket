@@ -1,10 +1,10 @@
 //! The subprocess edge: nix, as `build` realises with it and as `lock`
-//! fetches with it. A command is a program and its arguments — there is no
-//! shell — and what a child writes passes through verbatim, never parsed for
-//! control flow. A child is killed when its handle drops, so no subprocess
-//! outlives its caller. `services/object/src/ingest.rs` and
+//! fetches with it. A command is a program and its arguments, with no shell,
+//! and what a child writes passes through verbatim, never parsed for control
+//! flow. A child is killed when its handle drops, so no subprocess outlives
+//! its caller. `services/object/src/ingest.rs` and
 //! `belmont-nixos/src/switch.rs` run their own `std::process::Command`: each
-//! wants stdio this crate does not offer — an inherited stderr, and a file on
+//! wants stdio this crate does not offer, an inherited stderr and a file on
 //! stdin.
 //!
 //! # Examples
@@ -50,9 +50,11 @@ use tokio::process::{Child, ChildStderr, ChildStdout};
 /// The result of running a program.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// A program and its arguments. Mirrors `std::process::Command` over the
-/// tokio runtime, with the arguments as the only channel to the child: no
-/// shell, and no stdin — a program runs from what it was given.
+/// A program and its arguments.
+///
+/// Mirrors `std::process::Command` over the tokio runtime, with the arguments
+/// as the only channel to the child: no shell, and no stdin. A program runs
+/// from what it was given.
 #[derive(Debug)]
 pub struct Command(tokio::process::Command);
 
@@ -95,7 +97,7 @@ impl Command {
     /// # Errors
     ///
     /// [`Error::Spawn`] when the program does not start, [`Error::Exit`] when
-    /// it exits nonzero — carrying the program's own stderr — and
+    /// it exits nonzero (carrying the program's own stderr), and
     /// [`Error::Io`] when its output cannot be read.
     pub async fn output(&mut self) -> Result<Vec<u8>> {
         let command = self.describe();
@@ -127,7 +129,7 @@ impl Command {
     /// asynchronous, bounded by `within`.
     ///
     /// The run is driven by a runtime of its own on a thread of its own, so a
-    /// caller already inside a runtime — under `block_in_place`, say — blocks
+    /// caller already inside a runtime (under `block_in_place`, say) blocks
     /// here safely.
     ///
     /// # Errors
@@ -209,9 +211,10 @@ impl Command {
     }
 }
 
-/// A running child, read item by item. Every [`Item::Line`] is delivered
-/// before the [`Item::Exit`], which arrives exactly once and last; dropping
-/// the run kills the child.
+/// A running child, read item by item.
+///
+/// Every [`Item::Line`] is delivered before the [`Item::Exit`], which arrives
+/// exactly once and last; dropping the run kills the child.
 #[derive(Debug)]
 pub struct Run {
     command: String,
@@ -302,9 +305,10 @@ where
 /// What a running child produces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// One line, without its terminator, tagged with the stream it arrived
-    /// on. Bytes that are not UTF-8 decode as replacement characters, so a
-    /// line always carries text.
+    /// One line, without its terminator, tagged with the stream it arrived on.
+    ///
+    /// Bytes that are not UTF-8 decode as replacement characters, so a line
+    /// always carries text.
     Line {
         /// The stream the line arrived on.
         stream: Stream,
@@ -353,7 +357,7 @@ pub enum Error {
         /// The bytes the child wrote to stderr.
         stderr: Vec<u8>,
     },
-    /// The child's output or its status could not be read — an I/O failure,
+    /// The child's output or its status could not be read: an I/O failure,
     /// never a decode.
     Io {
         /// The command line, each part quoted.
@@ -372,8 +376,9 @@ pub enum Error {
 
 impl fmt::Display for Error {
     /// Names the command and the failure, then hands over the program's own
-    /// words: a foreign tool's stderr is its message to give, not ours to
-    /// rewrite.
+    /// words.
+    ///
+    /// A foreign tool's stderr is its message to give, not ours to rewrite.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Spawn { command, source } => write!(f, "`{command}` did not start: {source}"),

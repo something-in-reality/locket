@@ -1,6 +1,6 @@
-//! The daemon's way to the log: [`LogDialer`] holds the local-broker rule —
-//! a log host uses the broker's own loopback socket under the account its
-//! units share, every other host the same wire over the mesh — and dials the
+//! The daemon's way to the log. [`LogDialer`] holds the local-broker rule: a
+//! log host uses the broker's own loopback socket under the account its units
+//! share, and every other host takes the same wire over the mesh. It dials the
 //! newest deploy fact's addresses ahead of the closure's. Across the mesh
 //! nothing is presented: the connection is the credential, and the log host's
 //! front logs the carried stream in. One bounded round per request, so a log
@@ -16,23 +16,27 @@ use mesh::{Endpoint, EndpointAddr};
 pub(crate) struct LogDialer {
     /// This host's mesh endpoint, which every mesh dial goes out from.
     pub endpoint: Endpoint,
-    /// The broker beside this daemon, present exactly on a log host — from
-    /// the config the closure carries, because that broker is the closure's
-    /// doing.
+    /// The broker beside this daemon, present exactly on a log host.
+    ///
+    /// It comes from the config the closure carries, because that broker is the
+    /// closure's doing.
     pub local: Option<Account>,
-    /// The fallback used before the first Deploy: the config the closure
-    /// carries where one was rendered, the credential's bootstrap values on
-    /// the generic image.
+    /// The fallback used before the first Deploy.
+    ///
+    /// The config the closure carries where one was rendered, the credential's
+    /// bootstrap values on the generic image.
     pub fallback: Vec<EndpointId>,
-    /// The log hosts the newest deploy fact names — written by the converge
-    /// fold, empty until a fact names one.
+    /// The log hosts the newest deploy fact names, written by the converge
+    /// fold and empty until a fact names one.
     pub fact: tokio::sync::watch::Receiver<Vec<EndpointId>>,
 }
 
 impl LogDialer {
-    /// Dials the log in one bounded round: loopback on a log host, and the
-    /// mesh everywhere else — each named host tried once, the newest fact's
-    /// list first and then whatever of the fallback it does not name.
+    /// Dials the log in one bounded round: loopback on a log host, and the mesh
+    /// everywhere else.
+    ///
+    /// Each named host is tried once, the newest fact's list first and then
+    /// whatever of the fallback it does not name.
     ///
     /// The fallback stays in the round because a log transition's fact names
     /// the new log host before that host answers, and the outgoing log keeps

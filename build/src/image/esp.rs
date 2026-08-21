@@ -1,8 +1,8 @@
 //! The ESP: the partition the firmware reads. It carries the generic UKI at
 //! the path a machine boots with no boot entry to read, and the host's
-//! credential where systemd-stub finds it — the two files that are the whole
-//! of a belmont machine before it has converged once, and the credential is
-//! the only one of them that is this host's.
+//! credential where systemd-stub finds it. Those two files are the whole of a
+//! belmont machine before it has converged once, and the credential is the
+//! only one of them that is this host's.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -16,14 +16,15 @@ use crate::Uki;
 use crate::image::disk::{self, Region};
 use crate::image::encrypted;
 
-/// What the firmware runs when nothing tells it otherwise — and what the
-/// first converge installs the host's own loader from.
+/// What the firmware runs when nothing tells it otherwise, and what the first
+/// converge installs the host's own loader from.
 const BOOT: &str = "EFI/BOOT";
 
-/// Where systemd-stub reads credentials. The import into the initrd strips
-/// the `.cred` suffix, so the daemon asks for the credential under the name
-/// protocol declares — the same name the encrypted file embeds and systemd
-/// checks the two against.
+/// Where systemd-stub reads credentials.
+///
+/// The import into the initrd strips the `.cred` suffix, so the daemon asks for
+/// the credential under the name protocol declares. That is the same name the
+/// encrypted file embeds, and systemd checks the two against each other.
 const CREDENTIALS: &str = "loader/credentials";
 
 /// Returns the ESP's size: the minimum the layout puts under it, which is
@@ -91,8 +92,10 @@ pub(super) fn write(
 }
 
 /// Returns the removable-media file name the firmware runs, read out of the
-/// UKI's own PE header: an image cannot carry a boot file naming a machine
-/// its kernel was not built for.
+/// UKI's own PE header.
+///
+/// An image cannot carry a boot file naming a machine its kernel was not built
+/// for.
 fn machine(uki: &mut File) -> Result<&'static str> {
     let mut dos = [0u8; 64];
     uki.read_exact(&mut dos)
@@ -115,7 +118,7 @@ fn machine(uki: &mut File) -> Result<&'static str> {
     }
 }
 
-/// Opens `path` under `root`, creating the directories along it — FAT has no
+/// Opens `path` under `root`, creating the directories along it. FAT has no
 /// `mkdir -p`.
 fn directory<'a, T: ReadWriteSeek>(
     root: &fatfs::Dir<'a, T>,
@@ -166,10 +169,8 @@ mod tests {
         file
     }
 
-    /// The UKI names its own architecture, so nothing has to be told twice
-    /// which boot file a disk should carry.
     #[test]
-    fn the_boot_file_is_the_machine_the_uki_is_for() {
+    fn boot_file_is_the_machine_the_uki_is_for() {
         assert_eq!(
             machine(&mut written(&pe(0x8664, b""))).unwrap(),
             "BOOTX64.EFI"
@@ -181,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_is_no_uki_is_refused() {
+    fn file_that_is_no_uki_is_refused() {
         let mut elf = vec![0u8; 64];
         elf[..4].copy_from_slice(b"\x7fELF");
         let err = machine(&mut written(&elf)).unwrap_err().to_string();
@@ -199,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_label_is_eleven_upper_case_bytes() {
+    fn volume_label_is_eleven_upper_case_bytes() {
         assert_eq!(&volume_label("esp"), b"ESP        ");
         assert_eq!(&volume_label("a-very-long-partition"), b"A-VERY-LONG");
     }

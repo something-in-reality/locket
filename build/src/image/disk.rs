@@ -1,6 +1,6 @@
 //! The disk itself: where the layout's partitions land on a file, and the
 //! table that names them. Sizes, labels and types are read from the layout
-//! and translated — repart's spelling going in, the GPT the firmware reads
+//! and translated: repart's spelling going in, the GPT the firmware reads
 //! coming out.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use protocol::Partition;
 /// The logical block every offset in the table counts.
 const SECTOR: u64 = 512;
 
-/// Where the first partition begins and every one after it starts — the
+/// Where the first partition begins and every one after it starts: the
 /// conventional 1 MiB, which no drive's erase block outgrows.
 const ALIGNMENT: u64 = 1 << 20;
 
@@ -39,8 +39,8 @@ pub(super) struct Placed<'a> {
 }
 
 /// Lays the sized partitions out in the order given, each aligned, and
-/// returns them with the size of the disk that holds them — the backup
-/// table's room included.
+/// returns them with the size of the disk that holds them, the backup table's
+/// room included.
 pub(super) fn place<'a>(sized: &[(&'a Partition, u64)]) -> (Vec<Placed<'a>>, u64) {
     let mut at = ALIGNMENT;
     let placed = sized
@@ -219,7 +219,7 @@ mod tests {
 
     use super::*;
 
-    /// Returns a layout section carrying `label`.
+    // Returns a layout section carrying `label`.
     fn section(label: Label) -> Partition {
         Partition {
             r#type: "linux-generic".into(),
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repart_size_is_read_the_way_systemd_writes_it() {
+    fn repart_size_is_read_the_way_systemd_writes_it() {
         assert_eq!(bytes("1G").unwrap(), 1 << 30);
         assert_eq!(bytes("512M").unwrap(), 512 << 20);
         assert_eq!(bytes("4096").unwrap(), 4096);
@@ -242,8 +242,6 @@ mod tests {
         }
     }
 
-    /// Every partition starts and ends on the alignment, and the disk keeps
-    /// room past the last one for the table that mirrors the first.
     #[test]
     fn partitions_are_aligned_and_the_backup_table_fits_beyond_them() {
         let (esp, pool) = (section(Label::Esp), section(Label::Pool));
@@ -256,10 +254,10 @@ mod tests {
         assert!(total - (placed[1].start + placed[1].size) >= BACKUP);
     }
 
-    /// A GUID is a function of the host and the partition, and of nothing
-    /// else — the property that lets an image's name be its content.
+    // A GUID is a function of the host and the partition and of nothing else.
+    // That property lets an image's name be its content.
     #[test]
-    fn a_guid_is_the_host_and_the_partition() {
+    fn guid_is_the_host_and_the_partition() {
         assert_eq!(guid("dev/dev-3", "esp"), guid("dev/dev-3", "esp"));
         assert_ne!(guid("dev/dev-3", "esp"), guid("dev/dev-3", "pool"));
         assert_ne!(guid("dev/dev-3", "esp"), guid("dev/dev-4", "esp"));
@@ -267,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_types_the_layout_names_are_the_two_the_firmware_reads() {
+    fn two_types_the_layout_names_are_the_two_the_firmware_reads() {
         assert_eq!(kind("esp").unwrap(), partition_types::EFI);
         assert_eq!(kind("linux-generic").unwrap(), partition_types::LINUX_FS);
         assert!(kind("swap").is_err());

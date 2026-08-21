@@ -6,9 +6,11 @@ use identity::EndpointId;
 use mesh::EndpointAddr;
 use protocol::Topology;
 
-/// Where blobs come from, in the order to ask, and whether this host is one
-/// of the places they come from. Constructed from what the caller was told —
-/// nothing here is learned from a peer, and nothing is written down.
+/// Where blobs come from, in the order to ask, and whether this host is one of
+/// the places they come from.
+///
+/// Constructed from what the caller was told: nothing here is learned from a
+/// peer, and nothing is written down.
 #[derive(Clone, Debug, Default)]
 pub struct Peers {
     others: Vec<EndpointAddr>,
@@ -45,7 +47,7 @@ impl Peers {
         peers
     }
 
-    /// Returns whether this host runs the object service — read from its own
+    /// Returns whether this host runs the object service: read from its own
     /// presence in the host list, never a flag of its own.
     pub fn hosting(&self) -> bool {
         self.hosting
@@ -63,15 +65,15 @@ impl Peers {
 mod tests {
     use super::*;
 
-    /// Returns the endpoint id derived from the one-byte key `n`.
+    // Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    /// The two questions one list answers: who to ask, and whether we are
-    /// asked. Order is the declaration's.
+    // The two questions one list answers: who to ask, and whether we are asked.
+    // Order is the declaration's.
     #[test]
-    fn a_host_reads_its_own_role_out_of_the_host_list() {
+    fn host_reads_its_own_role_out_of_the_host_list() {
         let peers = Peers::new(
             &Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
             endpoint(3),
@@ -93,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_topology_is_refused() {
+    fn malformed_topology_is_refused() {
         let topology = Topology {
             log: vec![],
             object: vec![vec![7; 31]],

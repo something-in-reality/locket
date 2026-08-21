@@ -1,10 +1,10 @@
-//! The credential: what a host knows about itself at boot — the wire form of
-//! its [`Seed<Host>`] plus the log endpoints it bootstraps with. Image
+//! The credential: what a host knows about itself at boot, which is the wire
+//! form of its [`Seed<Host>`] plus the log endpoints it bootstraps with. Image
 //! assembly writes it; systemd hands it to the daemon every boot; nothing
 //! minted from it is ever written to disk.
 //!
 //! A credential is decoded, used and discarded. It is never
-//! decode–re-encoded: prost drops the unknown fields a newer writer put
+//! decode-re-encoded: prost drops the unknown fields a newer writer put
 //! there, so a rewrite would silently shed them. Any rewrite of a credential
 //! is a fresh mint from the seed, which is what assembling an image does.
 
@@ -20,16 +20,18 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::message::endpoint_id;
 use crate::wire;
 
-/// The credential's name. Image assembly writes `belmont.cred` into the
-/// ESP's `/loader/credentials/`; the daemon reads it under this name from
-/// its credentials directory.
+/// The credential's name.
+///
+/// Image assembly writes `belmont.cred` into the ESP's `/loader/credentials/`;
+/// the daemon reads it under this name from its credentials directory.
 pub const CREDENTIAL: &str = "belmont";
 
 /// What a host knows about itself at boot, parsed: the seed is 32 bytes, the
-/// names are names, the endpoints are real endpoint ids. Everything but
-/// `seed` is a value the host bootstraps with — enough to know itself and to
-/// find the log the first time, superseded by whatever the latest closure
-/// says.
+/// names are names, the endpoints are real endpoint ids.
+///
+/// Everything but `seed` is a value the host bootstraps with, enough to know
+/// itself and to find the log the first time, superseded by whatever the latest
+/// closure says.
 ///
 /// The wire shape is `belmont.v1.Credential` (`proto/`), and [`VERSION`]
 /// leads it: a reader that does not know the version it finds refuses naming
@@ -38,7 +40,7 @@ pub const CREDENTIAL: &str = "belmont";
 /// in it.
 ///
 /// A credential is decoded, used and discarded. It is never
-/// decode–re-encoded — a rewrite is a fresh mint from the seed.
+/// decode-re-encoded: a rewrite is a fresh mint from the seed.
 ///
 /// `Clone` is withheld: the seed inside is secret material, and duplicating it
 /// is a compile error rather than a review note, as [`Seed`] itself is. `Debug`
@@ -46,15 +48,16 @@ pub const CREDENTIAL: &str = "belmont";
 ///
 /// [`VERSION`]: Credential::VERSION
 pub struct Credential {
-    /// The host's seed — every key it holds is minted here.
+    /// The host's seed. Every key it holds is minted here.
     pub seed: Seed<Host>,
     /// The cluster this host belongs to, as the derivation path spells it.
     pub cluster: Name,
     /// This host's own name, as the derivation path spells it.
     pub host: Name,
-    /// The log hosts' endpoints the host bootstraps with — at least one, or
-    /// the host could never converge. A list from the start, so multi-host
-    /// log costs no format change.
+    /// The log hosts' endpoints the host bootstraps with: at least one, or the
+    /// host could never converge.
+    ///
+    /// A list from the start, so multi-host log costs no format change.
     pub log: Vec<EndpointId>,
 }
 
@@ -85,8 +88,8 @@ impl Credential {
     /// `$CREDENTIALS_DIRECTORY/belmont`.
     ///
     /// A unit's `LoadCredentialEncrypted=` lays the plaintext there. Every
-    /// program that acts as this host reads it here — the daemon and its
-    /// secrets mode — so the agreement with systemd has one expression.
+    /// program that acts as this host reads it here, the daemon and its
+    /// secrets mode alike, so the agreement with systemd has one expression.
     pub fn from_boot() -> Result<Self> {
         Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
     }
@@ -202,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_survives_the_wire() {
+    fn credential_survives_the_wire() {
         let bytes = credential().encode();
         let read = Credential::decode(&bytes).unwrap();
         assert_eq!(read.seed.as_bytes(), &[7; 32]);
@@ -211,10 +214,8 @@ mod tests {
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
-    /// The boot read: the file image assembly left in the ESP, under the name
-    /// systemd hands the daemon.
     #[test]
-    fn a_credential_survives_the_file() {
+    fn credential_survives_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(CREDENTIAL);
         std::fs::write(&path, credential().encode().as_slice()).unwrap();
@@ -224,12 +225,12 @@ mod tests {
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
-    /// The numbering, spelled out: a credential sits in an ESP for the life of
-    /// the machine, and the boot that reads it can be any number of releases
-    /// later. Each tag byte below is `field << 3 | kind`, so moving a field to
-    /// another number lands here before it lands on a host that will not boot.
+    // Each tag byte below is `field << 3 | kind`, so moving a field to another
+    // number lands here before it lands on a host that will not boot. A
+    // credential sits in an ESP for the life of the machine, and the boot that
+    // reads it can be any number of releases later.
     #[test]
-    fn the_credential_encodes_under_the_numbers_an_esp_carries() {
+    fn credential_encodes_under_the_numbers_an_esp_carries() {
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x08, 1]); // 1: version, a varint
         expected.extend_from_slice(&[0x12, 32]); // 2: seed
@@ -243,11 +244,10 @@ mod tests {
         assert_eq!(credential().encode().as_slice(), expected);
     }
 
-    /// The version leads the message so a reader that does not know the shape
-    /// below it refuses rather than deriving keys from a guess. The refusal
-    /// names the version found and the one read.
+    // The version leads the message so a reader that does not know the shape
+    // below it refuses rather than deriving keys from a guess.
     #[test]
-    fn a_credential_of_another_version_is_refused() {
+    fn credential_of_another_version_is_refused() {
         let wire = wire::Credential {
             version: Credential::VERSION + 1,
             seed: vec![7; 32],
@@ -269,11 +269,10 @@ mod tests {
         assert!(err.contains("version 0"), "{err}");
     }
 
-    /// Trailing fields this reader does not know are skipped, so a version 1
-    /// credential carrying them reads as the version 1 credential it is. The
-    /// foreign field here is tag 15, a length-delimited blob.
+    // Trailing fields this reader does not know are skipped. The foreign field
+    // here is tag 15, a length-delimited blob.
     #[test]
-    fn a_credential_carrying_unknown_fields_still_reads() {
+    fn credential_carrying_unknown_fields_still_reads() {
         let mut bytes = credential().encode().to_vec();
         bytes.extend_from_slice(&[0x7a, 0x03, b'c', b'a', b'p']);
         let read = Credential::decode(&bytes).unwrap();
@@ -282,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn the_debug_of_a_credential_holds_no_seed() {
+    fn debug_of_a_credential_holds_no_seed() {
         let text = format!("{:?}", credential());
         assert!(text.contains("Host>(..)"), "{text}");
         assert!(!text.contains(&format!("{:?}", [7u8; 32])), "{text}");
@@ -290,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_seed_is_refused() {
+    fn truncated_seed_is_refused() {
         let wire = wire::Credential {
             version: Credential::VERSION,
             seed: vec![7; 16],
@@ -303,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nameless_credential_is_refused() {
+    fn nameless_credential_is_refused() {
         let wire = wire::Credential {
             version: Credential::VERSION,
             seed: vec![7; 32],
@@ -315,11 +314,11 @@ mod tests {
         assert!(err.to_string().contains("names no host"), "{err}");
     }
 
-    /// The names are the ones a derivation path is built from, so a
-    /// credential carrying anything else is refused at the parse rather than
-    /// minting an identity nothing else agrees with.
+    // The names are the ones a derivation path is built from, so a credential
+    // carrying anything else is refused at the parse rather than minting an
+    // identity nothing else agrees with.
     #[test]
-    fn a_credential_naming_no_label_is_refused() {
+    fn credential_naming_no_label_is_refused() {
         let wire = wire::Credential {
             version: Credential::VERSION,
             seed: vec![7; 32],
@@ -334,10 +333,10 @@ mod tests {
         assert!(err.contains("DEV_3"), "{err}");
     }
 
-    /// The bootstrap values exist to find the log; a credential naming none
-    /// parses cleanly and can never converge, so it is refused at the parse.
+    // The bootstrap values exist to find the log. A credential naming none
+    // parses cleanly and can never converge, so it is refused at the parse.
     #[test]
-    fn a_logless_credential_is_refused() {
+    fn logless_credential_is_refused() {
         let wire = wire::Credential {
             version: Credential::VERSION,
             seed: vec![7; 32],
@@ -350,15 +349,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_names_its_path() {
+    fn missing_file_names_its_path() {
         let err = Credential::load(Path::new("/nowhere/belmont")).unwrap_err();
         assert!(format!("{err:#}").contains("/nowhere/belmont"), "{err:#}");
     }
 
-    /// The boot read, from systemd's side: the credential reads under the
-    /// name the unit asked `LoadCredentialEncrypted=` for.
+    // The credential reads under the name the unit asked
+    // `LoadCredentialEncrypted=` for.
     #[test]
-    fn the_credential_reads_under_systemds_name() {
+    fn credential_reads_under_systemds_name() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(CREDENTIAL),
@@ -370,17 +369,16 @@ mod tests {
         assert_eq!(read.log, vec![endpoint(1)]);
     }
 
-    /// Outside systemd there are no credentials at all, and the journal line
-    /// an operator debugs a dead boot from names the variable that is unset.
+    // Outside systemd there are no credentials at all, and the journal line an
+    // operator debugs a dead boot from names the variable that is unset.
     #[test]
-    fn a_program_outside_systemd_is_told_what_is_missing() {
+    fn program_outside_systemd_is_told_what_is_missing() {
         let err = format!("{:#}", Credential::at(None).unwrap_err());
         assert!(err.contains("CREDENTIALS_DIRECTORY"), "{err}");
     }
 
-    /// Absence and garbage both name the path they failed on.
     #[test]
-    fn a_missing_or_malformed_boot_credential_names_its_path() {
+    fn missing_or_malformed_boot_credential_names_its_path() {
         let dir = tempfile::tempdir().unwrap();
         let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
         assert!(err.contains(CREDENTIAL), "{err}");

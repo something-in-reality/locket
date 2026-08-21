@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::{Cluster, Hash, Rev};
 
 /// The belmont that authored the lock: the version it reports and the revision
-/// it was built from. Compose evaluates from this revision, so the Rust that
-/// authored a lock and the Nix that reads it are one tree.
+/// it was built from.
+///
+/// Compose evaluates from this revision, so the Rust that authored a lock and
+/// the Nix that reads it are one tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Belmont {
@@ -23,9 +25,10 @@ pub struct Belmont {
     pub rev: Rev,
 }
 
-/// The locked nixpkgs. The one nixpkgs there is, so only the resolution is
-/// written down: the spec renders the `fetchTree` node around it, and
-/// `fetchTree` verifies the hash.
+/// The locked nixpkgs.
+///
+/// The one nixpkgs there is, so only the resolution is written down: the spec
+/// renders the `fetchTree` node around it, and `fetchTree` verifies the hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nixpkgs {
@@ -65,11 +68,12 @@ pub struct Resolutions {
     pub identity: Identity,
     /// Each host's card, by name.
     pub hosts: BTreeMap<Name, EndpointId>,
-    /// Each sealed file's blobs, by source path then by host. Sealing is a
-    /// seed moment and verification holds no seed, so the addresses are
-    /// carried rather than re-derived: authoring supplies what it sealed,
-    /// verification lifts what the committed lock records, and a source the
-    /// tree does not place is dropped by the build.
+    /// Each sealed file's blobs, by source path then by host.
+    ///
+    /// Sealing is a seed moment and verification holds no seed, so the
+    /// addresses are carried rather than re-derived: authoring supplies what it
+    /// sealed, verification lifts what the committed lock records, and a source
+    /// the tree does not place is dropped by the build.
     pub sealed: BTreeMap<String, BTreeMap<Name, Hash>>,
 }
 

@@ -1,4 +1,4 @@
-//! secrets — the symmetric envelope over the seed hierarchy. A `.secret` file
+//! secrets: the symmetric envelope over the seed hierarchy. A `.secret` file
 //! is sealed in place under `Seed<Root>::secret_key()` at intake; authoring
 //! the lock opens it and [`rewrap`]s it into one blob per host in its
 //! audience, each under that host's own derived key. There is no public

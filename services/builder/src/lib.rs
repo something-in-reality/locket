@@ -1,15 +1,14 @@
-//! The builder service — one converger, level-triggered: it folds the event
-//! topic, polls remote main, resolves the revision the log records, and
-//! builds every host of its cluster whose declaration has no instruction
-//! behind it. Every attempt becomes a `Build` record, every closure becomes
-//! `PathInfo` facts and blobs this host serves, and a host that is ready
-//! becomes a `Deploy`.
+//! The builder service, level-triggered: it folds the event topic, polls
+//! remote main, resolves the revision the log records, and builds every host
+//! of its cluster whose declaration has no instruction behind it. Every
+//! attempt becomes a `Build` record, every closure becomes `PathInfo` facts
+//! and blobs this host serves, and a host that is ready becomes a `Deploy`.
 //!
 //! A library the daemon composes. Its whole state is its fold: no cursor, no
 //! bookkeeping, and the only thing it writes down is a gc root nix itself
-//! reads — so a restarted builder replays from offset zero and re-derives
+//! reads, so a restarted builder replays from offset zero and re-derives
 //! everything it knows. It is scoped to the one cluster its credential names,
-//! and it dials nothing it was not handed — the bytes it built are served from
+//! and it dials nothing it was not handed: the bytes it built are served from
 //! its own store, and object hosts pull by folding the facts it publishes.
 //!
 //! # Examples
@@ -55,14 +54,14 @@ const ROOTS: &str = "roots";
 
 /// This reader's name at the broker.
 ///
-/// The fold commits no position — its recovery is the replay — so the name
-/// only has to be its own.
+/// The fold commits no position and recovers by replay, so the name only has
+/// to be its own.
 const CONSUMER: &str = "builder";
 
 /// The pace: how often a pass runs with nothing landing.
 ///
 /// It carries the poll of remote main and the retry of a failed digest, so a
-/// busy log — other hosts' facts arriving as batches — cannot drive either
+/// busy log, with other hosts' facts arriving as batches, cannot drive either
 /// without delay.
 const POLL: Duration = Duration::from_secs(30);
 
@@ -76,8 +75,8 @@ const BACKLOG: usize = 256;
 /// it builds.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The data repo's git url — where the revisions published as `Head`
-    /// come from.
+    /// The data repo's git url, where the revisions published as `Head` come
+    /// from.
     repo: String,
     /// nix `--max-jobs`: concurrent derivations.
     jobs: u32,
@@ -91,8 +90,8 @@ impl Config {
     /// Returns the builder as the lock declares it.
     ///
     /// `state` is [`STATE`], where a builder host keeps what it builds and
-    /// the daemon's unit is rendered against — the one value that is not the
-    /// lock's.
+    /// the daemon's unit is rendered against. It is the one value that is not
+    /// the lock's.
     pub fn new(repo: impl Into<String>, jobs: u32, cores: u32) -> Self {
         Config {
             repo: repo.into(),
@@ -165,7 +164,7 @@ impl Builder {
         }
     }
 
-    /// Returns the builder with `edge` in nix's place — the crate's tests
+    /// Returns the builder with `edge` in nix's place. The crate's tests
     /// stand the loop against a scripted one.
     #[cfg(test)]
     pub(crate) fn with(store: object::Store, edge: Arc<dyn Edge>) -> Self {

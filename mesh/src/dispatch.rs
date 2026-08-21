@@ -1,4 +1,4 @@
-//! ALPN → handler dispatch. The table is data registered at construction —
+//! ALPN → handler dispatch. The table is data registered at construction, so
 //! mesh hardcodes no protocol. The NixOS daemon registers its loopback
 //! bridge, embedded registers wasm guests; runtime plugs in as a handler
 //! source, alongside the others.
@@ -61,8 +61,8 @@ mod tests {
     use iroh::{EndpointAddr, RelayMode};
     use std::net::Ipv4Addr;
 
-    /// Answers every stream with one tag byte — enough to see which handler
-    /// a connection reached.
+    // Answers every stream with one tag byte, enough to see which handler a
+    // connection reached.
     #[derive(Debug)]
     struct EchoHandler(u8);
 
@@ -79,8 +79,8 @@ mod tests {
         }
     }
 
-    /// Returns a relayless endpoint on loopback: the test exercises
-    /// dispatch, not reachability.
+    // Returns a relayless endpoint on loopback: the test exercises
+    // dispatch, not reachability.
     async fn local_endpoint() -> Result<Endpoint> {
         Ok(Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
@@ -90,7 +90,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_table_routes_by_alpn() -> Result<()> {
+    async fn table_routes_by_alpn() -> Result<()> {
         let server = local_endpoint().await?;
         let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
         let router = Handlers::new()
@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_double_claim_is_refused() -> Result<()> {
+    async fn double_claim_is_refused() -> Result<()> {
         let endpoint = local_endpoint().await?;
         let err = Handlers::new()
             .route("test/a", EchoHandler(b'a'))

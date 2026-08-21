@@ -1,7 +1,7 @@
-//! The mesh test: the broker's wire over an iroh stream end to end — a
-//! scratch broker, the log host's front in front of it, and `Log::open` at
-//! `At::Mesh` publishing and folding between two in-process endpoints. The
-//! client presents nothing; the front logs the carried stream in.
+//! The mesh test: the broker's wire over an iroh stream end to end. A scratch
+//! broker, the log host's front in front of it, and `Log::open` at `At::Mesh`
+//! publishing and folding between two in-process endpoints. The client
+//! presents nothing; the front logs the carried stream in.
 
 use belmont_log::fixture::Broker;
 use belmont_log::{ALPN, At, Bridge, Fold, Log};
@@ -10,18 +10,18 @@ use iroh::{Endpoint, RelayMode, endpoint::presets};
 use mesh::Handlers;
 use protocol::{Event, Outcome, Status, event};
 
-/// Returns the endpoint id derived from the one-byte key `n`.
+// Returns the endpoint id derived from the one-byte key `n`.
 fn endpoint(n: u8) -> EndpointId {
     iroh::SecretKey::from_bytes(&[n; 32]).public()
 }
 
-/// Returns a Status event reporting `host` switched.
+// Returns a Status event reporting `host` switched.
 fn switched(host: u8) -> Event {
     Status::new(&endpoint(host), vec![host; 32], Outcome::Switched, "").into()
 }
 
-/// Returns the endpoint a record's Status names, or `None` when the event
-/// carries another family.
+// Returns the endpoint a record's Status names, or `None` when the event
+// carries another family.
 fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
     match &record.payload.kind {
         Some(event::Kind::Status(status)) => status.endpoint().ok(),
@@ -35,7 +35,7 @@ fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
     }
 }
 
-/// Returns a relayless endpoint on loopback.
+// Returns a relayless endpoint on loopback.
 async fn host() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -44,8 +44,8 @@ async fn host() -> Endpoint {
         .unwrap()
 }
 
-/// Returns the endpoints every Status on the log names, folded out of a
-/// replay.
+// Returns the endpoints every Status on the log names, folded out of a
+// replay.
 async fn folded(log: &Log) -> Vec<EndpointId> {
     Fold::new(Vec::new())
         .on::<Event>(|seen: &mut Vec<EndpointId>, record| seen.extend(reported(&record)))

@@ -1,7 +1,7 @@
-//! The wire — every format two belmont programs must agree on: the log's
-//! three messages, the credential a host boots with, the disk layout, and the
-//! names and addresses a host's units spell. One crate owns them all, so a
-//! second copy has nowhere to live.
+//! The wire: every format two belmont programs must agree on. The log's three
+//! messages, the credential a host boots with, the disk layout, and the names
+//! and addresses a host's units spell. One crate owns them all, so a second
+//! copy has nowhere to live.
 //!
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
 //! build time. Field numbers are never reused; the schema files state the
