@@ -226,8 +226,25 @@ pub struct Run {
 impl Run {
     /// Returns the command line, as an [`Error`] names it: the program and its
     /// arguments, each quoted.
+    #[must_use]
     pub fn command(&self) -> &str {
         &self.command
+    }
+
+    /// Returns the refusal this run's nonzero `status` is, carrying `stderr`.
+    ///
+    /// A caller reading [`Item`]s holds the exit status and the words itself,
+    /// so this is where it raises the refusal [`Command::output`] raises for
+    /// the same exit. `status` is the one this run delivered as
+    /// [`Item::Exit`] and `stderr` is what it wrote on [`Stream::Stderr`];
+    /// a successful status names an exit that did not refuse.
+    #[must_use]
+    pub fn exited(&self, status: ExitStatus, stderr: Vec<u8>) -> Error {
+        Error::Exit {
+            command: self.command.clone(),
+            status,
+            stderr,
+        }
     }
 
     /// Returns the next item, or `None` once the exit status has been
@@ -339,9 +356,15 @@ impl fmt::Display for Stream {
 
 /// A run that produced no output: the program did not start, exited nonzero,
 /// or could not be read.
-#[derive(Debug)]
+///
+/// Names the command and the failure, then hands over the program's own
+/// words: a foreign tool's stderr is its message to give, not ours to
+/// rewrite.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The program did not start.
+    #[error("`{command}` did not start")]
     Spawn {
         /// The command line, each part quoted.
         command: String,
@@ -349,6 +372,11 @@ pub enum Error {
         source: io::Error,
     },
     /// The program ran and exited nonzero, with the stderr it wrote.
+    ///
+    /// Built by [`Command::output`] and [`Run::exited`]; the variant itself
+    /// is closed, so one exit reads one way wherever it is raised.
+    #[error("`{command}` exited with {status}{}", words(stderr))]
+    #[non_exhaustive]
     Exit {
         /// The command line, each part quoted.
         command: String,
@@ -359,6 +387,7 @@ pub enum Error {
     },
     /// The child's output or its status could not be read: an I/O failure,
     /// never a decode.
+    #[error("reading from `{command}`")]
     Io {
         /// The command line, each part quoted.
         command: String,
@@ -366,6 +395,7 @@ pub enum Error {
         source: io::Error,
     },
     /// The program ran past a blocking caller's deadline and was killed.
+    #[error("`{command}` did not finish within {within:?} and was killed")]
     Timeout {
         /// The command line, each part quoted.
         command: String,
@@ -374,41 +404,13 @@ pub enum Error {
     },
 }
 
-impl fmt::Display for Error {
-    /// Names the command and the failure, then hands over the program's own
-    /// words.
-    ///
-    /// A foreign tool's stderr is its message to give, not ours to rewrite.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Spawn { command, source } => write!(f, "`{command}` did not start: {source}"),
-            Self::Exit {
-                command,
-                status,
-                stderr,
-            } => {
-                write!(f, "`{command}` exited with {status}")?;
-                match String::from_utf8_lossy(stderr).trim_end() {
-                    "" => Ok(()),
-                    words => write!(f, "\n{words}"),
-                }
-            }
-            Self::Io { command, source } => write!(f, "reading from `{command}`: {source}"),
-            Self::Timeout { command, within } => {
-                write!(
-                    f,
-                    "`{command}` did not finish within {within:?} and was killed"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Spawn { source, .. } | Self::Io { source, .. } => Some(source),
-            Self::Exit { .. } | Self::Timeout { .. } => None,
-        }
+/// Returns a child's stderr as an [`Error::Exit`] appends it: on its own
+/// lines, or nothing at all when the child wrote nothing.
+///
+/// A foreign tool's stderr is its message to give, not ours to rewrite.
+fn words(stderr: &[u8]) -> String {
+    match String::from_utf8_lossy(stderr).trim_end() {
+        "" => String::new(),
+        words => format!("\n{words}"),
     }
 }

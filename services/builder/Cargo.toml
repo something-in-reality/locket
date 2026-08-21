@@ -7,16 +7,19 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 belmont-log = { path = "../log" }
 build.workspace = true
+# The path an `io::Error` drops, folded back in where the root is released.
+fs-err.workspace = true
 # The edge is one boxed trait, so its methods answer with boxed futures.
 futures-util.workspace = true
 identity.workspace = true
 lock.workspace = true
 object = { path = "../object" }
+# `Item`: a build's words as nix writes them.
 proc.workspace = true
 protocol.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

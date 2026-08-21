@@ -4,11 +4,11 @@
 //! host is, and both evaluate the belmont their [`Options`] pin, so a caller
 //! holding one lock's options builds one boot contract.
 
-use anyhow::{Context, Result};
 use identity::Name;
 use lock::{Cluster, Input, Lock, Nixpkgs, spec::Fetch};
 use serde::Serialize;
 
+use crate::error::Result;
 use crate::nix::{self, Expressions, Options};
 use crate::{Artifact, Build};
 
@@ -39,9 +39,7 @@ impl Build for Nixos {
             &lock.input(host)?,
             cluster.repo().to_string_lossy().as_ref(),
         )?;
-        nix::realise(options, &expr)
-            .await
-            .with_context(|| format!("composing host `{host}`"))
+        nix::realise(options, &expr).await
     }
 }
 
@@ -66,6 +64,10 @@ impl Closure {
     /// `jobs`/`cores` reach it. [`Options::belmont`] refuses a `path:` source,
     /// so a development build refuses rather than pinning a revision it does
     /// not hold.
+    ///
+    /// # Errors
+    ///
+    /// Whatever realising the generic system refuses with.
     pub async fn new(system: &str, nixpkgs: &Nixpkgs, options: &Options) -> Result<Self> {
         let artifact = Self::realise(system, nixpkgs, TOPLEVEL, options).await?;
         Ok(Closure {
@@ -76,11 +78,13 @@ impl Closure {
     }
 
     /// Returns the nix system the closure is for.
+    #[must_use]
     pub fn system(&self) -> &str {
         &self.system
     }
 
     /// Returns the closure itself.
+    #[must_use]
     pub fn artifact(&self) -> &Artifact {
         &self.artifact
     }
@@ -101,9 +105,7 @@ impl Closure {
     ) -> Result<Artifact> {
         let expressions = Expressions::open()?;
         let expr = generic(&expressions, options, system, nixpkgs, attr)?;
-        nix::realise(options, &expr)
-            .await
-            .with_context(|| format!("the generic {attr} for {system}"))
+        nix::realise(options, &expr).await
     }
 }
 
@@ -229,7 +231,7 @@ mod tests {
     // Returns the arguments an expression was handed, read back from the
     // document it reads them out of.
     fn args(expressions: &Expressions) -> Value {
-        serde_json::from_slice(&std::fs::read(expressions.at("args.json")).unwrap()).unwrap()
+        serde_json::from_slice(&fs_err::read(expressions.at("args.json")).unwrap()).unwrap()
     }
 
     // The generic system takes the system and the nixpkgs pin and nothing
@@ -382,7 +384,7 @@ mod tests {
         );
         compose(&expressions, &Options::default(), &input, "/repo").unwrap();
 
-        let document = std::fs::read_to_string(expressions.at("args.json")).unwrap();
+        let document = fs_err::read_to_string(expressions.at("args.json")).unwrap();
         let hashed = serde_json::to_string(&input).unwrap();
         assert!(document.contains(&hashed), "{document}");
 

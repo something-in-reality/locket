@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
 use belmont_log::{Fold, Latest, Log, Published, Record};
 use identity::EndpointId;
 use iroh_blobs::Hash;
@@ -60,17 +60,17 @@ impl PathInfo {
     pub(crate) fn new(info: protocol::PathInfo) -> Result<Self> {
         let blob = Hash::from(info.blob()?);
         if store_hash(&info.store_path).as_deref() != Some(info.store_hash.as_str()) {
-            bail!(
+            return Err(Error::record(format!(
                 "expected `{}` to be the store hash of `{}`",
-                info.store_hash,
-                info.store_path
-            );
+                info.store_hash, info.store_path
+            )));
         }
         let references = info
             .references
             .iter()
             .map(|reference| {
-                store_hash(reference).with_context(|| format!("`{reference}` is no store path"))
+                store_hash(reference)
+                    .ok_or_else(|| Error::record(format!("`{reference}` is no store path")))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(PathInfo {
@@ -180,6 +180,7 @@ impl State {
 
     /// Returns the blob a store hash's path info names, the question every
     /// reader but the cache asks of the fold.
+    #[must_use]
     pub fn blob(&self, store_hash: &str) -> Option<Hash> {
         Some(self.path_info(store_hash)?.blob())
     }
@@ -200,6 +201,7 @@ impl State {
     ///
     /// Read at a time past every deadline with no window open, because no
     /// clock enters rooting: publication time decides it.
+    #[must_use]
     pub fn rooted(&self) -> BTreeSet<String> {
         self.reached(Duration::ZERO, Published::micros(u64::MAX))
             .rooted
@@ -351,7 +353,7 @@ fn reduce(index: Index) -> Fold<Index> {
                     // say.
                     Err(e) => warn!(
                         offset = envelope.offset,
-                        error = %format!("{e:#}"),
+                        error = &e as &dyn std::error::Error,
                         "a deploy names no endpoint"
                     ),
                 },
@@ -376,7 +378,7 @@ fn reduce(index: Index) -> Fold<Index> {
                 // goes on holding what the log does say.
                 Err(e) => warn!(
                     offset = envelope.offset,
-                    error = %format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "a path info the fold cannot read"
                 ),
             }
@@ -400,7 +402,7 @@ pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
 /// cannot resolve one the log does not describe, rather than one whose records
 /// are still arriving.
 pub(crate) async fn replay(log: &Log) -> Result<Index> {
-    reduce(Index::default()).replay(log).await
+    Ok(reduce(Index::default()).replay(log).await?)
 }
 
 #[cfg(test)]

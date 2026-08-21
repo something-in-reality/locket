@@ -15,7 +15,7 @@
 //! use identity::Name;
 //! use lock::{Cluster, Lock};
 //!
-//! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> anyhow::Result<()> {
+//! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> build::Result<()> {
 //! let artifact = Category::new(lock, host)?
 //!     .build(lock, cluster, host, &Options::default())
 //!     .await?;
@@ -25,6 +25,7 @@
 //! ```
 
 mod embedded;
+mod error;
 mod image;
 mod nix;
 mod nixos;
@@ -32,11 +33,11 @@ mod nixos;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
 use identity::Name;
 use lock::{Cluster, Lock};
 
 pub use embedded::Embedded;
+pub use error::{Error, Result};
 pub use image::{Image, Parts, Uki};
 pub use nix::Options;
 pub use nixos::{Closure, Nixos};
@@ -77,11 +78,17 @@ impl Category {
     /// A name the lock does not declare is refused as one: the grammar has no
     /// embedded category yet, so a typo'd or retired host would otherwise be
     /// refused as a kind of host the declaration cannot express.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when the lock declares no such host.
     pub fn new(lock: &Lock, host: &Name) -> Result<Self> {
         if lock.hosts().contains_key(host) {
             return Ok(Category::Nixos);
         }
-        bail!("the lock declares no host `{host}`")
+        Err(Error::declared(format!(
+            "the lock declares no host `{host}`"
+        )))
     }
 }
 
@@ -136,6 +143,7 @@ impl Artifact {
     }
 
     /// Returns the store path nix realised.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }

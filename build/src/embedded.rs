@@ -2,10 +2,10 @@
 //! nothing. It implements [`Build`] so the category set is complete at the
 //! type level, and reaching it refuses by name.
 
-use anyhow::{Result, bail};
 use identity::Name;
 use lock::{Cluster, Lock};
 
+use crate::error::{Error, Result};
 use crate::nix::Options;
 use crate::{Artifact, Build};
 
@@ -22,7 +22,9 @@ impl Build for Embedded {
         host: &Name,
         _options: &Options,
     ) -> Result<Artifact> {
-        bail!("the embedded category is not implemented for host `{host}`")
+        Err(Error::declared(format!(
+            "the embedded category is not implemented for host `{host}`"
+        )))
     }
 }
 

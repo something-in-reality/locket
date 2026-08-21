@@ -34,7 +34,9 @@ async fn open(broker: &Broker) -> Log {
 // production shape.
 fn dial(broker: &Broker) -> object::Dial {
     let addr = broker.addr;
-    object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())))
+    object::dial(move || async move {
+        Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?)
+    })
 }
 
 // Returns the path info naming `blob` for `store_hash`.
@@ -326,13 +328,11 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
     log.publish(&deploy(4, &format!("/nix/store/{malformed}-hello-1.0")))
         .await
         .unwrap();
-    let refusal = format!(
-        "{:#}",
-        store
-            .mark()
-            .await
-            .expect_err("the mark answered on a state the log does not describe")
-    );
+    let refusal = store
+        .mark()
+        .await
+        .expect_err("the mark answered on a state the log does not describe")
+        .to_string();
     for named in [
         ghost.as_str(),
         malformed.as_str(),
@@ -623,7 +623,7 @@ async fn sweep_keeps_the_closure_under_a_toplevel_whose_record_is_refused() {
 
     // And the refusal names the deploy, the store path under it the log does
     // not describe, and the move that clears it.
-    let refusal = format!("{:#}", store.mark().await.expect_err("a partial mark"));
+    let refusal = store.mark().await.expect_err("a partial mark").to_string();
     for named in [path.as_str(), "commit a revision to main"] {
         assert!(refusal.contains(named), "{refusal}");
     }

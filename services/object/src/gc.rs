@@ -8,7 +8,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use iroh_blobs::api::Error as BlobsError;
+
+use crate::error::{Error, Result};
 use belmont_log::{Log, Published};
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
@@ -93,6 +95,7 @@ impl Policy {
 }
 
 /// Returns a rooted ref's persistent tag.
+#[must_use]
 pub fn root_tag(blob: &Hash) -> String {
     format!("root/{blob}")
 }
@@ -121,7 +124,7 @@ pub(crate) fn protect(
             };
             match runtime
                 .spawn(async move {
-                    let log = dial().await.context("dialing the log for the mark")?;
+                    let log = dial().await.map_err(Error::Dial)?;
                     mark(&log, &blobs, grace).await
                 })
                 .await
@@ -132,13 +135,16 @@ pub(crate) fn protect(
                 }
                 Ok(Err(e)) => {
                     warn!(
-                        error = format!("{e:#}"),
+                        error = &e as &dyn std::error::Error,
                         "sweep aborted: the mark could not complete"
                     );
                     ProtectOutcome::Abort
                 }
                 Err(e) => {
-                    warn!(error = %e, "sweep aborted: the mark task died");
+                    warn!(
+                        error = &e as &dyn std::error::Error,
+                        "sweep aborted: the mark task died"
+                    );
                     ProtectOutcome::Abort
                 }
             }
@@ -173,23 +179,19 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<
     // move into the grace window, where `keep` carries it.
     let tags = blobs.tags();
     let mut have = BTreeSet::new();
-    let listing = tags.list().await.context("listing tags")?;
+    let listing = tags.list().await.map_err(BlobsError::from)?;
     futures_util::pin_mut!(listing);
     while let Some(tag) = listing.next().await {
-        let tag = tag.context("reading a tag")?;
+        let tag = tag?;
         let ours = tag.name.as_ref() == root_tag(&tag.hash).as_bytes();
         if ours && marks.rooted.contains(&tag.hash) {
             have.insert(tag.hash);
         } else if !ours || marks.known.contains(&tag.hash) {
-            tags.delete(tag.name.clone())
-                .await
-                .with_context(|| format!("deleting tag {}", tag.name))?;
+            tags.delete(tag.name.clone()).await?;
         }
     }
     for blob in marks.rooted.difference(&have) {
-        tags.set(root_tag(blob), *blob)
-            .await
-            .with_context(|| format!("tagging {blob}"))?;
+        tags.set(root_tag(blob), *blob).await?;
     }
     Ok(marks.keep)
 }
@@ -226,7 +228,7 @@ struct Marks {
 /// paths the walk never reached.
 fn read(state: &index::State, grace: Duration, now: Published) -> Result<Marks> {
     let live = state.liveness(grace, now).map_err(|rooting| {
-        anyhow!(
+        Error::record(format!(
             "expected a path info for every store path a rooting deploy reaches, found {}; \
              publish a newer Deploy for each host named — commit a revision to main and let the \
              builder supersede the one on the log",
@@ -235,7 +237,7 @@ fn read(state: &index::State, grace: Duration, now: Published) -> Result<Marks> 
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("; ")
-        )
+        ))
     })?;
     for held in &live.held {
         warn!(

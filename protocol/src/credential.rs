@@ -12,7 +12,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
+
 use identity::{EndpointId, Host, Name, Seed};
 use prost::Message;
 use zeroize::{Zeroize, Zeroizing};
@@ -90,12 +91,17 @@ impl Credential {
     /// A unit's `LoadCredentialEncrypted=` lays the plaintext there. Every
     /// program that acts as this host reads it here, the daemon and its
     /// secrets mode alike, so the agreement with systemd has one expression.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Boot`] when systemd handed this program no credentials
+    /// directory, and whatever [`Credential::load`] refuses with.
     pub fn from_boot() -> Result<Self> {
         Self::at(std::env::var_os("CREDENTIALS_DIRECTORY"))
     }
 
     fn at(dir: Option<OsString>) -> Result<Self> {
-        let dir = dir.context("$CREDENTIALS_DIRECTORY is unset")?;
+        let dir = dir.ok_or(Error::Boot)?;
         Self::load(&Path::new(&dir).join(CREDENTIAL))
     }
 
@@ -103,11 +109,14 @@ impl Credential {
     ///
     /// A missing or malformed credential fails here: systemd treats plaintext
     /// ESP credentials as untrusted and reports nothing on the daemon's behalf.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the file does not read, and whatever
+    /// [`Credential::decode`] refuses with.
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = Zeroizing::new(
-            std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
-        );
-        Self::decode(&bytes).with_context(|| format!("the credential at {}", path.display()))
+        let bytes = Zeroizing::new(fs_err::read(path)?);
+        Self::decode(&bytes)
     }
 
     /// Parses the wire bytes image assembly wrote.
@@ -126,47 +135,59 @@ impl Credential {
     /// };
     /// let read = Credential::decode(&minted.encode())?;
     /// assert_eq!(read.host.as_str(), "dev-3");
-    /// # Ok::<(), anyhow::Error>(())
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`] when the bytes are not the message, [`Error::Wire`]
+    /// when it carries another version, a seed of another length or a field
+    /// left empty, [`Error::Endpoint`] when a log host is no public key, and
+    /// [`Error::Identity`] when a name is no label.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut wire = wire::Credential::decode(bytes).context("decoding the credential")?;
+        let mut wire = wire::Credential::decode(bytes)?;
         if wire.version != Self::VERSION {
             wire.seed.zeroize();
-            bail!(
-                "expected credential version {}, found version {}",
-                Self::VERSION,
-                wire.version
-            );
+            return Err(Error::Wire {
+                expected: "credential version 1",
+                found: format!("version {}", wire.version),
+            });
         }
         // Zeroizing from the moment the bytes are lifted: every refusal below
         // drops the seed rather than leaving it on the stack.
         let seed = Zeroizing::new(<[u8; 32]>::try_from(wire.seed.as_slice()).map_err(|_| {
-            anyhow::anyhow!(
-                "expected a 32-byte credential seed, found {} bytes",
-                wire.seed.len()
-            )
+            Error::Wire {
+                expected: "a 32-byte credential seed",
+                found: format!("{} bytes", wire.seed.len()),
+            }
         })?);
         wire.seed.zeroize();
-        let named = |field: &str, value: &str| -> Result<()> {
+        let named = |field: &'static str, value: &str| -> Result<()> {
             if value.is_empty() {
-                bail!("the credential names no {field}");
+                return Err(Error::Wire {
+                    expected: field,
+                    found: "an empty field".to_owned(),
+                });
             }
             Ok(())
         };
-        named("cluster", &wire.cluster)?;
-        named("host", &wire.host)?;
+        named("the credential's cluster", &wire.cluster)?;
+        named("the credential's host", &wire.host)?;
         if wire.log.is_empty() {
-            bail!("the credential names no log hosts");
+            return Err(Error::Wire {
+                expected: "the credential's log hosts",
+                found: "an empty field".to_owned(),
+            });
         }
         let log = wire
             .log
             .iter()
-            .map(|bytes| endpoint_id(bytes).context("in the credential's log endpoints"))
+            .map(|bytes| endpoint_id("log", bytes))
             .collect::<Result<_>>()?;
         Ok(Credential {
             seed: Seed::<Host>::from_bytes(*seed),
-            cluster: wire.cluster.parse().context("the credential's cluster")?,
-            host: wire.host.parse().context("the credential's host")?,
+            cluster: wire.cluster.parse()?,
+            host: wire.host.parse()?,
             log,
         })
     }
@@ -311,7 +332,10 @@ mod tests {
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
-        assert!(err.to_string().contains("names no host"), "{err}");
+        assert!(
+            err.to_string().contains("expected the credential's host"),
+            "{err}"
+        );
     }
 
     // The names are the ones a derivation path is built from, so a credential
@@ -326,10 +350,8 @@ mod tests {
             host: "DEV_3".into(),
             log: vec![endpoint(1).as_bytes().to_vec()],
         };
-        let err = format!(
-            "{:#}",
-            Credential::decode(&wire.encode_to_vec()).unwrap_err()
-        );
+        let err = crate::Report::from(&Credential::decode(&wire.encode_to_vec()).unwrap_err())
+            .to_string();
         assert!(err.contains("DEV_3"), "{err}");
     }
 
@@ -345,13 +367,17 @@ mod tests {
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
-        assert!(err.to_string().contains("names no log hosts"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("expected the credential's log hosts"),
+            "{err}"
+        );
     }
 
     #[test]
     fn missing_file_names_its_path() {
         let err = Credential::load(Path::new("/nowhere/belmont")).unwrap_err();
-        assert!(format!("{err:#}").contains("/nowhere/belmont"), "{err:#}");
+        assert!(err.to_string().contains("/nowhere/belmont"), "{err}");
     }
 
     // The credential reads under the name the unit asked
@@ -373,18 +399,19 @@ mod tests {
     // operator debugs a dead boot from names the variable that is unset.
     #[test]
     fn program_outside_systemd_is_told_what_is_missing() {
-        let err = format!("{:#}", Credential::at(None).unwrap_err());
+        let err = Credential::at(None).unwrap_err().to_string();
         assert!(err.contains("CREDENTIALS_DIRECTORY"), "{err}");
     }
 
     #[test]
-    fn missing_or_malformed_boot_credential_names_its_path() {
+    fn missing_or_malformed_boot_credential_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
-        assert!(err.contains(CREDENTIAL), "{err}");
+        let err = Credential::at(Some(dir.path().into())).unwrap_err();
+        assert!(matches!(err, Error::Io(_)), "{err}");
+        assert!(err.to_string().contains(CREDENTIAL), "{err}");
 
         std::fs::write(dir.path().join(CREDENTIAL), [0xff; 8]).unwrap();
-        let err = format!("{:#}", Credential::at(Some(dir.path().into())).unwrap_err());
-        assert!(err.contains(CREDENTIAL), "{err}");
+        let err = Credential::at(Some(dir.path().into())).unwrap_err();
+        assert!(matches!(err, Error::Decode(_)), "{err}");
     }
 }

@@ -7,7 +7,9 @@ use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use iroh_blobs::api::Error as BlobsError;
+
+use crate::error::{Error, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -55,6 +57,7 @@ pub struct Cache {
 
 impl Cache {
     /// Returns the cache over `store`, reading misses through from `peers`.
+    #[must_use]
     pub fn new(
         store: Store,
         endpoint: Endpoint,
@@ -69,10 +72,14 @@ impl Cache {
 }
 
 /// Serves the cache on `listener`, forever.
+///
+/// # Errors
+///
+/// [`Error::Io`] when the listener stops accepting.
 pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
     let cache = Arc::new(cache);
     loop {
-        let (stream, _) = listener.accept().await.context("accepting on the cache")?;
+        let (stream, _) = listener.accept().await?;
         let cache = cache.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
@@ -83,7 +90,7 @@ pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
-                debug!(error = %e, "cache connection");
+                debug!(error = &e as &dyn std::error::Error, "cache connection");
             }
         });
     }
@@ -104,7 +111,7 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
                 // An unreachable peer or a failed fetch is a miss, not an
                 // error: nix reports the path unsubstitutable and the next
                 // attempt retries.
-                warn!(nar = %hex, error = format!("{e:#}"), "nar unavailable");
+                warn!(nar = %hex, error = &e as &dyn std::error::Error, "nar unavailable");
                 not_found()
             }
         };
@@ -175,10 +182,17 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .tags()
         .temp_tag(hash)
         .await
-        .context("pinning the nar for the response")?;
-    if !cache.store.blobs.blobs().has(hash).await? {
+        .map_err(BlobsError::from)?;
+    if !cache
+        .store
+        .blobs
+        .blobs()
+        .has(hash)
+        .await
+        .map_err(BlobsError::from)?
+    {
         let peers = cache.peers.borrow().clone();
-        let mut outcome = Err(anyhow!("the topology names no object host to read through"));
+        let mut outcome = Err(Error::Peers);
         for peer in peers.others() {
             outcome = read_through(cache, peer, hash).await;
             if outcome.is_ok() {
@@ -207,19 +221,19 @@ async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<
             .endpoint
             .connect(peer.clone(), ALPN)
             .await
-            .context("dialing the object host")?;
+            .map_err(Error::peer(peer.id))?;
         cache
             .store
             .blobs
             .remote()
             .fetch(connection, hash)
             .await
-            .context("fetching over the mesh")?;
+            .map_err(Error::peer(peer.id))?;
         Ok(())
     };
     tokio::time::timeout(crate::FETCH, attempt)
         .await
-        .map_err(|_| anyhow!("no {hash} from {} within {:?}", peer.id, crate::FETCH))?
+        .map_err(Error::peer(peer.id))?
 }
 
 /// Returns `body` as a plain-text response.

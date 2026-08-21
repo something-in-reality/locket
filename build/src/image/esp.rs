@@ -4,13 +4,16 @@
 //! belmont machine before it has converged once, and the credential is the
 //! only one of them that is this host's.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use fs_err::File;
+
 use fatfs::{FatType, FileSystem, FormatVolumeOptions, FsOptions, ReadWriteSeek};
 
 use protocol::{CREDENTIAL, Credential, Format, Partition};
+
+use crate::error::{Error, Result};
 
 use crate::Uki;
 use crate::image::disk::{self, Region};
@@ -33,8 +36,8 @@ pub(super) fn size(section: &Partition) -> Result<u64> {
     let declared = section
         .size_min_bytes
         .as_deref()
-        .context("the layout gives the esp no minimum size")?;
-    disk::bytes(declared).context("the esp's size")
+        .ok_or_else(|| Error::declared("the layout gives the esp no minimum size"))?;
+    disk::bytes(declared)
 }
 
 /// Formats the ESP and writes what a machine boots from into it.
@@ -45,15 +48,14 @@ pub(super) fn write(
     credential: &Credential,
 ) -> Result<()> {
     if section.format != Format::Vfat {
-        bail!(
+        return Err(Error::declared(format!(
             "expected the esp formatted `vfat`, found `{}`",
             section.format
-        );
+        )));
     }
     let uki = uki.path();
-    let mut source =
-        File::open(uki).with_context(|| format!("opening the UKI {}", uki.display()))?;
-    let boot = machine(&mut source).with_context(|| format!("the UKI {}", uki.display()))?;
+    let mut source = File::open(uki)?;
+    let boot = machine(uki, &mut source)?;
 
     // FAT32 whatever the size: it is the filesystem the UEFI spec gives a
     // fixed disk's ESP.
@@ -63,31 +65,32 @@ pub(super) fn write(
             .fat_type(FatType::Fat32)
             .volume_label(volume_label(section.label.as_str())),
     )
-    .context("formatting the esp")?;
-    let fs = FileSystem::new(&mut *region, FsOptions::new()).context("opening the esp")?;
+    .map_err(Error::assembly("formatting the esp"))?;
+    let fs = FileSystem::new(&mut *region, FsOptions::new())
+        .map_err(Error::assembly("opening the esp"))?;
 
     {
         let root = fs.root_dir();
 
         let mut boot_file = directory(&root, BOOT)?
             .create_file(boot)
-            .with_context(|| format!("creating {BOOT}/{boot}"))?;
-        source.rewind().context("rewinding the UKI")?;
+            .map_err(Error::assembly("creating the boot file in the esp"))?;
+        source.rewind()?;
         io::copy(&mut source, &mut boot_file)
             .and_then(|_| boot_file.flush())
-            .with_context(|| format!("writing {} into the esp", uki.display()))?;
+            .map_err(Error::assembly("writing the uki into the esp"))?;
 
         let name = format!("{CREDENTIAL}.cred");
         let mut credential_file = directory(&root, CREDENTIALS)?
             .create_file(&name)
-            .with_context(|| format!("creating {CREDENTIALS}/{name}"))?;
+            .map_err(Error::assembly("creating the credential in the esp"))?;
         credential_file
             .write_all(encrypted::encrypt(CREDENTIAL, credential.encode().as_slice()).as_bytes())
             .and_then(|()| credential_file.flush())
-            .with_context(|| format!("writing {CREDENTIALS}/{name}"))?;
+            .map_err(Error::assembly("writing the credential into the esp"))?;
     }
 
-    fs.unmount().context("closing the esp")?;
+    fs.unmount().map_err(Error::assembly("closing the esp"))?;
     Ok(())
 }
 
@@ -96,25 +99,31 @@ pub(super) fn write(
 ///
 /// An image cannot carry a boot file naming a machine its kernel was not built
 /// for.
-fn machine(uki: &mut File) -> Result<&'static str> {
+fn machine<R: Read + Seek>(path: &Path, uki: &mut R) -> Result<&'static str> {
+    let refused = |found: &str| {
+        Error::realised(format!(
+            "expected a PE binary for x86_64 or aarch64 at {}, found {found}",
+            path.display()
+        ))
+    };
     let mut dos = [0u8; 64];
     uki.read_exact(&mut dos)
-        .context("is smaller than a PE header")?;
+        .map_err(|_| refused("fewer bytes than a PE header"))?;
     if &dos[..2] != b"MZ" {
-        bail!("is no PE binary");
+        return Err(refused("no PE binary"));
     }
     let header = u32::from_le_bytes(dos[0x3c..0x40].try_into().expect("four bytes"));
-    uki.seek(SeekFrom::Start(u64::from(header)))
-        .context("seeking to the PE header")?;
+    uki.seek(SeekFrom::Start(u64::from(header)))?;
     let mut coff = [0u8; 6];
-    uki.read_exact(&mut coff).context("holds no PE header")?;
+    uki.read_exact(&mut coff)
+        .map_err(|_| refused("no PE header"))?;
     if &coff[..4] != b"PE\0\0" {
-        bail!("carries no PE signature");
+        return Err(refused("no PE signature"));
     }
     match u16::from_le_bytes([coff[4], coff[5]]) {
         0x8664 => Ok("BOOTX64.EFI"),
         0xaa64 => Ok("BOOTAA64.EFI"),
-        other => bail!("expected an x86_64 or aarch64 machine, found {other:#06x}"),
+        other => Err(refused(&format!("the machine {other:#06x}"))),
     }
 }
 
@@ -127,11 +136,11 @@ fn directory<'a, T: ReadWriteSeek>(
     let mut names = path.split('/');
     let mut dir = root
         .create_dir(names.next().expect("a path names one directory"))
-        .with_context(|| format!("creating {path} in the esp"))?;
+        .map_err(Error::assembly("creating a directory in the esp"))?;
     for name in names {
         dir = dir
             .create_dir(name)
-            .with_context(|| format!("creating {path} in the esp"))?;
+            .map_err(Error::assembly("creating a directory in the esp"))?;
     }
     Ok(dir)
 }
@@ -162,7 +171,7 @@ mod tests {
         bytes
     }
 
-    fn written(bytes: &[u8]) -> File {
+    fn written(bytes: &[u8]) -> std::fs::File {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(bytes).unwrap();
         file.rewind().unwrap();
@@ -172,11 +181,11 @@ mod tests {
     #[test]
     fn boot_file_is_the_machine_the_uki_is_for() {
         assert_eq!(
-            machine(&mut written(&pe(0x8664, b""))).unwrap(),
+            machine(Path::new("uki.efi"), &mut written(&pe(0x8664, b""))).unwrap(),
             "BOOTX64.EFI"
         );
         assert_eq!(
-            machine(&mut written(&pe(0xaa64, b""))).unwrap(),
+            machine(Path::new("uki.efi"), &mut written(&pe(0xaa64, b""))).unwrap(),
             "BOOTAA64.EFI"
         );
     }
@@ -185,15 +194,19 @@ mod tests {
     fn file_that_is_no_uki_is_refused() {
         let mut elf = vec![0u8; 64];
         elf[..4].copy_from_slice(b"\x7fELF");
-        let err = machine(&mut written(&elf)).unwrap_err().to_string();
-        assert!(err.contains("no PE binary"), "{err}");
+        let err = machine(Path::new("uki.efi"), &mut written(&elf))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("found no PE binary"), "{err}");
 
         let mut truncated = pe(0x8664, b"");
         truncated[0x3c..0x40].copy_from_slice(&4096u32.to_le_bytes());
-        let err = machine(&mut written(&truncated)).unwrap_err().to_string();
-        assert!(err.contains("holds no PE header"), "{err}");
+        let err = machine(Path::new("uki.efi"), &mut written(&truncated))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("found no PE header"), "{err}");
 
-        let err = machine(&mut written(&pe(0x01c2, b"")))
+        let err = machine(Path::new("uki.efi"), &mut written(&pe(0x01c2, b"")))
             .unwrap_err()
             .to_string();
         assert!(err.contains("0x01c2"), "{err}");

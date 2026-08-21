@@ -13,7 +13,7 @@
 
 use std::net::SocketAddr;
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
 use iggy_binary_protocol::codec::WireEncode;
 use iggy_binary_protocol::codes::LOGIN_USER_CODE;
 use iggy_binary_protocol::primitives::identifier::WireName;
@@ -36,6 +36,7 @@ pub struct Bridge {
 impl Bridge {
     /// Returns the front that carries a stream to the broker at `addr`,
     /// logging in as `account`.
+    #[must_use]
     pub fn new(addr: SocketAddr, account: Account) -> Self {
         Bridge { addr, account }
     }
@@ -43,9 +44,7 @@ impl Bridge {
     /// Carries one client connection: dials the broker, logs the socket in,
     /// then pipes.
     async fn carry(&self, send: SendStream, recv: RecvStream) -> Result<()> {
-        let mut tcp = TcpStream::connect(self.addr)
-            .await
-            .with_context(|| format!("dialing {}", self.addr))?;
+        let mut tcp = TcpStream::connect(self.addr).await?;
         login(&mut tcp, &self.account).await?;
         let mut stream = tokio::io::join(recv, send);
         tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
@@ -69,7 +68,11 @@ impl ProtocolHandler for Bridge {
             let front = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = front.carry(send, recv).await {
-                    tracing::warn!(error = %e, addr = %front.addr, "the log front failed");
+                    tracing::warn!(
+                        error = &e as &dyn std::error::Error,
+                        addr = %front.addr,
+                        "the log front failed"
+                    );
                 }
             });
         }
@@ -83,31 +86,30 @@ impl ProtocolHandler for Bridge {
 /// The client behind this socket issues commands, never a login of its own.
 async fn login(tcp: &mut TcpStream, account: &Account) -> Result<()> {
     let command = LoginUserRequest {
-        username: WireName::new(account.user.clone())
-            .map_err(|e| anyhow::anyhow!("the broker's account names `{}`: {e}", account.user))?,
+        username: WireName::new(account.user.clone()).map_err(|e| {
+            Error::fold(format!(
+                "expected an account name the broker's wire carries, found `{}`: {e}",
+                account.user
+            ))
+        })?,
         password: account.credential.to_string(),
         version: Some(env!("CARGO_PKG_VERSION").to_string()),
         context: Some(String::new()),
     };
     tcp.write_all(&request(LOGIN_USER_CODE, &command.to_bytes()))
-        .await
-        .context("sending the broker's login")?;
+        .await?;
 
     let mut header = [0u8; RESPONSE_HEADER_LENGTH];
-    tcp.read_exact(&mut header)
-        .await
-        .context("reading the broker's login answer")?;
+    tcp.read_exact(&mut header).await?;
     let (status, length) = response_header(header);
     if status != 0 {
-        bail!("the broker refused the login with status {status}");
+        return Err(Error::Login { status });
     }
     // The identity the broker answers with belongs to this socket, not to the
     // client behind it: read it off so the pipe starts on a frame boundary.
     if length > 1 {
         let mut answer = vec![0u8; length as usize];
-        tcp.read_exact(&mut answer)
-            .await
-            .context("reading the broker's identity answer")?;
+        tcp.read_exact(&mut answer).await?;
     }
     Ok(())
 }

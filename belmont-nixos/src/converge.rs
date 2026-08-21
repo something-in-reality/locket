@@ -65,7 +65,7 @@ impl TopologyWatch {
                 self.peers.send(peers.unwrap_or_default()).ok();
             }
             Err(e) => warn!(
-                error = format!("{e:#}"),
+                error = &e as &dyn std::error::Error,
                 "the Deploy's object list is malformed"
             ),
         }
@@ -74,7 +74,7 @@ impl TopologyWatch {
                 self.log.send(log.unwrap_or_default()).ok();
             }
             Err(e) => warn!(
-                error = format!("{e:#}"),
+                error = &e as &dyn std::error::Error,
                 "the Deploy's log list is malformed"
             ),
         }
@@ -173,7 +173,7 @@ impl State {
             )),
             Err(e) => warn!(
                 offset = envelope.offset,
-                error = format!("{e:#}"),
+                error = &e as &dyn std::error::Error,
                 "a deploy names no digest"
             ),
         }
@@ -193,7 +193,7 @@ impl State {
             Err(e) => {
                 warn!(
                     offset = envelope.offset,
-                    error = format!("{e:#}"),
+                    error = &e as &dyn std::error::Error,
                     "a status names no digest"
                 );
                 return;
@@ -242,7 +242,7 @@ pub(crate) async fn run<S: Switch>(
         let started = Instant::now();
         if let Err(e) = round(dialer, switch, addresses).await {
             warn!(
-                error = format!("{e:#}"),
+                error = &*e as &dyn std::error::Error,
                 "the converge round died; re-deriving"
             );
         }
@@ -616,10 +616,10 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let published = statuses(&publisher).await;
-        assert_eq!(published.len(), 1);
-        assert_eq!(outcome(&published[0]), Outcome::Switched);
-        assert_eq!(published[0].digest, vec![1; 32]);
+        let seen = statuses(&publisher).await;
+        assert_eq!(seen.len(), 1);
+        assert_eq!(outcome(&seen[0]), Outcome::Switched);
+        assert_eq!(seen[0].digest, vec![1; 32]);
     }
 
     // The predecessor switched and died before publishing. The restarted daemon
@@ -658,10 +658,10 @@ mod tests {
         .await
         .unwrap();
 
-        let published = statuses(&publisher).await;
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[1].digest, vec![2; 32]);
-        assert_eq!(outcome(&published[1]), Outcome::Switched);
+        let seen = statuses(&publisher).await;
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].digest, vec![2; 32]);
+        assert_eq!(outcome(&seen[1]), Outcome::Switched);
     }
 
     // The retry keys on the paced ticks alone, so the batches other hosts drive
@@ -689,13 +689,13 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let published = statuses(&publisher).await;
-        assert_eq!(published.len(), 1);
-        assert_eq!(outcome(&published[0]), Outcome::Failed);
+        let seen = statuses(&publisher).await;
+        assert_eq!(seen.len(), 1);
+        assert_eq!(outcome(&seen[0]), Outcome::Failed);
         assert!(
-            published[0].detail.contains("result=exit-code"),
+            seen[0].detail.contains("result=exit-code"),
             "{}",
-            published[0].detail
+            seen[0].detail
         );
         assert_eq!(*switch.started.lock().unwrap(), Vec::<PathBuf>::new());
 
@@ -808,14 +808,10 @@ mod tests {
         pass(&mut state, Trigger::Tick, &partial, &publisher, &addresses)
             .await
             .unwrap();
-        let published = statuses(&publisher).await;
-        assert_eq!(published.len(), 1);
-        assert_eq!(outcome(&published[0]), Outcome::Switched);
-        assert!(
-            published[0].detail.contains("status=4"),
-            "{}",
-            published[0].detail
-        );
+        let seen = statuses(&publisher).await;
+        assert_eq!(seen.len(), 1);
+        assert_eq!(outcome(&seen[0]), Outcome::Switched);
+        assert!(seen[0].detail.contains("status=4"), "{}", seen[0].detail);
     }
 
     // A dead attempt left in memory turns every later activation's exit code to

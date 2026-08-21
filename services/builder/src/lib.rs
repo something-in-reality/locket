@@ -19,13 +19,14 @@
 //! use identity::Name;
 //!
 //! # async fn watch(cluster: Name, store: object::Store, events: &Log, publisher: Log)
-//! # -> anyhow::Result<()> {
+//! # -> builder::Result<()> {
 //! let builder = Builder::new(cluster, Config::new("https://example.invalid/infra", 4, 0), store);
 //! builder.follow(events, publisher).await
 //! # }
 //! ```
 
 mod edge;
+mod error;
 mod pass;
 mod state;
 
@@ -34,12 +35,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
 use belmont_log::{Log, Trigger};
 use identity::Name;
 use lock::Remote;
 
 use edge::{Edge, Nix};
+pub use error::{Error, Result};
 use state::State;
 
 /// The builder's home: where a built path is rooted until the blobs that carry
@@ -149,6 +150,7 @@ where
 impl Builder {
     /// Returns the builder for `cluster`, watching the repo `config` names
     /// and building into `store`.
+    #[must_use]
     pub fn new(cluster: Name, config: Config, store: object::Store) -> Self {
         let edge = Nix::new(
             cluster,
@@ -178,9 +180,14 @@ impl Builder {
     /// record goes out on, taken by value: one connection serialises every
     /// exchange on it, so a shared handle would stall the fold's tail behind
     /// every publish. Two handles of one connection are refused here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Connection`] when the two handles share a connection, and
+    /// whatever a pass refuses with.
     pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
         if log.shares(&publisher) {
-            bail!("expected two connections, found one");
+            return Err(Error::Connection);
         }
         // The derive is a plain closure returning a boxed future over its own
         // handles: a builder clone shares the store and the edge, and a

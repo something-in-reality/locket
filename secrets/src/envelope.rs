@@ -5,7 +5,7 @@
 //! whether it opens. The associated data is the secret's `src`, so a blob
 //! authenticates its position in the tree as well as its bytes.
 
-use anyhow::{Context, Result};
+use crate::error::{Error, Result};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
@@ -68,6 +68,10 @@ pub fn seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
 /// A blob sealed for another seed, one presented under the wrong source, a
 /// truncated blob and a tampered blob are one refusal: the key does not open
 /// it.
+///
+/// # Errors
+///
+/// [`Error::Open`] when the key and the source do not open the blob.
 pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let plaintext = sealed
         .split_at_checked(NONCE)
@@ -82,7 +86,7 @@ pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u
                 )
                 .ok()
         })
-        .context("expected a blob sealed to this seed and source, found one that does not open")?;
+        .ok_or(Error::Open)?;
     Ok(Zeroizing::new(plaintext))
 }
 

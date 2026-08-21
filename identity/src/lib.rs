@@ -28,19 +28,20 @@
 //! let host: Seed<Host> = cluster.child(&"dev-3".parse()?);
 //!
 //! assert_ne!(cluster.endpoint_id(), host.endpoint_id());
-//! # Ok::<(), anyhow::Error>(())
+//! # Ok::<(), identity::Error>(())
 //! ```
 
+mod error;
 mod name;
 
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
 use zeroize::Zeroizing;
 
-pub use iroh_base::{EndpointId, SecretKey};
+pub use error::{Error, Result};
+pub use iroh_base::{EndpointId, KeyParsingError, SecretKey};
 pub use name::Name;
 
 /// A level of the hierarchy. Sealed: the hierarchy is closed to extension
@@ -140,6 +141,7 @@ impl<L: Level> Seed<L> {
 
     /// Returns the one identity this seed holds: the ed25519 key it speaks,
     /// seals to and opens with.
+    #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
         SecretKey::from_bytes(&Zeroizing::new(blake3::derive_key(
             ENDPOINT,
@@ -151,6 +153,7 @@ impl<L: Level> Seed<L> {
     /// half of [`Self::endpoint_key`].
     ///
     /// Pure in the seed, so a cluster's topology is computed, never asked.
+    #[must_use]
     pub fn endpoint_id(&self) -> EndpointId {
         self.endpoint_key().public()
     }
@@ -161,6 +164,7 @@ impl<L: Level> Seed<L> {
     /// Sealing has no public half, so a blob opens for the seed that sealed it
     /// and for its holders alone: a root seals an intake, and a host's seed
     /// opens what was rewrapped to it.
+    #[must_use]
     pub fn secret_key(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(blake3::derive_key(SECRET, self.bytes.as_slice()))
     }
@@ -186,23 +190,20 @@ impl Seed<Root> {
     ///
     /// The location is the caller's to supply. The seed lives wherever its
     /// owner keeps it, never a path baked into the tool.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the file does not read, and [`Error::Seed`] when
+    /// its text is not 64 hex characters.
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            bail!("no seed at {}", path.display());
-        }
-        let text = Zeroizing::new(
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
-        );
+        let text = Zeroizing::new(fs_err::read_to_string(path)?);
+        let seed = || Error::Seed {
+            path: path.to_owned(),
+        };
         let bytes: [u8; 32] = hex::decode(text.trim())
-            .with_context(|| format!("the seed at {} is 64 hex characters", path.display()))?
+            .map_err(|_| seed())?
             .try_into()
-            .map_err(|b: Vec<u8>| {
-                anyhow!(
-                    "expected a 32-byte seed at {}, found {} bytes",
-                    path.display(),
-                    b.len()
-                )
-            })?;
+            .map_err(|_: Vec<u8>| seed())?;
         Ok(Seed::new(Zeroizing::new(bytes)))
     }
 
@@ -242,6 +243,7 @@ impl Seed<Host> {
     }
 
     /// Returns the bytes a credential is written from.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.bytes
     }

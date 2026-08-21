@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use crate::error::{Error, Result};
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
 use iroh_blobs::protocol::ObserveRequest;
@@ -42,6 +42,11 @@ fn budget(blobs: usize) -> Duration {
 /// One dial, one observe per blob, [`CONCURRENCY`] of them in flight and
 /// [`budget`] bounding the lot; a transport failure is the caller's to retry,
 /// never read as absence.
+///
+/// # Errors
+///
+/// [`Error::Peer`] when the host does not answer inside
+/// the budget.
 pub async fn absent(
     store: &Store,
     endpoint: &Endpoint,
@@ -53,7 +58,7 @@ pub async fn absent(
         let connection = endpoint
             .connect(peer.clone(), ALPN)
             .await
-            .context("dialing the object host")?;
+            .map_err(Error::peer(peer.id))?;
         // Owned, not borrowed: the build task that calls this hands its whole
         // pass to a boxed future, and a borrow taken across the concurrency
         // here is what trips rustc's higher-ranked `Send` inference there.
@@ -70,7 +75,7 @@ pub async fn absent(
                         .next()
                         .await
                         .transpose()
-                        .with_context(|| format!("observing {blob}"))?;
+                        .map_err(Error::peer(peer.id))?;
                     Result::<bool>::Ok(!current.is_some_and(|bitfield| bitfield.is_complete()))
                 }
             })
@@ -86,7 +91,7 @@ pub async fn absent(
     };
     tokio::time::timeout(budget, ask)
         .await
-        .map_err(|_| anyhow!("no answer from {} within {budget:?}", peer.id))?
+        .map_err(Error::peer(peer.id))?
 }
 
 #[cfg(test)]

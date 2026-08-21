@@ -3,8 +3,9 @@
 //! bridge, embedded registers wasm guests; runtime plugs in as a handler
 //! source, alongside the others.
 
-use anyhow::{Result, bail};
 use iroh::Endpoint;
+
+use crate::error::{Error, Result};
 
 pub use iroh::protocol::{AcceptError, DynProtocolHandler, ProtocolHandler, Router};
 
@@ -16,6 +17,7 @@ pub struct Handlers {
 
 impl Handlers {
     /// Returns an empty handler table.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -35,14 +37,17 @@ impl Handlers {
     ///
     /// Two handlers claiming one ALPN is a construction error, refused here
     /// rather than resolved by table order.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Alpn`] when two handlers claim one alpn.
     pub fn serve(self, endpoint: Endpoint) -> Result<Router> {
         let mut seen = std::collections::BTreeSet::new();
         for (alpn, _) in &self.entries {
             if !seen.insert(alpn.clone()) {
-                bail!(
-                    "two handlers claim the alpn `{}`",
-                    String::from_utf8_lossy(alpn)
-                );
+                return Err(Error::Alpn {
+                    alpn: String::from_utf8_lossy(alpn).into_owned(),
+                });
             }
         }
         let mut builder = Router::builder(endpoint);
@@ -56,10 +61,13 @@ impl Handlers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
     use iroh::endpoint::{Connection, presets};
     use iroh::{EndpointAddr, RelayMode};
     use std::net::Ipv4Addr;
+
+    // The tests reach past this crate's surface into iroh's, so every refusal
+    // on the way is carried as itself.
+    type Refused = Box<dyn std::error::Error>;
 
     // Answers every stream with one tag byte, enough to see which handler a
     // connection reached.
@@ -81,7 +89,7 @@ mod tests {
 
     // Returns a relayless endpoint on loopback: the test exercises
     // dispatch, not reachability.
-    async fn local_endpoint() -> Result<Endpoint> {
+    async fn local_endpoint() -> Result<Endpoint, Refused> {
         Ok(Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .bind_addr((Ipv4Addr::LOCALHOST, 0))?
@@ -90,7 +98,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn table_routes_by_alpn() -> Result<()> {
+    async fn table_routes_by_alpn() -> Result<(), Refused> {
         let server = local_endpoint().await?;
         let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
         let router = Handlers::new()
@@ -117,7 +125,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn double_claim_is_refused() -> Result<()> {
+    async fn double_claim_is_refused() -> Result<(), Refused> {
         let endpoint = local_endpoint().await?;
         let err = Handlers::new()
             .route("test/a", EchoHandler(b'a'))

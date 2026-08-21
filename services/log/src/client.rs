@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
 use async_stream::stream;
 use futures_util::Stream;
 use iggy::prelude::*;
@@ -100,16 +100,19 @@ impl Published {
     /// A reader compares a wait against publication time with it. That
     /// comparison is this host's clock against the broker's, so a wait is off
     /// by the skew between the two.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Clock`] when the reading is before the epoch, or past what
+    /// microseconds since it can hold.
     pub fn now() -> Result<Self> {
-        Ok(Published(
-            u64::try_from(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .context("the clock predates the epoch")?
-                    .as_micros(),
-            )
-            .context("the clock is past the microsecond epoch")?,
-        ))
+        let now = SystemTime::now();
+        let clock = || Error::Clock { found: now };
+        let micros = now
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| clock())?
+            .as_micros();
+        Ok(Published(u64::try_from(micros).map_err(|_| clock())?))
     }
 
     /// Returns the reading `micros` is: μs since the epoch, the unit the
@@ -217,16 +220,14 @@ impl Record<Encoded> {
                 Some(content_type) => format!("`{content_type}`"),
                 None => "none".into(),
             };
-            bail!(
+            return Err(Error::record(format!(
                 "expected `{}` on `{}`, found {found} at offset {}",
                 M::full_name(),
                 M::TOPIC,
                 envelope.offset
-            );
+            )));
         }
-        let payload = M::decode(encoded.bytes.as_slice()).with_context(|| {
-            format!("decoding {} at offset {}", M::full_name(), envelope.offset)
-        })?;
+        let payload = M::decode(encoded.bytes.as_slice())?;
         Ok(Record::from_parts(envelope, payload))
     }
 }
@@ -336,9 +337,13 @@ impl Account {
     ///
     /// The variable names are the broker's own, from the one copy the unit
     /// that writes the file renders (`protocol/machine.json`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Env`] when one of the variables is unset.
     pub fn from_env() -> Result<Self> {
-        let read = |name: &str| -> Result<String> {
-            std::env::var(name).with_context(|| format!("${name} is unset"))
+        let read = |name: &'static str| -> Result<String> {
+            std::env::var(name).map_err(|_| Error::Env { name })
         };
         let machine = protocol::Machine::declared();
         Ok(Account::new(
@@ -369,34 +374,33 @@ impl Log {
     /// mesh nothing is, because the connection is the credential: possession
     /// of an endpoint key the lock lists is what the log host's front admits,
     /// and the front logs in behind it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Broker`](crate::Error::Broker) when the broker does not
+    /// answer, and [`Error::Mesh`](crate::Error::Mesh) when the log host does
+    /// not.
     pub async fn open(at: At) -> Result<Self> {
         let client: Arc<dyn Client> = match at {
             At::Local(addr, account) => {
-                let client: Arc<dyn Client> = Arc::new(
-                    IggyClient::from_connection_string(&format!(
+                let client: Arc<dyn Client> =
+                    Arc::new(IggyClient::from_connection_string(&format!(
                         "iggy://{}:{}@{addr}",
                         account.user,
                         account.credential.as_str()
-                    ))
-                    .context("broker connection string")?,
-                );
+                    ))?);
                 tokio::time::timeout(CONNECT_TIMEOUT, client.connect())
                     .await
-                    .with_context(|| format!("the log at {addr} did not answer"))?
-                    .with_context(|| format!("connect to the log at {addr}"))?;
+                    .map_err(|_| IggyError::Disconnected)??;
                 client
             }
             At::Mesh(endpoint, addr) => {
-                let id = addr.id.to_string();
                 let client: Arc<dyn Client> = Arc::new(mesh::MeshClient::new(endpoint, addr));
                 // The dial and the login behind it are deadlined inside the
                 // transport, and a first-contact relay dial spends the whole
                 // of them; a bound here would only collapse the two to its
                 // own and cut a dial that was still going to arrive.
-                client
-                    .connect()
-                    .await
-                    .with_context(|| format!("connect to the log on {id}"))?;
+                client.connect().await?;
                 client
             }
         };
@@ -410,6 +414,7 @@ impl Log {
     ///
     /// A caller that needs two concurrent readers of the log refuses on it,
     /// because one connection serialises every exchange on it.
+    #[must_use]
     pub fn shares(&self, other: &Log) -> bool {
         Arc::ptr_eq(&self.client, &other.client)
     }
@@ -435,6 +440,12 @@ impl Log {
     /// newest position rather than this append's own: an upper bound, which a
     /// reader folding what it published treats as the newest it is until the
     /// log hands that writer's record over.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Broker`](crate::Error::Broker) when the append or the poll
+    /// behind it does not answer, and [`Error::Record`](crate::Error::Record)
+    /// when the topic holds no record behind the append.
     pub async fn publish<M: Payload>(&self, message: &M) -> Result<Record<()>> {
         self.publish_all([message]).await?;
         self.head::<M>().await
@@ -455,13 +466,12 @@ impl Log {
             1,
             false,
         ))
-        .await
-        .with_context(|| format!("reading the head of `{}`", M::TOPIC))?;
+        .await?;
         let Some(newest) = polled.messages.last() else {
-            bail!(
+            return Err(Error::record(format!(
                 "expected a record on `{}` behind the append, found none",
                 M::TOPIC
-            );
+            )));
         };
         Ok(record(newest).into_parts().0)
     }
@@ -474,6 +484,11 @@ impl Log {
     /// time.
     ///
     /// An empty batch appends nothing and creates no topic.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Broker`](crate::Error::Broker) when the append does not
+    /// answer.
     pub async fn publish_all<'a, M: Payload + 'a>(
         &self,
         messages: impl IntoIterator<Item = &'a M>,
@@ -493,8 +508,7 @@ impl Log {
             &Partitioning::balanced(),
             &mut batch,
         ))
-        .await
-        .context("publish")?;
+        .await?;
         Ok(())
     }
 
@@ -509,7 +523,7 @@ impl Log {
         }
         match deadline(self.client.create_stream(STREAM)).await {
             Ok(_) | Err(IggyError::StreamNameAlreadyExists(_)) => Ok(()),
-            Err(e) => Err(e).context("create the log stream"),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -544,7 +558,7 @@ impl Log {
             .await
             {
                 Ok(_) | Err(IggyError::TopicNameAlreadyExists(_, _)) => {}
-                Err(e) => return Err(e).with_context(|| format!("create topic `{topic}`")),
+                Err(e) => return Err(e.into()),
             }
         }
         topics.insert(topic.to_owned());
@@ -607,7 +621,7 @@ impl Log {
                     }
                     Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
                     Ok(Err(e)) => {
-                        tracing::debug!(topic = %topic_name, error = %e, "log not ready");
+                        tracing::debug!(topic = %topic_name, error = &e as &dyn std::error::Error, "log not ready");
                         tokio::time::sleep(POLL_INTERVAL).await;
                     }
                     Err(_) => {
@@ -656,7 +670,9 @@ impl Log {
                     // broker down, or a stream gone mid-read.
                     match deadline(self.client.get_topic(&stream_id, &topic_id)).await {
                         Ok(None) if out.is_empty() => return Ok((out, 0)),
-                        _ => return Err(e).with_context(|| format!("replaying `{topic}`")),
+                        _ => {
+                            return Err(Error::record(format!("replaying `{topic}`: {e}")));
+                        }
                     }
                 }
             };
@@ -686,6 +702,12 @@ impl Log {
     /// Production readers are folds; [`Fold`](crate::Fold) is the read they
     /// use.
     #[cfg(feature = "fixture")]
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Broker`](crate::Error::Broker) when the read does not finish,
+    /// and [`Error::Record`](crate::Error::Record) when the topic carries a
+    /// record that is not an `M`.
     pub async fn replay<M: Payload>(&self) -> Result<Vec<Record<M>>> {
         self.drain(M::TOPIC)
             .await?
@@ -714,7 +736,9 @@ fn envelope(payload: Vec<u8>, content_type: &str) -> Result<IggyMessage> {
 /// would address a different topic than its name.
 fn named(topic: &str) -> Result<()> {
     if topic.parse::<u64>().is_ok() {
-        bail!("expected a topic name carrying a non-digit, found `{topic}`");
+        return Err(Error::fold(format!(
+            "expected a topic name carrying a non-digit, found `{topic}`"
+        )));
     }
     Ok(())
 }
@@ -805,12 +829,10 @@ mod tests {
     // was expected, where, and at which offset.
     #[test]
     fn foreign_content_type_is_refused_by_name() {
-        let err = format!(
-            "{:#}",
-            record(Some("application/json".into()), vec![])
-                .parse::<Event>()
-                .unwrap_err()
-        );
+        let err = record(Some("application/json".into()), vec![])
+            .parse::<Event>()
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             err,
             "expected `belmont.v1.Event` on `event`, found `application/json` at offset 3"
@@ -824,7 +846,10 @@ mod tests {
         );
         // And a record carrying no content type at all, which reads as the
         // absence it is rather than as an empty name.
-        let err = format!("{:#}", record(None, vec![]).parse::<Event>().unwrap_err());
+        let err = record(None, vec![])
+            .parse::<Event>()
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             err,
             "expected `belmont.v1.Event` on `event`, found none at offset 3"
@@ -979,10 +1004,7 @@ mod tests {
             Ok(Bytes::new()),
         ]);
         let err = log.drain(PathInfo::TOPIC).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("replaying `path-info`"),
-            "{err:#}"
-        );
+        assert!(err.to_string().contains("replaying `path-info`"), "{err}");
     }
 
     // A producer still appending cannot stretch a replay past the prefix it

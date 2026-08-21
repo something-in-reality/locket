@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
 use identity::Name;
 
+use crate::error::{Error, Result};
 use crate::manifest::Manifest;
 use crate::{Hash, Lock};
 
@@ -34,24 +34,28 @@ impl Cluster {
     /// The path is resolved, held to `<repo>/clusters/<name>`, and its
     /// declaration is required to be there, so every later read in this crate
     /// takes a cluster that exists.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the path does not resolve, [`Error::Declared`] when
+    /// it is no cluster directory, and [`Error::Identity`] when its final
+    /// component is no name.
     pub fn open(dir: &Path) -> Result<Self> {
-        let dir = dir
-            .canonicalize()
-            .with_context(|| format!("resolving {}", dir.display()))?;
+        let dir = fs_err::canonicalize(dir)?;
         if !dir.join(MANIFEST).is_file() {
-            bail!(
+            return Err(Error::declared(format!(
                 "expected {MANIFEST} in <repo>/{CLUSTERS}/<name>, found none in {}",
                 dir.display()
-            );
+            )));
         }
         let name: Name = dir
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| {
-                anyhow!(
+                Error::declared(format!(
                     "{} has no final path component to name the cluster",
                     dir.display()
-                )
+                ))
             })?
             .parse()?;
         let repo = match (
@@ -59,19 +63,25 @@ impl Cluster {
             dir.parent().and_then(Path::parent),
         ) {
             (Some(c), Some(repo)) if c == CLUSTERS => repo.to_path_buf(),
-            _ => bail!(
-                "expected a cluster at <repo>/{CLUSTERS}/<name>, found {}",
-                dir.display()
-            ),
+            _ => {
+                return Err(Error::declared(format!(
+                    "expected a cluster at <repo>/{CLUSTERS}/<name>, found {}",
+                    dir.display()
+                )));
+            }
         };
         Ok(Cluster { repo, name, dir })
     }
 
     /// Returns every cluster the data repo declares, by name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the clusters directory does not read, and whatever
+    /// [`Cluster::open`] refuses with for one of them.
     pub fn all(repo: &Path) -> Result<Vec<Self>> {
         let dir = repo.join(CLUSTERS);
-        let mut declared: Vec<Cluster> = std::fs::read_dir(&dir)
-            .with_context(|| format!("reading {}", dir.display()))?
+        let mut declared: Vec<Cluster> = fs_err::read_dir(&dir)?
             .map(|entry| Ok(entry?.path()))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
@@ -83,23 +93,27 @@ impl Cluster {
     }
 
     /// Returns the data repo the cluster sits in.
+    #[must_use]
     pub fn repo(&self) -> &Path {
         &self.repo
     }
 
     /// Returns the cluster's name: its directory's, and the seed level it
     /// derives.
+    #[must_use]
     pub fn name(&self) -> &Name {
         &self.name
     }
 
     /// Returns the cluster directory itself.
+    #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// Returns where the cluster's lock is written, the path a verb that
     /// authors one writes to.
+    #[must_use]
     pub fn lock_path(&self) -> PathBuf {
         self.dir.join(LOCK)
     }
@@ -108,6 +122,7 @@ impl Cluster {
     ///
     /// The one spelling of the layout the lock's hashes address: a verb that
     /// seals writes here, and [`Cluster::sealed`] reads.
+    #[must_use]
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
         self.dir.join(SECRETS).join(hash.to_string())
     }
@@ -126,23 +141,25 @@ impl Cluster {
     /// themselves. A substituted card that is a well-formed endpoint id
     /// verifies clean and moves no digest; only the seed holder's re-authoring
     /// derives the cards afresh and shows the substitution as a difference.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the lock does not read, [`Error::Toml`] when it is
+    /// not the grammar, [`Error::Declared`] when its relations do not hold,
+    /// [`Error::Verify`] when the tree authors another lock, and
+    /// [`Error::Blob`] when a blob it names is not committed at its address.
     pub fn lock(&self) -> Result<Lock> {
         let path = self.lock_path();
-        let committed = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
-        let lock = Lock::parse(&committed).with_context(|| path.display().to_string())?;
+        let committed = fs_err::read_to_string(&path)?;
+        let lock = Lock::parse(&path, &committed)?;
         if Lock::build(self, lock.to_resolutions())? != lock {
-            bail!(
-                "{} is not the lock this declaration and tree author",
-                path.display()
-            );
+            return Err(Error::Verify { path });
         }
         // The bytes, not the plaintext: opening a blob needs a seed and
         // verification has none by design, so the address is the whole check.
         for secret in lock.secrets() {
-            for (host, hash) in &secret.sealed {
-                self.sealed(*hash)
-                    .with_context(|| format!("the lock seals `{}` for `{host}`", secret.src))?;
+            for hash in secret.sealed.values() {
+                self.sealed(*hash)?;
             }
         }
         Ok(lock)
@@ -153,16 +170,21 @@ impl Cluster {
     /// The bytes are held to the address, so a blob that travelled or was
     /// edited is a refusal here. This is the one public reading of sealed
     /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when no blob is committed at the address, and
+    /// [`Error::Blob`] when the bytes there hash to another.
     pub fn sealed(&self, hash: Hash) -> Result<Vec<u8>> {
         let path = self.secret_path(hash);
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("no blob is committed at {}", path.display()))?;
+        let bytes = fs_err::read(&path)?;
         let found = Hash::new(&bytes);
         if found != hash {
-            bail!(
-                "expected the blob at {} to hash to {hash}, found {found}",
-                path.display()
-            );
+            return Err(Error::Blob {
+                path,
+                expected: hash,
+                found,
+            });
         }
         Ok(bytes)
     }
@@ -176,6 +198,11 @@ impl Cluster {
     /// verified, neither refusal below can fire: the walk derives
     /// `[[secrets]]` from the same placements the spec renders, and validation
     /// holds every seal to its audience exactly.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when the lock seals no such file, or seals it for
+    /// other hosts, and whatever [`Cluster::sealed`] refuses with.
     pub fn sealed_for(&self, lock: &Lock, host: &Name) -> Result<Vec<(String, Vec<u8>)>> {
         let spec = lock.spec(host)?;
         spec.files
@@ -186,11 +213,10 @@ impl Cluster {
                     .secrets()
                     .iter()
                     .find(|secret| secret.src == file.src)
-                    .with_context(|| format!("the lock seals no `{}`", file.src))?;
-                let hash = *sealed
-                    .sealed
-                    .get(host)
-                    .with_context(|| format!("`{}` is not sealed for `{host}`", file.src))?;
+                    .ok_or_else(|| Error::declared(format!("the lock seals no `{}`", file.src)))?;
+                let hash = *sealed.sealed.get(host).ok_or_else(|| {
+                    Error::declared(format!("`{}` is not sealed for `{host}`", file.src))
+                })?;
                 Ok((file.path.clone(), self.sealed(hash)?))
             })
             .collect()
@@ -200,6 +226,10 @@ impl Cluster {
     ///
     /// Pure in the declaration and the path, so it answers for a file being
     /// sealed for the first time, before any lock has walked it.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading the declaration refuses with.
     pub fn audience(&self, src: &str) -> Result<BTreeSet<Name>> {
         let manifest = self.manifest()?;
         Ok(manifest

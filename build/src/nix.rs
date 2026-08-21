@@ -5,10 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use lock::Rev;
 use proc::{Item, Stream};
 use serde::Serialize;
+
+use crate::error::{Error, Result};
 use tokio::sync::mpsc::Sender;
 
 use crate::Artifact;
@@ -31,10 +32,9 @@ pub(crate) struct Expressions(tempfile::TempDir);
 impl Expressions {
     /// Writes the embedded expressions out.
     pub(crate) fn open() -> Result<Self> {
-        let dir = tempfile::tempdir().context("a directory for the nix expressions")?;
+        let dir = tempfile::tempdir()?;
         for (name, source) in EXPRESSIONS {
-            std::fs::write(dir.path().join(name), source)
-                .with_context(|| format!("writing the expression {name}"))?;
+            fs_err::write(dir.path().join(name), source)?;
         }
         Ok(Expressions(dir))
     }
@@ -53,8 +53,8 @@ impl Expressions {
     /// are the fields of one struct.
     pub(crate) fn document(&self, name: &str, args: &impl Serialize) -> Result<PathBuf> {
         let path = self.at(name);
-        let json = serde_json::to_vec(args).context("rendering the arguments")?;
-        std::fs::write(&path, json).with_context(|| format!("writing the argument {name}"))?;
+        let json = serde_json::to_vec(args)?;
+        fs_err::write(&path, json)?;
         Ok(path)
     }
 }
@@ -124,6 +124,11 @@ impl Options {
 
     /// Returns the flake reference the composition evaluates belmont from,
     /// held to the revision [`Options::belmont`] names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`](crate::Error::Declared) when `BELMONT_FLAKE` names
+    /// a path flake, which no revision holds.
     pub fn flake(&self) -> Result<String> {
         match &self.belmont {
             Some(rev) => pinned(&source(), rev),
@@ -170,10 +175,10 @@ pub(crate) fn source() -> String {
 /// it.
 fn pinned(source: &str, rev: &Rev) -> Result<String> {
     if source.starts_with("path:") {
-        bail!(
+        return Err(Error::declared(format!(
             "expected BELMONT_FLAKE to name a git flake reference, found the path flake \
              `{source}`"
-        );
+        )));
     }
     let (base, query) = source.split_once('?').unwrap_or((source, ""));
     let mut params: Vec<String> = query
@@ -236,21 +241,20 @@ pub(crate) async fn realise(options: &Options, expr: &str) -> Result<Artifact> {
         // proc's own refusal: the command line it ran and the whole of what
         // the run wrote, in the one spelling every subprocess fails under.
         Some(status) => {
-            return Err(proc::Error::Exit {
-                command: run.command().to_owned(),
-                status,
-                stderr: words.join("\n").into_bytes(),
-            }
-            .into());
+            return Err(run.exited(status, words.join("\n").into_bytes()).into());
         }
-        None => bail!("expected an exit status from `nix build`, found none"),
+        None => {
+            return Err(Error::realised(
+                "expected an exit status from `nix build`, found none",
+            ));
+        }
     }
     match printed.as_slice() {
         [path] => Ok(Artifact::new(PathBuf::from(path))),
-        paths => bail!(
+        paths => Err(Error::realised(format!(
             "expected one store path from `nix build`, found {}",
             paths.len()
-        ),
+        ))),
     }
 }
 
@@ -263,7 +267,7 @@ mod tests {
         let expressions = Expressions::open().unwrap();
         for (name, source) in EXPRESSIONS {
             assert_eq!(
-                std::fs::read_to_string(expressions.at(name)).unwrap(),
+                fs_err::read_to_string(expressions.at(name)).unwrap(),
                 source
             );
         }

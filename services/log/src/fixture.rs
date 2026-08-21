@@ -36,6 +36,7 @@ impl Broker {
     ///
     /// Panics unless `IGGY_SERVER` names a broker binary that binds its port
     /// within [`BIND_TIMEOUT`].
+    #[must_use]
     pub fn start() -> Self {
         let account = Self::account();
         let machine = protocol::Machine::declared();

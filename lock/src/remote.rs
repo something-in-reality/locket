@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
 use gix::protocol::transport::client::TransportWithoutIO;
 use gix::protocol::transport::client::blocking_io::{connect, http};
 use serde::Deserialize;
 
+use crate::error::{Error, Result};
 use crate::{Cluster, Rev};
 
 /// The ref a remote's default branch is advertised under.
@@ -66,6 +66,7 @@ impl Remote {
     }
 
     /// Returns the url, as the declaration wrote it.
+    #[must_use]
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -74,15 +75,20 @@ impl Remote {
     ///
     /// One `ls-refs` for one ref: the probe a builder repeats, transferring no
     /// objects.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Remote`] when the url does not dial, does not answer, or
+    /// advertises no `HEAD`, and [`Error::Value`] when what it advertises is
+    /// no revision.
     pub fn head(&self) -> Result<Rev> {
+        let refused = |source: Box<dyn std::error::Error + Send + Sync>| Error::Remote {
+            url: self.url.clone(),
+            source,
+        };
         let mut transport = connect::connect(self.url.as_str(), connect::Options::default())
-            .with_context(|| {
-                format!("expected a git url this host can dial, found {}", self.url)
-            })?;
-        transport
-            .configure(&bounds())
-            .map_err(|e| anyhow!("{e}"))
-            .with_context(|| format!("bounding the ref listing of {}", self.url))?;
+            .map_err(|e| refused(Box::new(e)))?;
+        transport.configure(&bounds()).map_err(&refused)?;
         let handshake = gix::protocol::handshake(
             &mut transport,
             gix::protocol::transport::Service::UploadPack,
@@ -90,7 +96,7 @@ impl Remote {
             Vec::new(),
             &mut gix::progress::Discard,
         )
-        .with_context(|| listing(&self.url))?;
+        .map_err(|e| refused(Box::new(e)))?;
 
         // Version 1 advertises every ref in the handshake; version 2 asks for
         // the one ref wanted.
@@ -105,7 +111,7 @@ impl Remote {
                 ("agent", Some(gix::protocol::agent(AGENT))),
             )
             .invoke_blocking(&mut transport, &mut gix::progress::Discard, false)
-            .with_context(|| listing(&self.url))?
+            .map_err(|e| refused(Box::new(e)))?
         };
 
         refs.iter()
@@ -113,7 +119,7 @@ impl Remote {
                 (name, Some(object), _) if name == HEAD => Some(object.to_string()),
                 _ => None,
             })
-            .with_context(|| format!("expected {HEAD} on {}, found none", self.url))?
+            .ok_or_else(|| refused(format!("expected {HEAD}, found none").into()))?
             .parse()
     }
 
@@ -121,6 +127,12 @@ impl Remote {
     ///
     /// The fetcher content-addresses the tree into the nix store, so the
     /// clusters are opened over bytes that cannot move under them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`] when the fetcher does not run or refuses the revision,
+    /// [`Error::Json`] when it prints something else, and whatever
+    /// [`Cluster::all`] refuses with over the fetched tree.
     pub fn fetch(&self, rev: &Rev) -> Result<Vec<Cluster>> {
         Cluster::all(&self.prefetch(rev)?)
     }
@@ -135,11 +147,10 @@ impl Remote {
         }
 
         let flakeref = format!("{GIT}{}?rev={rev}", self.url);
-        let printed = nix(&["flake", "prefetch", "--json", &flakeref])
-            .with_context(|| format!("fetching {flakeref} with `nix flake prefetch`"))?;
-        let prefetched: Prefetched = serde_json::from_slice(&printed).with_context(|| {
-            format!("reading what `nix flake prefetch --json {flakeref}` printed")
-        })?;
+        let printed = proc::Command::new("nix")
+            .args(["flake", "prefetch", "--json", &flakeref])
+            .output_blocking(PREFETCH)?;
+        let prefetched: Prefetched = serde_json::from_slice(&printed)?;
         Ok(prefetched.store_path)
     }
 }
@@ -166,32 +177,6 @@ fn bounds() -> http::Options {
         }))),
         ..Default::default()
     }
-}
-
-/// Returns the refusal a failed ref listing carries, in the one spelling both
-/// the handshake and the `ls-refs` command report under.
-fn listing(url: &str) -> String {
-    format!("expected a git repository this host may read at {url}, found none")
-}
-
-/// Runs `nix` with `args` under [`PREFETCH`] and returns its stdout.
-///
-/// The crate's one subprocess of its own. gix runs `git credential fill`
-/// through its credential helper on an authenticated remote.
-fn nix(args: &[&str]) -> Result<Vec<u8>> {
-    proc::Command::new("nix")
-        .args(args)
-        .output_blocking(PREFETCH)
-        .map_err(|e| match e {
-            // Absence of the fetcher is a refusal of its own; every other is
-            // nix's own words.
-            proc::Error::Spawn { .. } => {
-                anyhow::Error::new(e).context("the fetcher is nix, and this host holds none")
-            }
-            e @ (proc::Error::Exit { .. }
-            | proc::Error::Io { .. }
-            | proc::Error::Timeout { .. }) => anyhow::Error::new(e),
-        })
 }
 
 #[cfg(test)]

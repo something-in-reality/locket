@@ -14,7 +14,7 @@
 //! use belmont_log::{At, Fold, Log};
 //! use protocol::Event;
 //!
-//! # async fn read(at: At) -> anyhow::Result<()> {
+//! # async fn read(at: At) -> belmont_log::Result<()> {
 //! let log = Log::open(at).await?;
 //! let seen = Fold::new(Vec::new())
 //!     .on::<Event>(|seen: &mut Vec<Event>, record| seen.push(record.payload))
@@ -27,6 +27,7 @@
 
 mod bridge;
 mod client;
+mod error;
 #[cfg(feature = "fixture")]
 pub mod fixture;
 mod fold;
@@ -34,4 +35,5 @@ mod mesh;
 
 pub use bridge::Bridge;
 pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM};
+pub use error::{Error, Result};
 pub use fold::{Fold, Latest, Trigger};

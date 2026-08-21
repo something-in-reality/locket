@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use build::{Build, Category, Options};
 use futures_util::future::BoxFuture;
 use identity::Name;
@@ -17,6 +16,8 @@ use tokio::sync::mpsc::Sender;
 use tokio::task::block_in_place;
 use tracing::trace;
 
+use crate::error::{Error, Result};
+
 /// One revision, resolved: the revision itself, the cluster its tree declares
 /// and the lock that tree verifies to.
 ///
@@ -25,20 +26,6 @@ pub(crate) struct Resolved {
     pub(crate) rev: Rev,
     pub(crate) cluster: Cluster,
     pub(crate) lock: Lock,
-}
-
-/// Why a revision did not resolve.
-///
-/// The two halves are paced differently. A fetch reaches the network, nix and
-/// a store write, so a failure there says nothing about the declaration and
-/// the next tick fetches again. A declaration that names no such cluster, or
-/// whose lock does not verify, is broken until the repo moves.
-#[derive(Debug)]
-pub(crate) enum Unresolved {
-    /// The revision's tree was not fetched.
-    Fetch(anyhow::Error),
-    /// The revision's declaration does not answer for this cluster.
-    Declaration(anyhow::Error),
 }
 
 /// What a build realised: the store path nix printed, and the root holding
@@ -56,7 +43,7 @@ pub(crate) trait Edge: Send + Sync {
 
     /// Returns this builder's cluster at `rev`, opened over the fetched tree
     /// and verified.
-    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>>;
+    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>>;
 
     /// Builds `host`'s closure, sending every item nix produces to `items` as
     /// it arrives.
@@ -104,7 +91,7 @@ impl Drop for GcRoot {
             // A build that failed leaves no link, which is the ordinary
             // release of a root that was never taken.
             if let Err(e) = std::fs::remove_file(link) {
-                trace!(link = %link.display(), error = %e, "the build root is already released");
+                trace!(link = %link.display(), error = &e as &dyn std::error::Error, "the build root is already released");
             }
         }
     }
@@ -150,23 +137,28 @@ impl Edge for Nix {
     fn head(&self) -> BoxFuture<'_, Result<Rev>> {
         // The listing blocks: `block_in_place` hands this worker's other
         // tasks to the runtime for the duration.
-        Box::pin(async move { block_in_place(|| self.remote.head()) })
+        Box::pin(async move { block_in_place(|| Ok(self.remote.head()?)) })
     }
 
-    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved, Unresolved>> {
+    fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>> {
         // The fetch runs nix and the verification walks the tree; both block,
         // so both are announced to the runtime.
         Box::pin(async move {
             block_in_place(|| {
-                let clusters = self.remote.fetch(rev).map_err(Unresolved::Fetch)?;
+                let clusters = self
+                    .remote
+                    .fetch(rev)
+                    .map_err(|e| Error::Fetch(Box::new(e)))?;
                 let cluster = clusters
                     .into_iter()
                     .find(|cluster| cluster.name() == &self.cluster)
-                    .with_context(|| {
-                        format!("expected a cluster `{}` at {rev}, found none", self.cluster)
-                    })
-                    .map_err(Unresolved::Declaration)?;
-                let lock = cluster.lock().map_err(Unresolved::Declaration)?;
+                    .ok_or_else(|| Error::Cluster {
+                        cluster: self.cluster.clone(),
+                        rev: *rev,
+                    })?;
+                let lock = cluster
+                    .lock()
+                    .map_err(|e| Error::Declaration(Box::new(e)))?;
                 Ok(Resolved {
                     rev: *rev,
                     cluster,
@@ -183,8 +175,7 @@ impl Edge for Nix {
         items: Sender<Item>,
     ) -> BoxFuture<'a, Result<Realised>> {
         Box::pin(async move {
-            std::fs::create_dir_all(&self.roots)
-                .with_context(|| format!("making the build roots at {}", self.roots.display()))?;
+            fs_err::create_dir_all(&self.roots)?;
             let (link, options) =
                 options(&self.roots, host, &at.lock, self.jobs, self.cores, items);
             // Taken before the build so a build that fails part way releases
@@ -205,7 +196,7 @@ impl Edge for Nix {
         pins: &'a mut Pins,
         toplevel: &'a Path,
     ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
-        Box::pin(async move { object::ingest::closure(&self.store, pins, toplevel).await })
+        Box::pin(async move { Ok(object::ingest::closure(&self.store, pins, toplevel).await?) })
     }
 
     fn release(&self, lock: &Lock) -> Result<()> {
@@ -242,17 +233,13 @@ fn options(
 /// A directory that does not exist yet holds no roots; the first build makes
 /// it.
 fn release(roots: &Path, lock: &Lock) -> Result<()> {
-    let entries = match std::fs::read_dir(roots) {
+    let entries = match fs_err::read_dir(roots) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("reading the build roots at {}", roots.display()));
-        }
+        Err(e) => return Err(e.into()),
     };
     for entry in entries {
-        let entry =
-            entry.with_context(|| format!("reading the build roots at {}", roots.display()))?;
+        let entry = entry?;
         let name = entry.file_name();
         if name
             .to_str()
@@ -261,8 +248,7 @@ fn release(roots: &Path, lock: &Lock) -> Result<()> {
             continue;
         }
         let link = entry.path();
-        std::fs::remove_file(&link)
-            .with_context(|| format!("releasing the build root at {}", link.display()))?;
+        fs_err::remove_file(&link)?;
     }
     Ok(())
 }

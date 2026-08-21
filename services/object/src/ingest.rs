@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use iroh_blobs::api::Error as BlobsError;
+
+use crate::error::{Error, Result};
 use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use protocol::PathInfo;
@@ -45,15 +47,15 @@ pub struct Pins {
 impl Pins {
     /// Roots every pinned blob: the records have landed, so each takes its
     /// persistent tag and the pins are released.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Blobs`] when the store does not take a
+    /// tag.
     pub async fn persist(self, store: &Store) -> Result<()> {
         for pin in &self.held {
             let blob = pin.hash();
-            store
-                .blobs
-                .tags()
-                .set(gc::root_tag(&blob), blob)
-                .await
-                .with_context(|| format!("rooting the ingested nar {blob}"))?;
+            store.blobs.tags().set(gc::root_tag(&blob), blob).await?;
         }
         Ok(())
     }
@@ -64,13 +66,13 @@ impl Pins {
 /// A sealed blob carries no narinfo and publishes no `PathInfo` of its own:
 /// the `Deploy` naming its destination is the record, so the pin is what holds
 /// the bytes until that Deploy is on the log.
+///
+/// # Errors
+///
+/// [`Error::Blobs`] when the store does not take the
+/// bytes.
 pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Hash> {
-    let held = store
-        .blobs
-        .add_bytes(bytes)
-        .temp_tag()
-        .await
-        .context("ingesting a sealed blob")?;
+    let held = store.blobs.add_bytes(bytes).temp_tag().await?;
     let blob = held.hash();
     pins.held.push(held);
     Ok(blob)
@@ -91,33 +93,42 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
 /// Panics if the index lock was poisoned by a panicking fold handler, or
 /// outside a multi-threaded tokio runtime, whose blocking pool the two nix
 /// queries run on.
+///
+/// # Errors
+///
+/// [`Error::Nix`] when a query refuses or prints something
+/// this host does not read, [`Error::Record`] when a
+/// path names no store hash, and [`Error::Blobs`] when
+/// the store does not take a nar.
 pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut path_infos = Vec::new();
     for (path, info) in paths {
-        let store_hash =
-            index::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
+        let store_hash = index::store_hash(&path)
+            .ok_or_else(|| Error::record(format!("`{path}` carries no store hash")))?;
         let indexed = store.index.read().expect("index lock").blob(&store_hash);
         let blob = match indexed {
-            Some(blob) if store.blobs.blobs().has(blob).await? => {
+            Some(blob)
+                if store
+                    .blobs
+                    .blobs()
+                    .has(blob)
+                    .await
+                    .map_err(BlobsError::from)? =>
+            {
                 pins.held.push(
                     store
                         .blobs
                         .tags()
                         .temp_tag(blob)
                         .await
-                        .with_context(|| format!("pinning the held nar of {path}"))?,
+                        .map_err(BlobsError::from)?,
                 );
                 blob
             }
             _ => {
                 let nar = tokio::task::block_in_place(|| dump(&path))?;
-                let held = store
-                    .blobs
-                    .add_bytes(nar)
-                    .temp_tag()
-                    .await
-                    .with_context(|| format!("ingesting the nar of {path}"))?;
+                let held = store.blobs.add_bytes(nar).temp_tag().await?;
                 let blob = held.hash();
                 pins.held.push(held);
                 blob
@@ -147,12 +158,14 @@ fn path_info(toplevel: &Path) -> Result<BTreeMap<String, Info>> {
         .args(["path-info", "--recursive", "--json"])
         .arg(toplevel)
         .stderr(Stdio::inherit())
-        .output()
-        .context("running nix path-info")?;
+        .output()?;
     if !out.status.success() {
-        bail!("`nix path-info` exited with {}", out.status);
+        return Err(Error::nix(format!(
+            "`nix path-info` exited with {}",
+            out.status
+        )));
     }
-    serde_json::from_slice(&out.stdout).context("parsing nix path-info output")
+    Ok(serde_json::from_slice(&out.stdout)?)
 }
 
 /// Returns one path's NAR bytes, from the classic stable interface.
@@ -160,10 +173,12 @@ fn dump(path: &str) -> Result<Vec<u8>> {
     let out = Command::new("nix-store")
         .args(["--dump", path])
         .stderr(Stdio::inherit())
-        .output()
-        .with_context(|| format!("running nix-store --dump {path}"))?;
+        .output()?;
     if !out.status.success() {
-        bail!("`nix-store --dump {path}` exited with {}", out.status);
+        return Err(Error::nix(format!(
+            "`nix-store --dump {path}` exited with {}",
+            out.status
+        )));
     }
     Ok(out.stdout)
 }
@@ -172,5 +187,5 @@ fn dump(path: &str) -> Result<Vec<u8>> {
 fn base_name(path: &str) -> Result<String> {
     path.strip_prefix("/nix/store/")
         .map(str::to_string)
-        .with_context(|| format!("`{path}` is not a /nix/store path"))
+        .ok_or_else(|| Error::record(format!("`{path}` is not a /nix/store path")))
 }

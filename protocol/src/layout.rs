@@ -42,6 +42,7 @@ pub enum Format {
 
 impl Label {
     /// Returns the label as repart writes it and the GPT entry names it.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Label::Esp => "esp",
@@ -52,6 +53,7 @@ impl Label {
 
 impl Format {
     /// Returns the filesystem as repart and mkfs name it.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Format::Vfat => "vfat",
@@ -155,6 +157,7 @@ impl Layout {
     }
 
     /// Returns the section labelled `label`, when the layout carries one.
+    #[must_use]
     pub fn partition(&self, label: Label) -> Option<&Partition> {
         self.partitions.values().find(|p| p.label == label)
     }

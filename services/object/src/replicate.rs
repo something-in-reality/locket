@@ -8,7 +8,9 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use iroh_blobs::api::Error as BlobsError;
+
+use crate::error::{Error, Result};
 use belmont_log::Published;
 use iroh_blobs::Hash;
 use mesh::{Endpoint, EndpointAddr};
@@ -46,7 +48,10 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
             continue;
         }
         if let Err(e) = sync(&store, &endpoint, &peers).await {
-            warn!(error = format!("{e:#}"), "replication pass failed");
+            warn!(
+                error = &e as &dyn std::error::Error,
+                "replication pass failed"
+            );
         }
     }
 }
@@ -65,6 +70,12 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
 /// # Panics
 ///
 /// Panics if the index lock was poisoned by a panicking fold handler.
+///
+/// # Errors
+///
+/// [`Error::Blobs`] when the store does not answer, and
+/// [`Error::Peers`] when the topology names no other
+/// object host.
 pub async fn sync(
     store: &Store,
     endpoint: &Endpoint,
@@ -99,12 +110,16 @@ pub async fn sync(
             info!("this host is no longer an object host; the pass ends here");
             break;
         }
-        if store.blobs.blobs().has(blob).await? {
+        if store
+            .blobs
+            .blobs()
+            .has(blob)
+            .await
+            .map_err(BlobsError::from)?
+        {
             continue;
         }
-        let mut outcome = Err(anyhow!(
-            "the topology names no other object host to pull from"
-        ));
+        let mut outcome = Err(Error::Peers);
         for peer in peers.others() {
             outcome = fetch(store, endpoint, peer, blob).await;
             if outcome.is_ok() {
@@ -116,7 +131,9 @@ pub async fn sync(
                 fetched += 1;
                 info!(blob = %blob, "replicated");
             }
-            Err(e) => warn!(blob = %blob, error = format!("{e:#}"), "no peer served the blob"),
+            Err(e) => {
+                warn!(blob = %blob, error = &e as &dyn std::error::Error, "no peer served the blob");
+            }
         }
     }
     Ok(fetched)
@@ -136,29 +153,24 @@ async fn fetch(store: &Store, endpoint: &Endpoint, peer: &EndpointAddr, blob: Ha
         .tags()
         .temp_tag(blob)
         .await
-        .context("pinning the blob for the fetch")?;
+        .map_err(BlobsError::from)?;
     let pull = async {
         let connection = endpoint
             .connect(peer.clone(), ALPN)
             .await
-            .context("dialing the object host")?;
+            .map_err(Error::peer(peer.id))?;
         store
             .blobs
             .remote()
             .fetch(connection, blob)
             .await
-            .context("fetching over the mesh")
+            .map_err(Error::peer(peer.id))
     };
     tokio::time::timeout(crate::FETCH, pull)
         .await
-        .map_err(|_| anyhow!("no {blob} from {} within {:?}", peer.id, crate::FETCH))??;
+        .map_err(Error::peer(peer.id))??;
     // An object host's copy is a rooted ref the moment it lands: persist the
     // tag now rather than wait for the next sweep's reconcile.
-    store
-        .blobs
-        .tags()
-        .set(gc::root_tag(&blob), blob)
-        .await
-        .context("tagging the replica")?;
+    store.blobs.tags().set(gc::root_tag(&blob), blob).await?;
     Ok(())
 }

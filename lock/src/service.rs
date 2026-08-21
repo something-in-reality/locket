@@ -26,6 +26,7 @@ impl Service {
     pub const ALL: [Service; 3] = [Service::Log, Service::Object, Service::Builder];
 
     /// Returns the service's name, as the declaration and the lock spell it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Service::Log => "log",
@@ -70,6 +71,7 @@ pub struct Services {
 impl Services {
     /// Returns the hosts a service runs on, or `None` where the cluster does
     /// not run it.
+    #[must_use]
     pub fn hosts(&self, service: Service) -> Option<&[Name]> {
         match service {
             Service::Log => self.log.as_ref().map(|s| s.hosts.as_slice()),

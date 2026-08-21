@@ -6,10 +6,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use anyhow::{Result, bail};
 use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{Error, Result};
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of an absolute placement, and the name
@@ -27,26 +27,36 @@ pub struct UserName(RootName);
 
 impl UserName {
     /// Returns the user's name as the declaration spells it.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 }
 
 impl TryFrom<String> for UserName {
-    type Error = anyhow::Error;
+    type Error = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the name is no selection name, or is `root`.
     fn try_from(s: String) -> Result<Self> {
         let name = RootName::try_from(s)?;
         if name.as_str() == ROOT {
-            bail!("expected a user name, found `{ROOT}`");
+            return Err(Error::Value {
+                expected: "a user name",
+                found: ROOT.to_owned(),
+            });
         }
         Ok(UserName(name))
     }
 }
 
 impl std::str::FromStr for UserName {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the name is no selection name, or is `root`.
     fn from_str(s: &str) -> Result<Self> {
         UserName::try_from(s.to_owned())
     }
@@ -202,12 +212,18 @@ pub enum Provider {
 const GCP: &str = "gcp";
 
 impl std::str::FromStr for Provider {
-    type Err = anyhow::Error;
+    type Err = Error;
 
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the name is no provider belmont names.
     fn from_str(name: &str) -> Result<Self> {
         match name {
             GCP => Ok(Provider::Gcp),
-            other => anyhow::bail!("expected cloud `{GCP}`, found `{other}`"),
+            other => Err(Error::Value {
+                expected: "cloud `gcp`",
+                found: other.to_owned(),
+            }),
         }
     }
 }
