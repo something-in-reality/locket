@@ -1,7 +1,7 @@
 //! The rewrap: one plaintext to one blob per host in its audience, each
 //! sealed under that host's own derived key with the secret's `src` as
-//! associated data. Pure in the seed, the source, the audience and the bytes —
-//! reading the intake and committing the blobs belong to the verb that calls
+//! associated data. Pure in the seed, the source, the audience and the bytes.
+//! Reading the intake and committing the blobs belong to the verb that calls
 //! this.
 
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ impl Blob {
         &self.bytes
     }
 
-    /// Returns the sealed bytes, consuming the blob — what a verb commits and
+    /// Returns the sealed bytes, consuming the blob: what a verb commits and
     /// what the cache writes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
@@ -53,7 +53,7 @@ impl AsRef<[u8]> for Blob {
 }
 
 /// Seals `plaintext` for every host in `audience`, each under the key its own
-/// seed derives, each authenticating `src` — the tree path the lock records for
+/// seed derives, each authenticating `src`, the tree path the lock records for
 /// the secret.
 ///
 /// One blob, one opener: no blob names its audience, a host that was not sealed
@@ -92,8 +92,6 @@ mod tests {
         BTreeSet::from([name("dev-3"), name("local-server")])
     }
 
-    /// The rewrap is the audience: one blob per host, each opening with that
-    /// host's seed and with no other in the cluster.
     #[test]
     fn each_host_opens_its_own_blob() {
         let cluster = Seed::<identity::Cluster>::generate();
@@ -120,10 +118,10 @@ mod tests {
         }
     }
 
-    /// A sibling cluster derives none of these keys, so a blob sealed in one
-    /// cluster is unreachable from another — structurally, not by policy.
+    // A sibling cluster derives none of these keys, so a blob sealed in one
+    // cluster is unreachable from another. That is structural, not policy.
     #[test]
-    fn a_sibling_cluster_opens_nothing() {
+    fn sibling_cluster_opens_nothing() {
         let root = Seed::<identity::Root>::generate();
         let blobs = rewrap(&root.child(&name("dev")), SRC, &audience(), b"hunter2");
         let sibling = root.child(&name("prod"));
@@ -139,11 +137,10 @@ mod tests {
         }
     }
 
-    /// A blob addresses its own bytes, and two rewraps of one secret are one
-    /// address per host — the seal is deterministic, so a re-author holds the
-    /// committed blobs and the lock's hashes still.
+    // The seal is deterministic, so a re-author holds the committed blobs and
+    // the lock's hashes still.
     #[test]
-    fn a_blob_addresses_its_bytes() {
+    fn blob_addresses_its_bytes() {
         let cluster = Seed::<identity::Cluster>::generate();
         let one = rewrap(&cluster, SRC, &audience(), b"hunter2");
         let two = rewrap(&cluster, SRC, &audience(), b"hunter2");
@@ -153,10 +150,8 @@ mod tests {
         }
     }
 
-    /// An empty audience is an empty rewrap: a secret no host carries has no
-    /// blob to commit.
     #[test]
-    fn an_unplaced_secret_rewraps_to_nothing() {
+    fn unplaced_secret_rewraps_to_nothing() {
         let cluster = Seed::<identity::Cluster>::generate();
         assert!(rewrap(&cluster, SRC, &BTreeSet::new(), b"hunter2").is_empty());
     }

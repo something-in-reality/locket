@@ -1,7 +1,7 @@
 //! The index: the path-info and event topics folded into what the service
-//! knows. Every derived question — a narinfo, the rooted set, grace, a deploy
-//! still awaiting its facts — is a query over this state, never a transition,
-//! so any replay order converges.
+//! knows. Every derived question is a query over this state, never a
+//! transition, so any replay order converges: a narinfo, the rooted set,
+//! grace, or a deploy still awaiting its facts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
@@ -17,8 +17,10 @@ use tracing::{trace, warn};
 /// The folded state, shared with the cache and the follow loops.
 pub type Index = Arc<RwLock<State>>;
 
-/// This reader's name at the broker. The fold commits no position — its
-/// recovery is the replay — so the name only has to be its own.
+/// This reader's name at the broker.
+///
+/// The fold commits no position and recovers by replay, so the name only has to
+/// be its own.
 const CONSUMER: &str = "object";
 
 /// What the two topics fold to: the newest fact per store path, and every
@@ -27,15 +29,17 @@ const CONSUMER: &str = "object";
 pub struct State {
     /// The path-info topic by store hash, newest fact per hash.
     facts: HashMap<String, Latest<Fact>>,
-    /// Every Deploy per host endpoint, keyed by log offset — the newest
-    /// roots, the rest are supersession history the grace window reads.
+    /// Every Deploy per host endpoint, keyed by log offset.
+    ///
+    /// The newest roots, and the rest are supersession history the grace window
+    /// reads.
     deploys: BTreeMap<EndpointId, BTreeMap<u64, Target>>,
 }
 
 #[derive(Debug, PartialEq)]
 struct Fact {
     info: PathInfo,
-    /// Its publication time on the log (μs) — a rebuild refreshes the expiry
+    /// Its publication time on the log (μs). A rebuild refreshes the expiry
     /// window of a never-deployed path.
     ts: u64,
 }
@@ -55,9 +59,10 @@ pub struct Liveness {
     /// Unrooted store hashes still inside the grace window, with the fact
     /// time (μs) their protection ends.
     pub grace: BTreeMap<String, u64>,
-    /// Deploys naming paths whose facts have not arrived: re-resolved on
-    /// every derivation as facts land, never dropped. A sweep that sees one
-    /// aborts — the rooted set is not fully known.
+    /// Deploys naming paths whose facts have not arrived: re-resolved on every
+    /// derivation as facts land, never dropped.
+    ///
+    /// A sweep that sees one aborts, because the rooted set is not fully known.
     pub held: Vec<Held>,
 }
 
@@ -73,8 +78,9 @@ pub struct Held {
 }
 
 impl Liveness {
-    /// Holds `hash` to `deadline` — the one merge rule for the grace map: a
-    /// hash reached by several routes keeps the latest deadline any of them
+    /// Holds `hash` to `deadline`, the one merge rule for the grace map.
+    ///
+    /// A hash reached by several routes keeps the latest deadline any of them
     /// asks for.
     fn hold(&mut self, hash: String, deadline: u64) {
         let slot = self.grace.entry(hash).or_default();
@@ -86,8 +92,8 @@ impl State {
     /// Folds one path fact in, keyed by store hash: the newest wins whole.
     ///
     /// The store hash fixes the path's content but not the rest of its
-    /// narinfo — two ingests of one path can differ in the `Sig` lines the
-    /// upstream cache supplied — so the fold serves what the latest ingest
+    /// narinfo, because two ingests of one path can differ in the `Sig` lines
+    /// the upstream cache supplied, so the fold serves what the latest ingest
     /// read rather than what the first one did.
     fn fact(&mut self, info: PathInfo, offset: u64, ts: u64) {
         self.facts
@@ -115,7 +121,7 @@ impl State {
             .map(|fact| &fact.info)
     }
 
-    /// Returns every blob a fact names — the blobs this fold is entitled to
+    /// Returns every blob a fact names: the blobs this fold is entitled to
     /// judge.
     ///
     /// A blob outside it is one the log has said nothing about, which a
@@ -131,18 +137,18 @@ impl State {
     /// it keeps besides.
     ///
     /// Read at a time past every deadline with no window open, because no
-    /// clock enters rooting — fact time decides it.
+    /// clock enters rooting: fact time decides it.
     pub fn rooted(&self) -> BTreeSet<String> {
         self.liveness(0, u64::MAX).rooted
     }
 
-    /// Derives liveness: the newest Deploy per host roots its closure — the
+    /// Derives liveness: the newest Deploy per host roots its closure, the
     /// transitive closure over the references graph.
     ///
     /// A superseded closure stays in grace until `grace` (μs) after the fact
     /// time of the deploy that superseded it; a never-deployed path until
     /// `grace` after its newest publication. All comparisons are fact-time
-    /// against fact-time; `now` enters only to ask "has grace elapsed" — the
+    /// against fact-time; `now` enters only to ask "has grace elapsed", the
     /// caller's one honest clock read.
     pub fn liveness(&self, grace: u64, now: u64) -> Liveness {
         let mut live = Liveness::default();
@@ -235,7 +241,7 @@ pub fn store_hash(name: &str) -> Option<String> {
     }
 }
 
-/// Returns the blob a fact's ref names — the one reading of `blob_hash`,
+/// Returns the blob a fact's ref names: the one reading of `blob_hash`,
 /// which is a bare string off the wire.
 ///
 /// `Hash::from_str` decodes into a fixed 32-byte buffer and its decoder
@@ -302,8 +308,10 @@ pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
         .await
 }
 
-/// Returns a bounded replay into an index of its own — the read GC marks
-/// against, so a sweep never judges a live fold caught mid-batch.
+/// Returns a bounded replay into an index of its own.
+///
+/// The read GC marks against, so a sweep never judges a live fold caught
+/// mid-batch.
 pub(crate) async fn replay(log: &Log) -> Result<Index> {
     reduce(Index::default()).replay(log).await
 }
@@ -350,12 +358,12 @@ mod tests {
             .collect()
     }
 
-    /// A blob ref is a bare string a publisher chose, and the decoder behind
-    /// `Hash::from_str` panics on a length it cannot fill: every reading of
-    /// one goes through the guard, which returns an error the caller can
-    /// skip and log.
+    // A blob ref is a bare string a publisher chose, and the decoder behind
+    // `Hash::from_str` panics on a length it cannot fill. Every reading of one
+    // goes through the guard, which returns an error the caller can skip and
+    // log.
     #[test]
-    fn a_blob_ref_of_any_length_is_an_error_and_never_a_panic() {
+    fn blob_ref_of_any_length_is_an_error_and_never_a_panic() {
         let blob = Hash::new(b"nar bytes");
         assert_eq!(blob_ref(&blob.to_string()).unwrap(), blob);
         for wrong in ["", "not a blob ref", &"f".repeat(63), &"f".repeat(65)] {
@@ -366,10 +374,10 @@ mod tests {
         assert!(blob_ref(&"z".repeat(64)).is_err());
     }
 
-    /// 1 → 2 → 3 with 4 beside them, deployed at 1: the deploy roots the
-    /// whole references closure; the bystander only has fact-time grace.
+    // 1 to 2 to 3 with 4 beside them, deployed at 1. The deploy roots the whole
+    // references closure and the bystander only has fact-time grace.
     #[test]
-    fn the_newest_deploy_roots_the_references_closure() {
+    fn newest_deploy_roots_the_references_closure() {
         let mut state = State::default();
         state.fact(fact(1, &[2]), 0, 100);
         state.fact(fact(2, &[3, 2]), 1, 100);
@@ -383,10 +391,8 @@ mod tests {
         assert_eq!(live.grace, BTreeMap::from([(hash(4), 100 + GRACE)]));
     }
 
-    /// Rootedness is the rule, so it reads without a clock and without a
-    /// window: the same set the grace read roots, and nothing else.
     #[test]
-    fn the_rooted_set_needs_no_clock_and_no_window() {
+    fn rooted_set_needs_no_clock_and_no_window() {
         let mut state = State::default();
         state.fact(fact(1, &[2]), 0, 100);
         state.fact(fact(2, &[]), 1, 100);
@@ -397,11 +403,10 @@ mod tests {
         assert!(!state.rooted().contains(&hash(4)));
     }
 
-    /// Supersession unroots into grace — the deadline is the superseding
-    /// deploy's fact time plus the window — and a path the new closure still
-    /// references stays rooted.
+    // The grace deadline is the superseding deploy's fact time plus the window,
+    // and a path the new closure still references stays rooted.
     #[test]
-    fn a_superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
+    fn superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
         let mut state = State::default();
         state.fact(fact(1, &[2]), 0, 100);
         state.fact(fact(2, &[]), 1, 100);
@@ -420,17 +425,15 @@ mod tests {
         assert_eq!(rooted(&live), vec![2, 5]);
         assert!(live.grace.is_empty());
 
-        // And with no window at all — every host's rule — supersession
+        // And with no window at all, which is every host's rule, supersession
         // releases the path the moment it is superseded.
         let live = state.liveness(0, 3000);
         assert_eq!(rooted(&live), vec![2, 5]);
         assert!(live.grace.is_empty());
     }
 
-    /// A deploy whose facts haven't arrived is held — never dropped — and
-    /// resolves by itself once the facts land.
     #[test]
-    fn a_held_deploy_resolves_as_facts_arrive() {
+    fn held_deploy_resolves_as_facts_arrive() {
         let mut state = State::default();
         state.deploy(endpoint(b'a'), path(1), 0, 200);
         state.fact(fact(1, &[2]), 0, 100);
@@ -452,10 +455,8 @@ mod tests {
         assert_eq!(rooted(&live), vec![1, 2]);
     }
 
-    /// A never-deployed fact expires `grace` after its newest publication;
-    /// re-publication refreshes the window.
     #[test]
-    fn a_never_deployed_fact_expires_after_grace_and_republication_refreshes() {
+    fn never_deployed_fact_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
         state.fact(fact(4, &[]), 0, 100);
         assert!(state.liveness(GRACE, 101 + GRACE).grace.is_empty());
@@ -467,10 +468,10 @@ mod tests {
         );
     }
 
-    /// Reversed, rotated, and every event delivered twice: state and the
-    /// liveness derived from it must not notice. Every path is published
-    /// twice with differing narinfo, so the fold has two different facts per
-    /// store hash to converge on rather than one fact repeated.
+    // Reversed, rotated, and every event delivered twice: state and the
+    // liveness derived from it must not notice. Every path is published twice
+    // with differing narinfo, so the fold has two different facts per store
+    // hash to converge on rather than one fact repeated.
     #[test]
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {

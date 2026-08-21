@@ -1,4 +1,4 @@
-//! The fold: the event topic reduced to what a pass derives from — what main
+//! The fold: the event topic reduced to what a pass derives from. What main
 //! is at, what has been attempted, what each host has been told, and which
 //! revisions this builder has already refused.
 //!
@@ -25,14 +25,14 @@ const RETRY_MAX: Duration = Duration::from_hours(1);
 /// The builder's whole state, derived from the log.
 #[derive(Debug, Default)]
 pub(crate) struct State {
-    /// The newest `Head` — what main is at, as the log records it rather than
+    /// The newest `Head`: what main is at, as the log records it rather than
     /// as git last answered.
     head: Latest<Rev>,
     /// Every digest the log has a `Build` record for.
     builds: BTreeMap<Vec<u8>, Attempts>,
     /// The digest each host's newest `Deploy` names.
     instructed: BTreeMap<EndpointId, Latest<Vec<u8>>>,
-    /// The revisions already refused — a refusal is published once for a
+    /// The revisions already refused. A refusal is published once for a
     /// revision, and heals when the repo moves.
     refused: BTreeSet<Rev>,
 }
@@ -42,17 +42,21 @@ pub(crate) struct State {
 struct Attempts {
     /// The newest attempt.
     newest: Latest<Attempt>,
-    /// The offset of every attempt that ended in a failure — what the retry's
-    /// wait grows with. Keyed by offset, so the count is a function of the log
-    /// and a redelivered record folds to the count one delivery reaches.
+    /// The offset of every attempt that ended in a failure, which is what the
+    /// retry's wait grows with.
+    ///
+    /// Keyed by offset, so the count is a function of the log and a redelivered
+    /// record folds to the count one delivery reaches.
     failures: BTreeSet<u64>,
 }
 
 /// One attempt, as the log records it.
 #[derive(Debug, Clone, Copy)]
 struct Attempt {
-    /// Publication time, μs — fact time, which the retry's wait is measured
-    /// from, so a busy log cannot drive a retry early.
+    /// Publication time, μs.
+    ///
+    /// This is fact time, which the retry's wait is measured from, so a busy
+    /// log cannot drive a retry early.
     ts: u64,
     outcome: Outcome,
 }
@@ -123,7 +127,7 @@ impl State {
 
     /// Returns whether `endpoint`'s newest instruction names `digest`.
     ///
-    /// The instruction is what says a host is done — a build record with no
+    /// The instruction is what says a host is done. A build record with no
     /// instruction behind it means the ingest or the publish did not finish,
     /// and reading it as done would strand that host.
     pub(crate) fn instructed(&self, endpoint: &EndpointId, digest: &Hash) -> bool {
@@ -168,9 +172,11 @@ impl State {
         }
     }
 
-    /// Folds a fact this pass just published, ahead of the log handing it
-    /// back: the publish succeeded, so this *is* the log's newest — only its
-    /// offset is still in flight, and anything later is genuinely later.
+    /// Folds a fact this pass just published, ahead of the log handing it back:
+    /// the publish succeeded, so this is the log's newest.
+    ///
+    /// Only its offset is still in flight, and anything later is genuinely
+    /// later.
     pub(crate) fn moved(&mut self, rev: Rev) {
         let next = self.head.offset().map_or(0, |offset| offset + 1);
         self.head.observe(next, rev);
@@ -214,9 +220,11 @@ impl Attempts {
     }
 }
 
-/// Returns how long a digest waits before another attempt, μs: the first
-/// wait doubling with every failure the log records, to a ceiling — so a
-/// transient failure heals promptly and a permanent one settles into a slow
+/// Returns how long a digest waits before another attempt, μs.
+///
+/// The first wait doubling with every failure the log records, to a ceiling.
+///
+/// A transient failure heals promptly and a permanent one settles into a slow
 /// knock.
 fn wait(failures: u32) -> u64 {
     let doublings = failures.saturating_sub(1).min(u32::BITS - 1);
@@ -233,7 +241,7 @@ fn micros(duration: Duration) -> u64 {
 mod tests {
     use super::*;
 
-    /// Returns the digest of the one-byte input `n`.
+    // Returns the digest of the one-byte input `n`.
     fn digest(n: u8) -> Hash {
         Hash::of(&[n])
     }
@@ -242,8 +250,8 @@ mod tests {
         State::default()
     }
 
-    /// Folds one `Build` record in, at the offset its publication time
-    /// stands for.
+    // Folds one `Build` record in, at the offset its publication time
+    // stands for.
     fn record(state: &mut State, digest: &Hash, outcome: Outcome, ts: u64) {
         state.build(
             protocol::Build {
@@ -257,22 +265,18 @@ mod tests {
         );
     }
 
-    /// A digest the log has never recorded is work on any trigger — the
-    /// out-of-date derivation, and the whole of what makes a fresh host
-    /// build.
     #[test]
-    fn a_digest_with_no_record_is_work_on_any_trigger() {
+    fn digest_with_no_record_is_work_on_any_trigger() {
         let state = folded();
         for trigger in [Trigger::ReplayComplete, Trigger::Batch, Trigger::Tick] {
             assert!(state.due(&digest(1), trigger, 0));
         }
     }
 
-    /// A built digest is work again until an instruction names it: a crash
-    /// between the build and the Deploy would otherwise strand the host
-    /// forever, and rebuilding costs a nix store hit.
+    // A crash between the build and the Deploy would otherwise strand the host
+    // forever, and rebuilding costs a nix store hit.
     #[test]
-    fn a_built_digest_with_no_instruction_is_work_again() {
+    fn built_digest_with_no_instruction_is_work_again() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Built, 100);
         assert!(state.due(&digest(1), Trigger::Batch, 100));
@@ -283,11 +287,11 @@ mod tests {
         assert!(!state.instructed(&endpoint, &digest(2)));
     }
 
-    /// A failed digest waits: never on the batches other hosts' facts drive,
-    /// and on a paced wake only once the wait measured from the record's own
-    /// publication time has elapsed.
+    // The wait is never spent on the batches other hosts' facts drive, and a
+    // paced wake acts only once the wait measured from the record's own
+    // publication time has elapsed.
     #[test]
-    fn a_failed_digest_waits_for_a_paced_wake() {
+    fn failed_digest_waits_for_a_paced_wake() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Failed, 1_000);
 
@@ -297,21 +301,20 @@ mod tests {
         assert!(state.due(&digest(1), Trigger::ReplayComplete, 1_000 + wait(1)));
     }
 
-    /// A refused digest waits the same way: nix never ran, and the reason it
-    /// did not is as likely to heal as a failure is.
+    // nix never ran, and the reason it did not is as likely to heal as a
+    // failure is.
     #[test]
-    fn a_refused_digest_waits_the_same_way() {
+    fn refused_digest_waits_the_same_way() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Refused, 1_000);
         assert!(!state.due(&digest(1), Trigger::Tick, 1_000));
         assert!(state.due(&digest(1), Trigger::Tick, 1_000 + wait(1)));
     }
 
-    /// The wait doubles with every failure the log records and settles at the
-    /// ceiling, so a permanently broken host is a slow knock rather than a
-    /// hot loop.
+    // The wait settles at the ceiling, so a permanently broken host is a slow
+    // knock rather than a hot loop.
     #[test]
-    fn the_wait_doubles_with_every_failure() {
+    fn wait_doubles_with_every_failure() {
         assert_eq!(wait(0), micros(RETRY));
         assert_eq!(wait(1), micros(RETRY));
         assert_eq!(wait(2), 2 * micros(RETRY));
@@ -319,9 +322,9 @@ mod tests {
         assert_eq!(wait(u32::MAX), micros(RETRY_MAX));
     }
 
-    /// A newest record wins by offset whatever order it arrives in, and one
-    /// record folded twice folds to the state one delivery reaches — the wait
-    /// is a function of the log rather than of the reading.
+    // A newest record wins by offset whatever order it arrives in, and one
+    // record folded twice folds to the state one delivery reaches. The wait is
+    // a function of the log rather than of the reading.
     #[test]
     fn redelivery_and_disorder_fold_to_the_same_state() {
         let mut state = folded();
@@ -346,11 +349,10 @@ mod tests {
         }
     }
 
-    /// The publish-time fold and the replay derive one state: the failure is
-    /// counted where the log records it, so a running builder waits exactly as
-    /// long as a builder that restarted onto the same log.
+    // The failure is counted where the log records it, so a running builder
+    // waits exactly as long as a builder that restarted onto the same log.
     #[test]
-    fn a_published_attempt_folds_as_the_log_replays_it() {
+    fn published_attempt_folds_as_the_log_replays_it() {
         let mut running = folded();
         running.attempted(&digest(1), Outcome::Failed, 1_000);
         record(&mut running, &digest(1), Outcome::Failed, 1_000);
@@ -364,10 +366,8 @@ mod tests {
         }
     }
 
-    /// A refusal is published once for a revision, and the fold is what
-    /// knows it has been.
     #[test]
-    fn a_refused_revision_is_known_from_the_log() {
+    fn refused_revision_is_known_from_the_log() {
         let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let mut state = folded();
         assert!(!state.refused(&rev));
@@ -378,10 +378,8 @@ mod tests {
         assert!(state.refused(&rev));
     }
 
-    /// The newest Head wins by offset, and a Head naming no revision folds to
-    /// nothing.
     #[test]
-    fn the_head_is_the_newest_revision_the_log_records() {
+    fn head_is_the_newest_revision_the_log_records() {
         let revs: [Rev; 2] = [
             "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap(),
             "0".repeat(40).parse().unwrap(),

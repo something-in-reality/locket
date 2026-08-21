@@ -1,7 +1,7 @@
-//! build — what a cluster's declaration produces: NixOS closures, and the
-//! disk a machine with no log to read boots from. Every host of a system
-//! double boots the same generic system — one closure, one UKI naming its
-//! toplevel — and a disk differs from its sibling only in the credential it
+//! build: what a cluster's declaration produces, which is NixOS closures and
+//! the disk a machine with no log to read boots from. Every host of a system
+//! double boots the same generic system, one closure and one UKI naming its
+//! toplevel, and a disk differs from its sibling only in the credential it
 //! carries. The host's own configuration arrives by converging.
 //!
 //! The nix expressions ship embedded in the binary: nix receives a rendered
@@ -41,8 +41,10 @@ pub use image::{Image, Parts, Uki};
 pub use nix::Options;
 pub use nixos::{Closure, Nixos};
 
-/// What a host is built into. Each register composes its own kind of subject,
-/// and every one of them answers with an [`Artifact`].
+/// What a host is built into.
+///
+/// Each register composes its own kind of subject, and every one of them
+/// answers with an [`Artifact`].
 pub trait Build {
     /// Builds `host` of `cluster` as `lock` declares it, under `options`.
     fn build(
@@ -54,12 +56,12 @@ pub trait Build {
     ) -> impl Future<Output = Result<Artifact>> + Send;
 }
 
-/// The register a host is built through, read off the lock's own
-/// declaration. Every host a lock declares is a `[nixos.hosts]` entry, so
-/// every host of a pass composes a closure and [`Register::Embedded`] is the
-/// reserved arm a lock reaches once its grammar declares embedded hosts —
-/// which is how a subject reaches its register by construction rather than by
-/// a caller choosing one.
+/// The register a host is built through, read off the lock's own declaration.
+///
+/// Every host a lock declares is a `[nixos.hosts]` entry, so every host of a
+/// pass composes a closure and [`Register::Embedded`] is the reserved arm a
+/// lock reaches once its grammar declares embedded hosts. A subject reaches its
+/// register by construction rather than by a caller choosing one.
 #[derive(Debug, Clone, Copy)]
 pub enum Register {
     /// A host declared under `[nixos.hosts]`, built into a closure.
@@ -101,11 +103,11 @@ impl Build for Register {
 mod tests {
     use super::*;
 
-    /// The register is the lock's declaration read back, and a name it does
-    /// not declare is refused by that name — never as a register the grammar
-    /// has no table for.
+    // The register is the lock's declaration read back. A name it does not
+    // declare is refused by that name, never as a register the grammar has no
+    // table for.
     #[test]
-    fn a_host_the_lock_does_not_declare_is_refused_by_name() {
+    fn host_the_lock_does_not_declare_is_refused_by_name() {
         let cluster = fixture::cluster();
         let lock = fixture::lock(&cluster);
         let declared: Name = "dev-3".parse().unwrap();
@@ -149,7 +151,7 @@ pub(crate) mod fixture {
 
     use lock::{Cluster, Lock};
 
-    /// Returns the `dev` cluster of the fixture repo.
+    // Returns the `dev` cluster of the fixture repo.
     pub(crate) fn cluster() -> Cluster {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -158,7 +160,7 @@ pub(crate) mod fixture {
         Cluster::open(&dir).expect("the fixture cluster opens")
     }
 
-    /// Returns its committed lock, through the one verification.
+    // Returns its committed lock, through the one verification.
     pub(crate) fn lock(cluster: &Cluster) -> Lock {
         cluster.read_lock().expect("the fixture lock verifies")
     }

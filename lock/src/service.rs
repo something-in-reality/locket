@@ -34,8 +34,10 @@ impl Service {
         }
     }
 
-    /// Returns whether the service runs on more than one host: the object
-    /// store keeps replicas, and the log and the builder are one host each.
+    /// Returns whether the service runs on more than one host.
+    ///
+    /// The object store keeps replicas, and the log and the builder are one
+    /// host each.
     pub(crate) fn replicated(self) -> bool {
         matches!(self, Service::Object)
     }
@@ -47,8 +49,10 @@ impl fmt::Display for Service {
     }
 }
 
-/// The services a cluster runs, and where. Each table is optional in the
-/// grammar, so a cluster being stood up locks with the ones it has.
+/// The services a cluster runs, and where.
+///
+/// Each table is optional in the grammar, so a cluster being stood up locks
+/// with the ones it has.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Services {
@@ -151,8 +155,10 @@ impl From<&manifest::BuilderDecl> for Builder {
     }
 }
 
-/// Where the cluster's services are: endpoint ids derived from the cards —
-/// what a host is told at boot and what an operator dials.
+/// Where the cluster's services are.
+///
+/// Endpoint ids derived from the cards, which is what a host is told at boot
+/// and what an operator dials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
     /// The log hosts' endpoint ids.

@@ -1,7 +1,7 @@
 //! The pool's sealed-blob cache: one file per blob, named by its content
-//! address. The filesystem is the whole of the state — no index, no manifest,
-//! no version — so a cache is whatever a directory holds and a reboot needs
-//! nothing reconciled.
+//! address. The filesystem is the whole of the state, with no index, no
+//! manifest and no version, so a cache is whatever a directory holds and a
+//! reboot needs nothing reconciled.
 
 use std::path::{Path, PathBuf};
 
@@ -10,8 +10,10 @@ use lock::Hash;
 
 use crate::rewrap::Blob;
 
-/// A directory of sealed blobs, addressed by content. Entries hold sealed
-/// bytes only: a plaintext lives in tmpfs, and the cache survives reboots.
+/// A directory of sealed blobs, addressed by content.
+///
+/// Entries hold sealed bytes only: a plaintext lives in tmpfs, and the cache
+/// survives reboots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
     dir: PathBuf,
@@ -77,11 +79,8 @@ mod tests {
         Blob::from(bytes.to_vec())
     }
 
-    /// A cache is its directory: what was inserted is found by address, what
-    /// was never inserted is a miss, and a second cache over the same
-    /// directory finds the same entries.
     #[test]
-    fn a_cache_is_the_directory_it_holds() {
+    fn cache_is_the_directory_it_holds() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path().join("secrets")).unwrap();
         let blob = blob(b"a sealed blob");
@@ -95,10 +94,8 @@ mod tests {
         assert_eq!(reopened.get(blob.hash()).unwrap().unwrap(), blob);
     }
 
-    /// Inserting twice is inserting once: the address is the name, so a
-    /// re-fetch overwrites its own entry and the cache holds one file.
     #[test]
-    fn an_insert_is_idempotent() {
+    fn insert_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
         let blob = blob(b"a sealed blob");
@@ -107,10 +104,8 @@ mod tests {
         assert_eq!(std::fs::read_dir(cache.dir()).unwrap().count(), 1);
     }
 
-    /// An entry whose bytes were damaged no longer addresses itself, so the
-    /// cache reports a miss and the fetch that follows replaces it.
     #[test]
-    fn a_damaged_entry_is_a_miss() {
+    fn damaged_entry_is_a_miss() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
         let blob = blob(b"a sealed blob");

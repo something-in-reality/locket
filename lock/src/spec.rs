@@ -1,7 +1,7 @@
 //! The spec: one host's composition, the document nix reads. Every derivation
-//! the lock leaves to composition happens here — a `~` expanded for the users
+//! the lock leaves to composition happens here: a `~` expanded for the users
 //! that carry it, ownership and mode from tree position, the home each user
-//! persists, the services this host holds — so compose renders and walks
+//! persists, and the services this host holds. compose renders and walks
 //! nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,17 +15,19 @@ use crate::host::{Host, ROOT, Selects, UserName};
 use crate::selection::{Destination, Placement};
 use crate::{Hash, Location, Lock, Rev, Root, RootName, Selection, Service};
 
-/// The mode an ancestor directory is created with: one a placement makes under
-/// a user's home is that user's alone, one on the way to an absolute path is
-/// the system's.
+/// The mode an ancestor directory is created with.
+///
+/// One a placement makes under a user's home is that user's alone, one on the
+/// way to an absolute path is the system's.
 const OWNED: &str = "0700";
 const SYSTEM: &str = "0755";
 
-/// The group a user's files belong to — NixOS' own for ordinary users.
+/// The group a user's files belong to: NixOS' own for ordinary users.
 const USERS: &str = "users";
 
-/// The derivation context of a host's build input. A digest moves when what
-/// the host builds from moves, and never otherwise.
+/// The derivation context of a host's build input.
+///
+/// A digest moves when what the host builds from moves, and never otherwise.
 const DIGEST: &str = "belmont lock v1 digest";
 
 /// One host's composition.
@@ -38,7 +40,9 @@ pub struct Spec<'a> {
     /// Where the host exists.
     pub location: &'a Location,
     /// The `fetchTree` node the lock's pin is: the one nixpkgs there is,
-    /// resolved. `fetchTree` verifies the hash against what it fetches.
+    /// resolved.
+    ///
+    /// `fetchTree` verifies the hash against what it fetches.
     pub nixpkgs: Fetch<'a>,
     /// The `.nix` fragments nix imports, tree-relative.
     pub modules: Vec<&'a str>,
@@ -70,9 +74,10 @@ pub struct Fetch<'a> {
 }
 
 /// One placed file, resolved: the bytes, the destination, the principal that
-/// owns both, and the ancestors created on the way. Mode follows what the file
-/// is — a placed file is a link into the store, and the daemon sets the mode
-/// as it opens a sealed one into tmpfs.
+/// owns both, and the ancestors created on the way.
+///
+/// Mode follows what the file is. A placed file is a link into the store, and
+/// the daemon sets the mode as it opens a sealed one into tmpfs.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct File<'a> {
     /// The file's path in the data repo.
@@ -202,13 +207,14 @@ impl Lock {
         serde_json::to_string_pretty(&self.spec(host)?).context("rendering the spec")
     }
 
-    /// Returns the build input `host` composes from: the belmont revision that
-    /// evaluates it, the spec nix reads, then the content hash of every
-    /// selection the host names, in placement order.
+    /// Returns the build input `host` composes from.
+    ///
+    /// The belmont revision that evaluates it, the spec nix reads, then the
+    /// content hash of every selection the host names, in placement order.
     ///
     /// The pin carries the evaluator, the spec carries the composition, the
     /// hashes carry the bytes below them, so two revisions whose digests agree
-    /// for a host build that host identically — the builder compares digests
+    /// for a host build that host identically. The builder compares digests
     /// and walks no trees. Two facts the lock records are deliberate
     /// non-inputs: an identity card, because a card is dialled and never enters
     /// the closure, and a sealed blob's address, because opening a secret is
@@ -216,7 +222,7 @@ impl Lock {
     pub fn digest(&self, host: &Name) -> Result<Hash> {
         let declared = self.declared(host)?;
         let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
-        field(&mut hasher, self.belmont().rev.as_str().as_bytes());
+        field(&mut hasher, self.belmont().rev.to_string().as_bytes());
         field(&mut hasher, self.to_spec(host)?.as_bytes());
         for selected in declared.selected() {
             let selection = self.selection(host, selected.root, selected.name)?;
@@ -232,9 +238,10 @@ impl Lock {
             .with_context(|| format!("the lock declares no host `{host}`"))
     }
 
-    /// Returns the files a host places, resolved onto it: a `~` expanded for
-    /// every user that carries it, ownership and ancestors from tree position,
-    /// and one source per destination.
+    /// Returns the files a host places, resolved onto it.
+    ///
+    /// A `~` expanded for every user that carries it, ownership and ancestors
+    /// from tree position, and one source per destination.
     ///
     /// The lock holds every host to this as it validates, so a lock that cannot
     /// compose never parses.
@@ -254,8 +261,7 @@ impl Lock {
         for file in &files {
             if let Some(other) = taken.insert(file.dst.as_str(), file.src) {
                 bail!(
-                    "host `{host}`: `{}` is placed twice, by {other} and {}; a destination \
-                     takes one source",
+                    "host `{host}`: expected one source for `{}`, found {other} and {}",
                     file.dst,
                     file.src
                 );
@@ -272,7 +278,7 @@ impl Lock {
     }
 }
 
-/// Returns a user's home — the one place the path is spelled.
+/// Returns a user's home: the one place the path is spelled.
 fn home(user: &UserName) -> String {
     format!("/home/{user}")
 }
@@ -280,8 +286,8 @@ fn home(user: &UserName) -> String {
 /// Resolves one placement onto the host: a home destination for each carrier,
 /// an absolute one once.
 ///
-/// Ownership follows the tree — a home file belongs to its user, a root file to
-/// root — and mode follows what the file is.
+/// Ownership follows the tree: a home file belongs to its user and a root file
+/// to root. Mode follows what the file is.
 fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
     match &placed.path {
         Destination::Home(sub) => carriers

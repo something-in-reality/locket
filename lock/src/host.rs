@@ -1,6 +1,6 @@
 //! A host as the lock states it: where it exists, what it builds for, what it
 //! selects from the three roots, and its card. `location` is the one grammar
-//! that departs serde's defaults — a bare `"metal"` or the provider's own
+//! that departs serde's defaults: a bare `"metal"` or the provider's own
 //! table, tagged by `cloud`.
 
 use std::collections::BTreeMap;
@@ -16,10 +16,11 @@ use crate::tree::{Root, RootName};
 /// [`UserName`] refuses.
 pub(crate) const ROOT: &str = "root";
 
-/// A user a host declares: a selection into `users/`, held to the same
-/// grammar as [`RootName`] and refusing `root` — root-owned files are placed
-/// by absolute path, so the superuser is not a user anywhere the type
-/// reaches.
+/// A user a host declares: a selection into `users/`, held to the same grammar
+/// as [`RootName`] and refusing `root`.
+///
+/// Root-owned files are placed by absolute path, so the superuser is not a user
+/// anywhere the type reaches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct UserName(RootName);
@@ -37,7 +38,7 @@ impl TryFrom<String> for UserName {
     fn try_from(s: String) -> Result<Self> {
         let name = RootName::try_from(s)?;
         if name.as_str() == ROOT {
-            bail!("`{ROOT}` is not a user; root-owned files are placed by absolute path");
+            bail!("expected a user name, found `{ROOT}`");
         }
         Ok(UserName(name))
     }
@@ -75,9 +76,10 @@ impl AsRef<RootName> for UserName {
 }
 
 /// One of a host's selections, resolved onto it: the root that names it, its
-/// name, and the users that carry its home placements — a `users/` selection
-/// is carried by its own user alone, every other by every user the host
-/// declares.
+/// name, and the users that carry its home placements.
+///
+/// A `users/` selection is carried by its own user alone, and every other by
+/// every user the host declares.
 #[derive(Debug)]
 pub(crate) struct Selected<'a> {
     pub(crate) root: Root,
@@ -85,9 +87,11 @@ pub(crate) struct Selected<'a> {
     pub(crate) carriers: &'a [UserName],
 }
 
-/// Selections from the three roots — the shape a declared host and a locked
-/// host share. An implementation states its three fields; the iteration over
-/// them is written once here.
+/// Selections from the three roots: the shape a declared host and a locked host
+/// share.
+///
+/// An implementation states its three fields; the iteration over them is
+/// written once here.
 pub(crate) trait Selects {
     /// Returns the names selected from `features/`.
     fn features(&self) -> &[RootName];
@@ -136,8 +140,9 @@ pub(crate) trait Selects {
 pub struct Host {
     /// Where the host exists.
     pub location: Location,
-    /// The nix double, derived from the declared architecture — nix consumes
-    /// the double and the manifest never writes one down.
+    /// The nix double, derived from the declared architecture.
+    ///
+    /// nix consumes the double and the manifest never writes one down.
     pub system: String,
     /// The names the host selects from `features/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -168,9 +173,10 @@ impl Selects for Host {
 }
 
 /// Where a host exists: a machine whose disk belmont writes, or an instance
-/// under a named provider. A cloud location's fields are the provider's own,
-/// each carried as the string it renders to; the provider's reader is what
-/// gives a key its type.
+/// under a named provider.
+///
+/// A cloud location's fields are the provider's own, each carried as the string
+/// it renders to; the provider's reader is what gives a key its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     /// A machine whose disk belmont writes.
@@ -192,7 +198,7 @@ pub enum Provider {
     Gcp,
 }
 
-/// The name each provider's `cloud` key carries — the wire spelling.
+/// The name each provider's `cloud` key carries: the wire spelling.
 const GCP: &str = "gcp";
 
 impl std::str::FromStr for Provider {
@@ -201,9 +207,7 @@ impl std::str::FromStr for Provider {
     fn from_str(name: &str) -> Result<Self> {
         match name {
             GCP => Ok(Provider::Gcp),
-            other => anyhow::bail!(
-                "a location names cloud `{other}`; `{GCP}` is the one provider belmont names"
-            ),
+            other => anyhow::bail!("expected cloud `{GCP}`, found `{other}`"),
         }
     }
 }
@@ -238,8 +242,9 @@ impl Serialize for Location {
 }
 
 /// One location field's value: a string, an integer or a boolean, each carried
-/// as the string the provider's reader parses. A location is flat, so a nested
-/// array or table is refused at the parse.
+/// as the string the provider's reader parses.
+///
+/// A location is flat, so a nested array or table is refused at the parse.
 #[derive(Debug)]
 struct Value(String);
 
@@ -291,8 +296,8 @@ impl<'de> Deserialize<'de> for Location {
                     return Ok(Location::Metal);
                 }
                 Err(E::custom(format!(
-                    "location = \"{value}\"; the one bare location is \"{METAL}\" and a cloud \
-                     host is a table tagged `{CLOUD}`"
+                    "expected the bare location \"{METAL}\" or a table tagged `{CLOUD}`, \
+                     found \"{value}\""
                 )))
             }
 
@@ -311,8 +316,8 @@ impl<'de> Deserialize<'de> for Location {
                 }
                 let provider = provider.ok_or_else(|| {
                     serde::de::Error::custom(format!(
-                        "a location table names no `{CLOUD}`; a cloud host tags its table \
-                         `{CLOUD} = \"<provider>\"`"
+                        "expected `{CLOUD} = \"<provider>\"` in a location table, found \
+                         none"
                     ))
                 })?;
                 Ok(Location::Cloud { provider, fields })
@@ -328,12 +333,10 @@ mod tests {
     use super::*;
     use crate::value;
 
-    /// A location is `"metal"` or the provider's own table, tagged by `cloud`:
-    /// a size is written as a size, because the grammar is the provider's, and
-    /// carried as the string its reader parses. Anything else is refused where
-    /// it is written.
+    // A size is written as a size, because the grammar is the provider's, and
+    // carried as the string its reader parses.
     #[test]
-    fn a_location_is_metal_or_a_tagged_table() {
+    fn location_is_metal_or_a_tagged_table() {
         let read = |text: &str| {
             toml::from_str::<BTreeMap<String, Location>>(&format!("l = {text}"))
                 .map(|mut table| table.remove("l").expect("the value"))
@@ -352,7 +355,7 @@ mod tests {
 
         for (bad, named) in [
             ("\"embedded\"", "metal"),
-            ("{ zone = \"z\" }", "names no `cloud`"),
+            ("{ zone = \"z\" }", "expected `cloud = \"<provider>\"`"),
             ("{ cloud = \"aws\" }", "gcp"),
             ("{ cloud = \"gcp\", zone = [\"a\"] }", "a string"),
         ] {

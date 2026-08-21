@@ -17,15 +17,17 @@ use crate::hash::field;
 use crate::secret::SECRET;
 use crate::selection::{Destination, Placement, Selection};
 
-/// One of the data repo's three roots. A selection names a directory at the
-/// top level of one of them, and the root decides what the selection means.
+/// One of the data repo's three roots.
+///
+/// A selection names a directory at the top level of one of them, and the root
+/// decides what the selection means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Root {
-    /// `features/` — what a host does.
+    /// `features/`: what a host does.
     Features,
-    /// `settings/` — how a host is configured.
+    /// `settings/`: how a host is configured.
     Settings,
-    /// `users/` — who a host carries.
+    /// `users/`: who a host carries.
     Users,
 }
 
@@ -42,7 +44,7 @@ impl Root {
         }
     }
 
-    /// Returns the package a leaf under this root names — the one place an
+    /// Returns the package a leaf under this root names: the one place an
     /// [`Item::Package`] is made.
     ///
     /// The convention is `features/`' own: `pkgs.<name>` joins the host's
@@ -58,9 +60,10 @@ impl fmt::Display for Root {
     }
 }
 
-/// A top-level name in one of the three roots. Selection is top-level only: a
-/// path below the root would compose an unnamed set, so it is refused by
-/// naming the rule that replaces it.
+/// A top-level name in one of the three roots.
+///
+/// Selection is top-level only: a path below the root would compose an unnamed
+/// set, so it is refused by naming the rule that replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct RootName(String);
@@ -117,14 +120,17 @@ impl std::borrow::Borrow<str> for RootName {
     }
 }
 
-/// A placement tree, carried by a selection at any depth: a `home/` tree
-/// places below each carrying user's home, a `root/` tree at the filesystem
-/// root. Everything else a selection holds is module or implementation.
+/// A placement tree, carried by a selection at any depth.
+///
+/// A `home/` tree places below each carrying user's home, a `root/` tree at the
+/// filesystem root.
+///
+/// Everything else a selection holds is module or implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tree {
-    /// `home/` — placed below each carrying user's home.
+    /// `home/`: placed below each carrying user's home.
     Home,
-    /// `root/` — placed at the filesystem root.
+    /// `root/`: placed at the filesystem root.
     Root,
 }
 
@@ -140,7 +146,7 @@ impl Tree {
         }
     }
 
-    /// Returns the tree a path component marks — the one reading of a
+    /// Returns the tree a path component marks: the one reading of a
     /// component as a tree, taken by the walk and by [`tree_of`].
     pub(crate) fn from_name(name: &OsStr) -> Option<Tree> {
         Tree::ALL
@@ -155,22 +161,20 @@ const NIX: &str = ".nix";
 /// The fragment `import <dir>` resolves a directory through.
 const DEFAULT: &str = "default.nix";
 
-/// The derivation context of a selection's content hash. A hash moves when the
-/// selection's bytes or paths move, and never otherwise.
+/// The derivation context of a selection's content hash.
+///
+/// A hash moves when the selection's bytes or paths move, and never otherwise.
 const SELECTION: &str = "belmont lock v1 selection";
 
 /// Walks `root/name` under `repo`: its modules, its packages, its placements
 /// and its hash.
 ///
-/// Deterministic in the tree alone — the verifier recomputes every field of
+/// Deterministic in the tree alone, so the verifier recomputes every field of
 /// this from a checkout.
 pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Selection> {
     let dir = repo.join(root.as_str()).join(name.as_str());
     if !dir.is_dir() {
-        bail!(
-            "cluster.toml selects `{name}` and {root}/ holds no directory of that name; a \
-             selection names a directory at the top level of its root"
-        );
+        bail!("expected a directory `{name}` at the top level of {root}/, found none");
     }
     let (mut modules, mut packages) = (Vec::new(), Vec::new());
     for item in items(repo, &dir, name.as_str(), root)? {
@@ -190,9 +194,12 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
     })
 }
 
-/// What the walk classifies a selection's tree to: a module nix imports,
-/// tree-relative, or a package name nix resolves against `pkgs`. A
-/// [`Selection`]'s two lists are these, partitioned.
+/// What the walk classifies a selection's tree to.
+///
+/// A module nix imports, tree-relative, or a package name nix resolves against
+/// `pkgs`.
+///
+/// A [`Selection`]'s two lists are these, partitioned.
 #[derive(Debug)]
 enum Item {
     /// A `.nix` fragment or leaf directory, tree-relative.
@@ -243,8 +250,8 @@ fn items(repo: &Path, dir: &Path, name: &str, root: Root) -> Result<Vec<Item>> {
 /// Returns the `.nix` fragments and the subdirectories `dir` holds, each
 /// sorted by name.
 ///
-/// A link is a fragment exactly when it is named `.nix` — `import` resolves it
-/// — and refused by name otherwise.
+/// A link is a fragment exactly when it is named `.nix`, which `import`
+/// resolves, and refused by name otherwise.
 fn read(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -263,8 +270,7 @@ fn read(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
             .with_context(|| format!("reading {}", path.display()))?;
         if kind.is_symlink() && !fragment && !placement {
             bail!(
-                "{}: `{name}` is a link; a fragment is named `.nix` and a subtree is a \
-                 directory, and nix reads neither through a link",
+                "{}: expected a `.nix` fragment or a directory, found the link `{name}`",
                 dir.display()
             );
         }
@@ -337,7 +343,7 @@ pub(crate) fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
 /// Returns the selection's content hash: BLAKE3 over every file it holds, each
 /// path and its bytes, in sorted order.
 ///
-/// Pure Rust and pure in the tree — authoring computes it without nix, and the
+/// Pure Rust and pure in the tree: authoring computes it without nix, and the
 /// verifier recomputes it identically.
 fn content(repo: &Path, files: &[PathBuf]) -> Result<Hash> {
     let mut hasher = blake3::Hasher::new_derive_key(SELECTION);
@@ -350,7 +356,7 @@ fn content(repo: &Path, files: &[PathBuf]) -> Result<Hash> {
     Ok(Hash::blake3(hasher.finalize().as_bytes()))
 }
 
-/// Returns every file below `dir`, sorted per directory — deterministic, so
+/// Returns every file below `dir`, sorted per directory and deterministic, so
 /// the lock is stable across authorings.
 fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
     WalkDir::new(dir)
@@ -390,11 +396,8 @@ mod tests {
         selection(repo, root, &name.parse().unwrap())
     }
 
-    /// A group imports every fragment it holds and walks every subtree below
-    /// it. A leaf takes its own name — the directory is what nix imports — and
-    /// under features/ that name is a package too.
     #[test]
-    fn a_group_imports_its_fragments_and_a_leaf_names_itself() {
+    fn group_imports_its_fragments_and_a_leaf_names_itself() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/shell/tmux.nix", "{ }\n");
         write(repo.path(), "features/shell/zsh/default.nix", "{ }\n");
@@ -413,10 +416,8 @@ mod tests {
         assert_eq!(shell.files[0].path.to_string(), "~/.zshrc");
     }
 
-    /// A selection with no `.nix` at all is a leaf: under features/ it is the
-    /// package alone.
     #[test]
-    fn a_selection_of_nothing_but_a_package_holds_no_module() {
+    fn selection_of_nothing_but_a_package_holds_no_module() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/hello/home/.hello", "hi\n");
         let hello = walk(repo.path(), Root::Features, "hello").unwrap();
@@ -424,10 +425,8 @@ mod tests {
         assert_eq!(hello.packages, ["hello"]);
     }
 
-    /// The leaf convention is features/' own: a settings or users leaf names
-    /// no package.
     #[test]
-    fn the_package_convention_is_features_alone() {
+    fn package_convention_is_features_alone() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "settings/base/default.nix", "{ }\n");
         write(repo.path(), "users/dyl/default.nix", "{ }\n");
@@ -438,10 +437,10 @@ mod tests {
         }
     }
 
-    /// A leaf's subdirectories are implementation: its `default.nix` imports
-    /// what it wants, and the walk does not reach past it.
+    // A leaf's subdirectories are implementation. Its `default.nix` imports
+    // what it wants, and the walk does not reach past it.
     #[test]
-    fn a_leafs_subtree_is_its_own_business() {
+    fn leafs_subtree_is_its_own_business() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "settings/base/default.nix", "{ }\n");
         write(repo.path(), "settings/base/parts/extra.nix", "{ }\n");
@@ -449,8 +448,8 @@ mod tests {
         assert_eq!(base.modules, ["settings/base"]);
     }
 
-    /// Placement is by tree position: `home/` at `~`, `root/` at `/`, the
-    /// sealed suffix off the destination and kept in the source.
+    // Placement is by tree position: `home/` at `~`, `root/` at `/`, the sealed
+    // suffix off the destination and kept in the source.
     #[test]
     fn placement_is_the_trees_position() {
         let repo = tempfile::tempdir().unwrap();
@@ -485,10 +484,8 @@ mod tests {
         );
     }
 
-    /// The hash is the selection's content: a byte or a path moves it, and
-    /// nothing else does.
     #[test]
-    fn the_hash_is_the_selections_content() {
+    fn hash_is_the_selections_content() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/dev/default.nix", "{ }\n");
         let first = walk(repo.path(), Root::Features, "dev").unwrap().hash;
@@ -511,10 +508,8 @@ mod tests {
         );
     }
 
-    /// Two selections holding identical bytes under different names hash
-    /// differently: the path is part of the content.
     #[test]
-    fn a_selections_paths_are_part_of_its_hash() {
+    fn selections_paths_are_part_of_its_hash() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/one/default.nix", "{ }\n");
         write(repo.path(), "features/two/default.nix", "{ }\n");
@@ -525,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_selection_names_its_root() {
+    fn absent_selection_names_its_root() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repo.path().join("features")).unwrap();
         let err = walk(repo.path(), Root::Features, "ghost")
@@ -535,14 +530,14 @@ mod tests {
         assert!(err.contains("features/"), "{err}");
     }
 
-    /// Nix reads neither a fragment nor a subtree through a link, so the walk
-    /// refuses one by name rather than composing what nix would not.
+    // Nix reads neither a fragment nor a subtree through a link, so the walk
+    // refuses one by name rather than composing what nix would not.
     #[test]
-    fn a_link_that_is_no_fragment_is_refused() {
+    fn link_that_is_no_fragment_is_refused() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/dev/default.nix", "{ }\n");
         std::os::unix::fs::symlink("default.nix", repo.path().join("features/dev/linked")).unwrap();
         let err = walk(repo.path(), Root::Features, "dev").unwrap_err();
-        assert!(err.to_string().contains("is a link"), "{err}");
+        assert!(err.to_string().contains("found the link"), "{err}");
     }
 }

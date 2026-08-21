@@ -1,7 +1,7 @@
 //! The envelope: XChaCha20-Poly1305 over a 32-byte key from
 //! [`identity::Seed::secret_key`], with the nonce prepended to the
 //! ciphertext. Sealing is symmetric, so a blob names neither its key nor its
-//! audience — the lock says who a blob was sealed for, and the key says
+//! audience: the lock says who a blob was sealed for, and the key says
 //! whether it opens. The associated data is the secret's `src`, so a blob
 //! authenticates its position in the tree as well as its bytes.
 
@@ -14,14 +14,18 @@ use zeroize::Zeroizing;
 /// sealed blob carries.
 const NONCE: usize = 24;
 
-/// The derivation context of the synthetic nonce. The nonce is a PRF of the
-/// key, the associated data and the plaintext, so identical inputs seal to
-/// identical blobs and a repeated nonce carries a repeated message.
+/// The derivation context of the synthetic nonce.
+///
+/// The nonce is a PRF of the key, the associated data and the plaintext, so
+/// identical inputs seal to identical blobs and a repeated nonce carries a
+/// repeated message.
 const CONTEXT: &str = "belmont secrets v1 nonce";
 
-/// Returns the synthetic nonce: BLAKE3 under [`CONTEXT`] over the key, the
-/// associated data and the plaintext, each length-prefixed so no pair of inputs
-/// hashes alike by running one field into the next.
+/// Returns the synthetic nonce.
+///
+/// BLAKE3 under [`CONTEXT`] over the key, the associated data and the
+/// plaintext, each length-prefixed so no pair of inputs hashes alike by running
+/// one field into the next.
 ///
 /// The first 24 bytes of the digest.
 fn nonce(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> XNonce {
@@ -78,11 +82,7 @@ pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u
                 )
                 .ok()
         })
-        .context(
-            "this blob does not open with this seed's key; a blob opens for the seed and the \
-             source it was sealed to, and a blob that was truncated, altered or presented under \
-             another source opens for none",
-        )?;
+        .context("expected a blob sealed to this seed and source, found one that does not open")?;
     Ok(Zeroizing::new(plaintext))
 }
 
@@ -104,10 +104,8 @@ mod tests {
         Name::from_str(text).unwrap()
     }
 
-    /// The round trip, and the whole of what a key decides: the seed that
-    /// sealed a blob opens it, and every other seed is refused.
     #[test]
-    fn a_blob_opens_for_the_seed_that_sealed_it() {
+    fn blob_opens_for_the_seed_that_sealed_it() {
         let root = root();
         let host = root.child(&name("dev")).child(&name("dev-3"));
         let sealed = seal(&root.secret_key(), SRC, b"hunter2");
@@ -126,9 +124,8 @@ mod tests {
         );
     }
 
-    /// The nonce is a PRF of the inputs, so one key seals one plaintext under
-    /// one source to one blob — determinism is the property, and a re-seal
-    /// holds the blob's content address still.
+    // The nonce is a PRF of the inputs, so one key seals one plaintext under
+    // one source to one blob. A re-seal holds the blob's content address still.
     #[test]
     fn one_input_seals_to_one_blob() {
         let key = root().secret_key();
@@ -140,8 +137,6 @@ mod tests {
         );
     }
 
-    /// Every input moves the nonce: another plaintext, another key and
-    /// another source each seal to another blob from the first byte.
     #[test]
     fn every_input_moves_the_nonce() {
         let key = root().secret_key();
@@ -160,19 +155,15 @@ mod tests {
         }
     }
 
-    /// A blob authenticates its position: presented under another source, the
-    /// key does not open it.
     #[test]
-    fn a_blob_under_the_wrong_source_is_refused() {
+    fn blob_under_the_wrong_source_is_refused() {
         let key = root().secret_key();
         let sealed = seal(&key, SRC, b"hunter2");
         assert!(open(&key, b"settings/tuning/root/etc/issue", &sealed).is_err());
     }
 
-    /// A blob is authenticated: a byte moved anywhere in it, and a blob too
-    /// short to hold a nonce, are refusals and never a plaintext.
     #[test]
-    fn a_tampered_blob_is_refused() {
+    fn tampered_blob_is_refused() {
         let key = root().secret_key();
         let sealed = seal(&key, SRC, b"hunter2");
         for index in [0, NONCE, sealed.len() - 1] {
@@ -184,9 +175,8 @@ mod tests {
         assert!(open(&key, SRC, &[]).is_err());
     }
 
-    /// An empty plaintext seals and opens: a file with no bytes is a file.
     #[test]
-    fn an_empty_plaintext_survives() {
+    fn empty_plaintext_survives() {
         let key = root().secret_key();
         assert!(open(&key, SRC, &seal(&key, SRC, b"")).unwrap().is_empty());
     }

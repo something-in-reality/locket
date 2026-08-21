@@ -19,25 +19,31 @@ use crate::log::LogDialer;
 use crate::retry::Backoff;
 use crate::switch::Switch;
 
-/// The pace: how often a pass runs with nothing new. It carries the retry of
-/// a failed switch and the re-derivation of anything a crash left undone. A failed
-/// switch is retried on the paced wakes alone, so the batches other hosts'
-/// facts drive cannot retry an attempt without delay.
+/// The pace: how often a pass runs with nothing new.
+///
+/// It carries the retry of a failed switch and the re-derivation of anything a
+/// crash left undone. A failed switch is retried on the paced wakes alone, so
+/// the batches other hosts' facts drive cannot retry an attempt without delay.
 const TICK: Duration = Duration::from_mins(5);
 
-/// This reader's name at the broker. The fold commits no position — its
-/// recovery is the replay — so the name only has to be its own.
+/// This reader's name at the broker.
+///
+/// The fold commits no position and recovers by replay, so the name only has to
+/// be its own.
 const CONSUMER: &str = "converge";
 
-/// What a pass writes outside the log: the newest fact's topology, held as
-/// watched values every consumer reads at its own moment of use. The topology
-/// is carried in each fact, so a host added at runtime reconverges on its
-/// first one and the credential's bootstrap values serve a host with no
+/// What a pass writes outside the log.
+///
+/// The newest fact's topology, held as watched values every consumer reads at
+/// its own moment of use.
+///
+/// The topology is carried in each fact, so a host added at runtime reconverges
+/// on its first one and the credential's bootstrap values serve a host with no
 /// facts alone.
 pub(crate) struct TopologyWatch {
     /// Whose presence is read out of the fact's object list.
     pub local_id: EndpointId,
-    /// The object peers — the cache's read-through order, and what enables
+    /// The object peers: the cache's read-through order, and what enables
     /// replication on this host.
     pub peers: tokio::sync::watch::Sender<Peers>,
     /// The log hosts every dial asks first; empty while no fact names one.
@@ -74,16 +80,17 @@ impl TopologyWatch {
 /// its own newest published Status.
 #[derive(Debug, PartialEq)]
 struct State {
-    /// This host's endpoint — facts naming anyone else fold to nothing.
+    /// This host's endpoint. Facts naming anyone else fold to nothing.
     endpoint: EndpointId,
     /// The newest Deploy naming this host.
     deployed: Latest<Deploy>,
-    /// The newest Status from this host — what the log already records,
-    /// against which a pass decides whether to publish.
+    /// The newest Status from this host, which is what the log already records
+    /// and what a pass decides against.
     published: Latest<Status>,
-    /// The newest topology, kept apart from `deployed`: an instruction that
-    /// names no topology supersedes the switch
-    /// without demoting the addresses.
+    /// The newest topology, kept apart from `deployed`.
+    ///
+    /// An instruction that names no topology supersedes the switch without
+    /// demoting the addresses.
     topology: Latest<protocol::Topology>,
 }
 
@@ -130,8 +137,10 @@ impl State {
     }
 
     /// Folds a Status this pass just published, ahead of the log handing it
-    /// back: the publish succeeded, so this *is* the log's newest — only its
-    /// offset is still in flight, and anything later is genuinely later.
+    /// back: the publish succeeded, so this is the log's newest.
+    ///
+    /// Only its offset is still in flight, and anything later is genuinely
+    /// later.
     fn record_published(&mut self, status: Status) {
         let next = self.published.offset().map_or(0, |offset| offset + 1);
         self.published.observe(next, status);
@@ -155,8 +164,8 @@ fn reduce(endpoint: EndpointId) -> Fold<State> {
 /// trigger.
 ///
 /// A dead connection or a failed pass tears the round down; the backoff waits
-/// it out and the next round re-derives everything from a fresh replay —
-/// recovery and steady state are the same code.
+/// it out and the next round re-derives everything from a fresh replay.
+/// Recovery and steady state are the same code.
 pub(crate) async fn run<S: Switch>(
     dialer: &LogDialer,
     switch: &S,
@@ -175,8 +184,9 @@ pub(crate) async fn run<S: Switch>(
     }
 }
 
-/// Runs one round: two connections of this loop's own — the fold's tail must
-/// never queue behind a publish — and the paced follow.
+/// Runs one round: two connections of this loop's own, and the paced follow.
+///
+/// The fold's tail must never queue behind a publish.
 async fn round<S: Switch>(dialer: &LogDialer, switch: &S, addresses: &TopologyWatch) -> Result<()> {
     let deploys = dialer.dial().await?;
     let publisher = dialer.dial().await?;
@@ -204,7 +214,7 @@ async fn pass<S: Switch>(
     publisher: &Log,
     addresses: &TopologyWatch,
 ) -> Result<()> {
-    // The topology is carried in each fact — written through before any
+    // The topology is carried in each fact and written through before any
     // switch work, so the addresses are current even while a deploy is
     // mid-flight.
     addresses.note(state);
@@ -223,18 +233,18 @@ async fn pass<S: Switch>(
         // switch-to-configuration sets /run/current-system inside activate,
         // ahead of the units it starts and restarts, so the generation
         // already reads as the deployed closure while the switch is still
-        // working. Judgment waits for the pass that sees the unit gone —
-        // nothing is observed yet, and nothing unobservable is published,
-        // so the outcome set stays {Switched, Failed}.
+        // working. Judgment waits for the pass that sees the unit gone.
+        // Nothing is observed yet, and nothing unobservable is published, so
+        // the outcome set stays {Switched, Failed}.
         return Ok(());
     }
 
     if switch.current().as_deref() == Some(closure) {
-        // Converged — however that came to be: this process's own launch,
-        // a predecessor the switch killed, a crash between activate and
-        // publish. The derivation cannot tell them apart, which is the
-        // point. A unit that failed *after* the generation flipped is a
-        // partial activation — switched, with the failure as diagnostic detail.
+        // Converged, however that came to be: this process's own launch, a
+        // predecessor the switch killed, a crash between activate and
+        // publish. The derivation cannot tell them apart, which is the point.
+        // A unit that failed after the generation flipped is a partial
+        // activation: switched, with the failure as diagnostic detail.
         let detail = match &status.failed {
             Some(failure) => format!("switched; the activation reported a failure — {failure}"),
             None => "switched".into(),
@@ -250,7 +260,7 @@ async fn pass<S: Switch>(
 
     if let Some(detail) = &status.failed {
         // The unit's result and journal tail, captured before any sweep
-        // destroys them; published once per (digest, outcome) — retries that
+        // destroys them and published once per (digest, outcome). Retries that
         // fail the same way add journal, not facts.
         publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
         if matches!(trigger, Trigger::ReplayComplete | Trigger::Tick) {
@@ -260,8 +270,8 @@ async fn pass<S: Switch>(
         return Ok(());
     }
 
-    // Due and unattempted — a fresh instruction, a rebooted machine, an
-    // attempt an operator cleared: launch now, on any trigger; only re-tries
+    // Due and unattempted: a fresh instruction, a rebooted machine, or an
+    // attempt an operator cleared. Launch now, on any trigger; only re-tries
     // are paced.
     info!(system = %deploy.system, "switching");
     switch.start(closure).await?;
@@ -309,12 +319,12 @@ mod tests {
     use super::*;
     use crate::switch::SwitchStatus;
 
-    /// Returns the endpoint id derived from the one-byte key `n`.
+    // Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    /// Returns a Deploy instructing `host` to converge on generation `n`.
+    // Returns a Deploy instructing `host` to converge on generation `n`.
     fn deploy(host: u8, n: u8) -> Deploy {
         Deploy {
             endpoint: endpoint(host).as_bytes().to_vec(),
@@ -327,13 +337,13 @@ mod tests {
         }
     }
 
-    /// Returns `host`'s Status for generation `n`.
+    // Returns `host`'s Status for generation `n`.
     fn status(host: u8, n: u8, outcome: Outcome) -> Status {
         Status::new(&endpoint(host), vec![n; 32], outcome, "")
     }
 
-    /// Scripted observations, recording what the pass asked of it — the
-    /// whole systemd surface behind four fields.
+    // Scripted observations, recording what the pass asked of it. The whole
+    // systemd surface sits behind four fields.
     #[derive(Default)]
     struct FakeSwitch {
         current: Option<PathBuf>,
@@ -362,13 +372,13 @@ mod tests {
         }
     }
 
-    /// Returns a handle on `broker`.
+    // Returns a handle on `broker`.
     async fn scratch(broker: &fixture::Broker) -> Log {
         Log::open(broker.at()).await.unwrap()
     }
 
-    /// Returns every Status the log holds, in order — what a pass is
-    /// asserted to have published.
+    // Returns every Status the log holds, in order. This is what a pass is
+    // asserted to have published.
     async fn statuses(log: &Log) -> Vec<Status> {
         log.replay::<Event>()
             .await
@@ -387,8 +397,8 @@ mod tests {
             .collect()
     }
 
-    /// Returns a watch over the topology, with the receivers to read it
-    /// back.
+    // Returns a watch over the topology, with the receivers to read it
+    // back.
     fn addresses() -> (
         TopologyWatch,
         tokio::sync::watch::Receiver<Peers>,
@@ -407,10 +417,8 @@ mod tests {
         )
     }
 
-    /// Reversed and redelivered, with foreign hosts interleaved: the fold
-    /// lands on the newest instruction and this host's newest own Status.
     #[test]
-    fn a_shuffled_replay_folds_to_the_newest_own_facts() {
+    fn shuffled_replay_folds_to_the_newest_own_facts() {
         let deploys = [
             (deploy(b'a', 1), 0),
             (deploy(b'b', 2), 1),
@@ -456,10 +464,8 @@ mod tests {
         assert_eq!(state.published.get(), None);
     }
 
-    /// Already derived: current is the deployed closure and the log already
-    /// records Switched — a pass publishes nothing.
     #[tokio::test]
-    async fn a_converged_pass_with_its_status_published_publishes_nothing() {
+    async fn converged_pass_with_its_status_published_publishes_nothing() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -487,11 +493,8 @@ mod tests {
         assert_eq!(*switch.started.lock().unwrap(), Vec::<PathBuf>::new());
     }
 
-    /// Observed ≠ published publishes once: the second pass reads its own
-    /// Status and returns without acting — no fact batch has to hand it
-    /// back first.
     #[tokio::test]
-    async fn an_unpublished_outcome_publishes_exactly_once() {
+    async fn unpublished_outcome_publishes_exactly_once() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -513,12 +516,11 @@ mod tests {
         assert_eq!(published[0].digest, vec![1; 32]);
     }
 
-    /// Cause B's lost fact, derived: the predecessor switched and died
-    /// before publishing — the restarted daemon replays the log as it
-    /// stands, observes current == deployed, and publishes the Switched its
-    /// predecessor never could.
+    // The predecessor switched and died before publishing. The restarted daemon
+    // replays the log as it stands, observes current == deployed, and publishes
+    // the Switched its predecessor never could.
     #[tokio::test]
-    async fn a_crashed_predecessor_s_switch_is_derived_not_lost() {
+    async fn crashed_predecessor_s_switch_is_derived_not_lost() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         log.publish(&Event::from(deploy(b'a', 1))).await.unwrap();
@@ -556,11 +558,10 @@ mod tests {
         assert_eq!(published[1].outcome(), Outcome::Switched);
     }
 
-    /// A failed unit is published once, with its detail; the retry keys on
-    /// the paced ticks alone, so the batches other hosts drive cannot retry
-    /// the attempt without delay.
+    // The retry keys on the paced ticks alone, so the batches other hosts drive
+    // cannot retry the attempt without delay.
     #[tokio::test]
-    async fn a_failure_is_published_with_its_detail_and_retried_on_the_tick() {
+    async fn failure_is_published_with_its_detail_and_retried_on_the_tick() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -603,11 +604,10 @@ mod tests {
         );
     }
 
-    /// A fresh instruction launches on any trigger — acting is prompt; only
-    /// re-tries are paced — and nothing is published until something is
-    /// observed.
+    // Acting is prompt and only retries are paced, so a fresh instruction
+    // launches on any trigger.
     #[tokio::test]
-    async fn a_due_closure_launches_and_publishes_nothing_yet() {
+    async fn due_closure_launches_and_publishes_nothing_yet() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -628,10 +628,10 @@ mod tests {
         );
     }
 
-    /// Mid-mutation is not an outcome: a running unit publishes nothing and
-    /// launches nothing — the outcome set stays {Switched, Failed}.
+    // Mid-mutation is not an outcome. A running unit publishes nothing and
+    // launches nothing, and the outcome set stays {Switched, Failed}.
     #[tokio::test]
-    async fn a_running_switch_defers_the_pass() {
+    async fn running_switch_defers_the_pass() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -654,14 +654,13 @@ mod tests {
         assert_eq!(*switch.started.lock().unwrap(), Vec::<PathBuf>::new());
     }
 
-    /// The generation flips inside the activation, ahead of the units it
-    /// starts, so a running switch is observed beside a disk that already
-    /// reads as converged. The running unit wins: the pass publishes
-    /// nothing, and the Status the log ends up with is derived after the unit
-    /// is gone — here a partial activation, whose failure is carried as the
-    /// Switched's detail.
+    // The generation flips inside the activation, ahead of the units it starts,
+    // so a running switch is observed beside a disk that already reads as
+    // converged. The running unit wins. The Status the log ends up with is
+    // derived after the unit is gone, here a partial activation whose failure
+    // is carried as the Switched's detail.
     #[tokio::test]
-    async fn a_switch_running_past_the_generation_flip_defers_the_status() {
+    async fn switch_running_past_the_generation_flip_defers_the_status() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -689,7 +688,7 @@ mod tests {
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*activating.swept.lock().unwrap(), 0);
 
-        // The unit exits 4 — a unit failed to start after the generation
+        // The unit exits 4: a unit failed to start after the generation
         // flipped. The pass that sees the dead unit derives the failure.
         let partial = FakeSwitch {
             current: Some("/nix/store/2-toplevel".into()),
@@ -713,11 +712,10 @@ mod tests {
         );
     }
 
-    /// Converged with a failed unit loaded: the pass sweeps it, because a
-    /// dead attempt left in memory turns every later activation's exit code
-    /// to 4.
+    // A dead attempt left in memory turns every later activation's exit code to
+    // 4, so a converged pass sweeps it.
     #[tokio::test]
-    async fn a_converged_pass_sweeps_the_failed_instances() {
+    async fn converged_pass_sweeps_the_failed_instances() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
@@ -741,11 +739,8 @@ mod tests {
         assert_eq!(*switch.swept.lock().unwrap(), 1);
     }
 
-    /// One malformed list costs the addresses only that list: the log
-    /// endpoints — what every dial reads — are written through beside an
-    /// object list that does not parse.
     #[tokio::test]
-    async fn a_malformed_object_list_leaves_the_log_addresses_written() {
+    async fn malformed_object_list_leaves_the_log_addresses_written() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, peers_rx, log_rx) = addresses();
@@ -770,10 +765,8 @@ mod tests {
         assert!(peers_rx.borrow().others().is_empty());
     }
 
-    /// The addresses are set from the first fact: a host added at runtime
-    /// reads its peers and its log out of it.
     #[tokio::test]
-    async fn the_addresses_are_set_from_the_first_fact() {
+    async fn addresses_are_set_from_the_first_fact() {
         let broker = fixture::Broker::start();
         let publisher = scratch(&broker).await;
         let (addresses, peers_rx, log_rx) = addresses();

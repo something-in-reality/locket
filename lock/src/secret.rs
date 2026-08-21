@@ -1,7 +1,7 @@
 //! Sealed files: the `.secret` intakes a cluster places, and the hosts they
-//! are for. The audience is derived from placement — where a file sits in a
-//! tree decides which hosts receive it — so it is read off the walk here and
-//! nowhere else.
+//! are for. The audience is derived from placement, because where a file sits
+//! in a tree decides which hosts receive it, so it is read off the walk here
+//! and nowhere else.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,14 +13,16 @@ use crate::host::{Host, Selects};
 use crate::selection::Selections;
 use crate::tree::{Root, Tree};
 
-/// The suffix that marks a sealed file. It marks the file, never its
-/// destination, so it comes off the placed path.
+/// The suffix that marks a sealed file.
+///
+/// It marks the file, never its destination, so it comes off the placed path.
 pub const SECRET: &str = "secret";
 
-/// One sealed file in the tree, and who it is for. `audience` is derived — the
-/// hosts whose selections place the file — and `sealed` is the per-host hash
-/// of the rewrapped blob under `clusters/<c>/secrets/`, which the parse holds
-/// to the audience exactly.
+/// One sealed file in the tree, and who it is for.
+///
+/// `audience` is derived: the hosts whose selections place the file. `sealed`
+/// is the per-host hash of the rewrapped blob under `clusters/<c>/secrets/`,
+/// which the parse holds to the audience exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Secret {

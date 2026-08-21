@@ -1,7 +1,7 @@
 //! Ingest: after a build, every store path of a closure enters the blob
 //! store as its NAR and becomes one closure fact, and the sealed blobs the
-//! host's `Deploy` names enter beside them. The metadata channel is the log —
-//! no registration protocol exists.
+//! host's `Deploy` names enter beside them. The metadata channel is the log,
+//! and no registration protocol exists.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{Store, gc, index};
 
-/// `nix path-info --json`'s per-path record — the narinfo fields.
+/// `nix path-info --json`'s per-path record: the narinfo fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Info {
@@ -29,13 +29,14 @@ struct Info {
     ca: Option<String>,
 }
 
-/// The blobs an ingest wrote or reused, pinned for as long as this value
-/// lives. Dropping it releases them, so an ingest that failed part way — or
-/// whose facts never reached the log — leaves nothing rooted and the sweep
-/// collects the bytes on its own schedule. A persistent tag, by contrast, is
-/// an unconditional GC root with no age and no expiry: written before the
-/// publish it would outlive every abandoned build, invisible to a mark that
-/// can account for neither the blob nor a fact naming it.
+/// The blobs an ingest wrote or reused, pinned for as long as this value lives.
+///
+/// Dropping it releases them, so an ingest that failed part way, or whose facts
+/// never reached the log, leaves nothing rooted and the sweep collects the
+/// bytes on its own schedule. A persistent tag, by contrast, is an
+/// unconditional GC root with no age and no expiry: written before the publish
+/// it would outlive every abandoned build, invisible to a mark that can account
+/// for neither the blob nor a fact naming it.
 #[derive(Debug, Default)]
 pub struct Pins {
     held: Vec<TempTag>,
@@ -76,7 +77,9 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
 }
 
 /// Ingests `toplevel`'s closure, pinned in `pins`, and returns the whole
-/// closure's facts — one per store path, publishable as they are.
+/// closure's facts.
+///
+/// One per store path, publishable as they are.
 ///
 /// The record is always the fresh `nix path-info` one, so a fact states what
 /// this store just read rather than what an earlier ingest recorded. What the

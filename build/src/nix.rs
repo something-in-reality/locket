@@ -14,8 +14,10 @@ use tokio::sync::mpsc::Sender;
 
 use crate::Artifact;
 
-/// The expressions, embedded in the binary. They import one another by
-/// relative path, so an invocation writes them out together.
+/// The expressions, embedded in the binary.
+///
+/// They import one another by relative path, so an invocation writes them out
+/// together.
 const EXPRESSIONS: [(&str, &str); 5] = [
     ("boot.nix", include_str!("../nix/boot.nix")),
     ("compose.nix", include_str!("../nix/compose.nix")),
@@ -58,8 +60,9 @@ impl Expressions {
 }
 
 /// How a build runs: the knobs nix takes, where it links what it realises,
-/// which belmont the composition evaluates, and where the words go. The
-/// default is the local build every caller but the builder makes — nix's own
+/// which belmont the composition evaluates, and where the words go.
+///
+/// The default is the local build every caller but the builder makes: nix's own
 /// settings, no link, the ambient belmont, and the words read only by the
 /// refusal that carries them.
 #[derive(Debug, Default)]
@@ -72,7 +75,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// Runs at most `jobs` derivations at once — nix's `--max-jobs`.
+    /// Runs at most `jobs` derivations at once, which is nix's `--max-jobs`.
     ///
     /// Unset, nix's own setting decides.
     #[must_use]
@@ -81,8 +84,8 @@ impl Options {
         self
     }
 
-    /// Gives each derivation `cores` cores — nix's `--cores`, where 0 is the
-    /// machine.
+    /// Gives each derivation `cores` cores, which is nix's `--cores`, where 0
+    /// is the machine.
     ///
     /// Unset, nix's own setting decides.
     #[must_use]
@@ -108,7 +111,7 @@ impl Options {
     /// whatever it names.
     #[must_use]
     pub fn belmont(mut self, rev: &Rev) -> Self {
-        self.belmont = Some(rev.clone());
+        self.belmont = Some(*rev);
         self
     }
 
@@ -129,8 +132,8 @@ impl Options {
     }
 }
 
-/// Returns the belmont a composition evaluates from — the one spelling of
-/// the reference in the workspace, with no revision held.
+/// Returns the belmont a composition evaluates from: the one spelling of the
+/// reference in the workspace, with no revision held.
 ///
 /// A builder host is handed this, so the generation it builds pins the
 /// belmont its own lock declares rather than the one that built its daemon.
@@ -191,8 +194,10 @@ pub(crate) fn layout() -> Result<Value> {
 }
 
 /// Returns the lock's nixpkgs `pin` as the `fetchTree` node nix resolves it
-/// through — the same node the spec renders, so the generic system and a
-/// host's system fetch one nixpkgs.
+/// through.
+///
+/// It is the same node the spec renders, so the generic system and a host's
+/// system fetch one nixpkgs.
 pub(crate) fn nixpkgs(pin: &Nixpkgs) -> Result<Value> {
     serde_json::to_value(Fetch {
         kind: "github",
@@ -277,10 +282,8 @@ pub(crate) async fn realise(options: &Options, expr: &str) -> Result<Artifact> {
 mod tests {
     use super::*;
 
-    /// Every expression the composition imports is carried in the binary, and
-    /// a materialised set is the set they import one another by.
     #[test]
-    fn the_expressions_travel_in_the_binary() {
+    fn expressions_travel_in_the_binary() {
         let expressions = Expressions::open().unwrap();
         for (name, source) in EXPRESSIONS {
             assert_eq!(
@@ -291,19 +294,19 @@ mod tests {
         assert!(expressions.at("compose.nix").is_file());
     }
 
-    /// The layout nix reads is protocol's declared one, in repart's own key
-    /// spellings — the pool module matches its partitions by `Label`.
+    // The layout nix reads is protocol's declared one, in repart's own key
+    // spellings. The pool module matches its partitions by `Label`.
     #[test]
-    fn the_layout_reaches_nix_as_repart_sections() {
+    fn layout_reaches_nix_as_repart_sections() {
         let rendered = layout().unwrap();
         assert_eq!(rendered["partitions"]["10-esp"]["Label"], "esp");
         assert_eq!(rendered["partitions"]["20-pool"]["Format"], "ext4");
     }
 
-    /// The pin reaches nix as a fetchTree node, which verifies the hash
-    /// against what it fetches.
+    // The pin reaches nix as a fetchTree node, which verifies the hash against
+    // what it fetches.
     #[test]
-    fn the_nixpkgs_pin_reaches_nix_as_a_fetch_node() {
+    fn nixpkgs_pin_reaches_nix_as_a_fetch_node() {
         let pin = Nixpkgs {
             rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap(),
             hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
@@ -312,15 +315,12 @@ mod tests {
         assert_eq!(node["type"], "github");
         assert_eq!(node["owner"], "nixos");
         assert_eq!(node["repo"], "nixpkgs");
-        assert_eq!(node["rev"], pin.rev.as_str());
+        assert_eq!(node["rev"], pin.rev.to_string());
         assert_eq!(node["narHash"], pin.hash);
     }
 
-    /// A flake ref reaches nix as one: a store path takes the scheme it
-    /// means, and a development build names the workspace it was compiled in.
-    /// Unpinned, the source is what a builder host is handed.
     #[test]
-    fn the_belmont_source_is_a_flake_ref() {
+    fn belmont_source_is_a_flake_ref() {
         let options = Options::default();
         let flake = options.flake().unwrap();
         assert!(
@@ -330,12 +330,11 @@ mod tests {
         assert_eq!(flake, source());
     }
 
-    /// A pinned reference names one revision and it is the lock's, whichever
-    /// way the source is spelled: the parameter is nix's own, and a reference
-    /// already carrying a revision has it replaced. nix reads the first `rev`
-    /// and drops the rest, so a second would leave the incoming one in force.
+    // nix reads the first `rev` a reference carries and drops the rest, so a
+    // second would leave the incoming one in force. A reference already
+    // carrying a revision has it replaced.
     #[test]
-    fn a_pinned_belmont_names_one_revision_and_it_is_the_locks() {
+    fn pinned_belmont_names_one_revision_and_it_is_the_locks() {
         let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let stale = "1".repeat(40);
         for source in [
@@ -355,11 +354,11 @@ mod tests {
         );
     }
 
-    /// A path flake refuses to be pinned, by name: nix echoes a claimed
-    /// revision back on one without holding the source to it, and a pin that
-    /// names a revision it does not hold is worse than none.
+    // nix echoes a claimed revision back on a path flake without holding the
+    // source to it, and a pin that names a revision it does not hold is worse
+    // than none.
     #[test]
-    fn a_path_source_refuses_to_be_pinned() {
+    fn path_source_refuses_to_be_pinned() {
         let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let err = pinned("path:/nix/store/aaaa-source", &rev)
             .unwrap_err()

@@ -1,9 +1,10 @@
-//! lock — `clusters/<c>/cluster.lock`, TOML and strict: a declaration, its
-//! resolutions, and what its tree walks to. Every verb takes a [`Cluster`]:
-//! authoring mints the identity cards from a `Seed<identity::Cluster>` and
-//! calls [`Lock::build`], and [`Cluster::read_lock`] lifts the resolutions from
-//! the committed lock, builds again and compares by `Eq` — the two public paths
-//! to a `Lock`, so one in hand is authored or proven. That proof is correctness
+//! lock: `clusters/<c>/cluster.lock`, TOML and strict. It holds a declaration,
+//! its resolutions, and what its tree walks to. Every verb takes a
+//! [`Cluster`]: authoring mints the identity cards from a
+//! `Seed<identity::Cluster>` and calls [`Lock::build`], and
+//! [`Cluster::read_lock`] lifts the resolutions from the committed lock, builds
+//! again and compares by `Eq`. Those are the two public paths to a `Lock`, so
+//! one in hand is authored or proven. That proof is correctness
 //! against the tree: the seed backs only what [`Resolutions::derive`] mints,
 //! and git with content addressing is what holds a revision to its bytes.
 //! [`Selection`] carries the modules nix imports, the packages it resolves by
@@ -89,9 +90,10 @@ pub const VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     version: u32,
-    /// The data repo's git url, verbatim from `[cluster] repo` — where the
-    /// builder fetches the revisions it publishes as `Head`. The declaration
-    /// states it and the lock carries it.
+    /// The data repo's git url, verbatim from `[cluster] repo`, where the
+    /// builder fetches the revisions it publishes as `Head`.
+    ///
+    /// The declaration states it and the lock carries it.
     repo: String,
     belmont: Belmont,
     nixpkgs: Nixpkgs,
@@ -105,9 +107,10 @@ pub struct Lock {
 }
 
 /// The lock as serde reads it: [`Lock`]'s field list, mirrored, so
-/// deserialization lands in [`Lock::parse`] and nowhere else. The mirror is
-/// held to the remote type field for field, and drift either way is a compile
-/// error.
+/// deserialization lands in [`Lock::parse`] and nowhere else.
+///
+/// The mirror is held to the remote type field for field, and drift either way
+/// is a compile error.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, remote = "Lock")]
 struct Document {
@@ -153,8 +156,8 @@ impl Lock {
             .map(|(name, declared)| {
                 let identity = cards.get(name).copied().with_context(|| {
                     format!(
-                        "cluster `{}` declares host `{name}` and holds no identity for it; the \
-                         cards are minted from the cluster seed",
+                        "expected an identity card for host `{name}` in cluster `{}`, found \
+                         none",
                         cluster.name()
                     )
                 })?;
@@ -205,8 +208,8 @@ impl Lock {
         Ok(lock)
     }
 
-    /// Returns the resolutions this lock holds — what a build without a seed
-    /// re-authors under.
+    /// Returns the resolutions this lock holds, which is what a build without
+    /// a seed re-authors under.
     pub fn to_resolutions(&self) -> Resolutions {
         Resolutions {
             belmont: self.belmont.clone(),
@@ -286,9 +289,11 @@ impl Lock {
         }
     }
 
-    /// Holds the relations the grammar cannot state: a service names a host the
-    /// lock holds, a selection a host names is walked, `sealed` covers a
-    /// secret's audience exactly, and every host composes.
+    /// Holds the relations the grammar cannot state.
+    ///
+    /// A service names a host the lock holds, a selection a host names is
+    /// walked, `sealed` covers a secret's audience exactly, and every host
+    /// composes.
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             bail!(
@@ -320,8 +325,7 @@ impl Lock {
         for secret in &self.secrets {
             if !secret.sealed.keys().eq(&secret.audience) {
                 bail!(
-                    "`{}` is sealed for [{}] and its audience is [{}]; a seal covers its \
-                     audience exactly, and the audience is derived from placement",
+                    "expected `{}` sealed for [{}], found [{}]",
                     secret.src,
                     names(secret.sealed.keys()),
                     names(&secret.audience)
@@ -334,8 +338,8 @@ impl Lock {
 
 /// Walks every selection the cluster's hosts name, once.
 ///
-/// A selection is walked under the first host that names it — the host a
-/// refusal reports against.
+/// A selection is walked under the first host that names it, which is the host
+/// a refusal reports against.
 fn walk(cluster: &Cluster, hosts: &BTreeMap<Name, Host>) -> Result<Selections> {
     hosts
         .iter()
@@ -452,13 +456,15 @@ fn names<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
 }
 
 /// Writes one row of a table, its key padded to the width the table renders
-/// under — the width of that table's longest key, so its values line up
-/// whatever a record holds.
+/// under.
+///
+/// The width of that table's longest key, so its values line up whatever a
+/// record holds.
 fn row(f: &mut fmt::Formatter<'_>, width: usize, key: &str, rendered: &str) -> fmt::Result {
     writeln!(f, "{key:<width$} = {rendered}")
 }
 
-/// Returns one TOML value, inline — the rendering the grammar is written in.
+/// Returns one TOML value, inline: the rendering the grammar is written in.
 ///
 /// A value the serializer refuses is a formatting failure, not a panic.
 pub(crate) fn value<T: Serialize + ?Sized>(v: &T) -> Result<String, fmt::Error> {

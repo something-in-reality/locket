@@ -1,9 +1,8 @@
-//! belmont-nixos — the NixOS host daemon: one process owning the mesh
-//! endpoint and every task the cluster's facts hand this host. Every boot is
-//! the same boot: read the credential systemd hands over, mint the key,
-//! bind the mesh, serve what this host serves, and converge on the deploy
-//! facts. The root seed never comes here, and nothing minted is ever written
-//! to disk.
+//! belmont-nixos, the NixOS host daemon: one process owning the mesh endpoint
+//! and every task the cluster's facts hand this host. Every boot is the same
+//! boot: read the credential systemd hands over, mint the key, bind the mesh,
+//! serve what this host serves, and converge on the deploy facts. The root
+//! seed never comes here, and nothing minted is ever written to disk.
 
 mod config;
 mod converge;
@@ -28,11 +27,11 @@ const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <
 /// What an operator does about a boot credential that did not read, printed
 /// by [`noted`] after the fact.
 ///
-/// [`Credential::from_boot`] states the fact alone — `$CREDENTIALS_DIRECTORY`
+/// [`Credential::from_boot`] states the fact alone: `$CREDENTIALS_DIRECTORY`
 /// unset, the file unreadable, bytes that do not decode, a version this
 /// belmont does not read, a seed that is not 32 bytes, a missing cluster or
-/// host name, or no log hosts declared — and this binary owns what to do
-/// about it, which is the library-versus-binary split applied to errors.
+/// host name, or no log hosts declared. This binary owns what to do about it,
+/// which is the library-versus-binary split applied to errors.
 const CREDENTIAL_REMEDY: &str = "\
     the daemon reads its credential from $CREDENTIALS_DIRECTORY, where the unit's \
     LoadCredentialEncrypted= lays the ESP credential image assembly wrote; a credential that \
@@ -51,17 +50,18 @@ const ACCOUNT_REMEDY: &str = "\
 
 /// Returns `error` with `remedy` appended as a trailing `note:` line.
 ///
-/// The fact leads and the remediation follows it — rustc's, cargo's and
-/// clap's shape. `anyhow::Context::context` prepends, so a remedy attached
+/// The fact leads and the remediation follows it, which is rustc's, cargo's
+/// and clap's shape. `anyhow::Context::context` prepends, so a remedy attached
 /// that way would lead instead and leave the failure that fired in the
 /// `Caused by:` tail.
 fn noted(error: &anyhow::Error, remedy: &str) -> anyhow::Error {
     anyhow::anyhow!("{error:?}\n\nnote: {remedy}")
 }
 
-/// The daemon's QUIC socket — fixed so the firewall can name it, from the one
-/// copy the module in `nix/` opens (`protocol/machine.json`). The port is the
-/// daemon's; mesh binds wherever it is told.
+/// The daemon's QUIC socket, fixed so the firewall can name it, from the one
+/// copy the module in `nix/` opens (`protocol/machine.json`).
+///
+/// The port is the daemon's; mesh binds wherever it is told.
 const PORT: u16 = protocol::sockets::MESH_PORT;
 
 /// One supervised task and the name a failure is reported under.
@@ -70,7 +70,7 @@ type Task = (&'static str, tokio::task::JoinHandle<()>);
 /// Waits for the first of `tasks` to end, and returns the error it means.
 ///
 /// Every one of them loops forever by construction, the retry inside the
-/// loop, so a handle that completes at all is a task that died — usually a
+/// loop, so a handle that completes at all is a task that died, usually a
 /// panic tokio caught. Failing the process is what makes `Restart=on-failure`
 /// mean anything: a dropped handle leaves the unit green with replication,
 /// the cache, the index or the builder gone for the process's whole life.
@@ -91,15 +91,16 @@ async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
 
 fn main() -> Result<()> {
     // Diagnostics to stderr; the sink stamps arrivals, so no emitter clock.
-    // Both entries log here — under the transient switch unit stderr is
-    // the journal, which is exactly where a Failed detail reads back from.
+    // Both entries log here. Under the transient switch unit stderr is the
+    // journal, which is exactly where a Failed detail reads back from.
     let mut filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::level_filters::LevelFilter::INFO.into())
         .from_env_lossy();
-    // The log's tcp client ERRORs `stream_id_not_found` on every poll of a topic
-    // no producer has touched yet — upstream of the resilient consume loop, which
-    // already reports failures. ERROR is tracing's least verbose level, so the
-    // only per-module silencer is `off`; RUST_LOG restores it for debugging.
+    // The log's tcp client ERRORs `stream_id_not_found` on every poll of a
+    // topic no producer has touched yet, upstream of the resilient consume
+    // loop, which already reports failures. ERROR is tracing's least verbose
+    // level, so the only per-module silencer is `off`; RUST_LOG restores it
+    // for debugging.
     if std::env::var_os("RUST_LOG").is_none() {
         filter = filter.add_directive("iggy::tcp::tcp_client=off".parse()?);
     }
@@ -112,8 +113,8 @@ fn main() -> Result<()> {
 
     let mut args = std::env::args_os().skip(1);
     match args.next() {
-        // The transient unit's entry: the whole blocking chain — realise,
-        // profile, activate — in a process PID 1 owns, so the daemon that
+        // The transient unit's entry: the whole blocking chain of realise,
+        // profile and activate, in a process PID 1 owns, so the daemon that
         // asked for it is free to die under the activation.
         Some(verb) if verb == "switch" => match (args.next(), args.next()) {
             (Some(toplevel), None) => switch::apply(Path::new(&toplevel)),
@@ -127,10 +128,10 @@ fn main() -> Result<()> {
 
 /// Runs the daemon: credential, genesis, then the runtime.
 ///
-/// Genesis runs before the runtime exists — it is process work by nature, and
+/// Genesis runs before the runtime exists. It is process work by nature, and
 /// nothing async is alive to starve.
 fn daemon(config: Config) -> Result<()> {
-    // Boot: the credential resolved once, the keys minted from its seed —
+    // Boot: the credential resolved once and the keys minted from its seed,
     // this startup and every other. The seed derives both halves of what this
     // host is: the endpoint key the mesh dials, and the symmetric key the
     // blobs rewrapped to this host were sealed under.
@@ -139,7 +140,7 @@ fn daemon(config: Config) -> Result<()> {
         .map_err(|error| noted(&error, CREDENTIAL_REMEDY))?;
 
     // Genesis: a pool carrying this host's first closure is converged from
-    // before anything asks for the log — on a log host the broker is inside
+    // before anything asks for the log. On a log host the broker is inside
     // that closure, so the opens below find it. The same look happens on
     // every boot; a machine that owns a generation finds nothing due.
     if let Some(genesis) = genesis::due() {
@@ -155,9 +156,10 @@ fn daemon(config: Config) -> Result<()> {
         .block_on(serve(config, credential))
 }
 
-/// Serves everything the daemon is, from the endpoint out — serve before
-/// depend: the endpoint binds, the handlers register, the cache listens, and
-/// only then does anything ask for the log.
+/// Serves everything the daemon is, from the endpoint out.
+///
+/// Serve before depend: the endpoint binds, the handlers register, the cache
+/// listens, and only then does anything ask for the log.
 ///
 /// A log outage degrades convergence only; a rebooting host still serves
 /// every blob it holds.
@@ -168,9 +170,9 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     info!(host = %credential.host, id = %endpoint.id(), "joined the mesh");
 
     // Roles are presence in lists, never a flag: this host serves the log
-    // exactly when its own derived endpoint appears among the log hosts —
-    // from the config the closure carries, because the broker beside this
-    // daemon is the closure's doing.
+    // exactly when its own derived endpoint appears among the log hosts. That
+    // list comes from the config the closure carries, because the broker
+    // beside this daemon is the closure's doing.
     let hosts_log = config.log_hosts(&credential).contains(&endpoint.id());
 
     // The addresses, empty until the converge fold writes the first fact
@@ -181,8 +183,8 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
     // The broker's account, where a broker sits beside this daemon: generated
     // by its credential unit at start and shared through the environment file
-    // that unit writes. It reaches the loopback dial and the mesh front, and
-    // no further — nothing off this host holds it.
+    // that unit writes. It reaches the loopback dial and the mesh front and no
+    // further; nothing off this host holds it.
     let account = hosts_log
         .then(belmont_log::Account::from_env)
         .transpose()
@@ -246,8 +248,8 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
     // The binary cache: nix substitutes every host through its own daemon;
     // a nar miss reads through the mesh from the object hosts. A bind that
-    // fails at boot is fatal — the address comes from the config the closure
-    // carries — and a serve that dies later is rebound after the backoff:
+    // fails at boot is fatal, because the address comes from the config the
+    // closure carries. A serve that dies later is rebound after the backoff:
     // every deploy's realise reads through here, so the listener uses the
     // same backoff as every task.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
@@ -302,9 +304,10 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     Ok(())
 }
 
-/// Runs the task loops — every one of them rounds of dial-and-follow with
-/// the backoff between, so a log outage is waited out with a slow knock and
-/// recovery is a fresh replay.
+/// Runs the task loops.
+///
+/// Every one of them is rounds of dial-and-follow with the backoff between, so
+/// a log outage is waited out with a slow knock and recovery is a fresh replay.
 ///
 /// Converge runs in the foreground and every other task is supervised beside
 /// it, `tasks` carrying the ones the caller already started; no committed
@@ -344,10 +347,10 @@ async fn run_tasks(
     });
     tasks.push(("index fold", index));
 
-    // The builder task, enabled by its config section — rendered exactly onto
-    // the lock's builder hosts. A failed pass (a broken build, a log that
-    // stopped answering) is re-derived from a fresh replay after the backoff:
-    // everything already done is skipped by derivation, not memory.
+    // The builder task, enabled by its config section, which is rendered
+    // exactly onto the lock's builder hosts. A failed pass (a broken build, a
+    // log that stopped answering) is re-derived from a fresh replay after the
+    // backoff: everything already done is skipped by derivation, not memory.
     if let Some(section) = config.builder() {
         info!(repo = %section.repo, "holding the builder task");
         let builder = builder::Builder::new(
@@ -378,8 +381,10 @@ async fn run_tasks(
     }
 }
 
-/// Runs one builder round: two connections of the task's own — the fold's
-/// tail must never queue behind a publish — and the follow until it dies.
+/// Runs one builder round: two connections of the task's own, and the follow
+/// until it dies.
+///
+/// The fold's tail must never queue behind a publish.
 async fn build_round(dialer: &log::LogDialer, builder: &builder::Builder) -> Result<()> {
     let facts = dialer.dial().await?;
     let publisher = dialer.dial().await?;

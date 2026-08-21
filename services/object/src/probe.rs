@@ -14,20 +14,22 @@ use mesh::{Endpoint, EndpointAddr};
 
 use crate::{ALPN, Store};
 
-/// How long the dial and the first answer may take — the fixed part of a
+/// How long the dial and the first answer may take: the fixed part of a
 /// probe, before any of the closure is asked about.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// What each blob adds to the budget. The work a probe does is round trips,
-/// not bytes, so its cost scales with the closure: a NixOS toplevel is
-/// thousands of paths, and a flat bound would time out on every one of them
-/// against a healthy replica — which the caller reads as a replica that
-/// lacks everything.
+/// What each blob adds to the budget.
+///
+/// The work a probe does is round trips, not bytes, so its cost scales with the
+/// closure: a NixOS toplevel is thousands of paths, and a flat bound would time
+/// out on every one of them against a healthy replica, which the caller reads
+/// as a replica that lacks everything.
 const PER_BLOB: Duration = Duration::from_millis(100);
 
-/// How many observes share the one connection. The answers are
-/// single bitfields, so a closure's worth of them is a batch of round trips
-/// rather than a queue of them.
+/// How many observes share the one connection.
+///
+/// The answers are single bitfields, so a closure's worth of them is a batch of
+/// round trips rather than a queue of them.
 const CONCURRENCY: usize = 32;
 
 /// Returns how long a probe of `blobs` many may take.
@@ -91,12 +93,11 @@ pub async fn absent(
 mod tests {
     use super::*;
 
-    /// The budget is the work. A NixOS toplevel is one to five thousand
-    /// paths, and the flat minute a probe used to carry could not answer for
-    /// them at any real round-trip time — which the caller scored as a replica
-    /// lacking the whole closure.
+    // The budget is the work. A NixOS toplevel is one to five thousand paths,
+    // and a flat minute cannot answer for them at any real round-trip time,
+    // which a caller scores as a replica lacking the whole closure.
     #[test]
-    fn the_budget_scales_with_the_closure() {
+    fn budget_scales_with_the_closure() {
         assert_eq!(budget(0), CONNECT_TIMEOUT);
         assert!(budget(1500) > Duration::from_mins(2));
         assert!(budget(5000) > Duration::from_mins(8));

@@ -1,4 +1,4 @@
-//! The service test: two hosts' worth of the service — a blob on endpoint A,
+//! The service test: two hosts' worth of the service. A blob on endpoint A,
 //! its fact published through a scratch broker, the fold and the cache booted
 //! on endpoint B, and the bytes reaching B by pull alone.
 
@@ -16,8 +16,8 @@ use protocol::{Deploy, Event, PathInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// Returns a relayless endpoint on the loopback: the tests exercise the
-/// service, not reachability.
+// Returns a relayless endpoint on the loopback: the tests exercise the
+// service, not reachability.
 async fn endpoint() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -26,19 +26,19 @@ async fn endpoint() -> Endpoint {
         .unwrap()
 }
 
-/// Returns a handle on `broker`.
+// Returns a handle on `broker`.
 async fn open(broker: &Broker) -> Log {
     Log::open(broker.at()).await.unwrap()
 }
 
-/// Returns a store's way to the log: a fresh connection per ask, exactly the
-/// production shape.
+// Returns a store's way to the log: a fresh connection per ask, exactly the
+// production shape.
 fn dial(broker: &Broker) -> object::Dial {
     let addr = broker.addr;
     object::dial(move || Log::open(At::Local(addr.to_string(), Broker::account())))
 }
 
-/// Returns the path fact naming `blob` for `store_hash`.
+// Returns the path fact naming `blob` for `store_hash`.
 fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     PathInfo {
         store_path: format!("/nix/store/{store_hash}-hello-1.0"),
@@ -52,7 +52,7 @@ fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
     }
 }
 
-/// Returns a Deploy event placing `host` on `system`.
+// Returns a Deploy event placing `host` on `system`.
 fn deploy(host: u8, system: &str) -> Event {
     Deploy {
         endpoint: SecretKey::from_bytes(&[host; 32])
@@ -69,8 +69,8 @@ fn deploy(host: u8, system: &str) -> Event {
     .into()
 }
 
-/// Returns the answer to one HTTP/1.0 GET: connection-close framing, so the
-/// body is read-to-EOF — no chunked parsing in the test.
+// Returns the answer to one HTTP/1.0 GET: connection-close framing, so the
+// body is read-to-EOF and the test parses no chunking.
 async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream
@@ -93,7 +93,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, Vec<u8>) {
     (status, raw[head_end + 4..].to_vec())
 }
 
-/// Blocks until `ready` holds, or fails the test.
+// Blocks until `ready` holds, or fails the test.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready().await {
@@ -103,10 +103,10 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
+async fn cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
     let broker = Broker::start();
 
-    // Host A holds the blob and serves it on the object ALPN — a handler in
+    // Host A holds the blob and serves it on the object ALPN, a handler in
     // the daemon's table, which is the only way this crate reaches a wire.
     let dir_a = tempfile::tempdir().unwrap();
     let store_a = Store::open(dir_a.path(), Policy::new(dial(&broker), Retention::Rooted))
@@ -180,7 +180,7 @@ async fn the_cache_serves_a_fact_and_reads_the_nar_through_the_mesh() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
+async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let broker = Broker::start();
 
     // Host A holds the blob and serves it.
@@ -272,11 +272,11 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     let hash = Hash::from_str(&fact.blob_hash).unwrap();
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
-    // One fact nobody can resolve is skipped and logged, never a stall. A Deploy
-    // naming a closure whose facts never arrive, and a fact whose blob ref is
-    // not a hash, each name no blob — so each is warned about and the mark
-    // goes on marking what the log does say. Aborting instead would stop GC
-    // on every host for as long as the fact stood, and the topics never
+    // One fact nobody can resolve is skipped and logged, never a stall. A
+    // Deploy naming a closure whose facts never arrive, and a fact whose blob
+    // ref is not a hash, each name no blob, so each is warned about and the
+    // mark goes on marking what the log does say. Aborting instead would stop
+    // GC on every host for as long as the fact stood, and the topics never
     // expire and no host may purge them.
     log.publish(&deploy(3, &format!("/nix/store/{}-ghost", "z".repeat(32))))
         .await
@@ -302,13 +302,13 @@ async fn an_object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
     assert!(store_b.blobs.blobs().has(tag.hash).await.unwrap());
 }
 
-/// Publication is what obliges a replica; the deploy comes after. The
-/// builder publishes a closure's facts and waits for every replica before it
-/// publishes the Deploy that roots them — so a replica fetches a fact-named
-/// blob while nothing roots it, and the probe watches it arrive over the
-/// same wire the builder's wait uses.
+// Publication is what obliges a replica and the deploy comes after. The builder
+// publishes a closure's facts and waits for every replica before it publishes
+// the Deploy that roots them, so a replica fetches a fact-named blob while
+// nothing roots it, and the probe watches it arrive over the same wire the
+// builder's wait uses.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it() {
+async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() {
     let broker = Broker::start();
 
     // Host A built the closure: the blob, its fact, and no Deploy at all.
@@ -377,7 +377,7 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     })
     .await;
 
-    // No Deploy roots the closure, and the replica fetches it anyway — the
+    // No Deploy roots the closure, and the replica fetches it anyway. The
     // grace window is what makes a published fact live.
     let peers = Peers::among([host_a, host_b.clone()], ep_b.id());
     let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
@@ -404,15 +404,13 @@ async fn a_published_closure_replicates_before_its_deploy_and_the_probe_sees_it(
     );
 }
 
-/// The ingest race, run rather than argued.
-///
-/// iroh calls the protect callback and reads its roots only afterwards, so a
-/// sweep whose replay finished before a build's facts were published sees a
-/// tag for a blob no fact names. Those bytes exist nowhere else until the
-/// facts land: the sweep must keep them. This drives the real GC loop — the
-/// protect callback, the mark, the tag reconcile and the sweep itself.
+// iroh calls the protect callback and reads its roots only afterwards, so a
+// sweep whose replay finished before a build's facts were published sees a tag
+// for a blob no fact names. Those bytes exist nowhere else until the facts
+// land, so the sweep must keep them. This drives the real GC loop: the protect
+// callback, the mark, the tag reconcile and the sweep itself.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
+async fn sweep_keeps_a_blob_ingest_tagged_before_its_facts_arrived() {
     let broker = Broker::start();
     let log = open(&broker).await;
 

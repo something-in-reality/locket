@@ -1,5 +1,5 @@
-//! The client: one connection to the broker — loopback on a log host, the
-//! same wire over the mesh anywhere else — carrying the write path and the
+//! The client: one connection to the broker, loopback on a log host and the
+//! same wire over the mesh anywhere else. It carries the write path and the
 //! two reads a [`Fold`](crate::Fold) is built from: the bounded drain and
 //! the tail that continues it.
 
@@ -40,31 +40,36 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
 
-/// A dead loopback broker costs this much at open, not a hang: the socket
-/// beside this process carries no deadline of its own, so the open is
-/// bounded here. The mesh open carries the transport's own dial deadline and
-/// composes that instead.
+/// A dead loopback broker costs this much at open, not a hang.
+///
+/// The socket beside this process carries no deadline of its own, so the open
+/// is bounded here.
+///
+/// The mesh open carries the transport's own dial deadline and composes that
+/// instead.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What the outer bound leaves above the mesh transport's whole reconnect —
-/// room for a reconnect that runs to its own last deadline to answer here,
+/// What the outer bound leaves above the mesh transport's whole reconnect.
+///
+/// Room for a reconnect that runs to its own last deadline to answer here,
 /// rather than be cut into a timeout of this bound's.
 const RECONNECT_MARGIN: Duration = Duration::from_secs(30);
 
-/// Every exchange past the open is bounded end to end. The value is the mesh
-/// transport's whole reconnect budget ([`mesh::RECONNECT`] — the failed
-/// exchange at 30s, the re-dial at 10s and the retry at 30s, 70s in all) plus
-/// [`RECONNECT_MARGIN`], so on the mesh the inner deadlines fire and reconnect
-/// first and this one catches the transport with no deadline of its own: the
-/// loopback broker, whose hang would otherwise hold a publish or a replay
-/// indefinitely.
+/// Every exchange past the open is bounded end to end.
+///
+/// The value is the mesh transport's whole reconnect budget
+/// ([`mesh::RECONNECT`]: the failed exchange at 30s, the re-dial at 10s and the
+/// retry at 30s, 70s in all) plus [`RECONNECT_MARGIN`], so on the mesh the
+/// inner deadlines fire and reconnect first and this one catches the transport
+/// with no deadline of its own: the loopback broker, whose hang would otherwise
+/// hold a publish or a replay indefinitely.
 const EXCHANGE: Duration =
     Duration::from_secs(mesh::RECONNECT.as_secs() + RECONNECT_MARGIN.as_secs());
 
 /// Bounds one exchange by [`EXCHANGE`], keeping the broker's error type so a
 /// caller can still read the benign statuses.
 ///
-/// A deadline reads as the transport failing — which for the caller it has.
+/// A deadline reads as the transport failing, which for the caller it has.
 async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Result<T, IggyError> {
     let Ok(answer) = tokio::time::timeout(EXCHANGE, exchange).await else {
         tracing::warn!("the log did not answer an exchange within {EXCHANGE:?}");
@@ -73,17 +78,18 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
     answer
 }
 
-/// An appended record: the broker's envelope, generic over its payload. The
-/// broker assigns `offset` and `timestamp`; a consumer is a position in this
-/// sequence.
+/// An appended record: the broker's envelope, generic over its payload.
+///
+/// The broker assigns `offset` and `timestamp`; a consumer is a position in
+/// this sequence.
 #[derive(Clone, Debug)]
 pub struct Record<P = Vec<u8>> {
     /// The topic the record was appended to.
     pub topic: String,
     /// The record's position in its topic, assigned by the broker.
     pub offset: u64,
-    /// Publication time, μs — fact time, which a fold may compare against
-    /// fact time.
+    /// Publication time, μs. This is fact time, which a fold may compare
+    /// against fact time.
     pub timestamp: u64,
     /// The media type naming the message the payload carries.
     pub content_type: Option<String>,
@@ -127,7 +133,7 @@ impl Record {
     }
 }
 
-/// Returns whether `name` is `M`'s message name — [`protocol::content_type`]
+/// Returns whether `name` is `M`'s message name: [`protocol::content_type`]
 /// read backwards without allocating.
 ///
 /// prost's `Name` carries the package and the name as consts, and only
@@ -138,21 +144,23 @@ pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
         .is_some_and(|package| package == M::PACKAGE)
 }
 
-/// A handle to the log — one connection, loopback or mesh, behind one API.
-/// Cloning shares the connection and the topic cache; the connection
-/// serialises every exchange on it, so concurrent users — a tailing poll
-/// beside a publish — each need a handle opened of their own, never a clone.
+/// A handle to the log: one connection, loopback or mesh, behind one API.
+///
+/// Cloning shares the connection and the topic cache; the connection serialises
+/// every exchange on it, so concurrent users, such as a tailing poll beside a
+/// publish, each need a handle opened of their own, never a clone.
+///
 /// [`shares`](Log::shares) is how a caller taking two holds them to that.
 ///
 /// The last handle's drop shuts the client down. Connections are dialed at
-/// the moment of use — a sweep's mark, a follow loop's round — and the
+/// the moment of use, a sweep's mark or a follow loop's round, and the
 /// loopback client parks a heartbeat task that only a shutdown ends, so a
 /// handle that merely fell out of scope must still release its socket and
 /// task.
 #[derive(Clone)]
 pub struct Log {
     client: Arc<dyn Client>,
-    /// Topics known to exist — existence is checked once per topic per handle.
+    /// Topics known to exist. Existence is checked once per topic per handle.
     topics: Arc<Mutex<HashSet<String>>>,
     /// Held for its drop alone.
     _shutdown: Arc<Shutdown>,
@@ -165,9 +173,11 @@ impl fmt::Debug for Log {
     }
 }
 
-/// The shutdown a dropped connection must perform, spawned because drop sites sit
-/// inside the runtime whose task just ended. Outside any runtime — a process
-/// already exiting — the operating system collects the socket.
+/// The shutdown a dropped connection must perform, spawned because drop sites
+/// sit inside the runtime whose task just ended.
+///
+/// Outside any runtime, in a process already exiting, the operating system
+/// collects the socket.
 struct Shutdown {
     client: Arc<dyn Client>,
 }
@@ -183,16 +193,19 @@ impl Drop for Shutdown {
     }
 }
 
-/// The environment the log host's units share the broker's account through —
-/// the broker's own variable names, so the unit that generates the file, the
+/// The environment the log host's units share the broker's account through.
+///
+/// The broker's own variable names, so the unit that generates the file, the
 /// broker that starts under it and the programs beside it hold one spelling.
 const USER: &str = "IGGY_ROOT_USERNAME";
 const CREDENTIAL: &str = "IGGY_ROOT_PASSWORD";
 
-/// The broker's account. The log host's credential unit generates it at
-/// start, writes it to a root-owned tmpfs environment file, and the broker,
-/// the daemon beside it and [`crate::Bridge`] read it from there. It is
-/// unit-local: nothing off that host ever holds it.
+/// The broker's account.
+///
+/// The log host's credential unit generates it at start, writes it to a
+/// root-owned tmpfs environment file, and the broker, the daemon beside it and
+/// [`crate::Bridge`] read it from there. It is unit-local: nothing off that
+/// host ever holds it.
 #[derive(Clone)]
 pub struct Account {
     /// The broker user every login presents.
@@ -201,9 +214,10 @@ pub struct Account {
     pub(crate) credential: Zeroizing<String>,
 }
 
-/// The user and a redacted credential. `Zeroizing` forwards `Debug` to the
-/// string it holds, so a derived one would print the broker's root password
-/// into every `tracing::debug!(?account)`.
+/// The user and a redacted credential.
+///
+/// `Zeroizing` forwards `Debug` to the string it holds, so a derived one would
+/// print the broker's root password into every `tracing::debug!(?account)`.
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Account {
@@ -236,10 +250,11 @@ impl Account {
     }
 }
 
-/// Which transport reaches the broker. On a log host that is the socket it
-/// binds ([`LOCAL`]), under the account that host's units share; anywhere
-/// else it is the same wire on [`ALPN`], one bidi stream from this host's
-/// endpoint to the log host's address.
+/// Which transport reaches the broker.
+///
+/// On a log host that is the socket it binds ([`LOCAL`]), under the account
+/// that host's units share; anywhere else it is the same wire on [`ALPN`], one
+/// bidi stream from this host's endpoint to the log host's address.
 #[derive(Debug)]
 pub enum At {
     /// The broker's own socket on this host, under the account its units
@@ -250,7 +265,7 @@ pub enum At {
 }
 
 impl Log {
-    /// Opens the connection `at` names — the way in.
+    /// Opens the connection `at` names: the way in.
     ///
     /// On loopback the broker's unit-local account is presented; across the
     /// mesh nothing is, because the connection is the credential: possession
@@ -291,7 +306,9 @@ impl Log {
     }
 
     /// Returns whether `other` reaches the broker through this handle's
-    /// connection — true of a clone, false of a second [`open`](Log::open).
+    /// connection.
+    ///
+    /// True of a clone, false of a second [`open`](Log::open).
     ///
     /// A caller that needs two concurrent readers of the log refuses on it,
     /// because one connection serialises every exchange on it.
@@ -308,15 +325,16 @@ impl Log {
         }
     }
 
-    /// Appends a message to the topic its type binds — the write path.
+    /// Appends a message to the topic its type binds: the write path.
     ///
     /// The topic is created on first use.
     pub async fn publish<M: Payload>(&self, message: &M) -> Result<()> {
         self.publish_all([message]).await
     }
 
-    /// Appends every message to the topic their type binds, as one exchange —
-    /// what a closure's thousands of facts are published through.
+    /// Appends every message to the topic their type binds, as one exchange.
+    ///
+    /// This is what a closure's thousands of facts are published through.
     ///
     /// An empty batch appends nothing and creates no topic.
     pub async fn publish_all<'a, M: Payload + 'a>(
@@ -396,14 +414,15 @@ impl Log {
         Ok(())
     }
 
-    /// Reads `topic` from offset `from`, then tails it — the untyped seam a
-    /// [`Fold`](crate::Fold) reads its registered topics through, since its
-    /// registrations are erased over their message types.
+    /// Reads `topic` from offset `from`, then tails it.
+    ///
+    /// The untyped seam a [`Fold`](crate::Fold) reads its registered topics
+    /// through, since its registrations are erased over their message types.
     ///
     /// `consumer` names this reader at the broker.
     ///
     /// Resilient by design, which the item type states: a topic with no
-    /// producer yet, or a transient poll error, reads as "nothing yet" — a
+    /// producer yet, or a transient poll error, reads as "nothing yet". A
     /// reader may start before its producer, and nothing but a drop ends the
     /// stream.
     pub(crate) fn tail(
@@ -423,14 +442,14 @@ impl Log {
         // topic to exist up front, it surfaces poll errors to the caller, and
         // it commits a position on receipt. Here a topic may be younger than
         // its reader, retries are handled inside the stream, and the offset is
-        // the caller's — nothing on the log commits a position.
+        // the caller's. Nothing on the log commits a position.
         Ok(stream! {
             let mut next = from;
             loop {
                 // The poll itself uses the transport's deadlines; the outer
-                // bound catches an unresponsive broker, and ends the tail rather
-                // than retrying it — a stream that ends is a follower's cue
-                // to tear its round down and dial afresh.
+                // bound catches an unresponsive broker, and ends the tail
+                // rather than retrying it. A stream that ends is a follower's
+                // cue to tear its round down and dial afresh.
                 match tokio::time::timeout(EXCHANGE, client
                     .poll_messages(
                         &stream_id,
@@ -464,8 +483,9 @@ impl Log {
     }
 
     /// Returns every record `topic` holds right now, oldest first, and the
-    /// offset that continues it — the bounded read a [`Fold`](crate::Fold)
-    /// replays.
+    /// offset that continues it.
+    ///
+    /// The bounded read a [`Fold`](crate::Fold) replays.
     ///
     /// Fail-safe: only a topic nobody has produced to reads as empty. A read
     /// that failed mid-flight is an error, because handing a caller a
@@ -495,8 +515,8 @@ impl Log {
                     // A topic nobody has produced to reads as empty, and only
                     // while nothing has been read: past the first batch the
                     // topic did exist, so its absence now is a read that
-                    // failed mid-flight. Anything else — broker down, stream
-                    // gone mid-read — must surface too.
+                    // failed mid-flight. Anything else must surface too: a
+                    // broker down, or a stream gone mid-read.
                     match deadline(self.client.get_topic(&stream_id, &topic_id)).await {
                         Ok(None) if out.is_empty() => return Ok((out, 0)),
                         _ => return Err(e).with_context(|| format!("replaying `{topic}`")),
@@ -521,9 +541,10 @@ impl Log {
         }
     }
 
-    /// Returns every record `M`'s topic holds right now, oldest first,
-    /// parsed as the message the topic carries — the bounded read a test
-    /// asserts a producer's output with.
+    /// Returns every record `M`'s topic holds right now, oldest first, parsed
+    /// as the message the topic carries.
+    ///
+    /// The bounded read a test asserts a producer's output with.
     ///
     /// Production readers are folds; [`Fold`](crate::Fold) is the read they
     /// use.
@@ -566,7 +587,7 @@ fn record(topic: &str, m: &IggyMessage) -> Record {
     let mut content_type = None;
     if let Some(map) = m.user_headers_map().ok().flatten() {
         for (key, value) in map {
-            // `as_str`, not `to_string` — Display prepends the header kind.
+            // `as_str`, not `to_string`: Display prepends the header kind.
             if key.as_str().unwrap_or_default() == CONTENT_TYPE {
                 content_type = Some(value.as_str().unwrap_or_default().to_owned());
             }
@@ -607,7 +628,7 @@ mod tests {
         .into()
     }
 
-    /// Returns a record on the event topic carrying `payload`.
+    // Returns a record on the event topic carrying `payload`.
     fn record(content_type: Option<String>, payload: Vec<u8>) -> Record {
         Record {
             topic: Event::TOPIC.into(),
@@ -619,16 +640,14 @@ mod tests {
     }
 
     #[test]
-    fn a_parsed_record_carries_its_message() {
+    fn parsed_record_carries_its_message() {
         let want = switched(1);
         let record = record(Some(content_type::<Event>()), want.encode_to_vec());
         assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
 
-    /// A payload can arrive carrying more media-type parameters than this
-    /// side writes. What decides is the message the content type names.
     #[test]
-    fn a_parameterised_content_type_still_names_its_message() {
+    fn parameterised_content_type_still_names_its_message() {
         let want = switched(1);
         let record = record(
             Some(format!("{}; charset=utf-8", content_type::<Event>())),
@@ -637,11 +656,11 @@ mod tests {
         assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
 
-    /// One type per topic, so a content type naming anything else is an
-    /// anomaly: the record refuses rather than being skipped, and the refusal
-    /// names what was expected, where, and at which offset.
+    // One type per topic, so a content type naming anything else is an anomaly.
+    // The record refuses rather than being skipped, and the refusal names what
+    // was expected, where, and at which offset.
     #[test]
-    fn a_foreign_content_type_is_refused_by_name() {
+    fn foreign_content_type_is_refused_by_name() {
         let err = format!(
             "{:#}",
             record(Some("application/json".into()), vec![])
@@ -652,7 +671,7 @@ mod tests {
             err,
             "expected `belmont.v1.Event` on `event`, found `application/json` at offset 3"
         );
-        // A content type naming another belmont message is refused too — the
+        // A content type naming another belmont message is refused too. The
         // reading is lenient about parameters, never about the name.
         assert!(
             record(Some(content_type::<PathInfo>()), vec![])
@@ -668,44 +687,44 @@ mod tests {
         );
     }
 
-    /// The account prints its user and withholds its credential: `Zeroizing`
-    /// forwards `Debug` to the string it holds, so a derived one would carry
-    /// the broker's root password into every log line that names an account.
+    // `Zeroizing` forwards `Debug` to the string it holds, so a derived `Debug`
+    // would carry the broker's root password into every log line that names an
+    // account.
     #[test]
-    fn an_accounts_debug_withholds_its_credential() {
+    fn accounts_debug_withholds_its_credential() {
         let printed = format!("{:?}", Account::new("iggy", "the-root-password"));
         assert!(printed.contains("iggy"), "{printed}");
         assert!(!printed.contains("the-root-password"), "{printed}");
     }
 
-    /// The check costs no allocation: prost carries the package and the name
-    /// as consts, and only the refusal spells the full name.
+    // The check costs no allocation: prost carries the package and the name as
+    // consts, and only the refusal spells the full name.
     #[test]
-    fn a_message_name_is_read_against_its_package_and_name() {
+    fn message_name_is_read_against_its_package_and_name() {
         assert!(names::<Event>("belmont.v1.Event"));
         assert!(!names::<Event>("belmont.v1.PathInfo"));
         assert!(!names::<Event>("other.v1.Event"));
         assert!(!names::<Event>("Event"));
     }
 
-    /// The bound above the transport clears the transport's own, so no
-    /// exchange deadline here can cut a reconnect running below it.
+    // The bound above the transport clears the transport's own, so no exchange
+    // deadline here can cut a reconnect running below it.
     #[test]
-    fn the_outer_bound_clears_the_transports_reconnect_budget() {
+    fn outer_bound_clears_the_transports_reconnect_budget() {
         assert!(EXCHANGE > mesh::RECONNECT);
     }
 
     #[test]
-    fn an_all_digit_topic_is_refused() {
+    fn all_digit_topic_is_refused() {
         assert!(named("2024").is_err());
         assert!(named(Event::TOPIC).is_ok());
     }
 
-    /// A log answering a scripted sequence of raw exchanges.
-    ///
-    /// The blanket impls over [`BinaryClient`] supply the command surface, so
-    /// a script is the whole double — and the only way to stage a poll that
-    /// fails after a batch was already read.
+    // A log answering a scripted sequence of raw exchanges.
+    //
+    // The blanket impls over [`BinaryClient`] supply the command surface, so
+    // a script is the whole double, and the only way to stage a poll that
+    // fails after a batch was already read.
     #[derive(Debug)]
     struct Scripted {
         answers: SyncMutex<VecDeque<Result<Bytes, IggyError>>>,
@@ -774,9 +793,9 @@ mod tests {
 
     impl BinaryClient for Scripted {}
 
-    /// Returns one poll answer on the broker's wire: partition, the
-    /// partition's head, the count, then the messages, offsets running from
-    /// `from`.
+    // Returns one poll answer on the broker's wire: partition, the
+    // partition's head, the count, then the messages, offsets running from
+    // `from`.
     fn polled(payloads: &[&[u8]], from: u64, head: u64) -> Bytes {
         let mut out = BytesMut::new();
         out.put_u32_le(PARTITION_ID);
@@ -798,19 +817,17 @@ mod tests {
         out.freeze()
     }
 
-    /// A clone is one connection with two names; two opens are two
-    /// connections — the property a caller taking both handles refuses on.
     #[test]
-    fn a_clone_shares_its_connection_and_a_second_open_does_not() {
+    fn clone_shares_its_connection_and_a_second_open_does_not() {
         let log = Scripted::log([]);
         assert!(log.shares(&log.clone()));
         assert!(!log.shares(&Scripted::log([])));
     }
 
-    /// The unrecoverable move: a read that failed mid-flight handed on as a
-    /// complete, shorter log.
+    // The unrecoverable move is a read that failed mid-flight handed on as a
+    // complete, shorter log.
     #[tokio::test]
-    async fn a_partial_replay_is_an_error_not_an_empty_topic() {
+    async fn partial_replay_is_an_error_not_an_empty_topic() {
         let log = Scripted::log([
             Ok(polled(&[b"one"], 0, 9)),
             Err(IggyError::Disconnected),
@@ -824,11 +841,10 @@ mod tests {
         );
     }
 
-    /// The head the first poll reported bounds the read: a producer still
-    /// appending cannot stretch a replay past the prefix it began on, and the
-    /// offset returned continues exactly where it stopped.
+    // A producer still appending cannot stretch a replay past the prefix it
+    // began on, and the offset returned continues exactly where it stopped.
     #[tokio::test]
-    async fn a_replay_stops_at_the_head_the_first_poll_reported() {
+    async fn replay_stops_at_the_head_the_first_poll_reported() {
         let log = Scripted::log([
             Ok(polled(&[b"one", b"two"], 0, 1)),
             // Appended mid-drain, and never asked for.
@@ -841,10 +857,10 @@ mod tests {
         assert_eq!(next, 2);
     }
 
-    /// The case the guard must not break: nothing read at all, and the topic
-    /// genuinely absent, is still an empty replay continuing at zero.
+    // The case the guard must not break: nothing read at all, and the topic
+    // genuinely absent, is still an empty replay continuing at zero.
     #[tokio::test]
-    async fn a_replay_of_an_unproduced_topic_is_empty() {
+    async fn replay_of_an_unproduced_topic_is_empty() {
         let log = Scripted::log([Err(IggyError::Disconnected), Ok(Bytes::new())]);
         let (records, next) = log.drain(PathInfo::TOPIC).await.unwrap();
         assert!(records.is_empty());
@@ -855,10 +871,8 @@ mod tests {
         Log::open(broker.at()).await.unwrap()
     }
 
-    /// The log's one read: a fold replays a topic from zero and sees every
-    /// record it holds, in the order the broker wrote them.
     #[tokio::test]
-    async fn a_fold_replays_every_record_in_log_order() {
+    async fn fold_replays_every_record_in_log_order() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         for endpoint in [1, 2] {
@@ -873,12 +887,12 @@ mod tests {
         assert_eq!(seen, [switched(1), switched(2)]);
     }
 
-    /// A batch is one exchange and one record per message, each on its own
-    /// offset — the closure's thousands of facts, published as the broker's
-    /// own API takes them. An empty batch appends nothing and creates no
-    /// topic.
+    // A batch is one exchange and one record per message, each on its own
+    // offset. That is the closure's thousands of facts, published as the
+    // broker's own API takes them. An empty batch appends nothing and creates
+    // no topic.
     #[tokio::test]
-    async fn a_batch_publishes_one_record_per_message() {
+    async fn batch_publishes_one_record_per_message() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
 
@@ -901,10 +915,8 @@ mod tests {
         );
     }
 
-    /// The write path and the bounded read against a real broker: what was
-    /// published is what the drain returns, under the topic its type binds.
     #[tokio::test]
-    async fn a_published_message_drains_from_the_topic_its_type_binds() {
+    async fn published_message_drains_from_the_topic_its_type_binds() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let published = switched(1);

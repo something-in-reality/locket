@@ -1,4 +1,4 @@
-//! The log service — durable truth: the client that reaches the broker, the
+//! The log service, durable truth: the client that reaches the broker, the
 //! fold every reader of the log is, and (in `nix/`) the module that runs the
 //! broker. Payloads are `belmont.v1` messages, each on the one topic its type
 //! binds.

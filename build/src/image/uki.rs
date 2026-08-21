@@ -1,5 +1,5 @@
 //! The UKI: kernel, initrd and cmdline in the one PE binary the firmware
-//! runs. It is the generic system's own boot image — [`Closure::attribute`]
+//! runs. It is the generic system's own boot image. [`Closure::attribute`]
 //! realises it from the same evaluation the generic toplevel comes from, so
 //! its cmdline names that toplevel and a host's toplevel cannot reach a UKI
 //! at all. Per nix system double there is one, byte for byte, and the disks
@@ -15,7 +15,7 @@ use crate::{Closure, Options};
 /// The attribute the UKI is realised from.
 const UKI: &str = "uki";
 
-/// A realised UKI, and the address of its bytes — the generic half of an
+/// A realised UKI, and the address of its bytes: the generic half of an
 /// image's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uki {
@@ -25,8 +25,9 @@ pub struct Uki {
 
 impl Uki {
     /// Builds the UKI for `closure`'s system double, under the `options` the
-    /// closure itself was realised with — the same evaluation, so the cmdline
-    /// names that closure's toplevel.
+    /// closure itself was realised with.
+    ///
+    /// It is the same evaluation, so the cmdline names that closure's toplevel.
     pub async fn build(closure: &Closure, options: &Options) -> Result<Self> {
         Self::read(efi(closure.attribute(UKI, options).await?.path())?)
     }
@@ -78,10 +79,10 @@ fn efi(dir: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// The UKI is found by what it is, so a nixpkgs rename of the file is a
-    /// named refusal here rather than a malformed ESP.
+    // The UKI is found by what it is, so a nixpkgs rename of the file is a
+    // named refusal here rather than a malformed ESP.
     #[test]
-    fn the_uki_is_the_one_efi_in_the_attribute() {
+    fn uki_is_the_one_efi_in_the_attribute() {
         let dir = tempfile::tempdir().unwrap();
         let err = efi(dir.path()).unwrap_err().to_string();
         assert!(err.contains("expected one `.efi`"), "{err}");

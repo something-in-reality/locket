@@ -1,6 +1,6 @@
 //! The mesh socket: bind an endpoint under an identity, dial a peer by
-//! endpoint id. Reachability is iroh's n0 defaults — relay and address
-//! lookup are the library's, not cluster configuration.
+//! endpoint id. Reachability is iroh's n0 defaults: relay and address lookup
+//! are the library's, not cluster configuration.
 
 use anyhow::{Context, Result};
 use identity::{EndpointId, SecretKey};
@@ -9,8 +9,10 @@ use iroh::endpoint::presets;
 pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use iroh::{Endpoint, EndpointAddr};
 
-/// Binds this identity's endpoint at `port` — 0 for an ephemeral socket
-/// (the operator's per-invocation dial), fixed where a firewall must name it.
+/// Binds this identity's endpoint at `port`.
+///
+/// 0 for an ephemeral socket (the operator's per-invocation dial), fixed where
+/// a firewall must name it.
 ///
 /// Local peers resolve over mDNS where multicast exists; everything else uses
 /// the n0 defaults.

@@ -1,6 +1,6 @@
 //! The cluster directory: `<repo>/clusters/<name>`, what every verb takes. One
 //! path names the cluster and locates the data repo around it, and opening it
-//! is where that reading is held — once, for the whole crate.
+//! is where that reading is held once, for the whole crate.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ impl Cluster {
     /// Opens the cluster at `dir`.
     ///
     /// The path is resolved, held to `<repo>/clusters/<name>`, and its
-    /// declaration is required to be there — so every later read in this crate
+    /// declaration is required to be there, so every later read in this crate
     /// takes a cluster that exists.
     pub fn open(dir: &Path) -> Result<Self> {
         let dir = dir
@@ -40,7 +40,7 @@ impl Cluster {
             .with_context(|| format!("resolving {}", dir.display()))?;
         if !dir.join(MANIFEST).is_file() {
             bail!(
-                "{} holds no {MANIFEST}; a cluster is <repo>/{CLUSTERS}/<name>",
+                "expected {MANIFEST} in <repo>/{CLUSTERS}/<name>, found none in {}",
                 dir.display()
             );
         }
@@ -60,7 +60,7 @@ impl Cluster {
         ) {
             (Some(c), Some(repo)) if c == CLUSTERS => repo.to_path_buf(),
             _ => bail!(
-                "{} does not sit under {CLUSTERS}/; a cluster is <repo>/{CLUSTERS}/<name>",
+                "expected a cluster at <repo>/{CLUSTERS}/<name>, found {}",
                 dir.display()
             ),
         };
@@ -87,7 +87,7 @@ impl Cluster {
         &self.repo
     }
 
-    /// Returns the cluster's name — its directory's, and the seed level it
+    /// Returns the cluster's name: its directory's, and the seed level it
     /// derives.
     pub fn name(&self) -> &Name {
         &self.name
@@ -98,7 +98,7 @@ impl Cluster {
         &self.dir
     }
 
-    /// Returns where the cluster's lock is written — the path a verb that
+    /// Returns where the cluster's lock is written, the path a verb that
     /// authors one writes to.
     pub fn lock_path(&self) -> PathBuf {
         self.dir.join(LOCK)
@@ -106,21 +106,23 @@ impl Cluster {
 
     /// Returns where the cluster commits a sealed blob: `<dir>/secrets/<hash>`.
     ///
-    /// The one spelling of the layout the lock's hashes address — a verb that
+    /// The one spelling of the layout the lock's hashes address: a verb that
     /// seals writes here, and [`Cluster::read_sealed`] reads.
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
         self.dir.join(SECRETS).join(hash.to_string())
     }
 
-    /// Reads the cluster's committed lock, verified: it parses, it is the lock
-    /// this declaration and this tree build under its own resolutions, and
-    /// every blob it names is committed at the address it names.
+    /// Reads the cluster's committed lock, verified.
     ///
-    /// The one verification there is — checking a working tree is this call,
+    /// It parses, it is the lock this declaration and this tree build under its
+    /// own resolutions, and every blob it names is committed at the address it
+    /// names.
+    ///
+    /// The one verification there is: checking a working tree is this call,
     /// and so is the builder's reading of a fetched revision.
     ///
-    /// Verification is seedless by design, so the carried resolutions — the
-    /// pins and the identity cards — are lifted as written and compared to
+    /// Verification is seedless by design, so the carried resolutions (the
+    /// pins and the identity cards) are lifted as written and compared to
     /// themselves. A substituted card that is a well-formed endpoint id
     /// verifies clean and moves no digest; only the seed holder's re-authoring
     /// derives the cards afresh and shows the substitution as a difference.
@@ -149,7 +151,8 @@ impl Cluster {
     /// Reads the sealed blob `hash` addresses, as the cluster commits it.
     ///
     /// The bytes are held to the address, so a blob that travelled or was
-    /// edited is a refusal here — the one public reading of sealed bytes.
+    /// edited is a refusal here. This is the one public reading of sealed
+    /// bytes.
     pub fn read_sealed(&self, hash: Hash) -> Result<Vec<u8>> {
         let path = self.secret_path(hash);
         let bytes = std::fs::read(&path)
@@ -157,7 +160,7 @@ impl Cluster {
         let found = Hash::of(&bytes);
         if found != hash {
             bail!(
-                "{} holds {found} and is addressed as {hash}; a blob is addressed by its bytes",
+                "expected the blob at {} to hash to {hash}, found {found}",
                 path.display()
             );
         }
@@ -193,8 +196,10 @@ impl Cluster {
             .collect()
     }
 
-    /// Reads the nixpkgs branch the declaration names — the one value a pin is
-    /// resolved from, and the only reason a verb reads the declaration.
+    /// Reads the nixpkgs branch the declaration names.
+    ///
+    /// The one value a pin is resolved from, and the only reason a verb reads
+    /// the declaration.
     pub fn read_nixpkgs(&self) -> Result<String> {
         Ok(self.read_manifest()?.nixpkgs().to_string())
     }
@@ -202,7 +207,7 @@ impl Cluster {
     /// Reads the hosts a tree-relative `src` is placed on.
     ///
     /// Pure in the declaration and the path, so it answers for a file being
-    /// sealed for the first time — before any lock has walked it.
+    /// sealed for the first time, before any lock has walked it.
     pub fn read_audience(&self, src: &str) -> Result<BTreeSet<Name>> {
         let manifest = self.read_manifest()?;
         Ok(manifest
@@ -224,11 +229,8 @@ impl Cluster {
 mod tests {
     use super::*;
 
-    /// The layout is one spelling: a cluster commits a blob at
-    /// `clusters/<name>/secrets/<hash>`, which the lock's hashes address and
-    /// the builder ingests from.
     #[test]
-    fn a_blob_is_committed_under_its_clusters_secrets() {
+    fn blob_is_committed_under_its_clusters_secrets() {
         let repo = tempfile::tempdir().expect("tempdir");
         let dir = repo.path().join("clusters/dev");
         std::fs::create_dir_all(&dir).expect("the cluster directory");

@@ -1,6 +1,6 @@
 //! The log's mesh transport: the broker's own wire over one long-lived iroh
-//! bidi stream on [`crate::ALPN`]. The client half of the log wire — the log
-//! host's [`crate::Bridge`] carries an accepted stream to the broker's
+//! bidi stream on [`crate::ALPN`]. This is the client half of the log wire.
+//! The log host's [`crate::Bridge`] carries an accepted stream to the broker's
 //! loopback socket, and logs in there, so this side presents nothing: the
 //! connection is the credential.
 
@@ -25,65 +25,83 @@ use tracing::error;
 const CODE_LENGTH: usize = 4;
 pub(crate) const RESPONSE_HEADER_LENGTH: usize = 8;
 
-/// The largest response this transport will allocate for. The length is a
-/// `u32` off the wire and the peer is whichever endpoint a Deploy fact named,
-/// so a bare `as usize` zero-fills up to 4 GiB of this host's memory on one
-/// header. The bound clears every real answer by orders of magnitude — a poll
-/// draws a thousand records of protobuf facts — so exceeding it is a peer
-/// claiming something the log does not hold.
+/// The largest response this transport will allocate for.
+///
+/// The length is a `u32` off the wire and the peer is whichever endpoint a
+/// Deploy fact named, so a bare `as usize` zero-fills up to 4 GiB of this
+/// host's memory on one header. The bound clears every real answer by orders of
+/// magnitude, since a poll draws a thousand records of protobuf facts, so
+/// exceeding it is a peer claiming something the log does not hold.
 const MAX_RESPONSE: u32 = 64 * 1024 * 1024;
 
-/// How long reaching the broker across the mesh may take — the connect and
-/// the stream open together. An unreachable log host costs this much per
-/// attempt, never a hang.
+/// How long reaching the broker across the mesh may take: the connect and the
+/// stream open together.
+///
+/// An unreachable log host costs this much per attempt, never a hang.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long one whole exchange — the request written, the response read —
-/// may take. A broker that accepted the stream and then hung costs this
-/// much: the connection is closed as failed, the caller sees a transport
-/// error, and the one-reconnect contract below takes over.
+/// How long one whole exchange may take, the request written and the response
+/// read.
+///
+/// A broker that accepted the stream and then hung costs this much: the
+/// connection is closed as failed, the caller sees a transport error, and the
+/// one-reconnect contract below takes over.
 const EXCHANGE: Duration = Duration::from_secs(30);
 
-/// The whole of one reconnect, worst case — every deadline
+/// The whole of one reconnect, worst case.
+///
+/// Every deadline
 /// [`send_raw_with_response`](BinaryTransport::send_raw_with_response) can
-/// spend before it answers: the exchange that failed, the re-dial, and the
-/// one retry. The client's own bound clears this ([`crate::client`]), so
-/// nothing layered above the transport can cut a reconnect into a timeout of
-/// its own.
+/// spend before it answers, which is the exchange that failed, the re-dial, and
+/// the one retry.
+///
+/// The client's own bound clears this ([`crate::client`]), so nothing layered
+/// above the transport can cut a reconnect into a timeout of its own.
 pub(crate) const RECONNECT: Duration =
     Duration::from_secs(EXCHANGE.as_secs() * 2 + CONNECT_TIMEOUT.as_secs());
 
-/// One connection's exchange path. Requests and responses interleave
-/// strictly: the lock on the containing `Option` serializes whole exchanges.
+/// One connection's exchange path.
+///
+/// Requests and responses interleave strictly: the lock on the containing
+/// `Option` serializes whole exchanges.
 struct Stream {
     connection: Connection,
     send: SendStream,
     recv: RecvStream,
 }
 
-/// The mesh analogue of iggy's TCP client: same framing, same login flow,
-/// same error mapping, carried by an iroh stream instead of a socket. The
-/// blanket impls over [`BinaryClient`] supply the whole command surface.
+/// The mesh analogue of iggy's TCP client.
+///
+/// Same framing, same login flow, same error mapping, carried by an iroh stream
+/// instead of a socket.
+///
+/// The blanket impls over [`BinaryClient`] supply the whole command surface.
 pub(crate) struct MeshClient {
     endpoint: Endpoint,
     broker: EndpointAddr,
     stream: Arc<Mutex<Option<Stream>>>,
     state: Mutex<ClientState>,
     events: (Sender<DiagnosticEvent>, Receiver<DiagnosticEvent>),
-    /// The transport's two deadlines — [`CONNECT_TIMEOUT`] and [`EXCHANGE`] in
-    /// production; a test wedging a broker shortens them.
+    /// The transport's two deadlines: [`CONNECT_TIMEOUT`] and [`EXCHANGE`] in
+    /// production.
+    ///
+    /// A test wedging a broker shortens them.
     dial: Duration,
     exchange: Duration,
     /// Held while the one reconnect runs: without it a broker that dials but
     /// never answers would recurse reconnects without bound.
+    ///
     /// [`Reconnecting`] owns its lifetime.
     reconnecting: AtomicBool,
 }
 
-/// The reconnect flag raised, and lowered however the reconnect ends — the
-/// retry's answer, an error on the way out, or the drop a cancelled caller
-/// leaves behind. A flag left raised is a client that can never reconnect
-/// again, so the lowering belongs to a drop rather than to a path.
+/// The reconnect flag raised, and lowered however the reconnect ends.
+///
+/// The retry's answer, an error on the way out, or the drop a cancelled caller
+/// leaves behind.
+///
+/// A flag left raised is a client that can never reconnect again, so the
+/// lowering belongs to a drop rather than to a path.
 struct Reconnecting<'a>(&'a AtomicBool);
 
 impl Drop for Reconnecting<'_> {
@@ -305,7 +323,7 @@ impl BinaryTransport for MeshClient {
 
     async fn send_raw_with_response(&self, code: u32, payload: Bytes) -> Result<Bytes, IggyError> {
         match self.send_raw(code, payload.clone()).await {
-            // One reconnect, one retry — the reference transport's contract.
+            // One reconnect, one retry: the reference transport's contract.
             // The flag holds the "one": the reconnect's login lands back
             // here, and a failure inside the reconnecting pass surfaces instead
             // of opening another.
@@ -377,8 +395,8 @@ fn already_exists(status: u32) -> bool {
         || status == IggyErrorDiscriminants::ConsumerGroupNameAlreadyExists as u32
 }
 
-/// Returns the request frame: length (code + payload), command code,
-/// payload — all little-endian, iggy's TCP framing verbatim.
+/// Returns the request frame: length (code + payload), command code and
+/// payload, all little-endian, iggy's TCP framing verbatim.
 ///
 /// # Panics
 ///
@@ -395,8 +413,9 @@ pub(crate) fn request(code: u32, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Returns the payload length a response header claims, refused past
-/// [`MAX_RESPONSE`]: the peer's claim is named, and nothing is allocated on
-/// a peer's claim alone.
+/// [`MAX_RESPONSE`].
+///
+/// The peer's claim is named, and nothing is allocated on a peer's claim alone.
 fn payload_length(length: u32, broker: &EndpointId) -> Result<usize, IggyError> {
     if length > MAX_RESPONSE {
         error!(
@@ -424,12 +443,12 @@ mod tests {
 
     use super::*;
 
-    /// The deadlines both tests run at — long enough to tell one leg of a
-    /// reconnect from the next, short enough to wait out.
+    // The deadlines both tests run at: long enough to tell one leg of a
+    // reconnect from the next, short enough to wait out.
     const TEST_DEADLINE: Duration = Duration::from_millis(300);
 
-    /// A broker that accepts the stream and answers nothing — what both
-    /// tests stand a client against.
+    // A broker that accepts the stream and answers nothing, which is what
+    // both tests stand a client against.
     async fn unresponsive_broker() -> EndpointAddr {
         let server = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
@@ -469,36 +488,34 @@ mod tests {
         MeshClient::new(host, broker).with_deadlines(TEST_DEADLINE, TEST_DEADLINE)
     }
 
-    /// One exchange against a connected client — what every command the
-    /// blanket impls offer comes down to.
+    // One exchange against a connected client, which is what every command
+    // the blanket impls offer comes down to.
     async fn exchange(client: &MeshClient) -> Result<Bytes, IggyError> {
         client.send_raw_with_response(1, Bytes::new()).await
     }
 
-    /// The named defect this deadline dissolves: a broker that accepts the
-    /// stream and answers nothing. Every exchange costs [`EXCHANGE`]
-    /// (shortened for the test), the connection is failed, the one reconnect
-    /// is tried, and the caller gets an error rather than a hang.
+    // The named defect this deadline dissolves is a broker that accepts the
+    // stream and answers nothing. Every exchange costs [`EXCHANGE`] (shortened
+    // for the test), the connection is failed, the one reconnect is tried, and
+    // the caller gets an error rather than a hang.
     #[tokio::test]
-    async fn an_unresponsive_broker_costs_the_deadline_not_a_hang() {
+    async fn unresponsive_broker_costs_the_deadline_not_a_hang() {
         let client = client_to(unresponsive_broker().await).await;
         MeshClient::connect(&client).await.unwrap();
         let started = Instant::now();
         exchange(&client).await.unwrap_err();
         let elapsed = started.elapsed();
-        // One exchange timed out, the reconnect's retry timed out again —
+        // One exchange timed out and the reconnect's retry timed out again,
         // and nothing waited past the two deadlines plus slack.
         assert!(elapsed >= TEST_DEADLINE, "returned before the deadline");
         assert!(elapsed < Duration::from_secs(10), "hung for {elapsed:?}");
     }
 
-    /// A caller cut mid-reconnect leaves the client able to reconnect. The
-    /// cut lands after the first exchange has failed and the reconnect has
-    /// raised the flag; the drop lowers it, so a later exchange still gets
-    /// its one reconnect instead of meeting a client latched against dialing
-    /// again.
+    // The cut lands after the first exchange has failed and the reconnect has
+    // raised the flag. The drop lowers it, so a later exchange still gets its
+    // one reconnect instead of meeting a client latched against dialing again.
     #[tokio::test]
-    async fn a_cancelled_reconnect_lowers_the_flag() {
+    async fn cancelled_reconnect_lowers_the_flag() {
         let client = client_to(unresponsive_broker().await).await;
         MeshClient::connect(&client).await.unwrap();
         tokio::time::timeout(TEST_DEADLINE + TEST_DEADLINE / 2, exchange(&client))
@@ -527,11 +544,11 @@ mod tests {
         assert_eq!(u32::from_le_bytes(frame[..4].try_into().unwrap()), 4);
     }
 
-    /// The length is a `u32` a peer chose, and the peer is whichever endpoint
-    /// a Deploy fact named: a claim past the bound is refused before a byte is
-    /// allocated for it, and the claim itself is named in the refusal.
+    // The length is a `u32` a peer chose, and the peer is whichever endpoint a
+    // Deploy fact named. A claim past the bound is refused before a byte is
+    // allocated for it, and the claim itself is named in the refusal.
     #[test]
-    fn a_response_past_the_bound_is_refused_rather_than_allocated() {
+    fn response_past_the_bound_is_refused_rather_than_allocated() {
         let broker = iroh::SecretKey::from_bytes(&[3u8; 32]).public();
         assert_eq!(
             payload_length(MAX_RESPONSE, &broker).unwrap(),

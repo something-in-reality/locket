@@ -1,10 +1,10 @@
-//! Genesis — the converge that happens before any log exists. A host that
+//! Genesis: the converge that happens before any log exists. A host that
 //! bootstraps with its closure in the pool boots straight into it (the UKI's
 //! cmdline names the toplevel), and what remains is ownership: the closure
 //! registered in the nix database and the generation set, so every later
-//! deploy switches from a registered generation. The decision is a read of the disk
-//! on every boot — the genesis pointer the pool carries and the absence of a
-//! system profile — never a flag, so first boot is not special and a re-image
+//! deploy switches from a registered generation. The decision is a read of the
+//! disk on every boot, never a flag: the genesis pointer the pool carries and
+//! the absence of a system profile. First boot is not special and a re-image
 //! is a non-event.
 
 use std::fs::File;
@@ -28,8 +28,8 @@ pub(crate) struct Genesis {
 /// Returns the genesis due: a pool carrying a genesis closure, on a machine
 /// with no system generation yet.
 ///
-/// Anything else — a log-converged host, or a genesis host on its second
-/// boot — needs nothing here. The profile read here is the one
+/// Anything else needs nothing here: a log-converged host, or a genesis host
+/// on its second boot. The profile read here is the one
 /// [`switch::set_profile`] writes, which is what makes the check and the
 /// commit point the same fact.
 pub(crate) fn due() -> Option<Genesis> {
@@ -46,9 +46,11 @@ fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
     })
 }
 
-/// Enacts it: loads the shipped registration into the nix database,
-/// switches — installing the bootloader an ESP that has only ever held the
-/// UKI lacks — and records the generation last.
+/// Enacts it: loads the shipped registration into the nix database, switches,
+/// and records the generation last.
+///
+/// The switch installs the bootloader an ESP that has only ever held the UKI
+/// lacks.
 ///
 /// The profile is the commit point the check above reads, so a kill anywhere
 /// before it leaves the same genesis due, and every step replays clean:
@@ -66,8 +68,8 @@ pub(crate) fn converge(genesis: &Genesis) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The check is two observations: the pointer the pool carries, and the
-    /// profile the first switch writes. Each alone decides nothing.
+    // The check is two observations: the pointer the pool carries, and the
+    // profile the first switch writes. Each alone decides nothing.
     #[test]
     fn genesis_is_due_exactly_once() {
         let dir = tempfile::tempdir().unwrap();

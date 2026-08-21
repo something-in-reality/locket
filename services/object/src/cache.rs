@@ -1,5 +1,5 @@
 //! The binary cache: a loopback HTTP read surface rendered from the index and
-//! streamed from the blob store — nix is a foreign consumer, adapted at its
+//! streamed from the blob store. nix is a foreign consumer, adapted at its
 //! home. A nar miss reads through the mesh from the first peer that serves it
 //! and stays cached locally.
 
@@ -25,14 +25,15 @@ use tracing::{debug, warn};
 
 use crate::{ALPN, Peers, Store};
 
-/// Where the cache binds — every host's own substituter, from the one copy
+/// Where the cache binds: every host's own substituter, from the one copy
 /// the host's nix settings are rendered from (`protocol/machine.json`).
 pub const ADDR: &str = protocol::sockets::CACHE;
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
+///
 /// Either cache 404s on the other's paths, so the order decides only who pays
-/// the miss: under 40 a public path costs a loopback 404, over it every
-/// cluster path costs an internet round-trip.
+/// the miss: under 40 a public path costs a loopback 404, over it every cluster
+/// path costs an internet round-trip.
 const PRIORITY: u32 = 30;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -42,9 +43,12 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub struct Cache {
     store: Store,
     endpoint: Endpoint,
-    /// Where a nar miss reads through to — the object hosts, tried in
-    /// order, read at each miss from the watch the deploy fold writes: the
-    /// newest fact's list, not the boot's. With none, a miss is a real miss.
+    /// Where a nar miss reads through to.
+    ///
+    /// The object hosts, tried in order, read at each miss from the watch the
+    /// deploy fold writes, which is the newest fact's list and not the boot's.
+    ///
+    /// With none, a miss is a real miss.
     peers: tokio::sync::watch::Receiver<Peers>,
 }
 
@@ -123,7 +127,7 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     not_found()
 }
 
-/// Renders one fact as its narinfo — the exact text nix parses.
+/// Renders one fact as its narinfo: the exact text nix parses.
 ///
 /// `NarHash` stays SRI as the fact carries it; signatures verify against
 /// nix's canonical fingerprint, not this rendering.
@@ -156,9 +160,9 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         return Ok(not_found());
     };
     // A sweep runs on its own schedule, and only what is tagged survives one.
-    // The pin spans the read-through — a stalled download writes nothing, so
-    // nothing shields its partial data — and the response after it, whose
-    // last frame can be minutes behind its first.
+    // The pin spans the read-through and the response after it, whose last
+    // frame can be minutes behind its first. A stalled download writes
+    // nothing, so nothing else shields its partial data.
     let pinned = cache
         .store
         .blobs
@@ -189,8 +193,8 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
 /// Reads one blob through from `peer`: the blob is the whole request, so a
 /// peer that cannot serve it leaves the next one to try.
 ///
-/// Bounded by [`crate::FETCH`] whole — a stalled peer costs the deadline,
-/// never hangs the request.
+/// Bounded by [`crate::FETCH`] whole, so a stalled peer costs the deadline
+/// and never hangs the request.
 async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
     let attempt = async {
         let connection = cache

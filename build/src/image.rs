@@ -1,8 +1,8 @@
 //! Disk assembly: a GPT disk carrying the generic UKI, the credential that
-//! gives a machine its identity, and — when the host bootstraps before its
-//! cluster can serve it — the pool holding its closure. Written to a device
-//! for metal, uploaded as an image for cloud; from the machine's side there is
-//! no difference.
+//! gives a machine its identity, and the pool holding its closure when the
+//! host bootstraps before its cluster can serve it. Written to a device for
+//! metal, uploaded as an image for cloud; from the machine's side there is no
+//! difference.
 //!
 //! The UKI is every host's and the credential is one host's: two disks of one
 //! system double differ in the credential alone, which is why the name below
@@ -34,10 +34,11 @@ const PREFIX: &str = "belmont";
 /// one a GCE resource takes.
 const MAX_LEN: usize = 63;
 
-/// How much of the UKI's address the name carries. The cluster and host
-/// already separate one machine's images from another's, so this says which
-/// generic system a disk boots — 64 bits of it, and the rest of the budget
-/// left to the names an operator reads.
+/// How much of the UKI's address the name carries.
+///
+/// The cluster and host already separate one machine's images from another's,
+/// so this says which generic system a disk boots: 64 bits of it, with the rest
+/// of the budget left to the names an operator reads.
 const NAMED: usize = 8;
 
 /// What a disk is assembled from.
@@ -47,12 +48,15 @@ pub struct Parts<'a> {
     /// host of its system double carries these same bytes.
     pub uki: &'a Uki,
     /// This host's identity: the seed every key is minted from, and the log
-    /// endpoints it bootstraps with. The one part of a disk that is this
-    /// host's.
+    /// endpoints it bootstraps with.
+    ///
+    /// The one part of a disk that is this host's.
     pub credential: &'a Credential,
     /// The host's own closure, laid into the pool so the machine converges
-    /// before its cluster can serve it. Absent, the disk is the boot files
-    /// alone and first boot instantiates the pool from the layout.
+    /// before its cluster can serve it.
+    ///
+    /// Absent, the disk is the boot files alone and first boot instantiates the
+    /// pool from the layout.
     pub closure: Option<&'a Artifact>,
 }
 
@@ -205,8 +209,8 @@ mod tests {
         }
     }
 
-    /// A UKI is a PE binary; these are its first bytes and a payload that
-    /// stands in for the kernel, the initrd and the store behind them.
+    // A UKI is a PE binary; these are its first bytes and a payload that
+    // stands in for the kernel, the initrd and the store behind them.
     fn uki(dir: &Path, machine: u16) -> Uki {
         uki_of(dir, machine, 1 << 20)
     }
@@ -233,8 +237,8 @@ mod tests {
             .collect()
     }
 
-    /// Reads a file out of the assembled ESP, the way the firmware does:
-    /// through the filesystem, at the path it looks for.
+    // Reads a file out of the assembled ESP, the way the firmware does:
+    // through the filesystem, at the path it looks for.
     fn in_esp(image: &Path, path: &str) -> Vec<u8> {
         let part = table(image)
             .into_iter()
@@ -262,11 +266,10 @@ mod tests {
         bytes
     }
 
-    /// The layout is the agreement: what assembly writes is what the module
-    /// that mounts `/pool` and grows it on first boot expects to find, down
-    /// to the labels it mounts by.
+    // What assembly writes is what the module that mounts `/pool` and grows it
+    // on first boot expects to find, down to the labels it mounts by.
     #[tokio::test]
-    async fn the_disk_is_the_layout() {
+    async fn disk_is_the_layout() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         let layout = Layout::declared();
@@ -300,13 +303,12 @@ mod tests {
         }
     }
 
-    /// The two files a machine is: a UKI that is every host's of its system
-    /// double, and a credential that is one host's, at the path systemd-stub
-    /// reads on every boot. `tests/belmont.cred` is that second file for this
-    /// host and `tests/belmont` what a boot lays under it, held here byte for
-    /// byte because they are the pair systemd's own reader has to accept.
+    // `tests/belmont.cred` and `tests/belmont` are held byte for byte because
+    // they are the pair systemd's own reader has to accept: a UKI that is every
+    // host's of its system double, and a credential that is one host's, at the
+    // path systemd-stub reads on every boot.
     #[tokio::test]
-    async fn the_esp_carries_the_uki_and_the_credential() {
+    async fn esp_carries_the_uki_and_the_credential() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         let uki = uki(dir.path(), 0x8664);
@@ -342,7 +344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_aarch64_uki_boots_under_its_own_name() {
+    async fn aarch64_uki_boots_under_its_own_name() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         let uki = uki(dir.path(), 0xaa64);
@@ -363,10 +365,8 @@ mod tests {
         );
     }
 
-    /// Without a closure the disk is the boot files alone; the pool is the
-    /// one repart instantiates from the same layout at first boot.
     #[tokio::test]
-    async fn a_host_that_converges_from_the_log_carries_no_pool() {
+    async fn host_that_converges_from_the_log_carries_no_pool() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         Image::assemble(
@@ -389,11 +389,8 @@ mod tests {
         );
     }
 
-    /// The bootstrap disk, whole: both of the layout's partitions in the
-    /// table, and the prepared filesystem at the pool's own start, byte for
-    /// byte. The pool arrives prepared, as preparation hands it over.
     #[test]
-    fn a_bootstrap_disk_carries_the_pool_beside_the_esp() {
+    fn bootstrap_disk_carries_the_pool_beside_the_esp() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         let prepared = pool::ext4(4 << 20);
@@ -427,9 +424,6 @@ mod tests {
         assert_eq!(read, bytes);
     }
 
-    /// The generic property, in the name: two hosts of one system double
-    /// carry one UKI, so their images differ in the credential and in the
-    /// name's host field alone.
     #[tokio::test]
     async fn two_hosts_of_one_system_share_the_generic_half_of_the_name() {
         let dir = tempfile::tempdir().unwrap();
@@ -484,10 +478,10 @@ mod tests {
         assert_ne!(once.name(), elsewhere.name());
     }
 
-    /// The disk carries the host's seed, so it is the operator's file from
-    /// the moment it exists.
+    // The disk carries the host's seed, so it is the operator's file from the
+    // moment it exists.
     #[tokio::test]
-    async fn an_image_is_the_operators_alone() {
+    async fn image_is_the_operators_alone() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
         Image::assemble(
@@ -507,10 +501,10 @@ mod tests {
         );
     }
 
-    /// A layout that fixes no ESP size is a disk assembly would have to guess
-    /// the partition sizes of.
+    // A layout that fixes no ESP size leaves assembly guessing the partition
+    // sizes.
     #[tokio::test]
-    async fn an_unsized_esp_is_refused() {
+    async fn unsized_esp_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut layout = Layout {
             partitions: BTreeMap::new(),
@@ -535,10 +529,10 @@ mod tests {
         assert!(err.contains("no minimum size"), "{err}");
     }
 
-    /// A UKI the layout's ESP has no room for is a machine that boots into
-    /// half a kernel: refused where it is written.
+    // A UKI the layout's ESP has no room for is a machine that boots into half
+    // a kernel. It is refused where it is written.
     #[tokio::test]
-    async fn a_uki_the_esp_has_no_room_for_is_refused() {
+    async fn uki_the_esp_has_no_room_for_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut layout = Layout::declared();
         layout
@@ -564,10 +558,10 @@ mod tests {
         assert!(err.contains("into the esp"), "{err}");
     }
 
-    /// A closure with nowhere to go is a bootstrap disk that quietly is not
-    /// one: the machine boots and waits for a log that cannot be there.
+    // A closure with nowhere to go is a bootstrap disk that is quietly not one:
+    // the machine boots and waits for a log that cannot be there.
     #[tokio::test]
-    async fn a_closure_with_no_pool_to_carry_it_is_refused() {
+    async fn closure_with_no_pool_to_carry_it_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut layout = Layout::declared();
         layout
@@ -589,10 +583,10 @@ mod tests {
         assert!(err.contains("`pool` partition"), "{err}");
     }
 
-    /// A cluster and host wide enough to overflow the budget are refused by
-    /// name, rather than truncated into a name that collides.
+    // A cluster and host wide enough to overflow the budget are refused by
+    // name, rather than truncated into a name that collides.
     #[test]
-    fn a_name_too_wide_to_store_is_refused() {
+    fn name_too_wide_to_store_is_refused() {
         let digest = Hash::of(b"a uki");
         let named = name(digest, "dev", "cloud-1").unwrap();
         assert!(named.starts_with("belmont-dev-cloud-1-"), "{named}");

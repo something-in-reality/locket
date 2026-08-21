@@ -1,5 +1,5 @@
 //! The name a level is minted under. One grammar, because one mechanism
-//! mints every level: a DNS label — a host's name is its
+//! mints every level: a DNS label. A host's name is its
 //! `networking.hostName`, and a cluster's and a host's both travel in the
 //! cloud image name, which every store spells as one.
 
@@ -7,15 +7,18 @@ use std::fmt;
 use std::str::FromStr;
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
-/// The longest a label may be — RFC 1035's ceiling, which GCE's resource
+/// The longest a label may be: RFC 1035's ceiling, which GCE's resource
 /// names take verbatim.
 const MAX_LEN: usize = 63;
 
 /// A name in the hierarchy: a cluster's, a host's, and whatever level comes
-/// next. Parsed, never validated in passing — a value that exists is a label.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// next.
+///
+/// Parsed, never validated in passing, so a value that exists is a label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Name(String);
 
 impl Name {
@@ -50,8 +53,8 @@ impl FromStr for Name {
             Ok(Name(s.to_owned()))
         } else {
             bail!(
-                "`{s}` is no name; a name is a DNS label — a lowercase letter, then lowercase \
-                 letters, digits and dashes, at most {MAX_LEN} characters"
+                "expected a DNS label of a lowercase letter, then lowercase letters, digits \
+                 and dashes, at most {MAX_LEN} characters, found `{s}`"
             );
         }
     }
@@ -72,16 +75,17 @@ impl std::borrow::Borrow<str> for Name {
     }
 }
 
-impl Serialize for Name {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+impl TryFrom<String> for Name {
+    type Error = anyhow::Error;
+
+    fn try_from(text: String) -> Result<Self> {
+        text.parse()
     }
 }
 
-impl<'de> Deserialize<'de> for Name {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
+impl From<Name> for String {
+    fn from(name: Name) -> String {
+        name.0
     }
 }
 
@@ -90,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_is_a_dns_label() {
+    fn name_is_a_dns_label() {
         for good in [
             "dev",
             "dev-3",
@@ -115,17 +119,17 @@ mod tests {
         }
     }
 
-    /// The name reads back exactly as it was written: it is key material, so
-    /// a normalising parse would move every identity under it.
+    // A name is key material, so a normalising parse would move every identity
+    // under it.
     #[test]
-    fn a_name_displays_as_it_parsed() {
+    fn name_displays_as_it_parsed() {
         let name: Name = "dev-3".parse().unwrap();
         assert_eq!(name.to_string(), "dev-3");
         assert_eq!(name.as_str(), "dev-3");
     }
 
     #[test]
-    fn a_name_parses_from_json_and_refuses_the_rest() {
+    fn name_parses_from_json_and_refuses_the_rest() {
         assert_eq!(
             serde_json::from_str::<Name>("\"dev-3\"").unwrap(),
             "dev-3".parse::<Name>().unwrap()

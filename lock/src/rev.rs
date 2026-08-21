@@ -7,19 +7,21 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// The characters an object id is written in. The full id — an abbreviation
-/// names a different commit as a repository grows.
+/// The characters an object id is written in.
+///
+/// The full id, because an abbreviation names a different commit as a
+/// repository grows.
 const LEN: usize = 40;
 
-/// A git object id, as `git rev-parse` prints one: forty lowercase hex
-/// characters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// A git object id: forty lowercase hex characters as `git rev-parse` prints
+/// one, the twenty bytes themselves once parsed.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Rev(String);
+pub struct Rev([u8; LEN / 2]);
 
 impl Rev {
-    /// Returns the revision as the lock writes it.
-    pub fn as_str(&self) -> &str {
+    /// Returns the object id itself.
+    pub fn as_bytes(&self) -> &[u8; LEN / 2] {
         &self.0
     }
 }
@@ -28,11 +30,12 @@ impl FromStr for Rev {
     type Err = anyhow::Error;
 
     fn from_str(text: &str) -> Result<Self> {
-        let hex = text.len() == LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !hex {
-            bail!("`{text}` is no revision; a revision is {LEN} lowercase hex characters");
+        let mut bytes = [0u8; LEN / 2];
+        let lowercase = !text.bytes().any(|b| b.is_ascii_uppercase());
+        if !lowercase || hex::decode_to_slice(text, &mut bytes).is_err() {
+            bail!("expected {LEN} lowercase hex characters, found `{text}`");
         }
-        Ok(Rev(text.to_owned()))
+        Ok(Rev(bytes))
     }
 }
 
@@ -46,20 +49,20 @@ impl TryFrom<String> for Rev {
 
 impl From<Rev> for String {
     fn from(rev: Rev) -> String {
-        rev.0
+        rev.to_string()
     }
 }
 
 impl fmt::Display for Rev {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // `pad`, not `write_str`, so width and alignment flags apply.
-        f.pad(&self.0)
+        f.pad(&hex::encode(self.0))
     }
 }
 
-impl AsRef<str> for Rev {
-    fn as_ref(&self) -> &str {
-        &self.0
+impl fmt::Debug for Rev {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Rev").field(&self.to_string()).finish()
     }
 }
 
@@ -67,14 +70,12 @@ impl AsRef<str> for Rev {
 mod tests {
     use super::*;
 
-    /// A revision is the full object id in lowercase hex, and the text it
-    /// renders to parses back to it. Anything shorter, longer, uppercase or
-    /// non-hex is refused where it is written.
     #[test]
-    fn a_revision_is_forty_lowercase_hex_characters() {
+    fn revision_is_forty_lowercase_hex_characters() {
         let rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f";
-        assert_eq!(rev.parse::<Rev>().unwrap().to_string(), rev);
-        assert_eq!(rev.parse::<Rev>().unwrap().as_str(), rev);
+        let parsed: Rev = rev.parse().unwrap();
+        assert_eq!(parsed.to_string(), rev);
+        assert_eq!(hex::encode(parsed.as_bytes()), rev);
         for bad in [
             "e4bae1bd",
             &rev.to_uppercase(),
@@ -83,7 +84,17 @@ mod tests {
             "",
         ] {
             let err = bad.parse::<Rev>().unwrap_err().to_string();
-            assert!(err.contains("is no revision"), "{bad}: {err}");
+            assert!(err.contains("lowercase hex characters"), "{bad}: {err}");
         }
+    }
+
+    // The lock writes a revision through serde, so the rendered form is the
+    // committed bytes: a document round-trips through the parsed value
+    // unchanged.
+    #[test]
+    fn revision_serializes_as_the_text_it_parsed() {
+        let rev = "\"e4bae1bd10c9c57b2cf517953ab70060a828ee6f\"";
+        let parsed: Rev = serde_json::from_str(rev).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), rev);
     }
 }

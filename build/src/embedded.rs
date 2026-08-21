@@ -22,7 +22,7 @@ impl Build for Embedded {
         host: &Name,
         _options: &Options,
     ) -> Result<Artifact> {
-        bail!("the embedded register is not implemented; it builds no artifact for `{host}`")
+        bail!("the embedded register is not implemented for host `{host}`")
     }
 }
 
@@ -30,10 +30,8 @@ impl Build for Embedded {
 mod tests {
     use super::*;
 
-    /// The refusal names the register, that it is not implemented, and the
-    /// host — reaching it compiles, and says so out loud.
     #[tokio::test]
-    async fn an_embedded_host_refuses_by_name() {
+    async fn embedded_host_refuses_by_name() {
         let cluster = crate::fixture::cluster();
         let lock = crate::fixture::lock(&cluster);
 
