@@ -1,14 +1,14 @@
 //! GC: mark-and-sweep over the fold, through the blob store's own tags. The
 //! mark is a fresh bounded replay; a replay that cannot complete aborts the
 //! sweep by construction, because deleting on a partial state is the one
-//! unrecoverable move. A record the fold cannot resolve names no blob, so it
-//! protects none, and [`read`] warns and marks the rest.
+//! unrecoverable move. A rooting deploy whose closure the log does not
+//! describe is that state, and [`read`] refuses it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use belmont_log::{Log, Published};
 use futures_util::StreamExt;
 use iroh_blobs::Hash;
@@ -133,7 +133,7 @@ pub(crate) fn protect(
                 Ok(Err(e)) => {
                     warn!(
                         error = format!("{e:#}"),
-                        "sweep aborted: the fold could not complete"
+                        "sweep aborted: the mark could not complete"
                     );
                     ProtectOutcome::Abort
                 }
@@ -151,6 +151,8 @@ pub(crate) fn protect(
 /// that must survive.
 ///
 /// The sweep that follows deletes what is neither tagged nor returned here.
+/// A read the fold cannot complete rides out before the reconcile, so no tag
+/// is ever judged against a partial mark.
 ///
 /// # Panics
 ///
@@ -164,7 +166,7 @@ pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<
     // wall-clock read asks "has grace elapsed". The determinism boundary is
     // the publish, so the daemon may read clocks, honestly.
     let now = Published::now()?;
-    let marks = read(&index.read().expect("index lock"), grace, now);
+    let marks = read(&index.read().expect("index lock"), grace, now)?;
 
     // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
     // else the fold can account for. Deleting a superseded ref's tag is its
@@ -200,33 +202,47 @@ struct Marks {
     rooted: BTreeSet<Hash>,
     /// Every blob some record names: the only tags this replay may judge.
     ///
-    /// A `root/…` tag on a blob no record names belongs to work this replay is
-    /// simply too old to see: an ingest whose records landed after the replay was
-    /// taken, or a replica that just arrived. Deleting it deletes bytes no host
-    /// can fetch back. A record naming no blob names no tag either way.
+    /// Membership is the condition on which [`mark`] deletes a `root/…` tag, so
+    /// non-membership is what protects. A tag on a blob no record names belongs
+    /// to work this replay is simply too old to see — an ingest whose records
+    /// landed after the replay was taken, or a replica that just arrived — and
+    /// deleting it deletes bytes no host can fetch back. After a sanctioned log
+    /// wipe `known` is empty, so every tag survives. A record naming no blob
+    /// names no tag either way.
     known: HashSet<Hash>,
 }
 
-/// Returns what the mark phase concluded, read tolerantly.
+/// Returns what the mark phase concluded, or the rooting deploys that left the
+/// mark short of its fixpoint.
 ///
-/// A deploy still awaiting its path info, or a record naming no blob,
-/// is warned about and skipped: it names no blob, so it protects none, and
-/// the sweep proceeds on what the log does say. Failing here instead would
-/// abort every sweep on every host for as long as the record stood, and the
-/// topics never expire and hosts are denied purge, so only the seed owner
-/// could ever clear it.
+/// The sweep may not begin before the mark reaches a fixpoint: a rooting deploy
+/// whose closure the log does not describe leaves store paths the running
+/// generation needs outside the rooted set, and under [`Retention::Rooted`]
+/// nothing stands behind them. The refusal rides out as an error, [`protect`]
+/// turns it into [`ProtectOutcome::Abort`], and the whole sweep is skipped.
 ///
-/// Skipping is safe because it withholds no protection: a store hash with no
-/// record is a blob this replay knows nothing about, and [`Marks::known`] is
-/// what keeps such a blob's ingest tag alive.
-fn read(state: &index::State, grace: Duration, now: Published) -> Marks {
-    let live = state.liveness(grace, now);
+/// A superseded closure the walk could not finish is warned about instead: no
+/// running generation names it, so its cost is the grace window on the store
+/// paths the walk never reached.
+fn read(state: &index::State, grace: Duration, now: Published) -> Result<Marks> {
+    let live = state.liveness(grace, now).map_err(|rooting| {
+        anyhow!(
+            "expected a path info for every store path a rooting deploy reaches, found {}; \
+             publish a newer Deploy for each host named — commit a revision to main and let the \
+             builder supersede the one on the log",
+            rooting
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
     for held in &live.held {
         warn!(
             endpoint = %held.endpoint,
             store_path = %held.store_path,
             missing = held.missing.len(),
-            "a deploy awaits its path info; the sweep marks what the log names and no more"
+            "a superseded closure the log does not describe; its grace window ends here"
         );
     }
     let rooted: BTreeSet<Hash> = live
@@ -236,11 +252,11 @@ fn read(state: &index::State, grace: Duration, now: Published) -> Marks {
         .collect();
     let mut keep: HashSet<Hash> = rooted.iter().copied().collect();
     keep.extend(live.grace.keys().filter_map(|hash| state.blob(hash)));
-    Marks {
+    Ok(Marks {
         keep,
         rooted,
         known: state.blobs().collect(),
-    }
+    })
 }
 
 #[cfg(test)]

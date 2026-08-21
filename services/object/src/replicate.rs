@@ -54,8 +54,9 @@ pub async fn run(store: Store, endpoint: Endpoint, peers: tokio::sync::watch::Re
 /// Fetches every live blob this store lacks, tagging each arrival, and
 /// returns how many arrived.
 ///
-/// Held deploys resolve on later passes as their path info lands, so a partial
-/// rooted set only defers fetches. Bounded by [`PASS`], and the peers are
+/// The reader that tolerates a mark short of its fixpoint: a closure the walk
+/// could not finish defers the fetches below it to the pass after its path info
+/// lands, and nothing here deletes a byte. Bounded by [`PASS`], and the peers are
 /// read from the watch at every blob rather than snapshotted: a pass long
 /// enough to matter is a pass long enough for the cluster to have moved, and
 /// dialing an endpoint that left it, or pulling after this host's own
@@ -74,7 +75,7 @@ pub async fn sync(
     let now = Published::now()?;
     let wanted: Vec<Hash> = {
         let state = store.index.read().expect("index lock");
-        let live = state.liveness(store.grace, now);
+        let live = state.reached(store.grace, now);
         live.rooted
             .iter()
             .chain(live.grace.keys())
