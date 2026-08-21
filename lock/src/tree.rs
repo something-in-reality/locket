@@ -176,22 +176,31 @@ pub(crate) fn selection(repo: &Path, root: Root, name: &RootName) -> Result<Sele
     if !dir.is_dir() {
         bail!("expected a directory `{name}` at the top level of {root}/, found none");
     }
+    // One walk of the selection, every file read once: the hash, the module
+    // grammar and the placements are three readings of the one list.
+    let (files, hash) = walk(repo, &dir)?;
     let (mut modules, mut packages) = (Vec::new(), Vec::new());
-    for item in items(repo, &dir, name.as_str(), root)? {
+    for item in items(repo, &dir, name.as_str(), root, &files)? {
         match item {
             Item::Module(path) => modules.push(path),
             Item::Package(name) => packages.push(name),
         }
     }
-    // The selection's files, walked once: the content hash and the placements
-    // both read this list.
-    let files = files_under(&dir)?;
     Ok(Selection {
-        hash: content(repo, &files)?,
+        hash,
         modules,
         packages,
         files: placements(repo, &dir, &files)?,
     })
+}
+
+/// One file of a selection, as the walk read it.
+#[derive(Debug)]
+struct File {
+    /// Where it sits, under the data repo.
+    path: PathBuf,
+    /// Whether its bytes hold nothing to import.
+    empty: bool,
 }
 
 /// What the walk classifies a selection's tree to.
@@ -216,16 +225,16 @@ enum Item {
 /// every subdirectory. A leaf's subdirectories are implementation, its
 /// `default.nix` importing what it wants. `home/` and `root/` are placement
 /// wherever they sit.
-fn items(repo: &Path, dir: &Path, name: &str, root: Root) -> Result<Vec<Item>> {
-    let (fragments, subdirs) = read(dir)?;
-    let leaf = fragments.iter().all(|path| named(path) == DEFAULT);
+fn items(repo: &Path, dir: &Path, name: &str, root: Root, files: &[File]) -> Result<Vec<Item>> {
+    let (fragments, subdirs) = children(dir, files);
+    let leaf = fragments.iter().all(|file| named(&file.path) == DEFAULT);
 
     let mut found = Vec::new();
-    for path in &fragments {
-        if empty(path)? {
+    for file in &fragments {
+        if file.empty {
             // An empty fragment imports to nothing. Under features/ a named
             // one is the package declaration and the whole of what it holds.
-            let fragment = named(path);
+            let fragment = named(&file.path);
             if fragment != DEFAULT {
                 found.extend(root.package(fragment.trim_end_matches(NIX)));
             }
@@ -234,56 +243,54 @@ fn items(repo: &Path, dir: &Path, name: &str, root: Root) -> Result<Vec<Item>> {
             // `default.nix` this is.
             found.push(Item::Module(relative(repo, dir)?));
         } else {
-            found.push(Item::Module(relative(repo, path)?));
+            found.push(Item::Module(relative(repo, &file.path)?));
         }
     }
     if leaf {
         found.extend(root.package(name));
         return Ok(found);
     }
-    for subdir in &subdirs {
-        found.extend(items(repo, subdir, &named(subdir), root)?);
+    for (subdir, below) in subdirs {
+        found.extend(items(repo, &subdir, &named(&subdir), root, below)?);
     }
     Ok(found)
 }
 
-/// Returns the `.nix` fragments and the subdirectories `dir` holds, each
-/// sorted by name.
+/// Returns the `.nix` fragments `dir` holds and the subdirectories below it,
+/// each with the files it holds, in the walk's sorted order.
 ///
-/// A link is a fragment exactly when it is named `.nix`, which `import`
-/// resolves, and refused by name otherwise.
-fn read(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .collect::<std::io::Result<_>>()
-        .with_context(|| format!("reading {}", dir.display()))?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-
+/// The walk yields a directory's files in one run, so a subdirectory is the
+/// slice of `files` sharing its name. A directory holding no file at any depth
+/// is not representable in git and is not a subdirectory here. Placement trees
+/// sit outside the module grammar, so they are skipped; [`placements`] reads
+/// the same list for them.
+fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, &'a [File])>) {
     let (mut fragments, mut subdirs) = (Vec::new(), Vec::new());
-    for entry in entries {
-        let path = entry.path();
-        let name = named(&path);
-        let placement = Tree::from_name(path.file_name().unwrap_or_default()).is_some();
-        let fragment = name.ends_with(NIX);
-        let kind = entry
-            .file_type()
-            .with_context(|| format!("reading {}", path.display()))?;
-        if kind.is_symlink() && !fragment && !placement {
-            bail!(
-                "{}: expected a `.nix` fragment or a directory, found the link `{name}`",
-                dir.display()
-            );
-        }
-        if placement {
+    for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
+        let name = child_of(dir, &below[0]);
+        if Tree::from_name(name).is_some() {
             continue;
         }
-        if fragment {
-            fragments.push(path);
-        } else if path.is_dir() {
-            subdirs.push(path);
+        if below[0].path.parent() == Some(dir) {
+            if named(&below[0].path).ends_with(NIX) {
+                fragments.push(&below[0]);
+            }
+        } else {
+            subdirs.push((dir.join(name), below));
         }
     }
-    Ok((fragments, subdirs))
+    (fragments, subdirs)
+}
+
+/// Returns the component of `file` directly below `dir`: a file's own name, or
+/// the subdirectory that leads to it.
+fn child_of<'a>(dir: &Path, file: &'a File) -> &'a OsStr {
+    file.path
+        .strip_prefix(dir)
+        .expect("the walk yields paths below the selection")
+        .iter()
+        .next()
+        .expect("a path below the selection has a first component")
 }
 
 /// Returns a path's final component, as the walk names it.
@@ -291,22 +298,15 @@ fn named(path: &Path) -> Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// Returns whether a `.nix` fragment holds nothing to import.
-fn empty(path: &Path) -> Result<bool> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(text.trim().is_empty())
-}
-
 /// Returns every file the selection places, in walk order: a `home/` tree at
 /// `~`, a `root/` tree at `/`.
 ///
 /// Which users a `~` is expanded for is the host's, so the placement carries
 /// the destination the tree states and nothing else.
-fn placements(repo: &Path, dir: &Path, files: &[PathBuf]) -> Result<Vec<Placement>> {
+fn placements(repo: &Path, dir: &Path, files: &[File]) -> Result<Vec<Placement>> {
     files
         .iter()
-        .filter_map(|path| tree_of(dir, path).map(|(tree, sub)| (path, tree, sub)))
+        .filter_map(|file| tree_of(dir, &file.path).map(|(tree, sub)| (&file.path, tree, sub)))
         .map(|(path, tree, sub)| {
             let secret = path.extension().is_some_and(|x| x == SECRET);
             let placed = sub
@@ -315,7 +315,7 @@ fn placements(repo: &Path, dir: &Path, files: &[PathBuf]) -> Result<Vec<Placemen
                 .to_string();
             Ok(Placement {
                 src: relative(repo, path)?,
-                path: match tree {
+                destination: match tree {
                     Tree::Home => Destination::Home(placed),
                     Tree::Root => Destination::Root(placed),
                 },
@@ -340,36 +340,62 @@ pub(crate) fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     Some((tree, comps.as_path().to_string_lossy().into_owned()))
 }
 
-/// Returns the selection's content hash: BLAKE3 over every file it holds, each
-/// path and its bytes, in sorted order.
+/// Walks `dir` once: every file below it, sorted per directory and
+/// deterministic, with the selection's content hash over their paths and
+/// bytes.
 ///
-/// Pure Rust and pure in the tree: authoring computes it without nix, and the
-/// verifier recomputes it identically.
-fn content(repo: &Path, files: &[PathBuf]) -> Result<Hash> {
+/// The selection's one classification: a file is the selection's and is read
+/// here, a directory is descended, and everything else is refused where it
+/// sits. Nix reads neither a fragment nor a placed file through a link, and a
+/// hash that skipped one would claim to cover a file it never read.
+///
+/// Pure Rust and pure in the tree: authoring computes the hash without nix,
+/// and the verifier recomputes it identically.
+fn walk(repo: &Path, dir: &Path) -> Result<(Vec<File>, Hash)> {
     let mut hasher = blake3::Hasher::new_derive_key(SELECTION);
-    for path in files {
-        let bytes = std::fs::read(path).with_context(|| format!("hashing {}", path.display()))?;
-        let rel = relative(repo, path)?;
-        field(&mut hasher, rel.as_bytes());
+    let mut files = Vec::new();
+    for entry in WalkDir::new(dir).sort_by_file_name() {
+        let entry = entry.with_context(|| format!("walking {}", dir.display()))?;
+        let kind = entry.file_type();
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            bail!(
+                "expected a file or a directory, found the {} `{}`",
+                kind_of(kind),
+                entry.path().display()
+            );
+        }
+        let path = entry.into_path();
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        field(&mut hasher, relative(repo, &path)?.as_bytes());
         field(&mut hasher, &bytes);
+        files.push(File {
+            path,
+            empty: bytes.trim_ascii().is_empty(),
+        });
     }
-    Ok(Hash::blake3(hasher.finalize().as_bytes()))
+    Ok((files, Hash::blake3(hasher.finalize().as_bytes())))
 }
 
-/// Returns every file below `dir`, sorted per directory and deterministic, so
-/// the lock is stable across authorings.
-fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
-    WalkDir::new(dir)
-        .sort_by_file_name()
-        .into_iter()
-        .filter_map(|e| match e {
-            Ok(e) if e.file_type().is_file() => Some(Ok(e.into_path())),
-            Ok(_) => None,
-            Err(e) => Some(Err(
-                anyhow::Error::new(e).context(format!("walking {}", dir.display()))
-            )),
-        })
-        .collect()
+/// Returns what a directory entry is, for a refusal that names it.
+fn kind_of(kind: std::fs::FileType) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+
+    if kind.is_symlink() {
+        "symbolic link"
+    } else if kind.is_fifo() {
+        "named pipe"
+    } else if kind.is_socket() {
+        "socket"
+    } else if kind.is_block_device() {
+        "block device"
+    } else if kind.is_char_device() {
+        "character device"
+    } else {
+        "special file"
+    }
 }
 
 /// Returns a path as the lock writes it: relative to the data repo, forward
@@ -392,7 +418,7 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
-    fn walk(repo: &Path, root: Root, name: &str) -> Result<Selection> {
+    fn select(repo: &Path, root: Root, name: &str) -> Result<Selection> {
         selection(repo, root, &name.parse().unwrap())
     }
 
@@ -404,7 +430,7 @@ mod tests {
         write(repo.path(), "features/shell/eza.nix", "\n");
         write(repo.path(), "features/shell/zsh/home/.zshrc", "z\n");
 
-        let shell = walk(repo.path(), Root::Features, "shell").unwrap();
+        let shell = select(repo.path(), Root::Features, "shell").unwrap();
         assert_eq!(
             shell.modules,
             ["features/shell/tmux.nix", "features/shell/zsh"]
@@ -413,14 +439,34 @@ mod tests {
         // a package by its own name.
         assert_eq!(shell.packages, ["eza", "zsh"]);
         assert_eq!(shell.files.len(), 1);
-        assert_eq!(shell.files[0].path.to_string(), "~/.zshrc");
+        assert_eq!(shell.files[0].destination.to_string(), "~/.zshrc");
+    }
+
+    // A group imports every fragment it holds before it walks a subdirectory,
+    // whatever the two sort to, so the lock's module list is stable.
+    #[test]
+    fn a_group_lists_its_fragments_before_its_subdirectories() {
+        let repo = tempfile::tempdir().unwrap();
+        write(repo.path(), "features/mixed/alpha/default.nix", "{ }\n");
+        write(repo.path(), "features/mixed/beta.nix", "{ }\n");
+        write(repo.path(), "features/mixed/zulu.nix", "{ }\n");
+        let mixed = select(repo.path(), Root::Features, "mixed").unwrap();
+        assert_eq!(
+            mixed.modules,
+            [
+                "features/mixed/beta.nix",
+                "features/mixed/zulu.nix",
+                "features/mixed/alpha",
+            ]
+        );
+        assert_eq!(mixed.packages, ["alpha"]);
     }
 
     #[test]
     fn selection_of_nothing_but_a_package_holds_no_module() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/hello/home/.hello", "hi\n");
-        let hello = walk(repo.path(), Root::Features, "hello").unwrap();
+        let hello = select(repo.path(), Root::Features, "hello").unwrap();
         assert!(hello.modules.is_empty());
         assert_eq!(hello.packages, ["hello"]);
     }
@@ -431,7 +477,7 @@ mod tests {
         write(repo.path(), "settings/base/default.nix", "{ }\n");
         write(repo.path(), "users/dyl/default.nix", "{ }\n");
         for (root, name) in [(Root::Settings, "base"), (Root::Users, "dyl")] {
-            let selected = walk(repo.path(), root, name).unwrap();
+            let selected = select(repo.path(), root, name).unwrap();
             assert!(selected.packages.is_empty(), "{root}/{name}");
             assert_eq!(selected.modules, [format!("{root}/{name}")]);
         }
@@ -444,7 +490,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "settings/base/default.nix", "{ }\n");
         write(repo.path(), "settings/base/parts/extra.nix", "{ }\n");
-        let base = walk(repo.path(), Root::Settings, "base").unwrap();
+        let base = select(repo.path(), Root::Settings, "base").unwrap();
         assert_eq!(base.modules, ["settings/base"]);
     }
 
@@ -460,11 +506,11 @@ mod tests {
             "settings/base/root/var/lib/secrets/token.secret",
             "sealed\n",
         );
-        let base = walk(repo.path(), Root::Settings, "base").unwrap();
+        let base = select(repo.path(), Root::Settings, "base").unwrap();
         let placed: Vec<(&str, String, bool)> = base
             .files
             .iter()
-            .map(|f| (f.src.as_str(), f.path.to_string(), f.secret))
+            .map(|f| (f.src.as_str(), f.destination.to_string(), f.secret))
             .collect();
         assert_eq!(
             placed,
@@ -488,22 +534,22 @@ mod tests {
     fn hash_is_the_selections_content() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/dev/default.nix", "{ }\n");
-        let first = walk(repo.path(), Root::Features, "dev").unwrap().hash;
+        let first = select(repo.path(), Root::Features, "dev").unwrap().hash;
 
         write(repo.path(), "features/dev/default.nix", "{ x = 1; }\n");
-        let edited = walk(repo.path(), Root::Features, "dev").unwrap().hash;
+        let edited = select(repo.path(), Root::Features, "dev").unwrap().hash;
         assert_ne!(first, edited);
 
         write(repo.path(), "features/dev/default.nix", "{ }\n");
         assert_eq!(
-            walk(repo.path(), Root::Features, "dev").unwrap().hash,
+            select(repo.path(), Root::Features, "dev").unwrap().hash,
             first
         );
 
         // A file added to the selection is part of it, wherever it sits.
         write(repo.path(), "features/dev/home/.gitconfig", "[]\n");
         assert_ne!(
-            walk(repo.path(), Root::Features, "dev").unwrap().hash,
+            select(repo.path(), Root::Features, "dev").unwrap().hash,
             first
         );
     }
@@ -514,8 +560,8 @@ mod tests {
         write(repo.path(), "features/one/default.nix", "{ }\n");
         write(repo.path(), "features/two/default.nix", "{ }\n");
         assert_ne!(
-            walk(repo.path(), Root::Features, "one").unwrap().hash,
-            walk(repo.path(), Root::Features, "two").unwrap().hash
+            select(repo.path(), Root::Features, "one").unwrap().hash,
+            select(repo.path(), Root::Features, "two").unwrap().hash
         );
     }
 
@@ -523,21 +569,46 @@ mod tests {
     fn absent_selection_names_its_root() {
         let repo = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(repo.path().join("features")).unwrap();
-        let err = walk(repo.path(), Root::Features, "ghost")
+        let err = select(repo.path(), Root::Features, "ghost")
             .unwrap_err()
             .to_string();
         assert!(err.contains("`ghost`"), "{err}");
         assert!(err.contains("features/"), "{err}");
     }
 
-    // Nix reads neither a fragment nor a subtree through a link, so the walk
-    // refuses one by name rather than composing what nix would not.
+    // Nix reads neither a fragment nor a subtree through a link, and a hash
+    // that skipped one would claim to cover a file it never read. The walk
+    // refuses a link wherever the selection holds it, and names the path it
+    // sits at: two links sharing a basename are two refusals.
     #[test]
-    fn link_that_is_no_fragment_is_refused() {
+    fn link_anywhere_in_a_selection_is_refused() {
+        for link in ["linked", "home/.zshrc-link", "root/etc/issue-link"] {
+            let repo = tempfile::tempdir().unwrap();
+            write(repo.path(), "features/dev/default.nix", "{ }\n");
+            write(repo.path(), "features/dev/home/.zshrc", "z\n");
+            write(repo.path(), "features/dev/root/etc/issue", "012\n");
+            let at = repo.path().join("features/dev").join(link);
+            std::os::unix::fs::symlink("/dev/null", &at).unwrap();
+            let err = select(repo.path(), Root::Features, "dev").unwrap_err();
+            let said = err.to_string();
+            assert!(said.contains("found the symbolic link"), "{link}: {said}");
+            assert!(said.contains(&at.display().to_string()), "{link}: {said}");
+        }
+    }
+
+    // Everything the walk cannot read as a file is refused as what it is, so a
+    // refusal names the thing an operator has to go and look at.
+    #[test]
+    fn entry_that_is_no_file_is_refused_as_what_it_is() {
         let repo = tempfile::tempdir().unwrap();
         write(repo.path(), "features/dev/default.nix", "{ }\n");
-        std::os::unix::fs::symlink("default.nix", repo.path().join("features/dev/linked")).unwrap();
-        let err = walk(repo.path(), Root::Features, "dev").unwrap_err();
-        assert!(err.to_string().contains("found the link"), "{err}");
+        let at = repo.path().join("features/dev/home/.socket");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _bound = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let err = select(repo.path(), Root::Features, "dev")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("found the socket"), "{err}");
+        assert!(err.contains(&at.display().to_string()), "{err}");
     }
 }

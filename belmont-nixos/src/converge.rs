@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use belmont_log::{Fold, Latest, Log, Trigger};
 use identity::EndpointId;
 use object::Peers;
-use protocol::{Deploy, Event, Outcome, Status, event};
+use protocol::{Deploy, Event, Status, event, status::Outcome};
 use tracing::{info, trace, warn};
 
 use crate::log::LogDialer;
@@ -86,12 +86,22 @@ struct State {
     deployed: Latest<Deploy>,
     /// The newest Status from this host, which is what the log already records
     /// and what a pass decides against.
-    published: Latest<Status>,
+    published: Latest<Report>,
     /// The newest topology, kept apart from `deployed`.
     ///
     /// An instruction that names no topology supersedes the switch without
     /// demoting the addresses.
     topology: Latest<protocol::Topology>,
+}
+
+/// One Status this host published, as the fold holds it: the Deploy it
+/// reports on and what this host came to on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Report {
+    /// The Deploy digest it reports on.
+    digest: Vec<u8>,
+    /// What this host came to.
+    outcome: Outcome,
 }
 
 impl State {
@@ -121,10 +131,27 @@ impl State {
         self.deployed.observe(offset, deploy);
     }
 
-    /// Folds one `Status` in.
+    /// Folds one `Status` in, its outcome parsed.
+    ///
+    /// A Status naming an outcome this daemon does not know reports nothing it
+    /// can decide against, so it is warned about and dropped.
     fn status(&mut self, status: Status, offset: u64) {
-        if self.names_me(&status.endpoint) {
-            self.published.observe(offset, status);
+        if !self.names_me(&status.endpoint) {
+            return;
+        }
+        match Outcome::try_from(status.outcome) {
+            Ok(outcome) => self.published.observe(
+                offset,
+                Report {
+                    digest: status.digest,
+                    outcome,
+                },
+            ),
+            Err(e) => warn!(
+                offset,
+                error = format!("{e:#}"),
+                "a status names no outcome"
+            ),
         }
     }
 
@@ -133,17 +160,17 @@ impl State {
     fn already_published(&self, digest: &[u8], outcome: Outcome) -> bool {
         self.published
             .get()
-            .is_some_and(|s| s.digest == digest && s.outcome() == outcome)
+            .is_some_and(|said| said.digest == digest && said.outcome == outcome)
     }
 
-    /// Folds a Status this pass just published, ahead of the log handing it
+    /// Folds a report this pass just published, ahead of the log handing it
     /// back: the publish succeeded, so this is the log's newest.
     ///
     /// Only its offset is still in flight, and anything later is genuinely
     /// later.
-    fn record_published(&mut self, status: Status) {
+    fn record_published(&mut self, report: Report) {
         let next = self.published.offset().map_or(0, |offset| offset + 1);
-        self.published.observe(next, status);
+        self.published.observe(next, report);
     }
 }
 
@@ -225,7 +252,7 @@ async fn pass<S: Switch>(
         return Ok(());
     };
     let deploy = deploy.clone();
-    let closure = Path::new(&deploy.system);
+    let closure = Path::new(&deploy.store_path);
     let status = switch.status(closure).await?;
 
     if status.running {
@@ -264,7 +291,7 @@ async fn pass<S: Switch>(
         // fail the same way add journal, not facts.
         publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
         if matches!(trigger, Trigger::ReplayComplete | Trigger::Tick) {
-            info!(system = %deploy.system, "retrying the failed switch");
+            info!(store_path = %deploy.store_path, "retrying the failed switch");
             switch.start(closure).await?;
         }
         return Ok(());
@@ -273,7 +300,7 @@ async fn pass<S: Switch>(
     // Due and unattempted: a fresh instruction, a rebooted machine, or an
     // attempt an operator cleared. Launch now, on any trigger; only re-tries
     // are paced.
-    info!(system = %deploy.system, "switching");
+    info!(store_path = %deploy.store_path, "switching");
     switch.start(closure).await?;
     Ok(())
 }
@@ -295,16 +322,19 @@ async fn publish_status(
     }
     let status = Status::new(&state.endpoint, deploy.digest.clone(), outcome, detail);
     publisher
-        .publish(&Event::from(status.clone()))
+        .publish(&Event::from(status))
         .await
         .context("publishing status")?;
     match outcome {
-        Outcome::Switched => info!(system = %deploy.system, "converged"),
-        Outcome::Failed | Outcome::Unspecified => {
-            warn!(system = %deploy.system, detail = %detail, "converge failed");
+        Outcome::Switched => info!(store_path = %deploy.store_path, "converged"),
+        Outcome::Failed => {
+            warn!(store_path = %deploy.store_path, detail = %detail, "converge failed");
         }
     }
-    state.record_published(status);
+    state.record_published(Report {
+        digest: deploy.digest.clone(),
+        outcome,
+    });
     Ok(())
 }
 
@@ -330,7 +360,7 @@ mod tests {
             endpoint: endpoint(host).as_bytes().to_vec(),
             rev: format!("rev-{n}"),
             digest: vec![n; 32],
-            system: format!("/nix/store/{n}-toplevel"),
+            store_path: format!("/nix/store/{n}-toplevel"),
             apps: vec![],
             secrets: vec![],
             topology: None,
@@ -340,6 +370,11 @@ mod tests {
     // Returns `host`'s Status for generation `n`.
     fn status(host: u8, n: u8, outcome: Outcome) -> Status {
         Status::new(&endpoint(host), vec![n; 32], outcome, "")
+    }
+
+    // Returns what a published Status says, as a reader reads it.
+    fn outcome(status: &Status) -> Outcome {
+        Outcome::try_from(status.outcome).expect("a status outcome")
     }
 
     // Scripted observations, recording what the pass asked of it. The whole
@@ -449,10 +484,26 @@ mod tests {
 
         assert_eq!(ordered, shuffled);
         assert_eq!(
-            ordered.deployed.get().unwrap().system,
+            ordered.deployed.get().unwrap().store_path,
             "/nix/store/3-toplevel"
         );
-        assert_eq!(ordered.published.get().unwrap().outcome(), Outcome::Failed);
+        assert_eq!(ordered.published.get().unwrap().outcome, Outcome::Failed);
+    }
+
+    // An outcome this daemon does not know reports nothing it can decide
+    // against: it is dropped at the fold, and the report before it stands.
+    #[test]
+    fn status_naming_no_outcome_folds_to_nothing() {
+        let mut state = State::new(endpoint(b'a'));
+        state.status(status(b'a', 1, Outcome::Switched), 0);
+        state.status(
+            Status {
+                outcome: 7,
+                ..status(b'a', 1, Outcome::Failed)
+            },
+            1,
+        );
+        assert!(state.already_published(&[1; 32], Outcome::Switched));
     }
 
     #[test]
@@ -512,7 +563,7 @@ mod tests {
         }
         let published = statuses(&publisher).await;
         assert_eq!(published.len(), 1);
-        assert_eq!(published[0].outcome(), Outcome::Switched);
+        assert_eq!(outcome(&published[0]), Outcome::Switched);
         assert_eq!(published[0].digest, vec![1; 32]);
     }
 
@@ -555,7 +606,7 @@ mod tests {
         let published = statuses(&publisher).await;
         assert_eq!(published.len(), 2);
         assert_eq!(published[1].digest, vec![2; 32]);
-        assert_eq!(published[1].outcome(), Outcome::Switched);
+        assert_eq!(outcome(&published[1]), Outcome::Switched);
     }
 
     // The retry keys on the paced ticks alone, so the batches other hosts drive
@@ -585,7 +636,7 @@ mod tests {
         }
         let published = statuses(&publisher).await;
         assert_eq!(published.len(), 1);
-        assert_eq!(published[0].outcome(), Outcome::Failed);
+        assert_eq!(outcome(&published[0]), Outcome::Failed);
         assert!(
             published[0].detail.contains("result=exit-code"),
             "{}",
@@ -704,7 +755,7 @@ mod tests {
             .unwrap();
         let published = statuses(&publisher).await;
         assert_eq!(published.len(), 1);
-        assert_eq!(published[0].outcome(), Outcome::Switched);
+        assert_eq!(outcome(&published[0]), Outcome::Switched);
         assert!(
             published[0].detail.contains("status=4"),
             "{}",
@@ -816,7 +867,7 @@ mod tests {
         assert!(peers_rx.borrow().hosting());
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
         assert_eq!(
-            state.deployed.get().unwrap().system,
+            state.deployed.get().unwrap().store_path,
             "/nix/store/2-toplevel"
         );
     }

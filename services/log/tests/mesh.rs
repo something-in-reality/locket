@@ -8,7 +8,7 @@ use belmont_log::{ALPN, At, Bridge, Fold, Log};
 use identity::EndpointId;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use mesh::Handlers;
-use protocol::{Event, Outcome, Status, event};
+use protocol::{Event, Status, event, status::Outcome};
 
 // Returns the endpoint id derived from the one-byte key `n`.
 fn endpoint(n: u8) -> EndpointId {

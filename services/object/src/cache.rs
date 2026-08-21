@@ -18,11 +18,11 @@ use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
 use mesh::{Endpoint, EndpointAddr};
-use protocol::PathInfo;
 use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
+use crate::index::Fact;
 use crate::{ALPN, Peers, Store};
 
 /// Where the cache binds: every host's own substituter, from the one copy
@@ -117,7 +117,7 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
             .index
             .read()
             .expect("index lock")
-            .info(store_hash)
+            .fact(store_hash)
             .cloned();
         return match fact {
             Some(fact) => text(narinfo(&fact)),
@@ -131,21 +131,22 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
 ///
 /// `NarHash` stays SRI as the fact carries it; signatures verify against
 /// nix's canonical fingerprint, not this rendering.
-fn narinfo(fact: &PathInfo) -> String {
+fn narinfo(fact: &Fact) -> String {
     use std::fmt::Write as _;
 
+    let info = &fact.info;
     let mut out = format!(
         "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
-        fact.store_path,
-        fact.blob_hash,
-        fact.nar_hash,
-        fact.nar_size,
-        fact.references.join(" "),
+        info.store_path,
+        fact.blob().to_hex(),
+        info.nar_hash,
+        info.nar_size,
+        info.references.join(" "),
     );
-    for sig in &fact.signatures {
+    for sig in &info.signatures {
         writeln!(out, "Sig: {sig}").expect("a String never fails to grow");
     }
-    if let Some(ca) = &fact.ca {
+    if let Some(ca) = &info.ca {
         writeln!(out, "CA: {ca}").expect("a String never fails to grow");
     }
     out
@@ -154,9 +155,13 @@ fn narinfo(fact: &PathInfo) -> String {
 /// Streams a nar from the local blob store, reading through the mesh first
 /// when this host lacks it.
 async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
-    // The path is whatever nix asked for, so the ref is parsed the same
-    // guarded way a fact's is.
-    let Ok(hash) = crate::index::blob_ref(hex) else {
+    // The path is whatever nix asked for: the hex `narinfo` rendered with
+    // `Hash::to_hex`, read back as the 32 bytes it encodes.
+    let Some(hash) = hex::decode(hex)
+        .ok()
+        .and_then(|address| <[u8; 32]>::try_from(address).ok())
+        .map(Hash::from)
+    else {
         return Ok(not_found());
     };
     // A sweep runs on its own schedule, and only what is tagged survives one.
@@ -238,11 +243,19 @@ fn not_found() -> Response<Body> {
 
 #[cfg(test)]
 mod tests {
+    use protocol::PathInfo;
+
     use super::*;
+
+    // Returns the fold's fact over `info`, its blob parsed as the fold parses
+    // it.
+    fn held(info: PathInfo) -> Fact {
+        Fact::new(info, 0).expect("a blob address")
+    }
 
     #[test]
     fn narinfo_renders_the_exact_text() {
-        let fact = PathInfo {
+        let fact = held(PathInfo {
             store_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0".into(),
             store_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             nar_hash: "sha256-3HqjksZRNn6+KfY+8BAZXu3AmdR3Ndy+vlpYzw7wQi8=".into(),
@@ -253,8 +266,8 @@ mod tests {
             ],
             signatures: vec!["cluster:yAmLy1DqHoaHyx+cNR/7ak9szhj7zh7WL5A1maqH/9Q==".into()],
             ca: None,
-            blob_hash: "0b".repeat(32),
-        };
+            blob: vec![0x0b; 32],
+        });
         assert_eq!(
             narinfo(&fact),
             "StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0\n\
@@ -269,7 +282,7 @@ mod tests {
 
     #[test]
     fn narinfo_renders_empty_references_and_a_ca() {
-        let fact = PathInfo {
+        let fact = held(PathInfo {
             store_path: "/nix/store/cccccccccccccccccccccccccccccccc-src".into(),
             store_hash: "cccccccccccccccccccccccccccccccc".into(),
             nar_hash: "sha256-AAAA".into(),
@@ -277,8 +290,8 @@ mod tests {
             references: vec![],
             signatures: vec![],
             ca: Some("fixed:r:sha256:BBBB".into()),
-            blob_hash: "0c".repeat(32),
-        };
+            blob: vec![0x0c; 32],
+        });
         assert_eq!(
             narinfo(&fact),
             "StorePath: /nix/store/cccccccccccccccccccccccccccccccc-src\n\

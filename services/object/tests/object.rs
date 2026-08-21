@@ -3,7 +3,6 @@
 //! on endpoint B, and the bytes reaching B by pull alone.
 
 use std::net::SocketAddr;
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use belmont_log::fixture::Broker;
@@ -48,12 +47,12 @@ fn fact(store_hash: &str, blob: Hash, nar_size: u64) -> PathInfo {
         references: vec![format!("{store_hash}-hello-1.0")],
         signatures: vec!["cluster:c2ln".into()],
         ca: None,
-        blob_hash: blob.to_string(),
+        blob: blob.as_bytes().to_vec(),
     }
 }
 
-// Returns a Deploy event placing `host` on `system`.
-fn deploy(host: u8, system: &str) -> Event {
+// Returns a Deploy event placing `host` on the generation `store_path` names.
+fn deploy(host: u8, store_path: &str) -> Event {
     Deploy {
         endpoint: SecretKey::from_bytes(&[host; 32])
             .public()
@@ -61,7 +60,7 @@ fn deploy(host: u8, system: &str) -> Event {
             .to_vec(),
         rev: "r1".into(),
         digest: vec![host; 32],
-        system: system.into(),
+        store_path: store_path.into(),
         apps: vec![],
         secrets: vec![],
         topology: None,
@@ -269,21 +268,21 @@ async fn object_host_pulls_the_rooted_blob_and_the_mark_keeps_it() {
             .is_none(),
         "the mark reconciles stray tags away"
     );
-    let hash = Hash::from_str(&fact.blob_hash).unwrap();
+    let hash = Hash::from(fact.blob().unwrap());
     assert_eq!(keep.iter().collect::<Vec<_>>(), vec![&hash]);
 
     // One fact nobody can resolve is skipped and logged, never a stall. A
     // Deploy naming a closure whose facts never arrive, and a fact whose blob
-    // ref is not a hash, each name no blob, so each is warned about and the
-    // mark goes on marking what the log does say. Aborting instead would stop
-    // GC on every host for as long as the fact stood, and the topics never
-    // expire and no host may purge them.
+    // is no address and so never enters the fold, each leave a deploy awaiting
+    // facts, and the mark goes on marking what the log does say. Aborting
+    // instead would stop GC on every host for as long as the fact stood, and
+    // the topics never expire and no host may purge them.
     log.publish(&deploy(3, &format!("/nix/store/{}-ghost", "z".repeat(32))))
         .await
         .unwrap();
     let malformed = "d".repeat(32);
     log.publish(&PathInfo {
-        blob_hash: "not a blob ref".into(),
+        blob: b"not a blob address".to_vec(),
         store_hash: malformed.clone(),
         store_path: format!("/nix/store/{malformed}-hello-1.0"),
         references: vec![],
@@ -360,22 +359,26 @@ async fn published_closure_replicates_before_its_deploy_and_the_probe_sees_it() 
         1
     );
 
-    // One malformed fact must not take the pass with it: a blob ref that is
-    // not a hash names nothing to fetch, and every blob that does have one is
-    // still fetched. Propagating it instead would mean no blob is ever
+    // One malformed fact must not take the pass with it: a fact whose blob is
+    // no address never enters the fold, and every blob that does have one is
+    // still fetched. Folding it instead would leave a narinfo nothing can
+    // complete, and propagating the refusal would mean no blob is ever
     // fetched again on this host.
     let malformed = "c".repeat(32);
     log.publish(&PathInfo {
-        blob_hash: "not a blob ref".into(),
+        blob: b"not a blob address".to_vec(),
         ..fact(&malformed, tag.hash, 1)
     })
     .await
     .unwrap();
-    until("the facts never reached B's fold", async || {
-        let index = store_b.index.read().unwrap();
-        index.info(&store_hash).is_some() && index.info(&malformed).is_some()
+    until("the fact never reached B's fold", async || {
+        store_b.index.read().unwrap().blob(&store_hash).is_some()
     })
     .await;
+    assert!(
+        store_b.index.read().unwrap().blob(&malformed).is_none(),
+        "a fact naming no blob is dropped at the boundary"
+    );
 
     // No Deploy roots the closure, and the replica fetches it anyway. The
     // grace window is what makes a published fact live.

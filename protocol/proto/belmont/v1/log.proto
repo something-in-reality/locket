@@ -9,6 +9,13 @@
 // number, so any decoder can skip what it predates and no number ever means
 // two things. `belmont.v1` is a wire generation, not a release version: it
 // stays `v1` while the schema evolves compatibly.
+//
+// Enum discipline: a field whose values an `enum` names is declared `int32`.
+// proto3 encodes the two identically, so the wire is the same either way,
+// and an `enum`-typed field carries a generated accessor that reads every
+// value it predates — the mandatory zero included — as that zero. The enums
+// below name the values; `protocol`'s domain enums are the one reading of
+// them, and refuse what they do not name.
 
 syntax = "proto3";
 
@@ -34,21 +41,28 @@ message Build {
   enum Outcome {
     OUTCOME_UNSPECIFIED = 0;
     OUTCOME_BUILT       = 1;   // nix built it
-    OUTCOME_FAILED      = 2;   // nix ran and said no
-    OUTCOME_REFUSED     = 3;   // nix never started
+    OUTCOME_FAILED      = 2;   // nix ran and said no, or never ran
+
+    // 3 is retired with OUTCOME_REFUSED: a build nix never started is a
+    // failure like any other, and the words explaining it are already on the
+    // output topic before the outcome is decided.
+    reserved 3;
+    reserved "OUTCOME_REFUSED";
   }
   bytes   endpoint = 1;   // the host this generation is for
   string  rev      = 2;   // the revision that occasioned it
   bytes   digest   = 3;   // Lock::digest(host) — the build's identity
-  Outcome outcome  = 4;
+  int32   outcome  = 4;   // a Build.Outcome
 }
 
 // A host's whole desired state at one revision. Latest wins per host.
 message Deploy {
-  bytes    endpoint = 1;
-  string   rev      = 2;
-  bytes    digest   = 3;
-  string   system   = 4;   // the /nix/store toplevel — nix's own spelling
+  bytes    endpoint   = 1;
+  string   rev        = 2;
+  bytes    digest     = 3;
+  // The generation this host runs: the closure's `/nix/store` toplevel, in
+  // nix's own narinfo spelling.
+  string   store_path = 4;
   repeated App    apps    = 5;
   repeated Secret secrets = 6;
   Topology topology       = 7;
@@ -67,7 +81,7 @@ message Status {
   }
   bytes   endpoint = 1;
   bytes   digest   = 2;   // the Deploy this reports on
-  Outcome outcome  = 3;
+  int32   outcome  = 3;   // a Status.Outcome
   string  detail   = 4;
 }
 
@@ -84,7 +98,7 @@ message Output {
   }
 }
 
-message Line { Stream stream = 1; string text = 2; }
+message Line { int32 stream = 1; string text = 2; }   // stream is a Stream
 message End {}
 
 enum Stream {
@@ -106,10 +120,10 @@ message Topology {
   reserved "relay";
 }
 
-// One store path of a built closure: its narinfo fields plus the blob ref of
-// its NAR bytes in the blob store. Idempotent by `store_hash` — the hash
-// determines the path's content, so re-publication repeats the same fact.
-// The fact never names a location; replicas come from topology.
+// One store path of a built closure: its narinfo fields plus the blob its NAR
+// bytes live in. Idempotent by `store_hash` — the hash determines the path's
+// content, so re-publication repeats the same fact. The fact never names a
+// location; replicas come from topology.
 message PathInfo {
   // The full `/nix/store/<hash>-<name>` path.
   string store_path = 1;
@@ -123,6 +137,16 @@ message PathInfo {
   repeated string signatures = 6;
   // Content-address assertion, when the path is content-addressed.
   optional string ca = 7;
-  // BLAKE3 hash (hex) of the NAR bytes in the blob store.
-  string blob_hash = 8;
+
+  // 8 is retired with `blob_hash`, which carried the same address as 64 hex
+  // characters. Both are wire type 2, so a record written before the change
+  // decodes under a `bytes` field as 64 raw bytes rather than 32: the number
+  // is retired so it cannot mean two things, and a log written before this
+  // belmont is wiped rather than read (`services/log/nix/default.nix`).
+  reserved 8;
+  reserved "blob_hash";
+
+  // The blob holding the NAR bytes: a BLAKE3 hash's 32 bytes, the one
+  // encoding every address on this wire takes.
+  bytes blob = 9;
 }

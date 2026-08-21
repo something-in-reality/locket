@@ -56,8 +56,8 @@ let
         )
         ++ map (
           file:
-          "L+ ${file.dst} - - - - ${
-            if file.secret or false then "/run/belmont-secrets" + file.dst else "${source}/${file.src}"
+          "L+ ${file.path} - - - - ${
+            if file.secret or false then "/run/belmont-secrets" + file.path else "${source}/${file.src}"
           }"
         ) spec.files;
     };

@@ -23,13 +23,13 @@
   "files": [
     {
       "src": "settings/tuning/root/etc/issue",
-      "dst": "/etc/issue",
+      "path": "/etc/issue",
       "owner": "root",
       "group": "root"
     },
     {
       "src": "settings/tuning/root/var/lib/secrets/token.secret",
-      "dst": "/var/lib/secrets/token",
+      "path": "/var/lib/secrets/token",
       "owner": "root",
       "group": "root",
       "dirs": [

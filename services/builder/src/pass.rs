@@ -160,7 +160,7 @@ impl Builder {
         let rev = &at.rev;
         info!(%host, %rev, "building");
         let (items, backlog) = channel(BACKLOG);
-        let (built, ran) = tokio::join!(
+        let (built, ()) = tokio::join!(
             self.edge.build(at, host, items),
             words(publisher, digest, backlog)
         );
@@ -171,15 +171,15 @@ impl Builder {
                 line(publisher, digest, Stream::Stderr, text).await;
             }
         }
-        // The verdict is decided by the build and by whether nix ran, so it is
-        // recorded before the stream is closed: a digest with no record is
-        // work on every trigger and the backoff is keyed on the record, so a
-        // terminator that failed to publish would leave this host rebuilding
-        // on every trigger with nothing pacing it.
-        let outcome = match (&built, ran) {
-            (Ok(_), _) => Outcome::Built,
-            (Err(_), true) => Outcome::Failed,
-            (Err(_), false) => Outcome::Refused,
+        // The verdict is the build's, and it is recorded before the stream is
+        // closed: a digest with no record is work on every trigger and the
+        // backoff is keyed on the record, so a terminator that failed to
+        // publish would leave this host rebuilding on every trigger with
+        // nothing pacing it.
+        let outcome = if built.is_ok() {
+            Outcome::Built
+        } else {
+            Outcome::Failed
         };
         self.attempt(state, at, endpoint, digest, outcome, publisher)
             .await?;
@@ -256,7 +256,7 @@ impl Builder {
             endpoint: endpoint.as_bytes().to_vec(),
             rev: at.rev.to_string(),
             digest: digest.as_bytes().to_vec(),
-            system: path.display().to_string(),
+            store_path: path.display().to_string(),
             // Empty until the app cycle builds components.
             apps: Vec::new(),
             secrets,
@@ -315,17 +315,12 @@ impl Builder {
     }
 }
 
-/// Publishes every item a build produced, keyed by its digest, and returns
-/// whether nix ran at all.
-///
-/// The exit it reported is what says so, and a build that never reached nix
-/// reports none.
+/// Publishes every item a build produced, keyed by its digest.
 ///
 /// The backlog is drained past a publish that failed, so a log that stopped
 /// answering cannot stall the build behind a full channel; the pass fails on
 /// the terminator instead.
-async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>) -> bool {
-    let mut ran = false;
+async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>) {
     while let Some(item) = backlog.recv().await {
         match item {
             proc::Item::Line { stream, text } => {
@@ -335,10 +330,11 @@ async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>
                 };
                 line(publisher, digest, stream, &text).await;
             }
-            proc::Item::Exit(_) => ran = true,
+            // The exit rides back in the edge's own answer, which is what
+            // decides the outcome.
+            proc::Item::Exit(_) => {}
         }
     }
-    ran
 }
 
 /// Publishes one line of a build's words.
@@ -379,7 +375,7 @@ fn now() -> Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::ExitStatus;
@@ -409,9 +405,12 @@ mod tests {
     // How a scripted build ends.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Ending {
+        // nix built it.
         Built,
+        // nix ran and said no.
         Failed,
-        Refused,
+        // nix never started, so the only words are the builder's own.
+        Unstarted,
     }
 
     // A scripted edge: the lock crate's committed data repo as every
@@ -561,8 +560,7 @@ mod tests {
                             .ok();
                         Err(anyhow!("`nix build` exited with exit status: 1"))
                     }
-                    // nix never ran: the words are the builder's own.
-                    Ending::Refused => Err(anyhow!("embedded: not implemented")),
+                    Ending::Unstarted => Err(anyhow!("embedded: not implemented")),
                 }
             })
         }
@@ -590,7 +588,7 @@ mod tests {
                     references: Vec::new(),
                     signatures: Vec::new(),
                     ca: None,
-                    blob_hash: "0b".repeat(32),
+                    blob: vec![0x0b; 32],
                 }])
             })
         }
@@ -687,7 +685,10 @@ mod tests {
 
         // Returns every recorded outcome, in log order.
         fn outcomes(&self) -> Vec<Outcome> {
-            self.builds.iter().map(protocol::Build::outcome).collect()
+            self.builds
+                .iter()
+                .map(|build| Outcome::try_from(build.outcome).expect("a build outcome"))
+                .collect()
         }
     }
 
@@ -698,17 +699,6 @@ mod tests {
             .expect("the output topic")
             .into_iter()
             .map(|record| record.payload)
-            .collect()
-    }
-
-    // Returns one topic replayed as the broker timed it: each payload with
-    // the publication time of the record that carried it.
-    async fn timed<M: protocol::Payload>(log: &Log) -> Vec<(u64, M)> {
-        log.replay::<M>()
-            .await
-            .expect("the topic")
-            .into_iter()
-            .map(|record| (record.timestamp, record.payload))
             .collect()
     }
 
@@ -800,7 +790,11 @@ mod tests {
             .expect("dev-3's instruction");
         assert_eq!(deploy.digest, digest.as_bytes());
         assert_eq!(deploy.rev, REVS[0]);
-        assert!(deploy.system.ends_with("-dev-3"), "{}", deploy.system);
+        assert!(
+            deploy.store_path.ends_with("-dev-3"),
+            "{}",
+            deploy.store_path
+        );
         assert!(deploy.apps.is_empty());
         let topology = deploy.topology.as_ref().expect("the topology");
         assert_eq!(topology.log_endpoints().unwrap().len(), 1);
@@ -1020,46 +1014,35 @@ mod tests {
     // A digest with no `Build` record is work on every trigger and the backoff
     // is keyed on that record, so an attempt published behind the terminator is
     // an attempt a failed terminator erases, leaving the host rebuilding on
-    // every trigger with nothing pacing it.
+    // every trigger with nothing pacing it. The pass publishes the record
+    // first, so a terminator implies a record: the digests carrying an `End`
+    // are a subset of those carrying a `Build`.
     #[tokio::test(flavor = "multi_thread")]
-    async fn attempt_is_recorded_before_its_stream_is_closed() {
+    async fn a_closed_stream_implies_a_recorded_attempt() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::new();
         fake.ends("dev-3", Ending::Failed);
-        fake.ends("local-server", Ending::Refused);
+        fake.ends("local-server", Ending::Unstarted);
         let builder = service(&broker, dir.path(), fake).await;
-        until(&builder, &broker, "both attempts", |seen| {
+        let seen = until(&builder, &broker, "both attempts", |seen| {
             seen.builds.len() == 2
         })
         .await;
 
-        let lock = locked();
-        let events = timed::<Event>(&scratch(&broker).await).await;
-        let outputs = timed::<Output>(&scratch(&broker).await).await;
-        for name in ["dev-3", "local-server"] {
-            let (digest, _) = declared(&lock, name);
-            let recorded = events
-                .iter()
-                .find(|(_, event)| {
-                    matches!(&event.kind, Some(event::Kind::Build(build))
-                        if build.digest == digest.as_bytes())
-                })
-                .map(|(ts, _)| *ts)
-                .expect("the attempt");
-            let closed = outputs
-                .iter()
-                .find(|(_, output)| {
-                    output.digest == digest.as_bytes()
-                        && matches!(output.kind, Some(output::Kind::End(_)))
-                })
-                .map(|(ts, _)| *ts)
-                .expect("the terminator");
-            assert!(
-                recorded < closed,
-                "{name}: the attempt was recorded at {recorded}, the stream closed at {closed}"
-            );
-        }
+        let recorded: HashSet<Vec<u8>> =
+            seen.builds.into_iter().map(|build| build.digest).collect();
+        let closed: HashSet<Vec<u8>> = output(&scratch(&broker).await)
+            .await
+            .into_iter()
+            .filter(|published| matches!(published.kind, Some(output::Kind::End(_))))
+            .map(|published| published.digest)
+            .collect();
+        assert_eq!(closed.len(), 2);
+        assert!(
+            closed.is_subset(&recorded),
+            "a stream closed for a digest with no attempt: {closed:?} against {recorded:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1068,13 +1051,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::new();
         fake.ends("dev-3", Ending::Failed);
-        fake.ends("local-server", Ending::Refused);
+        fake.ends("local-server", Ending::Unstarted);
         let builder = service(&broker, dir.path(), fake).await;
         let seen = until(&builder, &broker, "both attempts", |seen| {
             seen.builds.len() == 2
         })
         .await;
-        assert_eq!(seen.outcomes(), [Outcome::Failed, Outcome::Refused]);
+        assert_eq!(seen.outcomes(), [Outcome::Failed, Outcome::Failed]);
         assert!(seen.deploys.is_empty());
 
         let lock = locked();

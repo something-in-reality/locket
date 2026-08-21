@@ -35,7 +35,8 @@ pub mod sockets;
     missing_docs,
     unreachable_pub,
     clippy::doc_markdown,
-    clippy::must_use_candidate
+    clippy::must_use_candidate,
+    clippy::trivially_copy_pass_by_ref
 )]
 mod wire {
     include!(concat!(env!("OUT_DIR"), "/belmont.v1.rs"));
@@ -44,6 +45,6 @@ mod wire {
 pub use credential::{CREDENTIAL, Credential};
 pub use layout::{Format, Label, Layout, Partition};
 pub use message::{
-    App, Build, Deploy, End, Event, Head, Line, Outcome, Output, PathInfo, Payload, Refusal,
-    Secret, Status, Stream, Topology, build, content_type, event, message_name, output,
+    App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Payload, Refusal, Secret, Status,
+    Stream, Topology, build, content_type, event, message_name, output, status,
 };

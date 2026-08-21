@@ -97,12 +97,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
     for (path, info) in paths {
         let store_hash =
             index::store_hash(&path).with_context(|| format!("`{path}` carries no store hash"))?;
-        let indexed = store
-            .index
-            .read()
-            .expect("index lock")
-            .info(&store_hash)
-            .and_then(|fact| index::blob_ref(&fact.blob_hash).ok());
+        let indexed = store.index.read().expect("index lock").blob(&store_hash);
         let blob = match indexed {
             Some(blob) if store.blobs.blobs().has(blob).await? => {
                 pins.held.push(
@@ -139,7 +134,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
                 .collect::<Result<_>>()?,
             signatures: info.signatures,
             ca: info.ca,
-            blob_hash: blob.to_string(),
+            blob: blob.as_bytes().to_vec(),
             store_path: path,
         });
     }

@@ -308,7 +308,7 @@ mod tests {
             endpoint: endpoint(host).as_bytes().to_vec(),
             rev: rev.into(),
             digest: vec![host; 32],
-            system: format!("/nix/store/{rev}-toplevel"),
+            store_path: format!("/nix/store/{rev}-toplevel"),
             apps: vec![],
             secrets: vec![],
             topology: None,
@@ -326,7 +326,7 @@ mod tests {
             references: vec![],
             signatures: vec![],
             ca: None,
-            blob_hash: "0b".repeat(32),
+            blob: vec![0x0b; 32],
         }
     }
 
@@ -355,7 +355,7 @@ mod tests {
                     };
                     let slot = seen.entry(endpoint).or_default();
                     if record.offset >= slot.0 {
-                        *slot = (record.offset, deploy.system);
+                        *slot = (record.offset, deploy.store_path);
                     }
                 }
                 Some(
@@ -422,7 +422,7 @@ mod tests {
                 match record.payload.kind {
                     Some(event::Kind::Deploy(deploy)) => {
                         if let Ok(endpoint) = deploy.endpoint() {
-                            seen.insert(endpoint, (record.offset, deploy.system));
+                            seen.insert(endpoint, (record.offset, deploy.store_path));
                         }
                     }
                     Some(
