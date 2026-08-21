@@ -38,6 +38,7 @@ impl Broker {
     /// within [`BIND_TIMEOUT`].
     pub fn start() -> Self {
         let account = Self::account();
+        let machine = protocol::Machine::declared();
         let server =
             std::env::var("IGGY_SERVER").expect("IGGY_SERVER: path to the iggy-server binary");
         let data = tempfile::tempdir().unwrap();
@@ -51,8 +52,8 @@ impl Broker {
             .env("IGGY_HTTP_ENABLED", "false")
             .env("IGGY_QUIC_ENABLED", "false")
             .env("IGGY_WEBSOCKET_ENABLED", "false")
-            .env("IGGY_ROOT_USERNAME", &account.user)
-            .env("IGGY_ROOT_PASSWORD", account.credential.as_str())
+            .env(machine.broker_user, &account.user)
+            .env(machine.broker_credential, account.credential.as_str())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

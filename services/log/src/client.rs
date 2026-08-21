@@ -1,13 +1,15 @@
 //! The client: one connection to the broker, loopback on a log host and the
-//! same wire over the mesh anywhere else. It carries the write path and the
-//! two reads a [`Fold`](crate::Fold) is built from: the bounded drain and
-//! the tail that continues it.
+//! same wire over the mesh anywhere else. It carries the write path, which
+//! answers with the position the broker assigned, and the two reads a
+//! [`Fold`](crate::Fold) is built from: the bounded drain and the tail that
+//! continues it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::ops::Add;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use async_stream::stream;
@@ -21,7 +23,7 @@ use crate::mesh;
 
 /// The broker's loopback address, from the one copy the broker's own unit
 /// renders as `IGGY_TCP_ADDRESS` (`protocol/machine.json`).
-pub const LOCAL: &str = protocol::sockets::LOG;
+pub const LOCAL: &str = protocol::Machine::declared().log;
 
 /// The log's mesh protocol: the broker's wire, one bidi stream per client
 /// connection.
@@ -39,6 +41,12 @@ const BATCH: u32 = 1000;
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
+
+/// The consumer name the head poll behind a publish presents.
+///
+/// Nothing on the log commits a position, so a reader's name only has to be
+/// its own.
+const HEAD: &str = "head";
 
 /// A dead loopback broker costs this much at open, not a hang.
 ///
@@ -78,58 +86,148 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
     answer
 }
 
+/// Publication time: when the broker took a record, μs since the epoch.
+///
+/// The quantity `iggy_common::IggyTimestamp` names on the wire, kept in
+/// belmont's own type so a fold compares fact time against fact time and a
+/// duration can never stand where an instant belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Published(u64);
+
+impl Published {
+    /// Returns this host's clock reading.
+    ///
+    /// A reader compares a wait against fact time with it. That comparison is
+    /// this host's clock against the broker's, so a wait is off by the skew
+    /// between the two.
+    pub fn now() -> Result<Self> {
+        Ok(Published(
+            u64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .context("the clock predates the epoch")?
+                    .as_micros(),
+            )
+            .context("the clock is past the microsecond epoch")?,
+        ))
+    }
+
+    /// Returns the reading `micros` is: μs since the epoch, the unit the
+    /// broker stamps a record with.
+    #[must_use]
+    pub const fn micros(micros: u64) -> Self {
+        Published(micros)
+    }
+}
+
+/// Returns the instant `wait` past this one.
+///
+/// Saturating: the microsecond epoch runs past the year half-a-million, so a
+/// wait that overflows it is one no caller can outlast either way.
+impl Add<Duration> for Published {
+    type Output = Published;
+
+    fn add(self, wait: Duration) -> Published {
+        Published(
+            self.0
+                .saturating_add(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX)),
+        )
+    }
+}
+
 /// An appended record: the broker's envelope, generic over its payload.
 ///
 /// The broker assigns `offset` and `timestamp`; a consumer is a position in
-/// this sequence.
-#[derive(Clone, Debug)]
-pub struct Record<P = Vec<u8>> {
-    /// The topic the record was appended to.
-    pub topic: String,
+/// this sequence. A fold keeps the envelope whole, so a state that compares
+/// fact time reads it here rather than copying it into a payload.
+///
+/// `Record<()>` is the envelope alone — the parts, as `http::Response` means
+/// them — which [`into_parts`](Record::into_parts) hands a handler before it
+/// destructures the payload, and [`from_parts`](Record::from_parts) puts back
+/// around a value derived from that payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record<P> {
     /// The record's position in its topic, assigned by the broker.
     pub offset: u64,
-    /// Publication time, μs. This is fact time, which a fold may compare
-    /// against fact time.
-    pub timestamp: u64,
-    /// The media type naming the message the payload carries.
-    pub content_type: Option<String>,
+    /// When the broker took the record. This is fact time, which a fold may
+    /// compare against fact time.
+    pub timestamp: Published,
     /// The record's body.
     pub payload: P,
 }
 
-impl Record {
+impl<P> Record<P> {
+    /// Splits the record into its envelope and its payload.
+    pub fn into_parts(self) -> (Record<()>, P) {
+        let Record {
+            offset,
+            timestamp,
+            payload,
+        } = self;
+        (
+            Record {
+                offset,
+                timestamp,
+                payload: (),
+            },
+            payload,
+        )
+    }
+
+    /// Returns `payload` at `envelope`'s position and time: a value derived
+    /// from a record folds where the record does.
+    pub fn from_parts(envelope: Record<()>, payload: P) -> Self {
+        Record {
+            offset: envelope.offset,
+            timestamp: envelope.timestamp,
+            payload,
+        }
+    }
+}
+
+/// A record's body as the broker returns it: the encoded message, and the
+/// media type naming what it carries.
+///
+/// [`Record::parse`] consumes both, so a parsed record carries neither the
+/// media type its type parameter already names nor the topic that message
+/// binds.
+#[derive(Clone, Debug)]
+pub(crate) struct Encoded {
+    /// The media type naming the message the bytes carry.
+    pub(crate) content_type: Option<String>,
+    /// The encoded message.
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Record<Encoded> {
     /// Returns this record with its payload parsed as an `M`.
     ///
     /// The content type must name `M`. With one message type per topic a
     /// foreign content type is an anomaly rather than a routing miss, so it
     /// refuses rather than skipping.
-    pub fn parse<M: Payload>(self) -> Result<Record<M>> {
-        if !self
+    pub(crate) fn parse<M: Payload>(self) -> Result<Record<M>> {
+        let (envelope, encoded) = self.into_parts();
+        if !encoded
             .content_type
             .as_deref()
             .and_then(message_name)
             .is_some_and(names::<M>)
         {
-            let found = match self.content_type.as_deref() {
+            let found = match encoded.content_type.as_deref() {
                 Some(content_type) => format!("`{content_type}`"),
                 None => "none".into(),
             };
             bail!(
                 "expected `{}` on `{}`, found {found} at offset {}",
                 M::full_name(),
-                self.topic,
-                self.offset
+                M::TOPIC,
+                envelope.offset
             );
         }
-        let payload = M::decode(self.payload.as_slice())
-            .with_context(|| format!("decoding {} at offset {}", M::full_name(), self.offset))?;
-        Ok(Record {
-            topic: self.topic,
-            offset: self.offset,
-            timestamp: self.timestamp,
-            content_type: self.content_type,
-            payload,
-        })
+        let payload = M::decode(encoded.bytes.as_slice()).with_context(|| {
+            format!("decoding {} at offset {}", M::full_name(), envelope.offset)
+        })?;
+        Ok(Record::from_parts(envelope, payload))
     }
 }
 
@@ -193,13 +291,6 @@ impl Drop for Shutdown {
     }
 }
 
-/// The environment the log host's units share the broker's account through.
-///
-/// The broker's own variable names, so the unit that generates the file, the
-/// broker that starts under it and the programs beside it hold one spelling.
-const USER: &str = "IGGY_ROOT_USERNAME";
-const CREDENTIAL: &str = "IGGY_ROOT_PASSWORD";
-
 /// The broker's account.
 ///
 /// The log host's credential unit generates it at start, writes it to a
@@ -242,11 +333,18 @@ impl Account {
 
     /// Returns the account the log host's units share, from the environment
     /// file the credential unit wrote.
+    ///
+    /// The variable names are the broker's own, from the one copy the unit
+    /// that writes the file renders (`protocol/machine.json`).
     pub fn from_env() -> Result<Self> {
         let read = |name: &str| -> Result<String> {
             std::env::var(name).with_context(|| format!("${name} is unset"))
         };
-        Ok(Account::new(read(USER)?, read(CREDENTIAL)?))
+        let machine = protocol::Machine::declared();
+        Ok(Account::new(
+            read(machine.broker_user)?,
+            read(machine.broker_credential)?,
+        ))
     }
 }
 
@@ -325,16 +423,55 @@ impl Log {
         }
     }
 
-    /// Appends a message to the topic its type binds: the write path.
+    /// Appends a message to the topic its type binds, and returns where the
+    /// topic stands with it there: the write path.
     ///
     /// The topic is created on first use.
-    pub async fn publish<M: Payload>(&self, message: &M) -> Result<()> {
-        self.publish_all([message]).await
+    ///
+    /// The broker assigns a record's offset and publication time and iggy's
+    /// append answers with neither, so the position is the poll behind it and
+    /// one append costs two exchanges. Another writer appending between the
+    /// two moves the head past this record, so what comes back is the topic's
+    /// newest position rather than this append's own: an upper bound, which a
+    /// reader folding what it published treats as the newest it is until the
+    /// log hands that writer's record over.
+    pub async fn publish<M: Payload>(&self, message: &M) -> Result<Record<()>> {
+        self.publish_all([message]).await?;
+        self.head::<M>().await
+    }
+
+    /// Returns the envelope of the newest record on `M`'s topic.
+    ///
+    /// The position a publish answers with. One partition totally orders a
+    /// topic, so this reads a position the broker assigned rather than one the
+    /// client reconstructed.
+    async fn head<M: Payload>(&self) -> Result<Record<()>> {
+        let polled = deadline(self.client.poll_messages(
+            &Identifier::named(STREAM)?,
+            &Identifier::named(M::TOPIC)?,
+            Some(PARTITION_ID),
+            &Consumer::new(Identifier::named(HEAD)?),
+            &PollingStrategy::last(),
+            1,
+            false,
+        ))
+        .await
+        .with_context(|| format!("reading the head of `{}`", M::TOPIC))?;
+        let Some(newest) = polled.messages.last() else {
+            bail!(
+                "expected a record on `{}` behind the append, found none",
+                M::TOPIC
+            );
+        };
+        Ok(record(newest).into_parts().0)
     }
 
     /// Appends every message to the topic their type binds, as one exchange.
     ///
-    /// This is what a closure's thousands of facts are published through.
+    /// This is what a closure's thousands of facts are published through. A
+    /// batch occupies a range of the topic rather than a position, so none is
+    /// answered here; a reader that folds what it published appends one at a
+    /// time.
     ///
     /// An empty batch appends nothing and creates no topic.
     pub async fn publish_all<'a, M: Payload + 'a>(
@@ -430,7 +567,7 @@ impl Log {
         consumer: &str,
         topic: &str,
         from: u64,
-    ) -> Result<impl Stream<Item = Record>> {
+    ) -> Result<impl Stream<Item = Record<Encoded>>> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -465,7 +602,7 @@ impl Log {
                     Ok(Ok(polled)) if !polled.messages.is_empty() => {
                         for m in polled.messages {
                             next = m.header.offset + 1;
-                            yield record(&topic_name, &m);
+                            yield record(&m);
                         }
                     }
                     Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
@@ -490,7 +627,7 @@ impl Log {
     /// Fail-safe: only a topic nobody has produced to reads as empty. A read
     /// that failed mid-flight is an error, because handing a caller a
     /// truncated prefix as a complete history is unrecoverable.
-    pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Record>, u64)> {
+    pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Record<Encoded>>, u64)> {
         named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
         let topic_id: Identifier = Identifier::named(topic)?;
@@ -533,7 +670,7 @@ impl Log {
             }
             for m in polled.messages {
                 next = m.header.offset + 1;
-                out.push(record(topic, &m));
+                out.push(record(&m));
             }
             if next > head {
                 return Ok((out, next));
@@ -583,22 +720,28 @@ fn named(topic: &str) -> Result<()> {
 }
 
 /// Returns the broker's message `m` as the record a fold reads.
-fn record(topic: &str, m: &IggyMessage) -> Record {
+fn record(m: &IggyMessage) -> Record<Encoded> {
     let mut content_type = None;
     if let Some(map) = m.user_headers_map().ok().flatten() {
         for (key, value) in map {
             // `as_str`, not `to_string`: Display prepends the header kind.
-            if key.as_str().unwrap_or_default() == CONTENT_TYPE {
+            // The name is matched as a header name is: without regard to case.
+            if key
+                .as_str()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(CONTENT_TYPE)
+            {
                 content_type = Some(value.as_str().unwrap_or_default().to_owned());
             }
         }
     }
     Record {
-        topic: topic.to_owned(),
         offset: m.header.offset,
-        timestamp: m.header.timestamp,
-        content_type,
-        payload: m.payload.to_vec(),
+        timestamp: Published::micros(m.header.timestamp),
+        payload: Encoded {
+            content_type,
+            bytes: m.payload.to_vec(),
+        },
     }
 }
 
@@ -628,14 +771,15 @@ mod tests {
         .into()
     }
 
-    // Returns a record on the event topic carrying `payload`.
-    fn record(content_type: Option<String>, payload: Vec<u8>) -> Record {
+    // Returns a record carrying `bytes` under `content_type`.
+    fn record(content_type: Option<String>, bytes: Vec<u8>) -> Record<Encoded> {
         Record {
-            topic: Event::TOPIC.into(),
             offset: 3,
-            timestamp: 0,
-            content_type,
-            payload,
+            timestamp: Published::micros(0),
+            payload: Encoded {
+                content_type,
+                bytes,
+            },
         }
     }
 
@@ -912,6 +1056,50 @@ mod tests {
                 .map(|record| record.parse::<Event>().unwrap().payload)
                 .collect::<Vec<_>>(),
             batch
+        );
+    }
+
+    // The position a publish answers with is the broker's own: the offset and
+    // publication time the drain hands back for that record. iggy's append
+    // returns neither, so this poll is what makes a publish-time fold a fold
+    // over values the broker assigned.
+    #[tokio::test]
+    async fn publish_answers_with_the_position_the_broker_assigned() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let mut answered = Vec::new();
+        for endpoint in [1, 2, 3] {
+            answered.push(log.publish(&switched(endpoint)).await.unwrap());
+        }
+
+        let drained: Vec<Record<()>> = log
+            .drain(Event::TOPIC)
+            .await
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|record| record.into_parts().0)
+            .collect();
+        assert_eq!(answered, drained);
+    }
+
+    // A header name is matched as a header name is: without regard to case.
+    #[test]
+    fn content_type_header_is_read_whatever_its_case() {
+        let want = switched(1);
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            HeaderKey::from_str("Content-Type").unwrap(),
+            HeaderValue::from_str(&content_type::<Event>()).unwrap(),
+        );
+        let message = IggyMessage::builder()
+            .payload(want.encode_to_vec().into())
+            .user_headers(headers)
+            .build()
+            .unwrap();
+        assert_eq!(
+            super::record(&message).parse::<Event>().unwrap().payload,
+            want
         );
     }
 

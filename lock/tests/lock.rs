@@ -1,11 +1,11 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
-//! lock and specs authoring writes from it are committed beside it. Every test
-//! here goes through the public surface: `Cluster`, build, `Cluster::lock`,
-//! `Cluster::sealed`, `Display`, `Eq`, `spec`/`to_spec`, `digest`,
-//! `to_topology` and `audience`, which is the whole of what a consumer sees.
-//! `BLESS=1` re-authors the committed specs; `cluster.lock` and the blobs
-//! beside it are the secrets suite's to write, because the sealed table is
-//! derived from the tree with a seed.
+//! lock and build inputs authoring writes from it are committed beside it.
+//! Every test here goes through the public surface: `Cluster`, build,
+//! `Cluster::lock`, `Cluster::sealed`, `Display`, `Eq`, `spec`/`input`/
+//! `to_input`, `digest`, `to_topology` and `audience`, which is the whole of
+//! what a consumer sees. `BLESS=1` re-authors the committed build inputs;
+//! `cluster.lock` and the blobs beside it are the secrets suite's to write,
+//! because the sealed table is derived from the tree with a seed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -133,14 +133,24 @@ fn reread(text: &str) -> anyhow::Result<Lock> {
 // `BLESS=1` writes the documents this suite commits beside the fixture.
 // Verification re-builds the committed lock through the same authoring call
 // with the seed left out.
+//
+// The committed document is `Lock::to_input` indented for review: the bytes
+// the digest hashes and nix evaluates, read back and laid out, so the fixture
+// is a function of the document that carries identity rather than a second
+// rendering of the same value.
 #[test]
 fn committed_documents_are_what_authoring_writes() {
     let cluster = fixture();
     let lock = author(&cluster);
 
     for host in lock.hosts().keys() {
-        let path = tests().join("spec").join(format!("{host}.json"));
-        let authored = lock.to_spec(host).expect("the host's spec") + "\n";
+        let path = tests().join("input").join(format!("{host}.json"));
+        let hashed = lock.to_input(host).expect("the host's build input");
+        let authored = serde_json::to_string_pretty(
+            &serde_json::from_str::<serde_json::Value>(&hashed).expect("the rendering reads back"),
+        )
+        .expect("indenting the build input")
+            + "\n";
         if std::env::var_os("BLESS").is_some() {
             fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
             fs::write(&path, &authored).expect("blessing");
@@ -291,6 +301,59 @@ fn moved_belmont_pin_moves_every_hosts_digest() {
     }
 }
 
+// The topology reaches nix in the build input and the composition renders it
+// into the daemon's config file, so it is in the closure and must be in the
+// digest: a relocated log is an ordinary deploy, rather than every otherwise
+// unchanged host staying pinned to a closure naming the old endpoint.
+#[test]
+fn moved_service_placement_moves_every_hosts_digest() {
+    let repo = scratch();
+    let cluster = open(&repo.path().join("clusters/dev"));
+    let before = author(&cluster);
+    let declaration = fs::read_to_string(cluster.dir().join("cluster.toml")).unwrap();
+    write(
+        repo.path(),
+        "clusters/dev/cluster.toml",
+        declaration
+            .replace(
+                r#"log     = { hosts = ["dev-3"] }"#,
+                r#"log     = { hosts = ["local-server"] }"#,
+            )
+            .as_bytes(),
+    );
+    let after = author(&cluster);
+
+    assert_ne!(before.to_topology(), after.to_topology());
+    for host in before.hosts().keys() {
+        assert_ne!(
+            before.digest(host).expect("the digest"),
+            after.digest(host).expect("the digest"),
+            "{host}"
+        );
+    }
+}
+
+// The digest is well defined because every collection the build input renders
+// is ordered: `Vec`, `BTreeSet`, `BTreeMap`. A `HashMap` or `HashSet` added to
+// the input renders in the order of the instance that holds it, so the same
+// declaration would hash two ways and two hosts with different declarations
+// could share a digest. Each render below builds the input afresh, so an
+// unordered collection shows up here rather than in a fleet rebuilding itself.
+#[test]
+fn build_input_renders_one_way() {
+    let lock = author(&fixture());
+    for host in lock.hosts().keys() {
+        let once = lock.to_input(host).expect("the build input");
+        for _ in 0..64 {
+            assert_eq!(
+                lock.to_input(host).expect("the build input"),
+                once,
+                "{host}"
+            );
+        }
+    }
+}
+
 // The digest is a value the builder compares revisions by, so what enters it is
 // stated here.
 #[test]
@@ -299,11 +362,11 @@ fn fixture_states_the_build_input_of_each_host() {
     for (host, digest) in [
         (
             "dev-3",
-            "blake3-344e642970e0689a667e60fca99443670ebc6bca9b26f960c629a6e0a16027ec",
+            "blake3-813f489708b2c818102590e2b75e1fa819191f173654f07d152846adc0470c0a",
         ),
         (
             "local-server",
-            "blake3-9729c53f70f7c3092209dc14dabfabf53174cf71702105276b81067db01bcdd5",
+            "blake3-4f965f2c9d65c0858436034a525a2070f41e6835c9bdae375a399ed0feb4cfe4",
         ),
     ] {
         assert_eq!(
@@ -423,8 +486,9 @@ fn host_without_a_card_names_the_seed_that_mints_one() {
 #[test]
 fn spec_is_the_composition() {
     let lock = author(&fixture());
-    let spec: serde_json::Value =
-        serde_json::from_str(&lock.to_spec(&name("dev-3")).unwrap()).unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(&lock.to_input(&name("dev-3")).unwrap()).unwrap();
+    let spec = &input["spec"];
 
     assert_eq!(spec["system"], "aarch64-linux");
     assert_eq!(spec["location"], "metal");
@@ -476,7 +540,8 @@ fn spec_is_the_composition() {
     // The other host: the cloud location as the provider wrote it, no users
     // and so no home placements, and the services it alone runs.
     let other: serde_json::Value =
-        serde_json::from_str(&lock.to_spec(&name("local-server")).unwrap()).unwrap();
+        serde_json::from_str(&lock.to_input(&name("local-server")).unwrap()).unwrap();
+    let other = &other["spec"];
     assert_eq!(other["location"]["cloud"], "gcp");
     assert_eq!(other["location"]["disk-gb"], "40");
     assert_eq!(other["persist"], serde_json::json!([]));

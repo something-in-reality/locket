@@ -1,22 +1,22 @@
 # One host's system: the generic system plus what the lock says this host is.
-# `spec` is lock::Spec as nix reads it — the modules the walk resolved, the
-# packages named by leaf convention, the files placed with their ownership and
-# ancestors, the homes that persist and the services this host runs — so
-# nothing here walks a tree or reads a lock. `topology` is where the cluster's
-# services are, derived from the identity cards and handed in beside the spec.
-# `tree` is the data repo the spec's paths are relative to. `belmont` is this
-# composition's own source, held to the revision the lock declares; `unpinned`
-# is that source with no revision, which is what a builder host is handed so
-# the generations it builds pin their own lock's belmont.
+# `input` is lock::Input as nix reads it — `spec`, the modules the walk
+# resolved, the packages named by leaf convention, the files placed with their
+# ownership and ancestors, the homes that persist and the services this host
+# runs; and `topology`, where the cluster's services are, derived from the
+# identity cards. Nothing here walks a tree or reads a lock, and lock::digest
+# hashes exactly these bytes. `tree` is the data repo the spec's paths are
+# relative to. `belmont` is this composition's own source, held to the revision
+# the lock declares; `unpinned` is that source with no revision, which is what a
+# builder host is handed so the generations it builds pin their own lock's
+# belmont.
 {
-  spec,
-  topology,
+  input,
   tree,
   belmont,
   unpinned,
-  layout,
 }:
 let
+  inherit (input) spec topology;
   src = builtins.getFlake belmont;
   route = import ./route.nix;
 
@@ -96,7 +96,7 @@ let
     );
 in
 import ./generic.nix {
-  inherit belmont layout;
+  inherit belmont;
   inherit (spec) system nixpkgs;
   modules = [
     {

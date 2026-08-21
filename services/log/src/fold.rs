@@ -13,7 +13,8 @@ use futures_util::stream::select_all;
 use protocol::Payload;
 use tracing::warn;
 
-use crate::{Log, Record};
+use crate::client::Encoded;
+use crate::{Log, Published, Record};
 
 /// Why a derivation ran: the replay reaching the head, a live batch folded in,
 /// or [`Fold::follow`]'s pace firing with nothing new.
@@ -30,7 +31,7 @@ pub enum Trigger {
     Tick,
 }
 
-type Handler<S> = Box<dyn FnMut(&mut S, Record) + Send>;
+type Handler<S> = Box<dyn FnMut(&mut S, Record<Encoded>) + Send>;
 
 struct Registration<S> {
     topic: &'static str,
@@ -108,9 +109,9 @@ impl<S> Fold<S> {
     /// from nothing that lands while it is being read.
     pub async fn replay(mut self, log: &Log) -> Result<S> {
         self.ready()?;
-        for topic in self.topics() {
+        for (registration, topic) in self.topics().into_iter().enumerate() {
             let (records, _) = log.drain(topic).await?;
-            self.fold(records);
+            self.fold(registration, records);
         }
         Ok(self.state)
     }
@@ -134,13 +135,18 @@ impl<S> Fold<S> {
     ) -> Result<()> {
         self.ready()?;
         let mut live = Vec::new();
-        for topic in self.topics() {
+        for (registration, topic) in self.topics().into_iter().enumerate() {
             // The replay's head is where the live read starts, so the
             // boundary holds whatever lands between the two: an absolute offset can
             // neither skip a fact nor repeat one.
             let (records, next) = log.drain(topic).await?;
-            self.fold(records);
-            live.push(Box::pin(log.tail(consumer, topic, next)?));
+            self.fold(registration, records);
+            // The registration rides with the tail it was opened for, so an
+            // interleaved batch routes by construction.
+            live.push(Box::pin(
+                log.tail(consumer, topic, next)?
+                    .map(move |record| (registration, record)),
+            ));
         }
         let mut live = select_all(live);
         let tails = live.len();
@@ -176,12 +182,12 @@ impl<S> Fold<S> {
                 },
                 None => live.next().await,
             };
-            let Some(record) = landed else {
+            let Some((registration, record)) = landed else {
                 return Err(ended(tails, 0));
             };
-            self.apply(record);
-            while let Some(Some(record)) = poll_immediate(live.next()).await {
-                self.apply(record);
+            self.apply(registration, record);
+            while let Some(Some((registration, record))) = poll_immediate(live.next()).await {
+                self.apply(registration, record);
             }
             trigger = Trigger::Batch;
         }
@@ -214,39 +220,42 @@ impl<S> Fold<S> {
         self.registrations.iter().map(|r| r.topic).collect()
     }
 
-    /// Folds every record in.
-    fn fold(&mut self, records: Vec<Record>) {
+    /// Folds every record of one registration's topic in.
+    fn fold(&mut self, registration: usize, records: Vec<Record<Encoded>>) {
         for record in records {
-            self.apply(record);
+            self.apply(registration, record);
         }
     }
 
-    /// Dispatches on the topic: it is the whole of the routing, because a
-    /// topic carries one message type.
-    fn apply(&mut self, record: Record) {
+    /// Hands one record to the registration whose topic it was read from: a
+    /// topic carries one message type, so the read it arrived on is the whole
+    /// of the routing.
+    fn apply(&mut self, registration: usize, record: Record<Encoded>) {
         let Self {
             state,
             registrations,
         } = self;
-        if let Some(registration) = registrations.iter_mut().find(|r| r.topic == record.topic) {
+        if let Some(registration) = registrations.get_mut(registration) {
             (registration.handler)(state, record);
         }
     }
 }
 
 /// A value the log's newest record for it decides: the fold every latest-wins
-/// state is.
+/// state is, and the one place supersession is decided.
 ///
 /// What main is at, a host's newest instruction, the newest fact for a store
 /// path. One partition totally orders a topic, so the offset decides and any
 /// delivery order folds to one value.
 ///
-/// The publish-time fold, for a fact this reader just published ahead of the
-/// log handing it back, observes at [`offset`](Latest::offset) plus one: the
-/// publish succeeded, so this is the log's newest and only its offset is still
-/// in flight.
+/// The record is kept whole, so a state that reads fact time reads
+/// [`Record::timestamp`] rather than a copy of it carried in the payload.
+///
+/// Every record it holds is the broker's. A reader folding a fact it just
+/// published folds the position [`Log::publish`] answered with, so there is
+/// one kind of record here and one rule over it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Latest<T>(Option<(u64, T)>);
+pub struct Latest<T>(Option<Record<T>>);
 
 impl<T> Default for Latest<T> {
     fn default() -> Self {
@@ -259,21 +268,26 @@ impl<T> Latest<T> {
     ///
     /// The record at the highest offset wins, and one redelivered at the
     /// offset it already stands at folds to itself.
-    pub fn observe(&mut self, offset: u64, value: T) {
-        if self.0.as_ref().is_none_or(|(have, _)| offset >= *have) {
-            self.0 = Some((offset, value));
+    pub fn observe(&mut self, record: Record<T>) {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|have| record.offset >= have.offset)
+        {
+            self.0 = Some(record);
         }
     }
 
     /// Returns the newest value, absent while the log holds no record for
     /// it.
     pub fn get(&self) -> Option<&T> {
-        self.0.as_ref().map(|(_, value)| value)
+        Some(&self.0.as_ref()?.payload)
     }
 
-    /// Returns where the newest value sits on its topic.
-    pub fn offset(&self) -> Option<u64> {
-        self.0.as_ref().map(|(offset, _)| *offset)
+    /// Returns when the newest record was published: the fact time a state
+    /// measures a wait from.
+    pub fn published(&self) -> Option<Published> {
+        Some(self.0.as_ref()?.timestamp)
     }
 }
 
@@ -330,33 +344,34 @@ mod tests {
         }
     }
 
-    // Returns a record on `topic` at `offset`, carrying `payload`.
-    fn record(topic: &str, offset: u64, payload: Vec<u8>, content_type: &str) -> Record {
+    // Returns a record at `offset`, carrying `payload` under `content_type`.
+    fn record(offset: u64, payload: Vec<u8>, content_type: &str) -> Record<Encoded> {
         Record {
-            topic: topic.into(),
             offset,
-            timestamp: 100 + offset,
-            content_type: Some(content_type.into()),
-            payload,
+            timestamp: Published::micros(100 + offset),
+            payload: Encoded {
+                content_type: Some(content_type.into()),
+                bytes: payload,
+            },
         }
     }
 
     // The newest system per host, by offset: the state every reader of the
     // event topic folds a Deploy to.
-    type Newest = BTreeMap<EndpointId, (u64, String)>;
+    type Newest = BTreeMap<EndpointId, Latest<String>>;
 
     // Returns the fold that keeps the newest system per host.
     fn newest() -> Fold<Newest> {
         Fold::new(Newest::new()).on::<Event>(|seen: &mut Newest, record| {
-            match record.payload.kind {
+            let (envelope, event) = record.into_parts();
+            match event.kind {
                 Some(event::Kind::Deploy(deploy)) => {
                     let Ok(endpoint) = deploy.endpoint() else {
                         return;
                     };
-                    let slot = seen.entry(endpoint).or_default();
-                    if record.offset >= slot.0 {
-                        *slot = (record.offset, deploy.store_path);
-                    }
+                    seen.entry(endpoint)
+                        .or_default()
+                        .observe(Record::from_parts(envelope, deploy.store_path));
                 }
                 Some(
                     event::Kind::Head(_)
@@ -364,46 +379,44 @@ mod tests {
                     | event::Kind::Status(_)
                     | event::Kind::Refusal(_),
                 ) => {}
-                None => tracing::trace!(offset = record.offset, "an event this belmont predates"),
+                None => tracing::trace!(offset = envelope.offset, "an event this belmont predates"),
             }
         })
     }
 
     #[test]
-    fn handler_reads_the_topic_its_message_type_binds() {
+    fn handler_folds_the_message_its_type_binds() {
         let mut fold = newest();
-        fold.apply(record(
-            Event::TOPIC,
+        fold.apply(
             0,
-            deploy(1, "rev-1").encode_to_vec(),
-            &content_type::<Event>(),
-        ));
-        // The same bytes on another topic reach no handler.
-        fold.apply(record(
-            PathInfo::TOPIC,
-            1,
-            deploy(2, "rev-1").encode_to_vec(),
-            &content_type::<Event>(),
-        ));
-        // A family this fold ignores lands on the right topic and folds to
-        // nothing.
-        fold.apply(record(
-            Event::TOPIC,
-            2,
-            Event::from(protocol::Head {
-                rev: "rev-1".into(),
-            })
-            .encode_to_vec(),
-            &content_type::<Event>(),
-        ));
+            record(
+                0,
+                deploy(1, "rev-1").encode_to_vec(),
+                &content_type::<Event>(),
+            ),
+        );
+        // A message this fold ignores folds to nothing.
+        fold.apply(
+            0,
+            record(
+                2,
+                Event::from(protocol::Head {
+                    rev: "rev-1".into(),
+                })
+                .encode_to_vec(),
+                &content_type::<Event>(),
+            ),
+        );
         // A trailing media-type parameter still names the message the topic
         // carries.
-        fold.apply(record(
-            Event::TOPIC,
-            3,
-            deploy(3, "rev-1").encode_to_vec(),
-            &format!("{}; charset=utf-8", content_type::<Event>()),
-        ));
+        fold.apply(
+            0,
+            record(
+                3,
+                deploy(3, "rev-1").encode_to_vec(),
+                &format!("{}; charset=utf-8", content_type::<Event>()),
+            ),
+        );
 
         assert_eq!(
             fold.state.keys().copied().collect::<Vec<_>>(),
@@ -419,10 +432,13 @@ mod tests {
     fn record_that_does_not_parse_is_skipped_not_folded() {
         let mut fold = Fold::new((Newest::new(), Vec::new()))
             .on::<Event>(|(seen, _): &mut (Newest, Vec<String>), record| {
-                match record.payload.kind {
+                let (envelope, event) = record.into_parts();
+                match event.kind {
                     Some(event::Kind::Deploy(deploy)) => {
                         if let Ok(endpoint) = deploy.endpoint() {
-                            seen.insert(endpoint, (record.offset, deploy.store_path));
+                            seen.entry(endpoint)
+                                .or_default()
+                                .observe(Record::from_parts(envelope, deploy.store_path));
                         }
                     }
                     Some(
@@ -437,27 +453,30 @@ mod tests {
             .on::<PathInfo>(|(_, paths): &mut (Newest, Vec<String>), record| {
                 paths.push(record.payload.store_hash);
             });
-        fold.fold(vec![
-            // A payload that is not the message the topic carries.
-            record(
-                Event::TOPIC,
-                7,
-                path_info("aa").encode_to_vec(),
-                &content_type::<PathInfo>(),
-            ),
-            record(
-                Event::TOPIC,
-                8,
-                deploy(1, "rev-1").encode_to_vec(),
-                &content_type::<Event>(),
-            ),
-            record(
-                PathInfo::TOPIC,
+        fold.fold(
+            0,
+            vec![
+                // A payload that is not the message the topic carries.
+                record(
+                    7,
+                    path_info("aa").encode_to_vec(),
+                    &content_type::<PathInfo>(),
+                ),
+                record(
+                    8,
+                    deploy(1, "rev-1").encode_to_vec(),
+                    &content_type::<Event>(),
+                ),
+            ],
+        );
+        fold.fold(
+            1,
+            vec![record(
                 0,
                 path_info("bb").encode_to_vec(),
                 &content_type::<PathInfo>(),
-            ),
-        ]);
+            )],
+        );
         assert_eq!(
             fold.state.0.keys().copied().collect::<Vec<_>>(),
             [endpoint(1)]
@@ -476,12 +495,11 @@ mod tests {
     // converge. The handler is a fold and not a transition.
     #[test]
     fn redelivery_and_disorder_fold_to_the_same_state() {
-        let records: Vec<Record> = [(1, "rev-1"), (2, "rev-1"), (1, "rev-2")]
+        let records: Vec<Record<Encoded>> = [(1, "rev-1"), (2, "rev-1"), (1, "rev-2")]
             .iter()
             .enumerate()
             .map(|(n, (host, rev))| {
                 record(
-                    Event::TOPIC,
                     n as u64,
                     deploy(*host, rev).encode_to_vec(),
                     &content_type::<Event>(),
@@ -490,15 +508,18 @@ mod tests {
             .collect();
 
         let mut ordered = newest();
-        ordered.fold(records.clone());
+        ordered.fold(0, records.clone());
 
         let mut shuffled = newest();
-        let mut disordered: Vec<Record> = records.iter().rev().cloned().collect();
+        let mut disordered: Vec<Record<Encoded>> = records.iter().rev().cloned().collect();
         disordered.extend(records);
-        shuffled.fold(disordered);
+        shuffled.fold(0, disordered);
 
         assert_eq!(ordered.state, shuffled.state);
-        assert_eq!(ordered.state[&endpoint(1)].1, "/nix/store/rev-2-toplevel");
+        assert_eq!(
+            ordered.state[&endpoint(1)].get().map(String::as_str),
+            Some("/nix/store/rev-2-toplevel")
+        );
     }
 
     // Returns a handle on `broker`.
@@ -611,6 +632,64 @@ mod tests {
         }
     }
 
+    // The live half routes a record by the tail it arrived on. The replay above
+    // reads its topics in loop order, so it would pass with the live seam wired
+    // to the wrong registration; this one interleaves live publishes on two
+    // topics from publishers of their own and asserts both handlers.
+    // Both topics, as the interleaved follow below folds them.
+    type Seen = (Vec<EndpointId>, Vec<String>);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_record_reaches_the_handler_of_the_topic_it_arrived_on() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let events = scratch(&broker).await;
+        let facts = scratch(&broker).await;
+        let hash = |n: u8| format!("{}{n:x}", "c".repeat(31));
+
+        let feed = tokio::spawn(async move {
+            for n in [1u8, 2] {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                events.publish(&deploy(n, "rev-1")).await?;
+                facts
+                    .publish(&path_info(&format!("{}{n:x}", "c".repeat(31))))
+                    .await?;
+            }
+            anyhow::Ok(())
+        });
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let follow = Fold::new(Seen::default())
+            .on::<Event>(|(deployed, _): &mut Seen, record| {
+                deployed_endpoints(deployed, record);
+            })
+            .on::<PathInfo>(|(_, paths): &mut Seen, record| {
+                paths.push(record.payload.store_hash);
+            })
+            .follow(&log, "interleaved", None, async |seen: &mut Seen, _| {
+                tx.send(seen.clone())?;
+                Ok(())
+            });
+        let read = async {
+            while let Some((deployed, paths)) = rx.recv().await {
+                if deployed.len() == 2 && paths.len() == 2 {
+                    assert_eq!(deployed, [endpoint(1), endpoint(2)]);
+                    assert_eq!(paths, [hash(1), hash(2)]);
+                    return;
+                }
+            }
+            panic!("the follow ended before both topics folded");
+        };
+        tokio::select! {
+            result = follow => result.unwrap(),
+            () = read => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => {
+                panic!("a live record never reached its own handler")
+            }
+        }
+        feed.await.unwrap().unwrap();
+    }
+
     // A follower with nothing landing still derives, and is told so. Every
     // follow retry loop hangs off this.
     #[tokio::test]
@@ -658,13 +737,19 @@ mod tests {
     fn latest_value_is_the_one_at_the_highest_offset() {
         let mut latest = Latest::default();
         assert_eq!(latest.get(), None);
-        assert_eq!(latest.offset(), None);
+        assert_eq!(latest.published(), None);
 
         for (offset, value) in [(2, "two"), (0, "zero"), (2, "two"), (1, "one")] {
-            latest.observe(offset, value);
+            latest.observe(Record {
+                offset,
+                timestamp: Published::micros(100 + offset),
+                payload: value,
+            });
         }
         assert_eq!(latest.get(), Some(&"two"));
-        assert_eq!(latest.offset(), Some(2));
+        // The envelope is kept whole: the fact time a state compares is the
+        // winning record's own.
+        assert_eq!(latest.published(), Some(Published::micros(102)));
     }
 
     // Two registrations claiming one topic is a construction error, refused

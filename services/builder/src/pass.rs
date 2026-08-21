@@ -4,10 +4,8 @@
 //! remote, never on what a previous pass remembered, so a torn-down round
 //! re-derives rather than resuming.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use anyhow::{Context, Result};
-use belmont_log::{Log, Trigger};
+use belmont_log::{Log, Published, Record, Trigger};
 use identity::{EndpointId, Name};
 use lock::{Hash, Rev};
 use object::ingest::Pins;
@@ -22,6 +20,20 @@ use crate::edge::{Realised, Resolved, Unresolved};
 use crate::state::State;
 use crate::{BACKLOG, Builder};
 
+/// The host one pass is building: the revision it resolved, the host itself,
+/// and what the two derive — the endpoint every fact about it names, and the
+/// digest of its build input.
+struct Subject<'a> {
+    /// The revision this pass resolved, and the declaration it holds.
+    at: &'a Resolved,
+    /// The host being built.
+    host: &'a Name,
+    /// Its endpoint, from the card the lock carries.
+    endpoint: EndpointId,
+    /// The digest of what it builds from.
+    digest: Hash,
+}
+
 impl Builder {
     /// Runs one pass over the cluster's declaration.
     pub(crate) async fn pass(
@@ -30,6 +42,7 @@ impl Builder {
         trigger: Trigger,
         publisher: &Log,
     ) -> Result<()> {
+        let now = Published::now()?;
         self.watch(state, publisher).await;
 
         let Some(rev) = state.head_rev().copied() else {
@@ -65,9 +78,7 @@ impl Builder {
             warn!(error = format!("{e:#}"), "sweeping the build roots");
         }
 
-        let now = now()?;
         for (host, declared) in at.lock.hosts() {
-            let endpoint = declared.identity;
             let digest = match at.lock.digest(host) {
                 Ok(digest) => digest,
                 Err(e) => {
@@ -75,16 +86,19 @@ impl Builder {
                     continue;
                 }
             };
-            if state.instructed(&endpoint, &digest) || !state.due(&digest, trigger, now) {
+            let subject = Subject {
+                at: &at,
+                host,
+                endpoint: declared.identity,
+                digest,
+            };
+            if state.instructed(&subject.endpoint, &digest) || !state.due(&digest, trigger, now) {
                 continue;
             }
             // One host's failure is one host's: the record is on the log, the
             // retry is derived from it, and the fleet is never frozen by one
             // broken subject.
-            if let Err(e) = self
-                .generation(state, &at, host, endpoint, &digest, publisher)
-                .await
-            {
+            if let Err(e) = self.generation(state, &subject, publisher).await {
                 warn!(%host, error = format!("{e:#}"), "the host did not deploy");
             }
         }
@@ -110,15 +124,18 @@ impl Builder {
         if state.head_rev() == Some(&tip) {
             return;
         }
-        let head = Head {
+        let event = Event::from(Head {
             rev: tip.to_string(),
+        });
+        let at = match publisher.publish(&event).await {
+            Ok(at) => at,
+            Err(e) => {
+                warn!(error = format!("{e:#}"), "publishing the head");
+                return;
+            }
         };
-        if let Err(e) = publisher.publish(&Event::from(head)).await {
-            warn!(error = format!("{e:#}"), "publishing the head");
-            return;
-        }
         info!(rev = %tip, "main moved");
-        state.moved(tip);
+        state.fold(Record::from_parts(at, event));
     }
 
     /// Records a revision that does not resolve, once.
@@ -133,15 +150,15 @@ impl Builder {
     ) -> Result<()> {
         let detail = format!("{error:#}");
         warn!(%rev, %detail, "the revision does not resolve");
-        let refusal = Refusal {
+        let event = Event::from(Refusal {
             rev: rev.to_string(),
             detail,
-        };
-        publisher
-            .publish(&Event::from(refusal))
+        });
+        let at = publisher
+            .publish(&event)
             .await
             .context("publishing the refusal")?;
-        state.refuse(*rev);
+        state.fold(Record::from_parts(at, event));
         Ok(())
     }
 
@@ -151,12 +168,12 @@ impl Builder {
     async fn generation(
         &self,
         state: &mut State,
-        at: &Resolved,
-        host: &Name,
-        endpoint: EndpointId,
-        digest: &Hash,
+        subject: &Subject<'_>,
         publisher: &Log,
     ) -> Result<()> {
+        let Subject {
+            at, host, digest, ..
+        } = subject;
         let rev = &at.rev;
         info!(%host, %rev, "building");
         let (items, backlog) = channel(BACKLOG);
@@ -181,15 +198,16 @@ impl Builder {
         } else {
             Outcome::Failed
         };
-        self.attempt(state, at, endpoint, digest, outcome, publisher)
-            .await?;
+        self.attempt(state, subject, outcome, publisher).await?;
         // The stream is closed however the attempt ended: nix exited, nix
-        // failed, or nix never ran.
+        // failed, or nix never ran. The batch verb, as every append to this
+        // topic is: nothing reads an output record's position, and the one a
+        // publish answers with costs an exchange of its own.
         publisher
-            .publish(&Output {
+            .publish_all([&Output {
                 digest: digest.as_bytes().to_vec(),
                 kind: Some(output::Kind::End(End {})),
-            })
+            }])
             .await
             .context("closing the output stream")?;
         let realised = match built {
@@ -207,16 +225,12 @@ impl Builder {
         // published as one, so the newest record is a failure and the
         // backoff paces the next attempt. `Built` with no `Deploy` behind it
         // then means the process died mid-chain, which is work at once.
-        if let Err(e) = self
-            .instruct(at, host, endpoint, digest, realised, publisher)
-            .await
-        {
+        if let Err(e) = self.instruct(state, subject, realised, publisher).await {
             warn!(%host, error = format!("{e:#}"), "the generation did not reach the fleet");
             return self
-                .attempt(state, at, endpoint, digest, Outcome::Failed, publisher)
+                .attempt(state, subject, Outcome::Failed, publisher)
                 .await;
         }
-        state.told(endpoint, digest);
         info!(%host, "deployed");
         Ok(())
     }
@@ -227,13 +241,17 @@ impl Builder {
     /// and the `Deploy` that names both.
     async fn instruct(
         &self,
-        at: &Resolved,
-        host: &Name,
-        endpoint: EndpointId,
-        digest: &Hash,
+        state: &mut State,
+        subject: &Subject<'_>,
         realised: Realised,
         publisher: &Log,
     ) -> Result<()> {
+        let Subject {
+            at,
+            host,
+            endpoint,
+            digest,
+        } = subject;
         let Realised { path, root } = realised;
         // The closure's facts first, then the tags that root the blobs they
         // name: before the facts land nothing outlives the process, so an
@@ -252,7 +270,7 @@ impl Builder {
         let secrets = self.secrets(at, host, &mut sealed).await?;
 
         let topology = at.lock.to_topology();
-        let deploy = Deploy {
+        let event = Event::from(Deploy {
             endpoint: endpoint.as_bytes().to_vec(),
             rev: at.rev.to_string(),
             digest: digest.as_bytes().to_vec(),
@@ -261,11 +279,12 @@ impl Builder {
             apps: Vec::new(),
             secrets,
             topology: Some(Topology::new(&topology.log, &topology.object)),
-        };
-        publisher
-            .publish(&Event::from(deploy))
+        });
+        let published = publisher
+            .publish(&event)
             .await
             .context("publishing the deploy")?;
+        state.fold(Record::from_parts(published, event));
         // One rule for both handoffs, the one [`Pins`] documents: a blob is
         // rooted once the fact naming it is on the log. The `Deploy` is the
         // sealed blobs' only fact, so it lands first and they root behind it.
@@ -278,23 +297,21 @@ impl Builder {
     async fn attempt(
         &self,
         state: &mut State,
-        at: &Resolved,
-        endpoint: EndpointId,
-        digest: &Hash,
+        subject: &Subject<'_>,
         outcome: Outcome,
         publisher: &Log,
     ) -> Result<()> {
-        let build = protocol::Build {
-            endpoint: endpoint.as_bytes().to_vec(),
-            rev: at.rev.to_string(),
-            digest: digest.as_bytes().to_vec(),
+        let event = Event::from(protocol::Build {
+            endpoint: subject.endpoint.as_bytes().to_vec(),
+            rev: subject.at.rev.to_string(),
+            digest: subject.digest.as_bytes().to_vec(),
             outcome: outcome.into(),
-        };
-        publisher
-            .publish(&Event::from(build))
+        });
+        let published = publisher
+            .publish(&event)
             .await
             .context("publishing the attempt")?;
-        state.attempted(digest, outcome, now()?);
+        state.fold(Record::from_parts(published, event));
         Ok(())
     }
 
@@ -350,27 +367,9 @@ async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
             text: text.to_owned(),
         })),
     };
-    if let Err(e) = publisher.publish(&output).await {
+    if let Err(e) = publisher.publish_all([&output]).await {
         warn!(error = format!("{e:#}"), "publishing a build's words");
     }
-}
-
-/// Returns the one clock read a pass makes.
-///
-/// This host's wall clock, μs since the epoch, which `State::due` compares
-/// against a record's publication time.
-///
-/// That comparison is this host's clock against the broker's, so the wait a
-/// retry serves is off by the skew between the two. Everything else a pass
-/// decides is fact against fact, read off the log alone.
-fn now() -> Result<u64> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("the clock predates the epoch")?
-            .as_micros(),
-    )
-    .context("the clock is past the microsecond epoch")
 }
 
 #[cfg(test)]

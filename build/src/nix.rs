@@ -6,10 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use lock::{Nixpkgs, Rev, spec::Fetch};
+use lock::Rev;
 use proc::{Item, Stream};
-use protocol::Layout;
-use serde_json::Value;
+use serde::Serialize;
 use tokio::sync::mpsc::Sender;
 
 use crate::Artifact;
@@ -50,8 +49,9 @@ impl Expressions {
     ///
     /// Every argument travels in this one document rather than as
     /// interpolated text, so nothing an argument holds can be read as nix
-    /// syntax.
-    pub(crate) fn document(&self, name: &str, args: &Value) -> Result<PathBuf> {
+    /// syntax. The document has a Rust type, so the keys the expression reads
+    /// are the fields of one struct.
+    pub(crate) fn document(&self, name: &str, args: &impl Serialize) -> Result<PathBuf> {
         let path = self.at(name);
         let json = serde_json::to_vec(args).context("rendering the arguments")?;
         std::fs::write(&path, json).with_context(|| format!("writing the argument {name}"))?;
@@ -185,30 +185,6 @@ fn pinned(source: &str, rev: &Rev) -> Result<String> {
     Ok(format!("{base}?{}", params.join("&")))
 }
 
-/// Returns the declared disk layout as the expressions read it.
-///
-/// protocol owns the one copy, and both the pool the system mounts and the
-/// disk assembly writes are shaped by it.
-pub(crate) fn layout() -> Result<Value> {
-    serde_json::to_value(Layout::declared()).context("rendering the layout")
-}
-
-/// Returns the lock's nixpkgs `pin` as the `fetchTree` node nix resolves it
-/// through.
-///
-/// It is the same node the spec renders, so the generic system and a host's
-/// system fetch one nixpkgs.
-pub(crate) fn nixpkgs(pin: &Nixpkgs) -> Result<Value> {
-    serde_json::to_value(Fetch {
-        kind: "github",
-        owner: "nixos",
-        repo: "nixpkgs",
-        rev: &pin.rev,
-        nar_hash: &pin.hash,
-    })
-    .context("rendering the nixpkgs pin")
-}
-
 /// Realises `expr` under `options` and returns the artifact nix printed.
 ///
 /// `--impure` because the expression reads the data repo and the belmont
@@ -292,31 +268,6 @@ mod tests {
             );
         }
         assert!(expressions.at("compose.nix").is_file());
-    }
-
-    // The layout nix reads is protocol's declared one, in repart's own key
-    // spellings. The pool module matches its partitions by `Label`.
-    #[test]
-    fn layout_reaches_nix_as_repart_sections() {
-        let rendered = layout().unwrap();
-        assert_eq!(rendered["partitions"]["10-esp"]["Label"], "esp");
-        assert_eq!(rendered["partitions"]["20-pool"]["Format"], "ext4");
-    }
-
-    // The pin reaches nix as a fetchTree node, which verifies the hash against
-    // what it fetches.
-    #[test]
-    fn nixpkgs_pin_reaches_nix_as_a_fetch_node() {
-        let pin = Nixpkgs {
-            rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap(),
-            hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=".into(),
-        };
-        let node = nixpkgs(&pin).unwrap();
-        assert_eq!(node["type"], "github");
-        assert_eq!(node["owner"], "nixos");
-        assert_eq!(node["repo"], "nixpkgs");
-        assert_eq!(node["rev"], pin.rev.to_string());
-        assert_eq!(node["narHash"], pin.hash);
     }
 
     #[test]

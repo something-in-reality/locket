@@ -5,7 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 /// The algorithm every hash in the grammar is written under, and the separator
@@ -56,6 +56,21 @@ pub(crate) fn field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+/// Returns the digest `bytes` are, refusing any other length.
+///
+/// A digest that arrives on the wire is parsed here before it keys anything:
+/// bytes of another length name no digest, and an entry filed under them is
+/// one no lookup can reach.
+impl TryFrom<&[u8]> for Hash {
+    type Error = anyhow::Error;
+
+    fn try_from(bytes: &[u8]) -> Result<Self> {
+        let digest = <[u8; 32]>::try_from(bytes)
+            .map_err(|_| anyhow!("expected a 32-byte digest, found {} bytes", bytes.len()))?;
+        Ok(Hash(digest))
+    }
+}
+
 impl FromStr for Hash {
     type Err = anyhow::Error;
 
@@ -99,6 +114,22 @@ impl fmt::Debug for Hash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A digest of any other length names no digest, so it never keys a map a
+    // lookup by 32 bytes could not reach.
+    #[test]
+    fn digest_of_another_length_is_refused_by_length() {
+        let digest = Hash::of(b"a sealed blob");
+        assert_eq!(
+            Hash::try_from(digest.as_bytes().as_slice()).unwrap(),
+            digest
+        );
+        let err = Hash::try_from([7u8; 31].as_slice())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "expected a 32-byte digest, found 31 bytes");
+        assert!(Hash::try_from([0u8; 0].as_slice()).is_err());
+    }
 
     #[test]
     fn hash_is_its_algorithm_and_its_digest() {

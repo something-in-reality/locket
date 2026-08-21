@@ -1,0 +1,17 @@
+{
+  "partitions": {
+    "10-esp": {
+      "Type": "esp",
+      "Format": "vfat",
+      "Label": "esp",
+      "SizeMinBytes": "1G",
+      "SizeMaxBytes": "1G"
+    },
+    "20-pool": {
+      "Type": "linux-generic",
+      "Format": "ext4",
+      "Label": "pool",
+      "MakeDirectories": "/nix/var /persist"
+    }
+  }
+}

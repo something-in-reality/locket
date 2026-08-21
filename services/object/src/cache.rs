@@ -27,7 +27,7 @@ use crate::{ALPN, Peers, Store};
 
 /// Where the cache binds: every host's own substituter, from the one copy
 /// the host's nix settings are rendered from (`protocol/machine.json`).
-pub const ADDR: &str = protocol::sockets::CACHE;
+pub const ADDR: &str = protocol::Machine::declared().cache;
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
 ///
@@ -250,7 +250,7 @@ mod tests {
     // Returns the fold's fact over `info`, its blob parsed as the fold parses
     // it.
     fn held(info: PathInfo) -> Fact {
-        Fact::new(info, 0).expect("a blob address")
+        Fact::new(info).expect("a blob address")
     }
 
     #[test]

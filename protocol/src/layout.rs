@@ -3,6 +3,11 @@
 //! the same declaration. Neither side owns it, so neither can drift. This is
 //! the one place a second copy means a host that does not boot.
 //!
+//! [`Layout::declared`] is that declaration, `protocol/layout.json` is what it
+//! renders, and `build/nix/generic.nix` reads that document from the belmont
+//! the composition evaluates, so the layout nix sees is the pinned revision's
+//! own.
+//!
 //! Sections serialize under systemd-repart's own key spellings, so what lands
 //! in the lock is repart.d sections either side feeds through without
 //! translation.
@@ -215,6 +220,17 @@ mod tests {
                     },
                 }
             })
+        );
+    }
+
+    // `layout.json` is what nix reads, this type is what disk assembly reads,
+    // and the committed document is what the type renders. A field added or
+    // renamed fails here until the document is re-rendered.
+    #[test]
+    fn committed_document_is_what_the_type_renders() {
+        assert_eq!(
+            include_str!("../layout.json"),
+            serde_json::to_string_pretty(&Layout::declared()).expect("rendering the layout") + "\n"
         );
     }
 

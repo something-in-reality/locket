@@ -62,7 +62,7 @@ fn noted(error: &anyhow::Error, remedy: &str) -> anyhow::Error {
 /// copy the module in `nix/` opens (`protocol/machine.json`).
 ///
 /// The port is the daemon's; mesh binds wherever it is told.
-const PORT: u16 = protocol::sockets::MESH_PORT;
+const PORT: u16 = protocol::Machine::declared().mesh_port;
 
 /// One supervised task and the name a failure is reported under.
 type Task = (&'static str, tokio::task::JoinHandle<()>);

@@ -5,10 +5,11 @@
 # the log has no knobs of its own.
 { pkgs, ... }:
 let
-  # Where the broker binds and the name systemd hands the credential under:
-  # protocol/machine.json is the one copy, and protocol::sockets pins the
-  # client's own constants to it, so this unit and the programs on either end
-  # of it cannot drift apart.
+  # Where the broker binds, the name systemd hands the credential under, and
+  # the environment its account travels in: protocol/machine.json is the one
+  # copy, protocol::Machine renders it, and a pinning test holds the two
+  # together, so this unit and the programs on either end of it cannot drift
+  # apart.
   machine = builtins.fromJSON (builtins.readFile ../../../protocol/machine.json);
   # Where the broker's account is written: tmpfs, root-only, generated afresh
   # at every boot. The manager reads it — never the broker's dynamic user —
@@ -23,7 +24,7 @@ let
     # The file is created under the umask and narrowed before it is read, so
     # it never sits at a mode wider than the one it is meant to have.
     umask 077
-    ${pkgs.coreutils}/bin/printf 'IGGY_ROOT_USERNAME=%s\nIGGY_ROOT_PASSWORD=%s\n' \
+    ${pkgs.coreutils}/bin/printf '${machine.broker-user}=%s\n${machine.broker-credential}=%s\n' \
       iggy "$(${pkgs.coreutils}/bin/head -c 32 /dev/urandom \
               | ${pkgs.coreutils}/bin/od -An -tx1 | ${pkgs.coreutils}/bin/tr -d ' \n')" \
       > ${env}

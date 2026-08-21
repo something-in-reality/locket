@@ -12,6 +12,7 @@ belmont-log = { path = "../services/log" }
 builder = { path = "../services/builder" }
 identity.workspace = true
 libc.workspace = true
+lock.workspace = true
 mesh = { path = "../mesh" }
 object = { path = "../services/object" }
 protocol.workspace = true

@@ -25,9 +25,9 @@
 
 mod credential;
 mod layout;
+mod machine;
 mod message;
-pub mod pool;
-pub mod sockets;
+mod pool;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
 // prost writes this module; the lint table does not reach generated code.
@@ -44,7 +44,9 @@ mod wire {
 
 pub use credential::{CREDENTIAL, Credential};
 pub use layout::{Format, Label, Layout, Partition};
+pub use machine::Machine;
 pub use message::{
     App, Build, Deploy, End, Event, Head, Line, Output, PathInfo, Payload, Refusal, Secret, Status,
     Stream, Topology, build, content_type, event, message_name, output, status,
 };
+pub use pool::Pool;
