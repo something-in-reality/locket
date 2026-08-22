@@ -71,7 +71,7 @@ async fn publish_and_fold_across_the_mesh() {
 
     let log = Log::open(At::Mesh(host().await, to.clone())).await.unwrap();
     for host in [1, 2] {
-        log.publish(&switched(host)).await.unwrap();
+        log.publish_all([&switched(host)]).await.unwrap();
     }
 
     // The platform's read, across the mesh: a replay folded into a state.

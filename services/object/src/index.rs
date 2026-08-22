@@ -297,9 +297,7 @@ fn reduce(index: Index) -> Fold<Index> {
 /// No position is committed anywhere: a restarted fold replays and
 /// re-derives.
 pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
-    reduce(index)
-        .follow(log, CONSUMER, None, async |_: &mut Index, _| Ok(()))
-        .await
+    Ok(reduce(index).follow(log, CONSUMER).await?)
 }
 
 /// Returns a bounded replay into an index of its own.

@@ -34,6 +34,6 @@ mod fold;
 mod mesh;
 
 pub use bridge::Bridge;
-pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM};
+pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM, Watermark};
 pub use error::{Error, Result};
-pub use fold::{Fold, Latest, Trigger};
+pub use fold::{Fold, Latest, Position};

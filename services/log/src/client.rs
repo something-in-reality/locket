@@ -193,6 +193,26 @@ impl Add<Duration> for Published {
     }
 }
 
+/// How far a topic stood when an append landed on it.
+///
+/// The broker assigns a record's offset and iggy's append answers with none,
+/// so what a publish reads back is the topic's newest position. Another
+/// writer's append between the two carries that position past this one, so a
+/// watermark is never below the append it answers and often belongs to another
+/// record: a bound on where the append sits, never the position of it.
+///
+/// That is what a reader waits for its own fold to pass
+/// ([`Position::reach`](crate::Position::reach)). It names no record, which is
+/// what keeps every [`Record`] a value the broker assigned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a publisher that must not act twice on its own write waits for its fold to reach this"]
+pub struct Watermark {
+    /// The topic the append landed on.
+    pub(crate) topic: Topic,
+    /// The newest offset that topic held behind it.
+    pub(crate) offset: u64,
+}
+
 /// An appended record: the broker's envelope, generic over its payload.
 ///
 /// The broker assigns `offset` and `published`; a consumer is a position in
@@ -202,7 +222,9 @@ impl Add<Duration> for Published {
 /// `Record<()>` is the envelope alone, the parts as `http::Response` means
 /// them, which [`into_parts`](Record::into_parts) hands a handler before it
 /// destructures the payload, and [`from_parts`](Record::from_parts) puts back
-/// around a value derived from that payload.
+/// around a value derived from that payload. The envelope comes from a record
+/// the log handed over and from nowhere else, so every position a fold reads
+/// is one the broker assigned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record<P> {
     /// The record's position in its topic, assigned by the broker.
@@ -304,24 +326,21 @@ pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
 
 /// A handle to the log: one connection, loopback or mesh, behind one API.
 ///
-/// Cloning shares the connection and the topic cache; the connection serialises
-/// every exchange on it, so concurrent users, such as a tailing poll beside a
-/// publish, each need a handle opened of their own, never a clone.
+/// One handle is one connection, and the connection serialises every exchange
+/// on it: concurrent users, such as a fold's tail beside a publish, each open
+/// one of their own. The handle is not `Clone`, so a second user is a second
+/// [`open`](Log::open) and a tail that queues behind a publish has no spelling.
 ///
-/// [`shares`](Log::shares) is how a caller taking two holds them to that.
-///
-/// The last handle's drop shuts the client down. Connections are dialed at
-/// the moment of use, a sweep's mark or a follow loop's round, and the
-/// loopback client parks a heartbeat task that only a shutdown ends, so a
-/// handle that merely fell out of scope must still release its socket and
-/// task.
-#[derive(Clone)]
+/// The drop shuts the client down. Connections are dialed at the moment of
+/// use, a sweep's mark or a follow loop's round, and the loopback client parks
+/// a heartbeat task that only a shutdown ends, so a handle that merely fell out
+/// of scope must still release its socket and task.
 pub struct Log {
     client: Arc<dyn Client>,
     /// Topics known to exist. Existence is checked once per topic per handle.
-    topics: Arc<Mutex<HashSet<Topic>>>,
+    topics: Mutex<HashSet<Topic>>,
     /// Held for its drop alone.
-    _shutdown: Arc<Shutdown>,
+    _shutdown: Shutdown,
 }
 
 /// Prints the type alone: the connection and the topic cache are interior.
@@ -466,56 +485,42 @@ impl Log {
         Ok(Self::with(client))
     }
 
-    /// Returns whether `other` reaches the broker through this handle's
-    /// connection.
-    ///
-    /// True of a clone, false of a second [`open`](Log::open).
-    ///
-    /// A caller that needs two concurrent readers of the log refuses on it,
-    /// because one connection serialises every exchange on it.
-    #[must_use]
-    pub fn shares(&self, other: &Log) -> bool {
-        Arc::ptr_eq(&self.client, &other.client)
-    }
-
     /// Returns the handle `client` is reached through.
     fn with(client: Arc<dyn Client>) -> Self {
         Self {
             client: client.clone(),
-            topics: Arc::new(Mutex::new(HashSet::new())),
-            _shutdown: Arc::new(Shutdown { client }),
+            topics: Mutex::new(HashSet::new()),
+            _shutdown: Shutdown { client },
         }
     }
 
-    /// Appends a message to the topic its type binds, and returns where the
-    /// topic stands with it there: the write path.
+    /// Appends a message to the topic its type binds, and returns how far that
+    /// topic stands: the write path.
     ///
     /// The topic is created on first use.
     ///
-    /// The broker assigns a record's offset and publication time and iggy's
-    /// append answers with neither, so the position is the poll behind it and
-    /// one append costs two exchanges. Another writer appending between the
-    /// two moves the head past this record, so what comes back is the topic's
-    /// newest position rather than this append's own: an upper bound, which a
-    /// reader folding what it published treats as the newest it is until the
-    /// log hands that writer's record over.
+    /// One append costs two exchanges, because iggy's append answers with no
+    /// position and the poll behind it is what reads one the broker assigned.
+    /// A reader that must not act twice on its own write waits for its own fold
+    /// to pass the [`Watermark`]; a writer with nothing to wait for appends
+    /// through [`publish_all`](Log::publish_all) for one exchange.
     ///
     /// # Errors
     ///
     /// [`Error::Broker`](crate::Error::Broker) when the append or the poll
     /// behind it does not answer, and [`Error::Record`](crate::Error::Record)
     /// when the topic holds no record behind the append.
-    pub async fn publish<M: Payload>(&self, message: &M) -> Result<Record<()>> {
+    pub async fn publish<M: Payload>(&self, message: &M) -> Result<Watermark> {
         self.publish_all([message]).await?;
         self.head::<M>().await
     }
 
-    /// Returns the envelope of the newest record on `M`'s topic.
+    /// Returns how far `M`'s topic stands right now.
     ///
-    /// The position a publish answers with. One partition totally orders a
+    /// The watermark a publish answers with. One partition totally orders a
     /// topic, so this reads a position the broker assigned rather than one the
     /// client reconstructed.
-    async fn head<M: Payload>(&self) -> Result<Record<()>> {
+    async fn head<M: Payload>(&self) -> Result<Watermark> {
         let polled = deadline(self.client.poll_messages(
             &Identifier::named(STREAM)?,
             &Identifier::named(M::TOPIC.as_str())?,
@@ -532,15 +537,18 @@ impl Log {
                 M::TOPIC
             )));
         };
-        Ok(record(newest).into_parts().0)
+        Ok(Watermark {
+            topic: M::TOPIC,
+            offset: newest.header.offset,
+        })
     }
 
     /// Appends every message to the topic their type binds, as one exchange.
     ///
-    /// This is what a closure's thousands of records are published through. A
-    /// batch occupies a range of the topic rather than a position, so none is
-    /// answered here; a reader that folds what it published appends one at a
-    /// time.
+    /// This is what a closure's thousands of records are published through, and
+    /// what every writer with nothing to wait for uses. A batch occupies a
+    /// range of the topic rather than a position, so no watermark is answered
+    /// here and the append is one exchange.
     ///
     /// An empty batch appends nothing and creates no topic.
     ///
@@ -1056,13 +1064,6 @@ mod tests {
         out.freeze()
     }
 
-    #[test]
-    fn clone_shares_its_connection_and_a_second_open_does_not() {
-        let log = Scripted::log([]);
-        assert!(log.shares(&log.clone()));
-        assert!(!log.shares(&Scripted::log([])));
-    }
-
     // The unrecoverable move is a read that failed mid-flight handed on as a
     // complete, shorter log.
     #[tokio::test]
@@ -1111,9 +1112,7 @@ mod tests {
     async fn fold_replays_every_record_in_log_order() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        for endpoint in [1, 2] {
-            log.publish(&switched(endpoint)).await.unwrap();
-        }
+        log.publish_all(&[switched(1), switched(2)]).await.unwrap();
 
         let seen = crate::Fold::new(Vec::new())
             .on::<Event>(|seen: &mut Vec<Event>, record| seen.push(record.payload))
@@ -1151,12 +1150,10 @@ mod tests {
         );
     }
 
-    // The position a publish answers with is the broker's own: the offset and
-    // publication time the drain hands back for that record. iggy's append
-    // returns neither, so this poll is what makes a publish-time fold a fold
-    // over values the broker assigned.
+    // The watermark a publish answers with is the broker's own reading of the
+    // topic, and with one writer it is that append's own offset.
     #[tokio::test]
-    async fn publish_answers_with_the_position_the_broker_assigned() {
+    async fn publish_answers_with_the_topics_newest_position() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let mut answered = Vec::new();
@@ -1164,15 +1161,25 @@ mod tests {
             answered.push(log.publish(&switched(endpoint)).await.unwrap());
         }
 
-        let drained: Vec<Record<()>> = log
+        let offsets: Vec<u64> = log
             .drain(Event::TOPIC)
             .await
             .unwrap()
             .0
             .into_iter()
-            .map(|record| record.into_parts().0)
+            .map(|record| record.offset)
             .collect();
-        assert_eq!(answered, drained);
+        assert_eq!(offsets, [0, 1, 2]);
+        assert_eq!(
+            answered,
+            offsets
+                .into_iter()
+                .map(|offset| Watermark {
+                    topic: Event::TOPIC,
+                    offset
+                })
+                .collect::<Vec<_>>()
+        );
     }
 
     // A header name is matched as a header name is: without regard to case.
@@ -1200,7 +1207,7 @@ mod tests {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
         let published = switched(1);
-        log.publish(&published).await.unwrap();
+        log.publish_all([&published]).await.unwrap();
 
         let (mut records, next) = log.drain(Event::TOPIC).await.unwrap();
         assert_eq!(records.len(), 1);

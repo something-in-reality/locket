@@ -7,11 +7,15 @@
 //! reaches the same state from the same log.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use belmont_log::{Fold, Latest, Published, Record, Trigger};
+use belmont_log::{Fold, Latest, Published, Record};
 use identity::EndpointId;
 use protocol::{Deploy, Event, Hash, Rev, build::Outcome};
+
+/// The state the fold writes and the pass beside it reads.
+pub(crate) type Shared = Arc<RwLock<State>>;
 
 /// The first wait before a digest whose newest record is a failure is
 /// attempted again, measured from that record's own publication time.
@@ -21,7 +25,7 @@ const RETRY: Duration = Duration::from_mins(5);
 const RETRY_MAX: Duration = Duration::from_hours(1);
 
 /// The builder's whole state, derived from the log.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct State {
     /// The newest `Head`: what main is at, as the log records it rather than
     /// as git last answered.
@@ -36,7 +40,7 @@ pub(crate) struct State {
 }
 
 /// What the log records of one digest.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Attempts {
     /// The newest attempt: its outcome, at the publication time the retry's
     /// wait is measured from, so a busy log cannot drive a retry early.
@@ -53,18 +57,20 @@ struct Attempts {
 
 /// Returns the builder's one read of the log: the cluster's own events, in one
 /// order.
-pub(crate) fn reduce() -> Fold<State> {
-    Fold::new(State::default()).on::<Event>(State::fold)
+///
+/// The fold is the only writer of `state`; the pass beside it reads.
+pub(crate) fn reduce(state: Shared) -> Fold<Shared> {
+    Fold::new(state).on::<Event>(|state: &mut Shared, record| {
+        state.write().expect("the builder's state").fold(record);
+    })
 }
 
 impl State {
     /// Folds one event in.
     ///
-    /// The log's delivery and a pass's own publish both arrive here: a publish
-    /// answers with the position the broker assigned it, so folding what was
-    /// just published is folding the record, and the delivery behind it folds
-    /// to itself.
-    pub(crate) fn fold(&mut self, record: Record<Event>) {
+    /// Every record arrives from the log, at the offset the broker assigned it,
+    /// so one record folds once however many times it is delivered.
+    fn fold(&mut self, record: Record<Event>) {
         let (envelope, event) = record.into_parts();
         match event {
             Event::Head(head) => self.head.observe(Record::from_parts(envelope, head.rev)),
@@ -112,18 +118,19 @@ impl State {
         self.instructed.get(endpoint).and_then(Latest::get) == Some(digest)
     }
 
-    /// Returns whether `digest` is work on this trigger.
+    /// Returns whether `digest` is work now.
     ///
     /// A digest with no record, or one whose newest record is a build with no
-    /// instruction behind it, is work now; a digest whose newest record is a
-    /// failure is work on a paced wake alone, once the wait measured from that
-    /// record's publication time has elapsed.
+    /// instruction behind it, is work; a digest whose newest record is a
+    /// failure is work once the wait measured from that record's publication
+    /// time has elapsed. The wait is a function of the log, so a pass on any
+    /// pace reads the same answer.
     ///
     /// `now` is this host's wall clock and the record's time is the broker's,
     /// so the wait a retry serves is off by the skew between the two. The
     /// waits are minutes; a builder whose clock sits within seconds of the
     /// log's paces as declared.
-    pub(crate) fn due(&self, digest: &Hash, trigger: Trigger, now: Published) -> bool {
+    pub(crate) fn due(&self, digest: &Hash, now: Published) -> bool {
         let Some(attempts) = self.builds.get(digest) else {
             return true;
         };
@@ -133,13 +140,10 @@ impl State {
         };
         match outcome {
             Outcome::Built => true,
-            Outcome::Failed => match trigger {
-                Trigger::Batch => false,
-                Trigger::ReplayComplete | Trigger::Tick => {
-                    let failures = u32::try_from(attempts.failures.len()).unwrap_or(u32::MAX);
-                    now >= published + wait(failures)
-                }
-            },
+            Outcome::Failed => {
+                let failures = u32::try_from(attempts.failures.len()).unwrap_or(u32::MAX);
+                now >= published + wait(failures)
+            }
         }
     }
 }
@@ -213,11 +217,9 @@ mod tests {
     }
 
     #[test]
-    fn digest_with_no_record_is_work_on_any_trigger() {
+    fn digest_with_no_record_is_work() {
         let state = folded();
-        for trigger in [Trigger::ReplayComplete, Trigger::Batch, Trigger::Tick] {
-            assert!(state.due(&digest(1), trigger, Published::micros(0)));
-        }
+        assert!(state.due(&digest(1), Published::micros(0)));
     }
 
     // A crash between the build and the Deploy would otherwise strand the host
@@ -226,7 +228,7 @@ mod tests {
     fn built_digest_with_no_instruction_is_work_again() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Built, 100);
-        assert!(state.due(&digest(1), Trigger::Batch, Published::micros(100)));
+        assert!(state.due(&digest(1), Published::micros(100)));
 
         let endpoint = endpoint(7);
         state.deploy(
@@ -247,19 +249,16 @@ mod tests {
         assert!(!state.instructed(&endpoint, &digest(2)));
     }
 
-    // The wait is never spent on the batches other hosts' records drive, and a
-    // paced wake acts only once the wait measured from the record's own
-    // publication time has elapsed.
+    // The wait runs from the failure record's own publication time, so nothing
+    // another host publishes can bring a retry forward.
     #[test]
-    fn failed_digest_waits_for_a_paced_wake() {
+    fn failed_digest_waits_out_its_record() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Failed, 1_000);
         let due = Published::micros(1_000) + wait(1);
 
-        assert!(!state.due(&digest(1), Trigger::Batch, Published::micros(u64::MAX)));
-        assert!(!state.due(&digest(1), Trigger::Tick, Published::micros(999) + wait(1)));
-        assert!(state.due(&digest(1), Trigger::Tick, due));
-        assert!(state.due(&digest(1), Trigger::ReplayComplete, due));
+        assert!(!state.due(&digest(1), Published::micros(999) + wait(1)));
+        assert!(state.due(&digest(1), due));
     }
 
     // The wait settles at the ceiling, so a permanently broken host is a slow
@@ -274,32 +273,34 @@ mod tests {
     }
 
     // A newest record wins by offset whatever order it arrives in, and one
-    // record folded twice folds to the state one delivery reaches. The wait is
-    // a function of the log rather than of the reading.
+    // record folded twice folds to the state one delivery reaches. Idempotence
+    // is unconditional: the state is a function of the log and not of the
+    // reading.
     #[test]
     fn redelivery_and_disorder_fold_to_the_same_state() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Failed, 100);
         record(&mut state, &digest(1), Outcome::Built, 200);
-        assert!(state.due(&digest(1), Trigger::Batch, Published::micros(200)));
+        assert!(state.due(&digest(1), Published::micros(200)));
 
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Built, 200);
         record(&mut state, &digest(1), Outcome::Failed, 100);
-        assert!(state.due(&digest(1), Trigger::Batch, Published::micros(200)));
+        assert!(state.due(&digest(1), Published::micros(200)));
 
-        // The same failed record, delivered once and delivered again. This is
-        // also the publish-time fold: a pass folds the record at the position
-        // the broker assigned it, so the log's own delivery is a redelivery.
+        // One failure record, delivered once and delivered again: the failure
+        // set is keyed by offset, so the count and the wait it grows are the
+        // log's.
         let mut once = folded();
         record(&mut once, &digest(2), Outcome::Failed, 1_000);
         let mut again = folded();
         record(&mut again, &digest(2), Outcome::Failed, 1_000);
         record(&mut again, &digest(2), Outcome::Failed, 1_000);
+        assert_eq!(once, again);
         let due = Published::micros(1_000) + wait(1);
         for state in [&once, &again] {
-            assert!(!state.due(&digest(2), Trigger::Tick, Published::micros(999) + wait(1)));
-            assert!(state.due(&digest(2), Trigger::Tick, due));
+            assert!(!state.due(&digest(2), Published::micros(999) + wait(1)));
+            assert!(state.due(&digest(2), due));
         }
     }
 
