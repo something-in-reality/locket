@@ -69,6 +69,17 @@ const PORT: u16 = protocol::Machine::declared().mesh_port;
 /// One supervised task and the name a failure is reported under.
 type Task = (&'static str, tokio::task::JoinHandle<()>);
 
+/// Returns the runtime both entries run on.
+///
+/// Every step either entry takes reaches nix or the mesh, and both are
+/// asynchronous, so the runtime is built first and everything runs inside it.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building the runtime")
+}
+
 /// Waits for the first of `tasks` to end, and returns the error it means.
 ///
 /// Every one of them loops forever by construction, the retry inside the
@@ -115,13 +126,16 @@ fn main() -> Result<()> {
 
     let mut args = std::env::args_os().skip(1);
     match args.next() {
-        // The transient unit's entry: the whole blocking chain of realise,
-        // profile and activate, in a process PID 1 owns, so the daemon that
-        // asked for it is free to die under the activation.
+        // The transient unit's entry: the whole chain of realise, profile and
+        // activate, in a process PID 1 owns, so the daemon that asked for it
+        // is free to die under the activation.
         Some(verb) if verb == "switch" => match (args.next(), args.next()) {
             // Parsed here, so the closure this activates as root is one nix's
             // own grammar names, whether the daemon or an operator asked.
-            (Some(toplevel), None) => switch::apply(&StorePath::try_from(Path::new(&toplevel))?),
+            (Some(toplevel), None) => {
+                let toplevel = StorePath::try_from(Path::new(&toplevel))?;
+                runtime()?.block_on(switch::apply(&toplevel))
+            }
             _ => bail!(USAGE),
         },
         // The daemon unit's own `ExecStartPre=`: the running generation's
@@ -143,32 +157,26 @@ fn credential() -> Result<Credential> {
         .map_err(|error| noted(&error, CREDENTIAL_REMEDY))
 }
 
-/// Runs the daemon: credential, genesis, then the runtime.
-///
-/// Genesis runs before the runtime exists. It is process work by nature, and
-/// nothing async is alive to starve.
+/// Runs the daemon: credential, genesis, then everything this host serves.
 fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once and the keys minted from its seed,
     // this startup and every other. The seed derives both halves of what this
     // host is: the endpoint key the mesh dials, and the symmetric key the
     // blobs sealed to this host open under.
     let credential = credential()?;
+    let runtime = runtime()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
     // before anything asks for the log. On a log host the broker is inside
     // that closure, so the opens below find it. The same look happens on
     // every boot; a machine that owns a generation finds nothing due.
     if let Some(genesis) = genesis::due() {
-        info!(closure = %genesis.toplevel.display(), "genesis: converging from the pool");
-        genesis::converge(&genesis)?;
+        info!(closure = %genesis.toplevel, "genesis: converging from the pool");
+        runtime.block_on(genesis::converge(&genesis))?;
         info!("genesis: the system owns its generation");
     }
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("building the runtime")?
-        .block_on(serve(config, credential))
+    runtime.block_on(serve(config, credential))
 }
 
 /// Serves everything the daemon is, from the endpoint out.

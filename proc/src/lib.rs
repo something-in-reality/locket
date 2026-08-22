@@ -1,7 +1,8 @@
-//! The subprocess edge: nix, as `belmont-nix` runs it. A command is a program
-//! and its arguments, with no shell, and what a child writes passes through
-//! verbatim, never parsed for control flow. A child is killed when its handle
-//! drops, so no subprocess outlives its caller.
+//! The subprocess edge: nix as `belmont-nix` runs it, and mke2fs as image
+//! assembly does. A command is a program and its arguments, with no shell, and
+//! what a child writes passes through verbatim, never parsed for control flow.
+//! A child is killed when its handle drops, so no subprocess outlives its
+//! caller.
 //!
 //! A run is read in one of three shapes: [`Command::output`] returns the whole
 //! of stdout at the end, [`Command::stream`] delivers both streams line by line
@@ -44,7 +45,6 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
-use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader, Split};
@@ -139,45 +139,6 @@ impl Command {
                 stderr: out.stderr,
             })
         }
-    }
-
-    /// Runs [`output`](Command::output) from a caller that is not
-    /// asynchronous, bounded by `within`.
-    ///
-    /// The run is driven by a runtime of its own on a thread of its own, so a
-    /// caller already inside a runtime (under `block_in_place`, say) blocks
-    /// here safely.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Timeout`] when the child is still running at the deadline and
-    /// is killed, and whatever [`output`](Command::output) refuses with
-    /// otherwise.
-    pub fn output_blocking(&mut self, within: Duration) -> Result<Vec<u8>> {
-        let command = self.describe();
-        std::thread::scope(|scope| {
-            let run = scope.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|source| Error::Io {
-                        command: command.clone(),
-                        source,
-                    })?;
-                // The timeout drops the run, which drops the child, which
-                // kills it: the deadline is what the bound is made of. The
-                // bound is built inside `block_on`, where the timer it reads
-                // is running.
-                runtime
-                    .block_on(async { tokio::time::timeout(within, self.output()).await })
-                    .map_err(|_| Error::Timeout {
-                        command: command.clone(),
-                        within,
-                    })?
-            });
-            run.join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
     }
 
     /// Starts the program and reads its output as it arrives.
@@ -530,14 +491,6 @@ pub enum Error {
         command: String,
         /// What the read failed with.
         source: io::Error,
-    },
-    /// The program ran past a blocking caller's deadline and was killed.
-    #[error("`{command}` did not finish within {within:?} and was killed")]
-    Timeout {
-        /// The command line, each part quoted.
-        command: String,
-        /// The deadline the run was bounded by.
-        within: Duration,
     },
 }
 

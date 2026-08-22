@@ -7,6 +7,9 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+# `Remote::fetch` hands a revision to the fetcher, as a flake reference held
+# to it.
+belmont-nix.workspace = true
 # The selection hash: one call over the selection's paths and bytes, under a
 # derivation context of its own.
 blake3.workspace = true
@@ -16,8 +19,6 @@ fs-err.workspace = true
 gix.workspace = true
 hex.workspace = true
 identity.workspace = true
-# `Remote::fetch` hands a revision to nix; the edge bounds the run.
-proc.workspace = true
 # `Hash` and `Rev`: the content address and the object id, owned by the crate
 # whose wire carries both.
 protocol.workspace = true
@@ -26,7 +27,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+# The prefetch's deadline, and the runtime the verb behind it runs on.
+tokio = { workspace = true, features = ["time"] }
 walkdir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

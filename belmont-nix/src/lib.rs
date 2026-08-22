@@ -1,5 +1,5 @@
 //! The nix boundary: what `nix`, `nix-store` and `nix-env` answer for, in
-//! nix's own vocabulary. Seven verbs run the three programs, each spelling the
+//! nix's own vocabulary. Eight verbs run the three programs, each spelling the
 //! flags it runs under, taking parsed types and returning parsed types, so no
 //! caller writes a nix flag and no caller reads a nix string. Proc is the
 //! boundary, so an embedded nix later replaces the verbs and nothing above
@@ -11,6 +11,7 @@
 //! grammar is `protocol`'s, because the log carries store paths.
 
 mod error;
+mod flake;
 mod hash;
 mod info;
 mod run;
@@ -18,9 +19,10 @@ mod signature;
 mod system;
 
 pub use error::{Error, Result};
+pub use flake::FlakeRef;
 pub use hash::{CAHash, NixHash};
 pub use info::{NarInfo, PathInfo};
-pub use run::{Options, build, dump, dump_db, load_db, path_info, realise, set_profile};
+pub use run::{Options, build, dump, dump_db, load_db, path_info, prefetch, realise, set_profile};
 pub use signature::Signature;
 pub use system::System;
 

@@ -9,6 +9,9 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 belmont-log = { path = "../services/log" }
+# The three runs a converge makes: register the shipped closure, realise the
+# generation, set the system profile.
+belmont-nix.workspace = true
 builder = { path = "../services/builder" }
 fs-err.workspace = true
 identity.workspace = true

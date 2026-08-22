@@ -2,31 +2,11 @@
 //! as its NAR and becomes one `PathInfo`. The metadata channel is the log, and
 //! no registration protocol exists.
 
-use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
-
-use iroh_blobs::api::Error as BlobsError;
-
-use crate::error::{Error, Result};
-use iroh_blobs::api::TempTag;
+use iroh_blobs::api::{Error as BlobsError, TempTag};
 use protocol::{PathInfo, StorePath};
-use serde::Deserialize;
 
+use crate::error::Result;
 use crate::{Store, gc};
-
-/// `nix path-info --json`'s per-path record: the narinfo fields.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Info {
-    nar_hash: String,
-    nar_size: u64,
-    #[serde(default)]
-    references: Vec<StorePath>,
-    #[serde(default)]
-    signatures: Vec<String>,
-    #[serde(default)]
-    ca: Option<String>,
-}
 
 /// The blobs an ingest wrote or reused, pinned for as long as this value lives.
 ///
@@ -47,7 +27,7 @@ impl Pins {
     ///
     /// # Errors
     ///
-    /// [`Error::Blobs`] when the store does not take a
+    /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take a
     /// tag.
     pub async fn persist(self, store: &Store) -> Result<()> {
         for pin in &self.held {
@@ -68,24 +48,25 @@ impl Pins {
 /// index buys is the dump: a store path's NAR is a function of the path, so a
 /// blob this store already holds under the indexed ref is the same bytes.
 ///
+/// A NAR is never whole in memory: the dump is a stream and the store takes
+/// it as one, so a truncated run ends on its refusal and leaves no blob and
+/// no tag.
+///
 /// # Panics
 ///
-/// Panics if the index lock was poisoned by a panicking fold handler, or
-/// outside a multi-threaded tokio runtime, whose blocking pool the two nix
-/// queries run on.
+/// Panics if the index lock was poisoned by a panicking fold handler.
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when a query refuses or prints something
-/// this host does not read, [`Error::Json`] when nix names a
-/// path that is no store path, and [`Error::Blobs`] when the
+/// [`Error::Nix`](crate::Error::Nix) when a query refuses or prints something
+/// this host does not read, and [`Error::Blobs`](crate::Error::Blobs) when the
 /// store does not take a nar.
 pub async fn closure(
     store: &Store,
     pins: &mut Pins,
     toplevel: &StorePath,
 ) -> Result<Vec<PathInfo>> {
-    let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
+    let paths = belmont_nix::path_info(toplevel).await?;
     let mut path_infos = Vec::new();
     for (store_path, info) in paths {
         let indexed = store
@@ -113,8 +94,8 @@ pub async fn closure(
                 blob
             }
             _ => {
-                let nar = tokio::task::block_in_place(|| dump(&store_path))?;
-                let held = store.blobs.add_bytes(nar).temp_tag().await?;
+                let nar = belmont_nix::dump(&store_path)?;
+                let held = store.blobs.add_stream(nar).await.temp_tag().await?;
                 let blob = held.hash();
                 pins.held.push(held);
                 blob
@@ -122,45 +103,13 @@ pub async fn closure(
         };
         path_infos.push(PathInfo {
             store_path,
-            nar_hash: info.nar_hash,
+            nar_hash: info.nar_hash.to_string(),
             nar_size: info.nar_size,
             references: info.references,
-            signatures: info.signatures,
-            ca: info.ca,
+            signatures: info.signatures.iter().map(ToString::to_string).collect(),
+            ca: info.ca.map(|ca| ca.to_string()),
             blob: protocol::Hash::from(*blob.as_bytes()),
         });
     }
     Ok(path_infos)
-}
-
-/// Returns the whole closure's narinfo fields in one query.
-fn path_info(toplevel: &StorePath) -> Result<BTreeMap<StorePath, Info>> {
-    let out = Command::new("nix")
-        .args(["path-info", "--recursive", "--json"])
-        .arg(toplevel.to_string())
-        .stderr(Stdio::inherit())
-        .output()?;
-    if !out.status.success() {
-        return Err(Error::nix(format!(
-            "`nix path-info` exited with {}",
-            out.status
-        )));
-    }
-    Ok(serde_json::from_slice(&out.stdout)?)
-}
-
-/// Returns one path's NAR bytes, from the classic stable interface.
-fn dump(path: &StorePath) -> Result<Vec<u8>> {
-    let out = Command::new("nix-store")
-        .arg("--dump")
-        .arg(path.to_string())
-        .stderr(Stdio::inherit())
-        .output()?;
-    if !out.status.success() {
-        return Err(Error::nix(format!(
-            "`nix-store --dump {path}` exited with {}",
-            out.status
-        )));
-    }
-    Ok(out.stdout)
 }

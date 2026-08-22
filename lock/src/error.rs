@@ -84,7 +84,7 @@ pub enum Error {
     Protocol(#[from] protocol::Error),
     /// The fetcher is nix, and the run did not answer.
     #[error(transparent)]
-    Nix(#[from] proc::Error),
+    Nix(#[from] belmont_nix::Error),
 }
 
 impl Error {
