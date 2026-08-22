@@ -16,10 +16,12 @@ bytes.workspace = true
 futures-util.workspace = true
 # `algo:base16`, one of the four spellings a hash arrives in.
 hex.workspace = true
-# nix's own base32, alphabet and bit order both: the digest of a store path and
-# the hash a `CA` line renders.
-nix-base32 = "0.2"
+# The hash a `CA` line renders.
+nix-base32.workspace = true
 proc.workspace = true
+# `StorePath`: the store path grammar, owned by the crate whose wire carries
+# one.
+protocol.workspace = true
 # `path-info` answers JSON, and the composition's arguments carry a system.
 serde.workspace = true
 serde_json.workspace = true

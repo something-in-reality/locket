@@ -6,10 +6,9 @@
 
 use belmont_log::{Log, Published, Record, Trigger};
 use identity::{EndpointId, Name};
-use lock::{Hash, Rev};
 use object::ingest::Pins;
 use protocol::{
-    Deploy, End, Event, Head, Line, Output, Refusal, Report, Secret, Stream, Topology,
+    Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Secret, Stream, Topology,
     build::Outcome, output,
 };
 use tokio::sync::mpsc::{Receiver, channel};
@@ -125,9 +124,7 @@ impl Builder {
         if state.head_rev() == Some(&head) {
             return;
         }
-        let event = Event::from(Head {
-            rev: head.to_string(),
-        });
+        let event = Event::from(Head { rev: head });
         let at = match publisher.publish(&event).await {
             Ok(at) => at,
             Err(e) => {
@@ -155,10 +152,7 @@ impl Builder {
             error = error as &dyn std::error::Error,
             "the revision does not resolve"
         );
-        let event = Event::from(Refusal {
-            rev: rev.to_string(),
-            detail,
-        });
+        let event = Event::from(Refusal { rev: *rev, detail });
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
         Ok(())
@@ -208,8 +202,8 @@ impl Builder {
         // publish answers with costs an exchange of its own.
         publisher
             .publish_all([&Output {
-                digest: digest.as_bytes().to_vec(),
-                kind: Some(output::Kind::End(End {})),
+                digest: *digest,
+                kind: output::Kind::End,
             }])
             .await?;
         let realised = match built {
@@ -219,7 +213,7 @@ impl Builder {
                 return Ok(());
             }
         };
-        info!(%host, system = %realised.path.display(), "built");
+        info!(%host, system = %realised.path, "built");
 
         // What a `Build` records is the generation, and a generation whose
         // bytes never reached the object store did not succeed: the chain
@@ -270,14 +264,17 @@ impl Builder {
 
         let topology = at.lock.to_topology();
         let event = Event::from(Deploy {
-            endpoint: endpoint.as_bytes().to_vec(),
-            rev: at.rev.to_string(),
-            digest: digest.as_bytes().to_vec(),
-            store_path: path.display().to_string(),
+            endpoint: *endpoint,
+            rev: at.rev,
+            digest: *digest,
+            store_path: path,
             // Empty until the app cycle builds components.
             apps: Vec::new(),
             secrets,
-            topology: Some(Topology::new(&topology.log, &topology.object)),
+            topology: Some(Topology {
+                log: topology.log,
+                object: topology.object,
+            }),
         });
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
@@ -299,10 +296,10 @@ impl Builder {
         publisher: &Log,
     ) -> Result<()> {
         let event = Event::from(protocol::Build {
-            endpoint: subject.endpoint.as_bytes().to_vec(),
-            rev: subject.at.rev.to_string(),
-            digest: subject.digest.as_bytes().to_vec(),
-            outcome: outcome.into(),
+            endpoint: subject.endpoint,
+            rev: subject.at.rev,
+            digest: subject.digest,
+            outcome,
         });
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
@@ -320,7 +317,7 @@ impl Builder {
             let blob = object::ingest::sealed(&self.store, pins, bytes).await?;
             secrets.push(Secret {
                 path,
-                blob: blob.as_bytes().to_vec(),
+                blob: Hash::from(*blob.as_bytes()),
             });
         }
         Ok(secrets)
@@ -356,11 +353,11 @@ async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>
 /// commentary would trade the generation for the transcript.
 async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
     let output = Output {
-        digest: digest.as_bytes().to_vec(),
-        kind: Some(output::Kind::Line(Line {
-            stream: stream.into(),
+        digest: *digest,
+        kind: output::Kind::Line(Line {
+            stream,
             text: text.to_owned(),
-        })),
+        }),
     };
     if let Err(e) = publisher.publish_all([&output]).await {
         warn!(
@@ -385,7 +382,7 @@ mod tests {
     use lock::{Cluster, Lock};
     use object::{Policy, Retention, Store};
     use proc::Item;
-    use protocol::{PathInfo, event};
+    use protocol::{Digest, PathInfo, StorePath};
     use tokio::sync::mpsc::Sender;
 
     use super::*;
@@ -397,6 +394,11 @@ mod tests {
         "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
         "1111111111111111111111111111111111111111",
     ];
+
+    // Returns the revision `REVS[n]` names.
+    fn rev(n: usize) -> Rev {
+        REVS[n].parse().expect("a revision")
+    }
 
     // How a scripted build ends.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -571,31 +573,23 @@ mod tests {
         fn ingest<'a>(
             &'a self,
             _pins: &'a mut Pins,
-            toplevel: &'a Path,
+            toplevel: &'a StorePath,
         ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
             Box::pin(async move {
                 if !*self.0.ingests.lock().expect("the ingest") {
                     return Err(object::Error::Record(format!(
-                        "the store did not take {}",
-                        toplevel.display()
+                        "the store did not take {toplevel}"
                     ))
                     .into());
                 }
-                let store_hash = toplevel
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| name.split_once('-'))
-                    .map(|(hash, _)| hash.to_owned())
-                    .expect("a store path");
                 Ok(vec![PathInfo {
-                    store_path: toplevel.display().to_string(),
-                    store_hash,
+                    store_path: toplevel.clone(),
                     nar_hash: "sha256-x".into(),
                     nar_size: 1,
                     references: Vec::new(),
                     signatures: Vec::new(),
                     ca: None,
-                    blob: vec![0x0b; 32],
+                    blob: Hash::from([0x0b; 32]),
                 }])
             })
         }
@@ -607,16 +601,16 @@ mod tests {
     }
 
     // Returns the toplevel a scripted build answers with: a store path whose
-    // hash is the host's own name, so one host's records are another's
+    // digest is the host's own name, so one host's records are another's
     // neighbours.
-    fn toplevel(host: &Name) -> PathBuf {
-        let hash: String = host
-            .as_str()
-            .chars()
-            .chain(std::iter::repeat('0'))
-            .take(32)
-            .collect();
-        PathBuf::from(format!("/nix/store/{hash}-{host}"))
+    fn toplevel(host: &Name) -> StorePath {
+        let mut digest = [0u8; Digest::LEN];
+        for (slot, byte) in digest.iter_mut().zip(host.as_str().bytes()) {
+            *slot = byte;
+        }
+        format!("/nix/store/{}-{host}", Digest::from(digest))
+            .parse()
+            .expect("a store path")
     }
 
     // Returns the lock crate's committed data repo, read as the workspace's
@@ -681,12 +675,12 @@ mod tests {
         async fn new(log: &Log) -> Self {
             let mut seen = Seen::default();
             for record in log.replay::<Event>().await.expect("the event topic") {
-                match record.payload.kind {
-                    Some(event::Kind::Head(head)) => seen.heads.push(head),
-                    Some(event::Kind::Build(build)) => seen.builds.push(build),
-                    Some(event::Kind::Deploy(deploy)) => seen.deploys.push(deploy),
-                    Some(event::Kind::Refusal(refusal)) => seen.refusals.push(refusal),
-                    Some(event::Kind::Status(_)) | None => {}
+                match record.payload {
+                    Event::Head(head) => seen.heads.push(head),
+                    Event::Build(build) => seen.builds.push(build),
+                    Event::Deploy(deploy) => seen.deploys.push(deploy),
+                    Event::Refusal(refusal) => seen.refusals.push(refusal),
+                    Event::Status(_) => {}
                 }
             }
             seen
@@ -694,10 +688,7 @@ mod tests {
 
         // Returns every recorded outcome, in log order.
         fn outcomes(&self) -> Vec<Outcome> {
-            self.builds
-                .iter()
-                .map(|build| Outcome::try_from(build.outcome).expect("a build outcome"))
-                .collect()
+            self.builds.iter().map(|build| build.outcome).collect()
         }
     }
 
@@ -760,7 +751,7 @@ mod tests {
         let edge = Fake::new();
         let builder = service(&broker, dir.path(), edge.clone()).await;
         let seen = until(&builder, &broker, "the head", |seen| !seen.heads.is_empty()).await;
-        assert_eq!(seen.heads[0].rev, REVS[0]);
+        assert_eq!(seen.heads[0].rev, rev(0));
 
         edge.moves(REVS[1]);
         let seen = until(&builder, &broker, "the moved head", |seen| {
@@ -768,11 +759,8 @@ mod tests {
         })
         .await;
         assert_eq!(
-            seen.heads
-                .iter()
-                .map(|head| head.rev.as_str())
-                .collect::<Vec<_>>(),
-            REVS
+            seen.heads.iter().map(|head| head.rev).collect::<Vec<_>>(),
+            [rev(0), rev(1)]
         );
     }
 
@@ -795,19 +783,15 @@ mod tests {
         let deploy = seen
             .deploys
             .iter()
-            .find(|deploy| deploy.endpoint == endpoint.as_bytes())
+            .find(|deploy| deploy.endpoint == endpoint)
             .expect("dev-3's instruction");
-        assert_eq!(deploy.digest, digest.as_bytes());
-        assert_eq!(deploy.rev, REVS[0]);
-        assert!(
-            deploy.store_path.ends_with("-dev-3"),
-            "{}",
-            deploy.store_path
-        );
+        assert_eq!(deploy.digest, digest);
+        assert_eq!(deploy.rev, rev(0));
+        assert_eq!(deploy.store_path, toplevel(&host("dev-3")));
         assert!(deploy.apps.is_empty());
         let topology = deploy.topology.as_ref().expect("the topology");
-        assert_eq!(topology.log_endpoints().unwrap().len(), 1);
-        assert_eq!(topology.object_endpoints().unwrap().len(), 1);
+        assert_eq!(topology.log.len(), 1);
+        assert_eq!(topology.object.len(), 1);
 
         // Placement is permission: dev-3 carries the root-owned secret and
         // its own user's, local-server carries the root-owned one alone.
@@ -819,11 +803,10 @@ mod tests {
                 "/home/dyl/.config/git/credentials"
             ]
         );
-        assert!(deploy.secrets.iter().all(|s| s.blob.len() == 32));
         let other = seen
             .deploys
             .iter()
-            .find(|deploy| deploy.endpoint != endpoint.as_bytes())
+            .find(|deploy| deploy.endpoint != endpoint)
             .expect("local-server's instruction");
         assert_eq!(other.secrets.len(), 1);
 
@@ -869,10 +852,10 @@ mod tests {
             let (digest, endpoint) = declared(&lock, name);
             publisher
                 .publish(&Event::from(protocol::Build {
-                    endpoint: endpoint.as_bytes().to_vec(),
-                    rev: REVS[0].into(),
-                    digest: digest.as_bytes().to_vec(),
-                    outcome: Outcome::Built.into(),
+                    endpoint,
+                    rev: rev(0),
+                    digest,
+                    outcome: Outcome::Built,
                 }))
                 .await
                 .unwrap();
@@ -899,10 +882,10 @@ mod tests {
             let (digest, endpoint) = declared(&lock, name);
             publisher
                 .publish(&Event::from(protocol::Build {
-                    endpoint: endpoint.as_bytes().to_vec(),
-                    rev: REVS[0].into(),
-                    digest: digest.as_bytes().to_vec(),
-                    outcome: Outcome::Failed.into(),
+                    endpoint,
+                    rev: rev(0),
+                    digest,
+                    outcome: Outcome::Failed,
                 }))
                 .await
                 .unwrap();
@@ -971,7 +954,7 @@ mod tests {
             !seen.refusals.is_empty()
         })
         .await;
-        assert_eq!(seen.refusals[0].rev, REVS[0]);
+        assert_eq!(seen.refusals[0].rev, rev(0));
         assert!(seen.refusals[0].detail.contains("does not verify"));
 
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -987,7 +970,7 @@ mod tests {
             seen.deploys.len() == 2
         })
         .await;
-        assert!(seen.deploys.iter().all(|deploy| deploy.rev == REVS[1]));
+        assert!(seen.deploys.iter().all(|deploy| deploy.rev == rev(1)));
     }
 
     // A refusal is permanent until the repo moves, so pacing a blip in the
@@ -1001,7 +984,7 @@ mod tests {
         edge.fetches(false);
         let builder = service(&broker, dir.path(), edge.clone()).await;
         let seen = until(&builder, &broker, "the head", |seen| !seen.heads.is_empty()).await;
-        assert_eq!(seen.heads[0].rev, REVS[0]);
+        assert_eq!(seen.heads[0].rev, rev(0));
 
         tokio::time::sleep(Duration::from_millis(500)).await;
         let seen = Seen::new(&scratch(&broker).await).await;
@@ -1016,7 +999,7 @@ mod tests {
             seen.deploys.len() == 2
         })
         .await;
-        assert!(seen.deploys.iter().all(|deploy| deploy.rev == REVS[0]));
+        assert!(seen.deploys.iter().all(|deploy| deploy.rev == rev(0)));
         assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
     }
 
@@ -1039,12 +1022,11 @@ mod tests {
         })
         .await;
 
-        let recorded: HashSet<Vec<u8>> =
-            seen.builds.into_iter().map(|build| build.digest).collect();
-        let closed: HashSet<Vec<u8>> = output(&scratch(&broker).await)
+        let recorded: HashSet<Hash> = seen.builds.into_iter().map(|build| build.digest).collect();
+        let closed: HashSet<Hash> = output(&scratch(&broker).await)
             .await
             .into_iter()
-            .filter(|published| matches!(published.kind, Some(output::Kind::End(_))))
+            .filter(|published| matches!(published.kind, output::Kind::End))
             .map(|published| published.digest)
             .collect();
         assert_eq!(closed.len(), 2);
@@ -1075,25 +1057,22 @@ mod tests {
             let (digest, _) = declared(&lock, name);
             let stream: Vec<&Output> = published
                 .iter()
-                .filter(|output| output.digest == digest.as_bytes())
+                .filter(|output| output.digest == digest)
                 .collect();
             let ends = stream
                 .iter()
-                .filter(|output| matches!(output.kind, Some(output::Kind::End(_))))
+                .filter(|output| matches!(output.kind, output::Kind::End))
                 .count();
             assert_eq!(ends, 1, "{name}");
             assert!(
-                matches!(
-                    stream.last().map(|o| &o.kind),
-                    Some(Some(output::Kind::End(_)))
-                ),
+                matches!(stream.last().map(|o| &o.kind), Some(output::Kind::End)),
                 "{name}: {stream:?}"
             );
             let lines: Vec<String> = stream
                 .iter()
                 .filter_map(|output| match &output.kind {
-                    Some(output::Kind::Line(line)) => Some(line.text.clone()),
-                    Some(output::Kind::End(_)) | None => None,
+                    output::Kind::Line(line) => Some(line.text.clone()),
+                    output::Kind::End => None,
                 })
                 .collect();
             assert!(

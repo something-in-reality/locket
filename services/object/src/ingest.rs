@@ -4,7 +4,6 @@
 //! and no registration protocol exists.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use iroh_blobs::api::Error as BlobsError;
@@ -12,10 +11,10 @@ use iroh_blobs::api::Error as BlobsError;
 use crate::error::{Error, Result};
 use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
-use protocol::PathInfo;
+use protocol::{PathInfo, StorePath};
 use serde::Deserialize;
 
-use crate::{Store, gc, index};
+use crate::{Store, gc};
 
 /// `nix path-info --json`'s per-path record: the narinfo fields.
 #[derive(Deserialize)]
@@ -24,7 +23,7 @@ struct Info {
     nar_hash: String,
     nar_size: u64,
     #[serde(default)]
-    references: Vec<String>,
+    references: Vec<StorePath>,
     #[serde(default)]
     signatures: Vec<String>,
     #[serde(default)]
@@ -97,16 +96,22 @@ pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Ha
 /// # Errors
 ///
 /// [`Error::Nix`] when a query refuses or prints something
-/// this host does not read, [`Error::Record`] when a
-/// path names no store hash, and [`Error::Blobs`] when
-/// the store does not take a nar.
-pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<Vec<PathInfo>> {
+/// this host does not read, [`Error::Json`] when nix names a
+/// path that is no store path, and [`Error::Blobs`] when the
+/// store does not take a nar.
+pub async fn closure(
+    store: &Store,
+    pins: &mut Pins,
+    toplevel: &StorePath,
+) -> Result<Vec<PathInfo>> {
     let paths = tokio::task::block_in_place(|| path_info(toplevel))?;
     let mut path_infos = Vec::new();
-    for (path, info) in paths {
-        let store_hash = index::store_hash(&path)
-            .ok_or_else(|| Error::record(format!("`{path}` carries no store hash")))?;
-        let indexed = store.index.read().expect("index lock").blob(&store_hash);
+    for (store_path, info) in paths {
+        let indexed = store
+            .index
+            .read()
+            .expect("index lock")
+            .blob(store_path.digest());
         let blob = match indexed {
             Some(blob)
                 if store
@@ -127,7 +132,7 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
                 blob
             }
             _ => {
-                let nar = tokio::task::block_in_place(|| dump(&path))?;
+                let nar = tokio::task::block_in_place(|| dump(&store_path))?;
                 let held = store.blobs.add_bytes(nar).temp_tag().await?;
                 let blob = held.hash();
                 pins.held.push(held);
@@ -135,28 +140,23 @@ pub async fn closure(store: &Store, pins: &mut Pins, toplevel: &Path) -> Result<
             }
         };
         path_infos.push(PathInfo {
-            store_hash,
+            store_path,
             nar_hash: info.nar_hash,
             nar_size: info.nar_size,
-            references: info
-                .references
-                .iter()
-                .map(|r| base_name(r))
-                .collect::<Result<_>>()?,
+            references: info.references,
             signatures: info.signatures,
             ca: info.ca,
-            blob: blob.as_bytes().to_vec(),
-            store_path: path,
+            blob: protocol::Hash::from(*blob.as_bytes()),
         });
     }
     Ok(path_infos)
 }
 
 /// Returns the whole closure's narinfo fields in one query.
-fn path_info(toplevel: &Path) -> Result<BTreeMap<String, Info>> {
+fn path_info(toplevel: &StorePath) -> Result<BTreeMap<StorePath, Info>> {
     let out = Command::new("nix")
         .args(["path-info", "--recursive", "--json"])
-        .arg(toplevel)
+        .arg(toplevel.to_string())
         .stderr(Stdio::inherit())
         .output()?;
     if !out.status.success() {
@@ -169,9 +169,10 @@ fn path_info(toplevel: &Path) -> Result<BTreeMap<String, Info>> {
 }
 
 /// Returns one path's NAR bytes, from the classic stable interface.
-fn dump(path: &str) -> Result<Vec<u8>> {
+fn dump(path: &StorePath) -> Result<Vec<u8>> {
     let out = Command::new("nix-store")
-        .args(["--dump", path])
+        .arg("--dump")
+        .arg(path.to_string())
         .stderr(Stdio::inherit())
         .output()?;
     if !out.status.success() {
@@ -181,11 +182,4 @@ fn dump(path: &str) -> Result<Vec<u8>> {
         )));
     }
     Ok(out.stdout)
-}
-
-/// Returns the store path's base name.
-fn base_name(path: &str) -> Result<String> {
-    path.strip_prefix("/nix/store/")
-        .map(str::to_string)
-        .ok_or_else(|| Error::record(format!("`{path}` is not a /nix/store path")))
 }

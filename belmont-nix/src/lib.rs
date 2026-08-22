@@ -7,14 +7,14 @@
 //!
 //! The crate owns no expression, no cache and no NixOS: `build` composes the
 //! expressions, `object` serves the cache, and `belmont-nixos` activates a
-//! generation. This owns the formats and the runs between them.
+//! generation. This owns the formats and the runs between them. The store path
+//! grammar is `protocol`'s, because the log carries store paths.
 
 mod error;
 mod hash;
 mod info;
 mod run;
 mod signature;
-mod store;
 mod system;
 
 pub use error::{Error, Result};
@@ -22,7 +22,6 @@ pub use hash::{CAHash, NixHash};
 pub use info::{NarInfo, PathInfo};
 pub use run::{Options, build, dump, dump_db, load_db, path_info, realise, set_profile};
 pub use signature::Signature;
-pub use store::{Digest, STORE_DIR, StorePath};
 pub use system::System;
 
 use std::fmt::Display;

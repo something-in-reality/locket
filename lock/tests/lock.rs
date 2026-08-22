@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Seed};
 use lock::{
-    Belmont, Cluster, Destination, Error, Hash, Lock, Nixpkgs, Pins, Resolutions, Rev, Root,
-    RootName,
+    Belmont, Cluster, Destination, Error, Lock, Nixpkgs, Pins, Resolutions, Root, RootName,
 };
+use protocol::{Hash, Rev};
 
 // A refusal and its causes, as `tracing` renders one.
 fn chain(error: &dyn std::error::Error) -> String {

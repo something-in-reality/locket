@@ -8,7 +8,7 @@ use belmont_log::{ALPN, At, Bridge, Fold, Log};
 use identity::EndpointId;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
 use mesh::Handlers;
-use protocol::{Event, Status, event, status::Outcome};
+use protocol::{Event, Hash, Status, status::Outcome};
 
 // Returns the endpoint id derived from the one-byte key `n`.
 fn endpoint(n: u8) -> EndpointId {
@@ -17,21 +17,21 @@ fn endpoint(n: u8) -> EndpointId {
 
 // Returns a Status event reporting `host` switched.
 fn switched(host: u8) -> Event {
-    Status::new(&endpoint(host), vec![host; 32], Outcome::Switched, "").into()
+    Status {
+        endpoint: endpoint(host),
+        digest: Hash::from([host; 32]),
+        outcome: Outcome::Switched,
+        detail: String::new(),
+    }
+    .into()
 }
 
 // Returns the endpoint a record's Status names, or `None` when the event
 // carries another message type.
 fn reported(record: &belmont_log::Record<Event>) -> Option<EndpointId> {
-    match &record.payload.kind {
-        Some(event::Kind::Status(status)) => status.endpoint().ok(),
-        Some(
-            event::Kind::Head(_)
-            | event::Kind::Build(_)
-            | event::Kind::Deploy(_)
-            | event::Kind::Refusal(_),
-        )
-        | None => None,
+    match &record.payload {
+        Event::Status(status) => Some(status.endpoint),
+        Event::Head(_) | Event::Build(_) | Event::Deploy(_) | Event::Refusal(_) => None,
     }
 }
 

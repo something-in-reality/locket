@@ -339,7 +339,7 @@ mod tests {
     // happens to name.
     #[test]
     fn generic_system_evaluates_the_belmont_its_options_pin() {
-        let rev: lock::Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
+        let rev: protocol::Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
         let options = Options::default().belmont(&rev).jobs(4).cores(2);
         let expressions = Expressions::open().unwrap();
         generic(&expressions, &options, "x86_64-linux", &nixpkgs(), TOPLEVEL).unwrap();

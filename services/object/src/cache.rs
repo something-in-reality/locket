@@ -24,7 +24,8 @@ use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
-use crate::index::PathInfo;
+use protocol::{Digest, PathInfo};
+
 use crate::{ALPN, Peers, Store};
 
 /// Where the cache binds: every host's own substituter, from the one copy
@@ -99,7 +100,10 @@ pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
 /// Returns the answer to one request, by the route `path` names.
 async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     if path == "/nix-cache-info" {
-        return text(format!("StoreDir: /nix/store\nPriority: {PRIORITY}\n"));
+        return text(format!(
+            "StoreDir: {}\nPriority: {PRIORITY}\n",
+            protocol::STORE_DIR
+        ));
     }
     if let Some(hex) = path
         .strip_prefix("/nar/")
@@ -119,13 +123,14 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
     if let Some(store_hash) = path
         .strip_prefix('/')
         .and_then(|p| p.strip_suffix(".narinfo"))
+        .and_then(|hash| hash.parse::<Digest>().ok())
     {
         let held = cache
             .store
             .index
             .read()
             .expect("index lock")
-            .path_info(store_hash)
+            .path_info(&store_hash)
             .cloned();
         return match held {
             Some(held) => text(narinfo(&held)),
@@ -139,17 +144,20 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
 ///
 /// `NarHash` stays SRI as the log carries it; signatures verify against nix's
 /// canonical fingerprint, not this rendering.
-fn narinfo(held: &PathInfo) -> String {
+fn narinfo(info: &PathInfo) -> String {
     use std::fmt::Write as _;
 
-    let info = &held.info;
     let mut out = format!(
         "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
         info.store_path,
-        held.blob().to_hex(),
+        Hash::from(*info.blob.as_bytes()).to_hex(),
         info.nar_hash,
         info.nar_size,
-        info.references.join(" "),
+        info.references
+            .iter()
+            .map(protocol::StorePath::base_name)
+            .collect::<Vec<_>>()
+            .join(" "),
     );
     for sig in &info.signatures {
         writeln!(out, "Sig: {sig}").expect("a String never fails to grow");
@@ -260,27 +268,25 @@ fn not_found() -> Response<Body> {
 mod tests {
     use super::*;
 
-    // Returns `info` as the fold holds it, its blob parsed as the fold parses
-    // it.
-    fn held(info: protocol::PathInfo) -> PathInfo {
-        PathInfo::new(info).expect("a blob address")
+    // Returns the store path `text` names.
+    fn path(text: &str) -> protocol::StorePath {
+        text.parse().expect("a store path")
     }
 
     #[test]
     fn narinfo_renders_the_exact_text() {
-        let info = held(protocol::PathInfo {
-            store_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0".into(),
-            store_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        let info = PathInfo {
+            store_path: path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0"),
             nar_hash: "sha256-3HqjksZRNn6+KfY+8BAZXu3AmdR3Ndy+vlpYzw7wQi8=".into(),
             nar_size: 8848,
             references: vec![
-                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-glibc-2.39".into(),
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0".into(),
+                path("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-glibc-2.39"),
+                path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0"),
             ],
             signatures: vec!["cluster:yAmLy1DqHoaHyx+cNR/7ak9szhj7zh7WL5A1maqH/9Q==".into()],
             ca: None,
-            blob: vec![0x0b; 32],
-        });
+            blob: protocol::Hash::from([0x0b; 32]),
+        };
         assert_eq!(
             narinfo(&info),
             "StorePath: /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-hello-1.0\n\
@@ -295,16 +301,15 @@ mod tests {
 
     #[test]
     fn narinfo_renders_empty_references_and_a_ca() {
-        let info = held(protocol::PathInfo {
-            store_path: "/nix/store/cccccccccccccccccccccccccccccccc-src".into(),
-            store_hash: "cccccccccccccccccccccccccccccccc".into(),
+        let info = PathInfo {
+            store_path: path("/nix/store/cccccccccccccccccccccccccccccccc-src"),
             nar_hash: "sha256-AAAA".into(),
             nar_size: 1,
             references: vec![],
             signatures: vec![],
             ca: Some("fixed:r:sha256:BBBB".into()),
-            blob: vec![0x0c; 32],
-        });
+            blob: protocol::Hash::from([0x0c; 32]),
+        };
         assert_eq!(
             narinfo(&info),
             "StorePath: /nix/store/cccccccccccccccccccccccccccccccc-src\n\

@@ -14,7 +14,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::error::{Error, Result};
 use crate::info::PathInfo;
-use crate::store::StorePath;
+use protocol::StorePath;
 
 /// The `path-info` document belmont reads.
 ///
@@ -138,7 +138,7 @@ pub async fn build(expr: &str, options: &Options) -> Result<StorePath> {
         }
     }
     match printed.as_slice() {
-        [path] => path.parse(),
+        [path] => Ok(path.parse()?),
         paths => Err(Error::answered(format!(
             "expected one store path from `nix build`, found {}",
             paths.len()

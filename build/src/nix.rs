@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use lock::Rev;
 use proc::{Item, Stream};
+use protocol::Rev;
 use serde::Serialize;
 
 use crate::error::{Error, Result};

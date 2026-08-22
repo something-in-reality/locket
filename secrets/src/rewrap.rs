@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use identity::{Name, Seed};
-use lock::Hash;
+use protocol::Hash;
 
 use crate::envelope::seal;
 

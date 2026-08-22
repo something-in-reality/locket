@@ -15,7 +15,8 @@ use crate::error::{Error, Result};
 use async_stream::stream;
 use futures_util::Stream;
 use iggy::prelude::*;
-use protocol::{Payload, content_type, message_name};
+use prost::{Message as _, Name as _};
+use protocol::{Payload, Topic, content_type, message_name};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -203,18 +204,22 @@ pub(crate) struct Encoded {
 }
 
 impl Record<Encoded> {
-    /// Returns this record with its payload parsed as an `M`.
+    /// Returns this record with its payload decoded and parsed as an `M`.
     ///
-    /// The content type must name `M`. With one message type per topic a
-    /// foreign content type is an anomaly rather than a routing miss, so it
-    /// refuses rather than skipping.
+    /// The content type must name `M`'s wire form. With one message type per
+    /// topic a foreign content type is an anomaly rather than a routing miss,
+    /// so it refuses rather than skipping.
+    ///
+    /// The decode answers the generated view of the bytes and
+    /// [`Payload::parse`] answers the message, so a caller holds a value whose
+    /// every field has been read.
     pub(crate) fn parse<M: Payload>(self) -> Result<Record<M>> {
         let (envelope, encoded) = self.into_parts();
         if !encoded
             .content_type
             .as_deref()
             .and_then(message_name)
-            .is_some_and(names::<M>)
+            .is_some_and(names::<M::Wire>)
         {
             let found = match encoded.content_type.as_deref() {
                 Some(content_type) => format!("`{content_type}`"),
@@ -222,13 +227,13 @@ impl Record<Encoded> {
             };
             return Err(Error::record(format!(
                 "expected `{}` on `{}`, found {found} at offset {}",
-                M::full_name(),
+                M::Wire::full_name(),
                 M::TOPIC,
                 envelope.offset
             )));
         }
-        let payload = M::decode(encoded.bytes.as_slice())?;
-        Ok(Record::from_parts(envelope, payload))
+        let wire = M::Wire::decode(encoded.bytes.as_slice())?;
+        Ok(Record::from_parts(envelope, M::parse(wire)?))
     }
 }
 
@@ -260,7 +265,7 @@ pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
 pub struct Log {
     client: Arc<dyn Client>,
     /// Topics known to exist. Existence is checked once per topic per handle.
-    topics: Arc<Mutex<HashSet<String>>>,
+    topics: Arc<Mutex<HashSet<Topic>>>,
     /// Held for its drop alone.
     _shutdown: Arc<Shutdown>,
 }
@@ -459,7 +464,7 @@ impl Log {
     async fn head<M: Payload>(&self) -> Result<Record<()>> {
         let polled = deadline(self.client.poll_messages(
             &Identifier::named(STREAM)?,
-            &Identifier::named(M::TOPIC)?,
+            &Identifier::named(M::TOPIC.as_str())?,
             Some(PARTITION_ID),
             &Consumer::new(Identifier::named(HEAD)?),
             &PollingStrategy::last(),
@@ -496,7 +501,7 @@ impl Log {
         let content_type = content_type::<M>();
         let mut batch = messages
             .into_iter()
-            .map(|message| envelope(message.encode_to_vec(), &content_type))
+            .map(|message| envelope(M::Wire::from(message).encode_to_vec(), &content_type))
             .collect::<Result<Vec<_>>>()?;
         if batch.is_empty() {
             return Ok(());
@@ -504,7 +509,7 @@ impl Log {
         self.ensure(M::TOPIC).await?;
         deadline(self.client.send_messages(
             &Identifier::named(STREAM)?,
-            &Identifier::named(M::TOPIC)?,
+            &Identifier::named(M::TOPIC.as_str())?,
             &Partitioning::balanced(),
             &mut batch,
         ))
@@ -531,24 +536,23 @@ impl Log {
     ///
     /// Losing the creation race to another writer is success: the topic
     /// exists.
-    async fn ensure(&self, topic: &str) -> Result<()> {
-        named(topic)?;
+    async fn ensure(&self, topic: Topic) -> Result<()> {
         let mut topics = self.topics.lock().await;
-        if topics.contains(topic) {
+        if topics.contains(&topic) {
             return Ok(());
         }
         self.stream().await?;
         let stream_id = Identifier::named(STREAM)?;
         if deadline(
             self.client
-                .get_topic(&stream_id, &Identifier::named(topic)?),
+                .get_topic(&stream_id, &Identifier::named(topic.as_str())?),
         )
         .await?
         .is_none()
         {
             match deadline(self.client.create_topic(
                 &stream_id,
-                topic,
+                topic.as_str(),
                 PARTITION_COUNT,
                 CompressionAlgorithm::None,
                 None,
@@ -561,7 +565,7 @@ impl Log {
                 Err(e) => return Err(e.into()),
             }
         }
-        topics.insert(topic.to_owned());
+        topics.insert(topic);
         Ok(())
     }
 
@@ -579,15 +583,13 @@ impl Log {
     pub(crate) fn tail(
         &self,
         consumer: &str,
-        topic: &str,
+        topic: Topic,
         from: u64,
     ) -> Result<impl Stream<Item = Record<Encoded>>> {
-        named(topic)?;
         let stream_id: Identifier = Identifier::named(STREAM)?;
-        let topic_id: Identifier = Identifier::named(topic)?;
+        let topic_id: Identifier = Identifier::named(topic.as_str())?;
         let consumer = Consumer::new(Identifier::named(consumer)?);
         let client = self.client.clone();
-        let topic_name = topic.to_owned();
 
         // Hand-rolled over IggyConsumer, whose contract differs: it wants the
         // topic to exist up front, it surfaces poll errors to the caller, and
@@ -621,11 +623,11 @@ impl Log {
                     }
                     Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
                     Ok(Err(e)) => {
-                        tracing::debug!(topic = %topic_name, error = &e as &dyn std::error::Error, "log not ready");
+                        tracing::debug!(topic = %topic, error = &e as &dyn std::error::Error, "log not ready");
                         tokio::time::sleep(POLL_INTERVAL).await;
                     }
                     Err(_) => {
-                        tracing::warn!(topic = %topic_name, "the log stopped answering within {EXCHANGE:?}, ending the tail");
+                        tracing::warn!(topic = %topic, "the log stopped answering within {EXCHANGE:?}, ending the tail");
                         return;
                     }
                 }
@@ -641,10 +643,9 @@ impl Log {
     /// Fail-safe: only a topic nobody has produced to reads as empty. A read
     /// that failed mid-flight is an error, because handing a caller a
     /// truncated prefix as a complete history is unrecoverable.
-    pub(crate) async fn drain(&self, topic: &str) -> Result<(Vec<Record<Encoded>>, u64)> {
-        named(topic)?;
+    pub(crate) async fn drain(&self, topic: Topic) -> Result<(Vec<Record<Encoded>>, u64)> {
         let stream_id: Identifier = Identifier::named(STREAM)?;
-        let topic_id: Identifier = Identifier::named(topic)?;
+        let topic_id: Identifier = Identifier::named(topic.as_str())?;
         let consumer = Consumer::new(Identifier::named("replay")?);
         let mut out = Vec::new();
         let mut next = 0;
@@ -732,17 +733,6 @@ fn envelope(payload: Vec<u8>, content_type: &str) -> Result<IggyMessage> {
         .build()?)
 }
 
-/// Refuses an all-digit topic: the broker parses it as a numeric id, which
-/// would address a different topic than its name.
-fn named(topic: &str) -> Result<()> {
-    if topic.parse::<u64>().is_ok() {
-        return Err(Error::fold(format!(
-            "expected a topic name carrying a non-digit, found `{topic}`"
-        )));
-    }
-    Ok(())
-}
-
 /// Returns the broker's message `m` as the record a fold reads.
 fn record(m: &IggyMessage) -> Record<Encoded> {
     let mut content_type = None;
@@ -786,13 +776,18 @@ mod tests {
     use crate::fixture;
 
     fn switched(endpoint: u8) -> Event {
-        Status::new(
-            &iroh::SecretKey::from_bytes(&[endpoint; 32]).public(),
-            vec![endpoint; 32],
-            Outcome::Switched,
-            "",
-        )
+        Status {
+            endpoint: iroh::SecretKey::from_bytes(&[endpoint; 32]).public(),
+            digest: protocol::Hash::from([endpoint; 32]),
+            outcome: Outcome::Switched,
+            detail: String::new(),
+        }
         .into()
+    }
+
+    // Returns the bytes an `M` is published as.
+    fn encoded<M: Payload>(message: &M) -> Vec<u8> {
+        M::Wire::from(message).encode_to_vec()
     }
 
     // Returns a record carrying `bytes` under `content_type`.
@@ -810,7 +805,7 @@ mod tests {
     #[test]
     fn parsed_record_carries_its_message() {
         let want = switched(1);
-        let record = record(Some(content_type::<Event>()), want.encode_to_vec());
+        let record = record(Some(content_type::<Event>()), encoded(&want));
         assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
 
@@ -819,7 +814,7 @@ mod tests {
         let want = switched(1);
         let record = record(
             Some(format!("{}; charset=utf-8", content_type::<Event>())),
-            want.encode_to_vec(),
+            encoded(&want),
         );
         assert_eq!(record.parse::<Event>().unwrap().payload, want);
     }
@@ -870,10 +865,10 @@ mod tests {
     // consts, and only the refusal spells the full name.
     #[test]
     fn message_name_is_read_against_its_package_and_name() {
-        assert!(names::<Event>("belmont.v1.Event"));
-        assert!(!names::<Event>("belmont.v1.PathInfo"));
-        assert!(!names::<Event>("other.v1.Event"));
-        assert!(!names::<Event>("Event"));
+        assert!(names::<<Event as Payload>::Wire>("belmont.v1.Event"));
+        assert!(!names::<<Event as Payload>::Wire>("belmont.v1.PathInfo"));
+        assert!(!names::<<Event as Payload>::Wire>("other.v1.Event"));
+        assert!(!names::<<Event as Payload>::Wire>("Event"));
     }
 
     // The bound above the transport clears the transport's own, so no exchange
@@ -883,10 +878,15 @@ mod tests {
         assert!(EXCHANGE > mesh::RECONNECT);
     }
 
+    // The broker reads an all-digit topic name as a numeric id, which would
+    // address a different topic than its name. `Topic` is closed and none of
+    // its names is all digits, so the collision is unspellable rather than
+    // refused.
     #[test]
-    fn all_digit_topic_is_refused() {
-        assert!(named("2024").is_err());
-        assert!(named(Event::TOPIC).is_ok());
+    fn no_topic_name_reads_as_a_numeric_id() {
+        for topic in [Event::TOPIC, PathInfo::TOPIC, protocol::Output::TOPIC] {
+            assert!(topic.as_str().parse::<u64>().is_err(), "{topic}");
+        }
     }
 
     // A log answering a scripted sequence of raw exchanges.
@@ -1115,7 +1115,7 @@ mod tests {
             HeaderValue::from_str(&content_type::<Event>()).unwrap(),
         );
         let message = IggyMessage::builder()
-            .payload(want.encode_to_vec().into())
+            .payload(encoded(&want).into())
             .user_headers(headers)
             .build()
             .unwrap();

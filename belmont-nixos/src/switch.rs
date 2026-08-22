@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use protocol::StorePath;
 
 /// How long a switch may run before systemd fails it as `timeout`.
 ///
@@ -49,10 +50,14 @@ const NOT_FOUND: &str = "not-found";
 ///
 /// This is the body of the `belmont-nixos switch` subcommand, so the daemon
 /// that launched the unit is free to die under the activation it asked for.
-pub(crate) fn apply(toplevel: &Path) -> Result<()> {
-    realise(toplevel)?;
-    set_profile(toplevel)?;
-    switch_to(toplevel, false)
+///
+/// The argument is a parsed store path, so the binary this runs is one nix's
+/// own grammar names and the path it comes from cannot be anything else.
+pub(crate) fn apply(toplevel: &StorePath) -> Result<()> {
+    let toplevel = PathBuf::from(toplevel);
+    realise(&toplevel)?;
+    set_profile(&toplevel)?;
+    switch_to(&toplevel, false)
 }
 
 /// Registers a shipped closure with nix: `nix-store --load-db`, fed the
@@ -155,16 +160,19 @@ pub(crate) struct SwitchStatus {
 /// [`Systemd`] is the real one; a pass test substitutes its own.
 pub(crate) trait Switch: Send + Sync {
     /// Returns the generation the machine is running.
-    fn current(&self) -> Option<PathBuf>;
+    ///
+    /// `None` when the question cannot be answered, and when what it is
+    /// running is no store path.
+    fn current(&self) -> Option<StorePath>;
 
     /// Returns one read of the switch attempt for `closure`.
-    fn status(&self, closure: &Path) -> impl Future<Output = Result<SwitchStatus>> + Send;
+    fn status(&self, closure: &StorePath) -> impl Future<Output = Result<SwitchStatus>> + Send;
 
     /// Clears every dead switch attempt from the manager's memory.
     fn clear(&self) -> impl Future<Output = Result<()>> + Send;
 
     /// Starts the switch to `closure`.
-    fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
+    fn start(&self, closure: &StorePath) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// The real machine: the /run symlink, and systemctl, systemd-run and
@@ -194,8 +202,8 @@ pub(crate) struct Systemd;
 impl Switch for Systemd {
     /// Returns the generation the machine is running, by observation. `None`
     /// when the question cannot be answered.
-    fn current(&self) -> Option<PathBuf> {
-        std::fs::read_link("/run/current-system").ok()
+    fn current(&self) -> Option<StorePath> {
+        StorePath::try_from(std::fs::read_link("/run/current-system").ok()?.as_path()).ok()
     }
 
     /// Returns one read of the switch attempt for `closure`.
@@ -206,7 +214,7 @@ impl Switch for Systemd {
     /// has not failed reads as running: `--no-block` leaves the just-enqueued
     /// unit `inactive` with a pending job for a moment, and a pass landing in
     /// that window returns without acting.
-    async fn status(&self, closure: &Path) -> Result<SwitchStatus> {
+    async fn status(&self, closure: &StorePath) -> Result<SwitchStatus> {
         let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
             .await
             .context("listing the switch units")?;
@@ -247,14 +255,14 @@ impl Switch for Systemd {
     ///
     /// A unit already loaded under that name is an attempt already in hand,
     /// and so a success: the pass and the enqueue can race by a moment.
-    async fn start(&self, closure: &Path) -> Result<()> {
+    async fn start(&self, closure: &StorePath) -> Result<()> {
         self.clear().await?;
         let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
         let mut cmd = tokio::process::Command::new("systemd-run");
         cmd.args([
             format!("--unit={unit}"),
-            format!("--description=belmont switch to {}", closure.display()),
+            format!("--description=belmont switch to {closure}"),
             "--no-block".into(),
             "--quiet".into(),
             "--property=Type=exec".into(),
@@ -274,7 +282,7 @@ impl Switch for Systemd {
             setenv.push(path);
             cmd.arg(setenv);
         }
-        cmd.arg(exe).arg("switch").arg(closure);
+        cmd.arg(exe).arg("switch").arg(closure.to_string());
         let output = cmd
             .output()
             .await
@@ -368,13 +376,8 @@ fn loaded(shown: &str) -> bool {
 /// Returns the unit a closure's switch runs as, named by the store hash, so
 /// a restarted daemon finds the attempt its predecessor left, and two
 /// closures' attempts can never be confused for one another.
-fn unit_name(closure: &Path) -> String {
-    let base = closure
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let hash = base.split('-').next().unwrap_or_default();
-    format!("belmont-switch-{hash}.service")
+fn unit_name(closure: &StorePath) -> String {
+    format!("belmont-switch-{}.service", closure.digest())
 }
 
 /// Returns `list-units --plain --no-legend` rows as (unit, active).
@@ -423,21 +426,18 @@ mod tests {
     use super::*;
 
     // The store hash is stable across the daemon's death, distinct across
-    // closures, and valid as a unit name.
+    // closures, and valid as a unit name. A closure is a parsed store path, so
+    // the digest is thirty-two nixbase32 characters and the name is total.
     #[test]
     fn unit_is_named_by_the_store_hash() {
+        let closure: StorePath =
+            "/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-nixos-system-dev-3-25.11"
+                .parse()
+                .expect("a store path");
         assert_eq!(
-            unit_name(Path::new(
-                "/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-nixos-system-dev-3-25.11"
-            )),
+            unit_name(&closure),
             "belmont-switch-pp8rjcdv7d9mm9nwlnyxayi8r250i5iy.service"
         );
-        // Off-wire strings still name something rather than panic.
-        assert_eq!(
-            unit_name(Path::new("plain")),
-            "belmont-switch-plain.service"
-        );
-        assert_eq!(unit_name(Path::new("/")), "belmont-switch-.service");
     }
 
     // The parse reads the first three columns and survives the job column

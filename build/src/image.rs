@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use fs_err::OpenOptions;
 use fs_err::os::unix::fs::OpenOptionsExt;
-use lock::Hash;
+use protocol::Hash;
 use protocol::{Credential, Label, Layout, Partition};
 
 use crate::Artifact;

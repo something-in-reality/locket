@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::Hash;
 use crate::error::{Error, Result};
 use crate::hash::field;
 use crate::secret::SECRET;
 use crate::selection::{Destination, Placement, Selection};
+use protocol::Hash;
 
 /// One of the data repo's three roots.
 ///
@@ -393,7 +393,7 @@ fn walk(repo: &Path, dir: &Path) -> Result<(Vec<File>, Hash)> {
             empty: bytes.trim_ascii().is_empty(),
         });
     }
-    Ok((files, Hash::blake3(hasher.finalize().as_bytes())))
+    Ok((files, Hash::from(*hasher.finalize().as_bytes())))
 }
 
 /// Returns what a directory entry is, for a refusal that names it.

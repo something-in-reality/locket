@@ -481,6 +481,7 @@ dependencies = [
  "hex",
  "nix-base32",
  "proc",
+ "protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -4307,6 +4308,7 @@ dependencies = [
  "hex",
  "identity",
  "proc",
+ "protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -5562,9 +5564,12 @@ dependencies = [
 name = "protocol"
 version = "0.25.0"
 dependencies = [
+ "blake3",
  "fs-err",
+ "hex",
  "identity",
  "iroh-base",
+ "nix-base32",
  "prost",
  "prost-build",
  "protox",
@@ -6314,6 +6319,7 @@ dependencies = [
  "fs-err",
  "identity",
  "lock",
+ "protocol",
  "tempfile",
  "thiserror 2.0.18",
  "walkdir",

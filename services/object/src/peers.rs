@@ -1,7 +1,6 @@
 //! The other object hosts: an input, never a discovery. A host reads them
 //! from the topology its closure was rendered with and holds them as a value.
 
-use crate::error::Result;
 use identity::EndpointId;
 use mesh::EndpointAddr;
 use protocol::Topology;
@@ -20,19 +19,12 @@ pub struct Peers {
 impl Peers {
     /// Returns the object hosts a [`Topology`] names, read against
     /// `endpoint`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Protocol`](crate::Error::Protocol) when an endpoint field is
-    /// no public key.
-    pub fn new(topology: &Topology, endpoint: EndpointId) -> Result<Self> {
-        Ok(Self::among(
-            topology
-                .object_endpoints()?
-                .into_iter()
-                .map(EndpointAddr::new),
+    #[must_use]
+    pub fn new(topology: &Topology, endpoint: EndpointId) -> Self {
+        Self::among(
+            topology.object.iter().copied().map(EndpointAddr::new),
             endpoint,
-        ))
+        )
     }
 
     /// Returns the same read over an explicit list; [`new`](Peers::new) is
@@ -81,32 +73,19 @@ mod tests {
     // Order is the declaration's.
     #[test]
     fn host_reads_its_own_role_out_of_the_host_list() {
-        let peers = Peers::new(
-            &Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
-            endpoint(3),
-        )
-        .unwrap();
+        let topology = Topology {
+            log: vec![endpoint(1)],
+            object: vec![endpoint(2), endpoint(3)],
+        };
+        let peers = Peers::new(&topology, endpoint(3));
         assert!(peers.hosting());
         assert_eq!(
             peers.others().iter().map(|a| a.id).collect::<Vec<_>>(),
             [endpoint(2)]
         );
 
-        let peers = Peers::new(
-            &Topology::new(&[endpoint(1)], &[endpoint(2), endpoint(3)]),
-            endpoint(1),
-        )
-        .unwrap();
+        let peers = Peers::new(&topology, endpoint(1));
         assert!(!peers.hosting());
         assert_eq!(peers.others().len(), 2);
-    }
-
-    #[test]
-    fn malformed_topology_is_refused() {
-        let topology = Topology {
-            log: vec![],
-            object: vec![vec![7; 31]],
-        };
-        assert!(Peers::new(&topology, endpoint(1)).is_err());
     }
 }

@@ -7,12 +7,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use belmont_log::{Fold, Latest, Log, Published, Record};
 use identity::EndpointId;
 use iroh_blobs::Hash;
-use protocol::{Event, event};
-use tracing::{trace, warn};
+use protocol::{Digest, Event, PathInfo, StorePath};
 
 /// The folded state, shared with the cache and the follow loops.
 pub type Index = Arc<RwLock<State>>;
@@ -28,62 +27,12 @@ const CONSUMER: &str = "object";
 #[derive(Debug, Default, PartialEq)]
 pub struct State {
     /// The path-info topic by store hash, newest record per hash.
-    path_infos: HashMap<String, Latest<PathInfo>>,
+    path_infos: HashMap<Digest, Latest<PathInfo>>,
     /// Every Deploy per host endpoint, keyed by log offset.
     ///
     /// The newest roots, and the rest are supersession history the grace window
     /// reads.
-    deploys: BTreeMap<EndpointId, BTreeMap<u64, Record<String>>>,
-}
-
-/// One `PathInfo` as the fold holds it: the message the log carries, the blob
-/// its nar bytes live in, and the store hashes it reaches.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PathInfo {
-    /// The narinfo fields the log carries.
-    pub(crate) info: protocol::PathInfo,
-    /// The blob holding the path's nar bytes, read off `info`.
-    blob: Hash,
-    /// The store hashes this path's references name, read off `info`.
-    references: Vec<String>,
-}
-
-impl PathInfo {
-    /// Returns `info` as the fold holds it, everything it reads of it parsed.
-    ///
-    /// The one place a path info and its blob are tied together: one naming no
-    /// blob names no bytes to serve, fetch or keep, and never becomes one. The
-    /// store hash it is filed under is held to its own store path, so it keys
-    /// the fold under a hash a lookup can reach; its references are read into
-    /// store hashes here because every sweep and every replicate pass walks
-    /// them, and they are fixed the moment the record arrives.
-    pub(crate) fn new(info: protocol::PathInfo) -> Result<Self> {
-        let blob = Hash::from(info.blob()?);
-        if store_hash(&info.store_path).as_deref() != Some(info.store_hash.as_str()) {
-            return Err(Error::record(format!(
-                "expected `{}` to be the store hash of `{}`",
-                info.store_hash, info.store_path
-            )));
-        }
-        let references = info
-            .references
-            .iter()
-            .map(|reference| {
-                store_hash(reference)
-                    .ok_or_else(|| Error::record(format!("`{reference}` is no store path")))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(PathInfo {
-            info,
-            blob,
-            references,
-        })
-    }
-
-    /// Returns the blob holding this path's nar bytes.
-    pub(crate) fn blob(&self) -> Hash {
-        self.blob
-    }
+    deploys: BTreeMap<EndpointId, BTreeMap<u64, Record<StorePath>>>,
 }
 
 /// What the fold says must live: the mark half of mark-and-sweep, and the
@@ -91,10 +40,10 @@ impl PathInfo {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Liveness {
     /// Store hashes reachable from the newest Deploy per host.
-    pub(crate) rooted: BTreeSet<String>,
+    pub(crate) rooted: BTreeSet<Digest>,
     /// Unrooted store hashes still inside the grace window, with the
     /// publication time their protection ends.
-    pub(crate) grace: BTreeMap<String, Published>,
+    pub(crate) grace: BTreeMap<Digest, Published>,
     /// Superseded deploys inside their grace window whose closures the walk
     /// could not finish.
     ///
@@ -112,13 +61,13 @@ pub(crate) struct Held {
     /// The host the deploy names.
     pub(crate) endpoint: EndpointId,
     /// The toplevel it names.
-    pub(crate) store_path: String,
+    pub(crate) store_path: StorePath,
     /// The store hashes the walk reached that the fold holds no path info for.
     ///
-    /// A path info is absent three ways: no record was published for it, the
-    /// fold refused the record that was, or the record does not decode as the
-    /// message its topic carries, which [`Fold::on`] warns about and skips.
-    pub(crate) missing: Vec<String>,
+    /// A path info is absent two ways: no record was published for it, or the
+    /// record that was does not read as the message its topic carries, which
+    /// [`Fold::on`] warns about and skips.
+    pub(crate) missing: Vec<Digest>,
 }
 
 /// Prints the deploy and the store hashes under it the fold holds no path info
@@ -130,7 +79,11 @@ impl std::fmt::Display for Held {
             "`{}` deployed to {}, with no path info for {}",
             self.store_path,
             self.endpoint,
-            self.missing.join(", ")
+            self.missing
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     }
 }
@@ -140,7 +93,7 @@ impl Liveness {
     ///
     /// A hash reached by several routes keeps the latest deadline any of them
     /// asks for.
-    fn hold(&mut self, hash: String, deadline: Published) {
+    fn hold(&mut self, hash: Digest, deadline: Published) {
         self.grace
             .entry(hash)
             .and_modify(|held| *held = (*held).max(deadline))
@@ -149,7 +102,8 @@ impl Liveness {
 }
 
 impl State {
-    /// Folds one path info in, keyed by store hash: the newest wins whole.
+    /// Folds one path info in, keyed by its own store path's digest: the newest
+    /// wins whole.
     ///
     /// The store hash fixes the path's content but not the rest of its
     /// narinfo, because two ingests of one path can differ in the `Sig` lines
@@ -157,7 +111,7 @@ impl State {
     /// read rather than what the first one did.
     fn observe(&mut self, record: Record<PathInfo>) {
         self.path_infos
-            .entry(record.payload.info.store_hash.clone())
+            .entry(*record.payload.store_hash())
             .or_default()
             .observe(record);
     }
@@ -166,7 +120,7 @@ impl State {
     ///
     /// The offset totally orders a host's deploys on the one event topic, so
     /// insertion order cannot matter.
-    fn deploy(&mut self, endpoint: EndpointId, target: Record<String>) {
+    fn deploy(&mut self, endpoint: EndpointId, target: Record<StorePath>) {
         self.deploys
             .entry(endpoint)
             .or_default()
@@ -174,15 +128,15 @@ impl State {
     }
 
     /// Returns the path info for a store hash, as the cache renders it.
-    pub(crate) fn path_info(&self, store_hash: &str) -> Option<&PathInfo> {
+    pub(crate) fn path_info(&self, store_hash: &Digest) -> Option<&PathInfo> {
         self.path_infos.get(store_hash).and_then(Latest::get)
     }
 
     /// Returns the blob a store hash's path info names, the question every
     /// reader but the cache asks of the fold.
     #[must_use]
-    pub fn blob(&self, store_hash: &str) -> Option<Hash> {
-        Some(self.path_info(store_hash)?.blob())
+    pub fn blob(&self, store_hash: &Digest) -> Option<Hash> {
+        Some(blob(self.path_info(store_hash)?))
     }
 
     /// Returns every blob the fold names: the blobs it is entitled to judge.
@@ -190,10 +144,7 @@ impl State {
     /// A blob outside it is one the log has said nothing about, which a
     /// replay cannot tell from one whose path info has not landed yet.
     pub(crate) fn blobs(&self) -> impl Iterator<Item = Hash> {
-        self.path_infos
-            .values()
-            .filter_map(Latest::get)
-            .map(PathInfo::blob)
+        self.path_infos.values().filter_map(Latest::get).map(blob)
     }
 
     /// Returns the rooted set alone: what an object host must hold, whatever
@@ -202,7 +153,7 @@ impl State {
     /// Read at a time past every deadline with no window open, because no
     /// clock enters rooting: publication time decides it.
     #[must_use]
-    pub fn rooted(&self) -> BTreeSet<String> {
+    pub fn rooted(&self) -> BTreeSet<Digest> {
         self.reached(Duration::ZERO, Published::micros(u64::MAX))
             .rooted
     }
@@ -269,7 +220,7 @@ impl State {
         {
             let deadline = published + grace;
             if deadline > now {
-                live.hold(hash.clone(), deadline);
+                live.hold(*hash, deadline);
             }
         }
         // Rooted wins over grace, by whichever route grace claimed it.
@@ -285,26 +236,22 @@ impl State {
     fn walk(
         &self,
         endpoint: EndpointId,
-        toplevel: &str,
+        toplevel: &StorePath,
         deadline: Option<Published>,
         live: &mut Liveness,
     ) -> Option<Held> {
         let mut missing = Vec::new();
-        let mut queue = Vec::new();
-        match store_hash(toplevel) {
-            Some(hash) => queue.push(hash),
-            None => missing.push(toplevel.to_string()),
-        }
+        let mut queue = vec![*toplevel.digest()];
         let mut seen = HashSet::new();
         while let Some(hash) = queue.pop() {
-            if !seen.insert(hash.clone()) {
+            if !seen.insert(hash) {
                 continue;
             }
-            let Some(info) = self.path_infos.get(&hash).and_then(Latest::get) else {
+            let Some(info) = self.path_info(&hash) else {
                 missing.push(hash);
                 continue;
             };
-            queue.extend(info.references.iter().cloned());
+            queue.extend(info.references.iter().map(|path| *path.digest()));
             match deadline {
                 None => {
                     live.rooted.insert(hash);
@@ -314,20 +261,16 @@ impl State {
         }
         (!missing.is_empty()).then(|| Held {
             endpoint,
-            store_path: toplevel.to_string(),
+            store_path: toplevel.clone(),
             missing,
         })
     }
 }
 
-/// Returns the 32-character store hash of a base name or full `/nix/store`
-/// path.
-pub(crate) fn store_hash(name: &str) -> Option<String> {
-    let base = name.strip_prefix("/nix/store/").unwrap_or(name);
-    match base.split_once('-') {
-        Some((hash, _)) if hash.len() == 32 => Some(hash.to_string()),
-        _ => None,
-    }
+/// Returns the blob a path info's nar bytes live in, in the blob store's own
+/// spelling of an address.
+fn blob(info: &PathInfo) -> Hash {
+    Hash::from(*info.blob.as_bytes())
 }
 
 /// Returns the service's one read of the log: the deploys that root a
@@ -342,46 +285,16 @@ fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
         .on::<Event>(|index: &mut Index, record| {
             let (envelope, event) = record.into_parts();
-            match event.kind {
-                Some(event::Kind::Deploy(deploy)) => match deploy.endpoint() {
-                    Ok(endpoint) => index
-                        .write()
-                        .expect("index lock")
-                        .deploy(endpoint, Record::from_parts(envelope, deploy.store_path)),
-                    // A deploy naming no endpoint roots nothing and protects
-                    // nothing: the sweep goes on marking what the log does
-                    // say.
-                    Err(e) => warn!(
-                        offset = envelope.offset,
-                        error = &e as &dyn std::error::Error,
-                        "a deploy names no endpoint"
-                    ),
-                },
-                Some(
-                    event::Kind::Head(_)
-                    | event::Kind::Build(_)
-                    | event::Kind::Status(_)
-                    | event::Kind::Refusal(_),
-                ) => {}
-                None => trace!(offset = envelope.offset, "an event this belmont predates"),
+            match event {
+                Event::Deploy(deploy) => index.write().expect("index lock").deploy(
+                    deploy.endpoint,
+                    Record::from_parts(envelope, deploy.store_path),
+                ),
+                Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
             }
         })
-        .on::<protocol::PathInfo>(|index: &mut Index, record| {
-            let (envelope, info) = record.into_parts();
-            match PathInfo::new(info) {
-                Ok(info) => index
-                    .write()
-                    .expect("index lock")
-                    .observe(Record::from_parts(envelope, info)),
-                // A record the fold cannot read whole names no bytes to serve,
-                // fetch or keep: it is warned about and dropped, and the fold
-                // goes on holding what the log does say.
-                Err(e) => warn!(
-                    offset = envelope.offset,
-                    error = &e as &dyn std::error::Error,
-                    "a path info the fold cannot read"
-                ),
-            }
+        .on::<PathInfo>(|index: &mut Index, record| {
+            index.write().expect("index lock").observe(record);
         })
 }
 
@@ -413,41 +326,47 @@ mod tests {
 
     const GRACE: Duration = Duration::from_hours(24 * 7);
 
-    fn hash(n: u8) -> String {
+    fn digest(n: u8) -> Digest {
         format!("{}{n:x}", "h".repeat(31))
+            .parse()
+            .expect("a store path digest")
     }
 
-    fn path(n: u8) -> String {
-        format!("/nix/store/{}-pkg-{n}", hash(n))
+    fn path(n: u8) -> StorePath {
+        format!("/nix/store/{}-pkg-{n}", digest(n))
+            .parse()
+            .expect("a store path")
     }
 
-    fn path_info(n: u8, refs: &[u8]) -> protocol::PathInfo {
-        protocol::PathInfo {
+    fn path_info(n: u8, refs: &[u8]) -> PathInfo {
+        PathInfo {
             store_path: path(n),
-            store_hash: hash(n),
             nar_hash: format!("sha256-{n}"),
             nar_size: u64::from(n) * 100,
-            references: refs
-                .iter()
-                .map(|m| format!("{}-pkg-{m}", hash(*m)))
-                .collect(),
+            references: refs.iter().map(|m| path(*m)).collect(),
             signatures: vec![format!("cluster:{n}")],
             ca: None,
-            blob: vec![n; 32],
+            blob: protocol::Hash::from([n; 32]),
         }
     }
 
     // Folds one path info in, as the reduce does.
-    fn observe(state: &mut State, info: protocol::PathInfo, offset: u64, ts: u64) {
+    fn observe(state: &mut State, info: PathInfo, offset: u64, ts: u64) {
         state.observe(Record {
             offset,
             published: Published::micros(ts),
-            payload: PathInfo::new(info).expect("a blob address"),
+            payload: info,
         });
     }
 
     // Folds one deploy in, as the reduce does.
-    fn deploy(state: &mut State, endpoint: EndpointId, store_path: String, offset: u64, ts: u64) {
+    fn deploy(
+        state: &mut State,
+        endpoint: EndpointId,
+        store_path: StorePath,
+        offset: u64,
+        ts: u64,
+    ) {
         state.deploy(
             endpoint,
             Record {
@@ -470,36 +389,11 @@ mod tests {
     fn rooted(live: &Liveness) -> Vec<u8> {
         live.rooted
             .iter()
-            .map(|h| u8::from_str_radix(&h[31..], 16).unwrap())
+            .map(|h| {
+                let text = h.to_string();
+                u8::from_str_radix(&text[31..], 16).unwrap()
+            })
             .collect()
-    }
-
-    // A path info the fold cannot read whole names no bytes to serve, fetch or
-    // keep, and never becomes one the fold holds: no blob address, a store hash
-    // that is not its own path's, or a reference naming no store path. The last
-    // two are what let liveness walk parsed hashes rather than re-read them, and
-    // what keeps the fold from filing an entry under a key no lookup reaches.
-    #[test]
-    fn path_info_the_fold_cannot_read_is_refused() {
-        let mut state = State::default();
-        for malformed in [
-            protocol::PathInfo {
-                blob: b"not a blob address".to_vec(),
-                ..path_info(1, &[])
-            },
-            protocol::PathInfo {
-                store_hash: "short".into(),
-                ..path_info(1, &[])
-            },
-            protocol::PathInfo {
-                references: vec!["not a store path".into()],
-                ..path_info(1, &[])
-            },
-        ] {
-            assert!(PathInfo::new(malformed).is_err());
-        }
-        observe(&mut state, path_info(1, &[]), 0, 100);
-        assert_eq!(state.blob(&hash(1)), Some(Hash::from([1; 32])));
     }
 
     // 1 to 2 to 3 with 4 beside them, deployed at 1. The deploy roots the whole
@@ -518,7 +412,7 @@ mod tests {
             .expect("every closure walked");
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![1, 2, 3]);
-        assert_eq!(live.grace, BTreeMap::from([(hash(4), at(100) + GRACE)]));
+        assert_eq!(live.grace, BTreeMap::from([(digest(4), at(100) + GRACE)]));
     }
 
     #[test]
@@ -530,7 +424,7 @@ mod tests {
         deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
 
         assert_eq!(state.rooted(), state.reached(GRACE, at(300)).rooted);
-        assert!(!state.rooted().contains(&hash(4)));
+        assert!(!state.rooted().contains(&digest(4)));
     }
 
     // The grace deadline is the superseding deploy's publication time plus the
@@ -549,7 +443,7 @@ mod tests {
             .expect("every closure walked");
         assert!(live.held.is_empty());
         assert_eq!(rooted(&live), vec![2, 5]);
-        assert_eq!(live.grace, BTreeMap::from([(hash(1), at(2000) + GRACE)]));
+        assert_eq!(live.grace, BTreeMap::from([(digest(1), at(2000) + GRACE)]));
 
         // Grace elapsed: the superseded path is released; the rooted set
         // stands.
@@ -581,7 +475,7 @@ mod tests {
             Err(vec![Held {
                 endpoint: endpoint(b'a'),
                 store_path: path(1),
-                missing: vec![hash(1)],
+                missing: vec![digest(1)],
             }])
         );
         let live = state.reached(Duration::ZERO, at(300));
@@ -615,7 +509,7 @@ mod tests {
             vec![Held {
                 endpoint: endpoint(b'a'),
                 store_path: path(1),
-                missing: vec![hash(1)],
+                missing: vec![digest(1)],
             }]
         );
     }
@@ -629,7 +523,7 @@ mod tests {
         observe(&mut state, path_info(4, &[]), 1, 500);
         assert_eq!(
             state.reached(GRACE, at(101) + GRACE).grace,
-            BTreeMap::from([(hash(4), at(500) + GRACE)])
+            BTreeMap::from([(digest(4), at(500) + GRACE)])
         );
     }
 
@@ -642,7 +536,7 @@ mod tests {
     fn the_event_topic_drains_before_the_path_info_it_names() {
         assert_eq!(
             reduce(Index::default()).topics(),
-            [Event::TOPIC, protocol::PathInfo::TOPIC]
+            [Event::TOPIC, PathInfo::TOPIC]
         );
     }
 
@@ -653,10 +547,10 @@ mod tests {
     #[test]
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {
-            PathInfo(protocol::PathInfo, u64, u64),
-            Deploy(EndpointId, String, u64, u64),
+            PathInfo(PathInfo, u64, u64),
+            Deploy(EndpointId, StorePath, u64, u64),
         }
-        let published = |n: u8, ingest: &str| protocol::PathInfo {
+        let published = |n: u8, ingest: &str| PathInfo {
             signatures: vec![format!("{ingest}:{n}")],
             ..path_info(n, &[(n + 1) % 8])
         };
@@ -702,7 +596,7 @@ mod tests {
         // arrived in.
         for state in [&ordered, &shuffled] {
             assert_eq!(
-                state.path_info(&hash(3)).unwrap().info.signatures,
+                state.path_info(&digest(3)).unwrap().signatures,
                 ["second:3"]
             );
         }

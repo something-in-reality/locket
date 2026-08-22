@@ -18,6 +18,9 @@ hex.workspace = true
 identity.workspace = true
 # `Remote::fetch` hands a revision to nix; the edge bounds the run.
 proc.workspace = true
+# `Hash` and `Rev`: the content address and the object id, owned by the crate
+# whose wire carries both.
+protocol.workspace = true
 serde.workspace = true
 # `to_spec` renders the document nix reads; the lock itself is TOML.
 serde_json.workspace = true

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use identity::Name;
-use lock::{Remote, Rev};
+use lock::Remote;
+use protocol::Rev;
 
 // The default branch the fixture remote publishes.
 const MAIN: &str = "main";

@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use config::Config;
 use identity::EndpointId;
 use mesh::Handlers;
-use protocol::Credential;
+use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
@@ -117,7 +117,9 @@ fn main() -> Result<()> {
         // profile and activate, in a process PID 1 owns, so the daemon that
         // asked for it is free to die under the activation.
         Some(verb) if verb == "switch" => match (args.next(), args.next()) {
-            (Some(toplevel), None) => switch::apply(Path::new(&toplevel)),
+            // Parsed here, so the closure this activates as root is one nix's
+            // own grammar names, whether the daemon or an operator asked.
+            (Some(toplevel), None) => switch::apply(&StorePath::try_from(Path::new(&toplevel))?),
             _ => bail!(USAGE),
         },
         Some(path) if args.next().is_none() => daemon(Config::load(Path::new(&path))?),

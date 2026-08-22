@@ -2,7 +2,7 @@
 //! transient or permanent.
 
 use identity::Name;
-use lock::Rev;
+use protocol::Rev;
 
 /// The result of a `builder` verb.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -54,4 +54,7 @@ pub enum Error {
     /// A build root did not read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// nix realised a path that is no store path.
+    #[error(transparent)]
+    Protocol(#[from] protocol::Error),
 }

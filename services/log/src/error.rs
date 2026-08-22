@@ -22,7 +22,11 @@ pub enum Error {
     /// A record's payload is not the message its content type names.
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
-    /// A fold no read can run, or a topic name the broker reads as an id.
+    /// A record's payload decoded, and carries a field this belmont does not
+    /// read.
+    #[error(transparent)]
+    Protocol(#[from] protocol::Error),
+    /// A fold no read can run.
     #[error("{0}")]
     Fold(String),
     /// The broker's socket did not answer.

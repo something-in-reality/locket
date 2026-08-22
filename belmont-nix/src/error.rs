@@ -35,6 +35,9 @@ pub enum Error {
     /// nix printed something that is not the document it prints.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    /// A store path nix printed is not one.
+    #[error(transparent)]
+    Protocol(#[from] protocol::Error),
 }
 
 impl Error {
