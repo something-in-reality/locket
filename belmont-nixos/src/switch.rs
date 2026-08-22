@@ -1,18 +1,16 @@
-//! The machine edge, in two halves. The blocking half realises a closure into
-//! /nix/store and switches the system to it, running in its own process,
-//! called by genesis before the runtime exists and by the `belmont-nixos
-//! switch` subcommand otherwise. The async half ([`Switch`]) launches that
-//! subcommand as a transient systemd unit and reads its outcome back by
-//! observation.
+//! The machine edge, in two halves. The activating half realises a closure
+//! into the store and switches the system to it, running in its own process,
+//! called by genesis at boot and by the `belmont-nixos switch` subcommand
+//! otherwise. The observing half ([`Switch`]) launches that subcommand as a
+//! transient systemd unit and reads its outcome back.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use protocol::StorePath;
+use tokio::process::Command;
 
 /// How long a switch may run before systemd fails it as `timeout`.
 ///
@@ -33,7 +31,7 @@ const UNIT_GLOB: &str = "belmont-switch-*.service";
 
 /// The system profile: the commit point of a converge.
 ///
-/// [`set_profile`] writes it and [`crate::genesis`] reads its absence as "this
+/// Every converge sets it and [`crate::genesis`] reads its absence as "this
 /// machine has never owned a generation", so the two must be the same path. A
 /// write and a read that disagree either make genesis due on every boot (a full
 /// `switch-to-configuration boot` before the mesh binds) or never due (store
@@ -58,53 +56,10 @@ const NOT_FOUND: &str = "not-found";
 /// host's daemon whenever the sealed placements move, and the daemon opens
 /// them as it starts, which is also what a boot into an unchanged generation
 /// needs ([`crate::secrets`]).
-pub(crate) fn apply(toplevel: &StorePath) -> Result<()> {
-    let toplevel = PathBuf::from(toplevel);
-    realise(&toplevel)?;
-    set_profile(&toplevel)?;
-    switch_to(&toplevel, false)
-}
-
-/// Registers a shipped closure with nix: `nix-store --load-db`, fed the
-/// registration the pool carries.
-///
-/// Additive: paths already registered stay registered, so replaying it costs
-/// nothing.
-pub(crate) fn register(registration: File) -> Result<()> {
-    run(
-        Command::new("nix-store")
-            .arg("--load-db")
-            .stdin(Stdio::from(registration)),
-        "nix-store --load-db",
-    )
-}
-
-/// Ensures `toplevel` is present in the local store, substituting when it is
-/// not.
-///
-/// nix queries its substituters for the fetch, and the first is this daemon's
-/// own loopback cache, which reads through the mesh.
-fn realise(toplevel: &Path) -> Result<()> {
-    if toplevel.exists() {
-        return Ok(());
-    }
-    run(
-        Command::new("nix-store").arg("--realise").arg(toplevel),
-        "realising the closure",
-    )
-}
-
-/// Records the generation.
-///
-/// The system profile is what makes a closure this machine's own: boot entries
-/// render from it, and its presence is the mark genesis reads.
-pub(crate) fn set_profile(toplevel: &Path) -> Result<()> {
-    run(
-        Command::new("nix-env")
-            .args(["--profile", PROFILE, "--set"])
-            .arg(toplevel),
-        "setting the system profile",
-    )
+pub(crate) async fn apply(toplevel: &StorePath) -> Result<()> {
+    belmont_nix::realise(toplevel).await?;
+    belmont_nix::set_profile(Path::new(PROFILE), toplevel).await?;
+    switch_to(&PathBuf::from(toplevel), false).await
 }
 
 /// Switches into the configuration.
@@ -113,25 +68,21 @@ pub(crate) fn set_profile(toplevel: &Path) -> Result<()> {
 /// has never held the loader; every later switch updates what genesis
 /// installed. Safe to run before any generation exists: systemd-boot's
 /// auto-entries still reach the removable-path UKI.
-pub(crate) fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
+///
+/// Both streams are inherited: the journal is where a switch logs, and it is
+/// where a Failed detail reads back from.
+pub(crate) async fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
     let mut cmd = Command::new(toplevel.join("bin/switch-to-configuration"));
     cmd.arg("switch");
     if install_bootloader {
         cmd.env("NIXOS_INSTALL_BOOTLOADER", "1");
     }
-    run(&mut cmd, "switch-to-configuration")
-}
-
-/// Runs to completion with output inherited, bailing on a nonzero exit. The
-/// journal is where a switch logs.
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
         .status()
-        .with_context(|| format!("running {what}"))?;
+        .await
+        .context("running switch-to-configuration")?;
     if !status.success() {
-        bail!("{what} exited with {status}");
+        bail!("switch-to-configuration exited with {status}");
     }
     Ok(())
 }
@@ -264,7 +215,7 @@ impl Switch for Systemd {
         self.clear().await?;
         let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
-        let mut cmd = tokio::process::Command::new("systemd-run");
+        let mut cmd = Command::new("systemd-run");
         cmd.args([
             format!("--unit={unit}"),
             format!("--description=belmont switch to {closure}"),
@@ -313,7 +264,7 @@ impl Switch for Systemd {
 
 /// Returns one systemctl invocation's stdout, nonzero exits refused by name.
 async fn systemctl(args: &[&str]) -> Result<String> {
-    let output = tokio::process::Command::new("systemctl")
+    let output = Command::new("systemctl")
         .args(args)
         .output()
         .await
@@ -345,7 +296,7 @@ async fn failure_detail(unit: &str) -> String {
     let properties = parse_show(&shown);
     let result = properties.get("Result").map_or("unknown", |s| s.as_str());
     let status = properties.get("ExecMainStatus").map_or("?", |s| s.as_str());
-    let journal = tokio::process::Command::new("journalctl")
+    let journal = Command::new("journalctl")
         .args([
             "-u",
             unit,

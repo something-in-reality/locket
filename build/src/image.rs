@@ -19,9 +19,8 @@ use std::path::{Path, PathBuf};
 use fs_err::OpenOptions;
 use fs_err::os::unix::fs::OpenOptionsExt;
 use protocol::Hash;
-use protocol::{Credential, Label, Layout, Partition};
+use protocol::{Credential, Label, Layout, Partition, StorePath};
 
-use crate::Artifact;
 use crate::error::{Error, Result};
 
 pub use uki::Uki;
@@ -57,7 +56,7 @@ pub struct Parts<'a> {
     ///
     /// Absent, the disk is the boot files alone and first boot instantiates the
     /// pool from the layout.
-    pub closure: Option<&'a Artifact>,
+    pub closure: Option<&'a StorePath>,
 }
 
 /// An assembled disk: the artifact, and the name it is stored under.
@@ -572,7 +571,9 @@ mod tests {
         layout
             .partitions
             .retain(|_, section| section.label == Label::Esp);
-        let closure = Artifact::new(PathBuf::from("/nix/store/aaa-nixos-system"));
+        let closure: StorePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system"
+            .parse()
+            .unwrap();
         let err = Image::assemble(
             &layout,
             &Parts {

@@ -11,7 +11,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use protocol::Pool;
+use protocol::{Pool, StorePath};
 
 use crate::switch;
 
@@ -20,7 +20,7 @@ use crate::switch;
 #[derive(Debug, PartialEq)]
 pub(crate) struct Genesis {
     /// The closure the pool's pointer names.
-    pub toplevel: PathBuf,
+    pub toplevel: StorePath,
     /// The `nix-store --load-db` material beside it.
     registration: PathBuf,
 }
@@ -29,9 +29,9 @@ pub(crate) struct Genesis {
 /// with no system generation yet.
 ///
 /// Anything else needs nothing here: a log-converged host, or a genesis host
-/// on its second boot. The profile read here is the one
-/// [`switch::set_profile`] writes, which is what makes the check and the
-/// commit point one reading.
+/// on its second boot. The profile read here is [`switch::PROFILE`], the one
+/// every converge sets, which is what makes the check and the commit point
+/// one reading.
 pub(crate) fn due() -> Option<Genesis> {
     due_at(
         Path::new(Pool::declared().mount),
@@ -41,8 +41,12 @@ pub(crate) fn due() -> Option<Genesis> {
 
 /// Returns the genesis due, reading the pool at `pool_root` against
 /// `profile`.
+///
+/// The pointer is parsed here, so a pool naming anything but a store path is a
+/// pool this daemon converges nothing from and the host waits for the log.
 fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
     let toplevel = std::fs::read_link(pool_root.join(Pool::declared().toplevel)).ok()?;
+    let toplevel = StorePath::try_from(toplevel.as_path()).ok()?;
     (!profile.exists()).then(|| Genesis {
         toplevel,
         registration: pool_root.join(Pool::declared().registration),
@@ -59,12 +63,12 @@ fn due_at(pool_root: &Path, profile: &Path) -> Option<Genesis> {
 /// before it leaves the same genesis due, and every step replays clean:
 /// load-db is additive, the install idempotent, the running system already
 /// this closure.
-pub(crate) fn converge(genesis: &Genesis) -> Result<()> {
+pub(crate) async fn converge(genesis: &Genesis) -> Result<()> {
     let registration = File::open(&genesis.registration)
         .with_context(|| format!("opening {}", genesis.registration.display()))?;
-    switch::register(registration)?;
-    switch::switch_to(&genesis.toplevel, true)?;
-    switch::set_profile(&genesis.toplevel)
+    belmont_nix::load_db(registration).await?;
+    switch::switch_to(&PathBuf::from(&genesis.toplevel), true).await?;
+    Ok(belmont_nix::set_profile(Path::new(switch::PROFILE), &genesis.toplevel).await?)
 }
 
 #[cfg(test)]
@@ -83,13 +87,17 @@ mod tests {
         // A pool with no pointer is a log-converged host's.
         assert_eq!(due_at(&pool_root, &profile), None);
 
-        std::os::unix::fs::symlink(
-            "/nix/store/x-toplevel",
-            pool_root.join(Pool::declared().toplevel),
-        )
-        .unwrap();
+        // A pointer naming anything but a store path is nothing to converge
+        // from.
+        std::os::unix::fs::symlink("/pool/toplevel", pool_root.join(Pool::declared().toplevel))
+            .unwrap();
+        assert_eq!(due_at(&pool_root, &profile), None);
+        std::fs::remove_file(pool_root.join(Pool::declared().toplevel)).unwrap();
+
+        let named = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system";
+        std::os::unix::fs::symlink(named, pool_root.join(Pool::declared().toplevel)).unwrap();
         let due = due_at(&pool_root, &profile).unwrap();
-        assert_eq!(due.toplevel, Path::new("/nix/store/x-toplevel"));
+        assert_eq!(due.toplevel.to_string(), named);
         assert_eq!(
             due.registration,
             pool_root.join(Pool::declared().registration)

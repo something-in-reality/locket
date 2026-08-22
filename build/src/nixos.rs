@@ -1,17 +1,19 @@
 //! Closures: the generic system every host of a system boots into,
 //! and the host's own system it converges to. Both are the same composition,
 //! a host's closure being the generic system plus what the lock says that
-//! host is, and both evaluate the belmont their [`Options`] pin, so a caller
-//! holding one lock's options builds one boot contract.
+//! host is, and both evaluate the belmont a revision holds, so one lock builds
+//! one boot contract.
 
+use belmont_nix::{FlakeRef, Options};
 use identity::Name;
 use lock::{Cluster, Lock, Nixpkgs, spec::Fetch};
+use protocol::{Rev, StorePath};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
+use crate::Build;
 use crate::error::Result;
-use crate::nix::{self, Expressions, Options};
-use crate::{Artifact, Build};
+use crate::nix::{self, Expressions};
 
 /// The attribute a system's closure is realised from.
 const TOPLEVEL: &str = "toplevel";
@@ -25,27 +27,20 @@ impl Build for Nixos {
     /// Composes `host` and realises its toplevel.
     ///
     /// The build input is the whole of what nix reads of the declaration, and
-    /// the repo is the tree the spec's paths are relative to.
+    /// the repo is the tree the spec's paths are relative to. The belmont the
+    /// composition evaluates is the one `lock` declares, so a generation pins
+    /// its own lock's belmont by construction.
     async fn build(
         &self,
         lock: &Lock,
         cluster: &Cluster,
         host: &Name,
         options: &Options,
-    ) -> Result<Artifact> {
+    ) -> Result<StorePath> {
         let expressions = Expressions::open()?;
         let input = RawValue::from_string(lock.to_input(host)?)?;
-        let expr = compose(
-            &expressions,
-            &input,
-            &Source {
-                belmont: options.flake()?,
-                unpinned: nix::source(),
-                tree: cluster.repo().to_string_lossy().into_owned(),
-                blobs: cluster.secrets().to_string_lossy().into_owned(),
-            },
-        )?;
-        nix::realise(options, &expr).await
+        let expr = compose(&expressions, &input, &Source::new(lock, cluster)?)?;
+        Ok(belmont_nix::build(&expr, options).await?)
     }
 }
 
@@ -58,28 +53,36 @@ impl Build for Nixos {
 pub struct Closure {
     system: String,
     nixpkgs: Nixpkgs,
-    artifact: Artifact,
+    belmont: FlakeRef,
+    toplevel: StorePath,
 }
 
 impl Closure {
-    /// Realises the generic closure for `system` under the lock's nixpkgs
-    /// pin and `options`.
+    /// Realises the generic closure for `system` from the belmont `rev` names,
+    /// under the lock's nixpkgs pin and `options`.
     ///
     /// The generic system carries the daemon, and the UKI's cmdline names its
-    /// toplevel, so `options` is where the lock's belmont pin and its declared
-    /// `jobs`/`cores` reach it. [`Options::belmont`] refuses a `path:` source,
-    /// so a development build refuses rather than pinning a revision it does
-    /// not hold.
+    /// toplevel, so the reference is held here and every other attribute of
+    /// this system is realised from the same one. A `path:` source refuses, so
+    /// a development build refuses rather than pinning a revision it does not
+    /// hold.
     ///
     /// # Errors
     ///
     /// Whatever realising the generic system refuses with.
-    pub async fn new(system: &str, nixpkgs: &Nixpkgs, options: &Options) -> Result<Self> {
-        let artifact = Self::realise(system, nixpkgs, TOPLEVEL, options).await?;
+    pub async fn new(
+        system: &str,
+        nixpkgs: &Nixpkgs,
+        rev: &Rev,
+        options: &Options,
+    ) -> Result<Self> {
+        let belmont = nix::source().pinned(rev)?;
+        let toplevel = realise(system, nixpkgs, &belmont, TOPLEVEL, options).await?;
         Ok(Closure {
             system: system.to_owned(),
             nixpkgs: nixpkgs.clone(),
-            artifact,
+            belmont,
+            toplevel,
         })
     }
 
@@ -91,28 +94,30 @@ impl Closure {
 
     /// Returns the closure itself.
     #[must_use]
-    pub fn artifact(&self) -> &Artifact {
-        &self.artifact
+    pub fn toplevel(&self) -> &StorePath {
+        &self.toplevel
     }
 
     /// Realises another attribute of the same generic system.
     ///
     /// The UKI is realised through here, so its cmdline names this closure's
     /// toplevel by construction.
-    pub(crate) async fn attribute(&self, attr: &str, options: &Options) -> Result<Artifact> {
-        Self::realise(&self.system, &self.nixpkgs, attr, options).await
+    pub(crate) async fn attribute(&self, attr: &str, options: &Options) -> Result<StorePath> {
+        realise(&self.system, &self.nixpkgs, &self.belmont, attr, options).await
     }
+}
 
-    async fn realise(
-        system: &str,
-        nixpkgs: &Nixpkgs,
-        attr: &str,
-        options: &Options,
-    ) -> Result<Artifact> {
-        let expressions = Expressions::open()?;
-        let expr = generic(&expressions, options, system, nixpkgs, attr)?;
-        nix::realise(options, &expr).await
-    }
+/// Realises `attr` of the generic system for `system`.
+async fn realise(
+    system: &str,
+    nixpkgs: &Nixpkgs,
+    belmont: &FlakeRef,
+    attr: &str,
+    options: &Options,
+) -> Result<StorePath> {
+    let expressions = Expressions::open()?;
+    let expr = generic(&expressions, belmont, system, nixpkgs, attr)?;
+    Ok(belmont_nix::build(&expr, options).await?)
 }
 
 /// The arguments `generic.nix` reads.
@@ -167,13 +172,30 @@ struct Source {
     blobs: String,
 }
 
+impl Source {
+    /// Returns where this builder reads `cluster`'s sources from, with the
+    /// belmont held to the revision `lock` declares.
+    ///
+    /// The revision comes off the lock being built, so a generation cannot
+    /// evaluate a belmont its own declaration does not name.
+    fn new(lock: &Lock, cluster: &Cluster) -> Result<Self> {
+        let unpinned = nix::source();
+        Ok(Source {
+            belmont: unpinned.pinned(&lock.belmont().rev)?.to_string(),
+            unpinned: unpinned.to_string(),
+            tree: cluster.repo().to_string_lossy().into_owned(),
+            blobs: cluster.secrets().to_string_lossy().into_owned(),
+        })
+    }
+}
+
 /// Renders the generic system's `attr` as one nix expression.
 ///
 /// The arguments travel in `args.json` and the expression interpolates the
 /// two paths alone.
 fn generic(
     expressions: &Expressions,
-    options: &Options,
+    belmont: &FlakeRef,
     system: &str,
     nixpkgs: &Nixpkgs,
     attr: &str,
@@ -182,7 +204,7 @@ fn generic(
         "args.json",
         &Generic {
             nixpkgs: nixpkgs.into(),
-            belmont: options.flake()?,
+            belmont: belmont.to_string(),
             system,
         },
     )?;
@@ -218,15 +240,28 @@ mod tests {
 
     use super::*;
 
+    // The revision every fixture pin names.
+    fn rev() -> Rev {
+        "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap()
+    }
+
     // The source a local build supplies: two paths of this machine and the
     // flake reference it evaluates belmont from.
     fn source(tree: &str) -> Source {
         Source {
-            belmont: Options::default().flake().unwrap(),
-            unpinned: nix::source(),
+            belmont: belmont().to_string(),
+            unpinned: nix::source().to_string(),
             tree: tree.into(),
             blobs: format!("{tree}/clusters/dev/secrets"),
         }
+    }
+
+    // The belmont a generic system evaluates, held to a revision as every
+    // production build holds it.
+    fn belmont() -> FlakeRef {
+        FlakeRef::from("github:012-dev/belmont".to_owned())
+            .pinned(&rev())
+            .unwrap()
     }
 
     // Returns a build input rendered, which is what the composition nests.
@@ -255,7 +290,7 @@ mod tests {
         let expressions = Expressions::open().unwrap();
         let expr = generic(
             &expressions,
-            &Options::default(),
+            &belmont(),
             "aarch64-linux",
             &nixpkgs(),
             TOPLEVEL,
@@ -336,7 +371,7 @@ mod tests {
         let expressions = Expressions::open().unwrap();
         let expr = generic(
             &expressions,
-            &Options::default(),
+            &belmont(),
             "x86_64-linux${weird}",
             &nixpkgs(),
             TOPLEVEL,
@@ -346,33 +381,49 @@ mod tests {
         assert_eq!(args(&expressions)["system"], "x86_64-linux${weird}");
     }
 
-    // The daemon the UKI's cmdline names is built from the belmont the lock
-    // declares, rather than from whatever the assembling operator's environment
+    // The daemon the UKI's cmdline names is built from the belmont a revision
+    // holds, rather than from whatever the assembling operator's environment
     // happens to name.
     #[test]
-    fn generic_system_evaluates_the_belmont_its_options_pin() {
-        let rev: protocol::Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
-        let options = Options::default().belmont(&rev).jobs(4).cores(2);
+    fn generic_system_evaluates_the_belmont_a_revision_holds() {
         let expressions = Expressions::open().unwrap();
-        generic(&expressions, &options, "x86_64-linux", &nixpkgs(), TOPLEVEL).unwrap();
+        generic(
+            &expressions,
+            &belmont(),
+            "x86_64-linux",
+            &nixpkgs(),
+            TOPLEVEL,
+        )
+        .unwrap();
 
-        let belmont = args(&expressions)["belmont"].as_str().unwrap().to_owned();
-        assert_eq!(belmont.matches("rev=").count(), 1, "{belmont}");
-        assert!(belmont.ends_with(&format!("rev={rev}")), "{belmont}");
-        assert_eq!(belmont, options.flake().unwrap());
+        let rendered = args(&expressions)["belmont"].as_str().unwrap().to_owned();
+        assert_eq!(rendered.matches("rev=").count(), 1, "{rendered}");
+        assert!(rendered.ends_with(&format!("rev={}", rev())), "{rendered}");
+        assert_eq!(rendered, belmont().to_string());
+    }
+
+    // The belmont a host's composition evaluates is the one its own lock
+    // declares, read off that lock rather than asked of the caller.
+    #[test]
+    fn composition_evaluates_the_belmont_the_lock_declares() {
+        let cluster = crate::fixture::cluster();
+        let lock = crate::fixture::lock(&cluster);
+        let source = Source::new(&lock, &cluster).unwrap();
+
+        let declared = lock.belmont().rev;
+        assert_eq!(source.belmont.matches("rev=").count(), 1, "{source:?}");
+        assert!(
+            source.belmont.ends_with(&format!("rev={declared}")),
+            "{source:?}"
+        );
+        assert_eq!(source.unpinned, nix::source().to_string());
+        assert_eq!(source.tree, cluster.repo().to_string_lossy());
     }
 
     #[test]
     fn uki_attribute_is_the_generic_systems() {
         let expressions = Expressions::open().unwrap();
-        let expr = generic(
-            &expressions,
-            &Options::default(),
-            "x86_64-linux",
-            &nixpkgs(),
-            "uki",
-        )
-        .unwrap();
+        let expr = generic(&expressions, &belmont(), "x86_64-linux", &nixpkgs(), "uki").unwrap();
         assert!(expr.ends_with(".config.system.build.uki"), "{expr}");
         assert!(expr.contains("generic.nix"), "{expr}");
     }

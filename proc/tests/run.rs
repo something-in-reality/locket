@@ -60,49 +60,6 @@ async fn failing_command_carries_its_stderr() {
     assert!(err.to_string().contains("the tool objects"), "{err}");
 }
 
-#[test]
-fn blocking_run_returns_its_stdout() {
-    let out = Command::new("echo")
-        .arg("hello")
-        .output_blocking(Duration::from_secs(30))
-        .expect("run");
-    assert_eq!(String::from_utf8(out).expect("utf-8"), "hello\n");
-}
-
-#[test]
-fn blocking_run_past_its_deadline_is_killed() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let err = Command::new("sh")
-        .args(["-c", "sleep 5; touch marker"])
-        .current_dir(dir.path())
-        .output_blocking(Duration::from_millis(200))
-        .expect_err("the deadline");
-    let Error::Timeout { command, within } = &err else {
-        panic!("expected a deadline refusal, got {err:?}");
-    };
-    assert!(command.starts_with("\"sh\" \"-c\" "), "{command}");
-    assert_eq!(*within, Duration::from_millis(200));
-    assert!(err.to_string().contains("200ms"), "{err}");
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(
-        !dir.path().join("marker").exists(),
-        "the child outlived its deadline"
-    );
-}
-
-// This is how `lock` fetches, from a builder pass that announced the block to
-// the runtime.
-#[tokio::test(flavor = "multi_thread")]
-async fn blocking_run_is_safe_inside_a_runtime() {
-    let out = tokio::task::block_in_place(|| {
-        Command::new("echo")
-            .arg("hello")
-            .output_blocking(Duration::from_secs(30))
-    })
-    .expect("run");
-    assert_eq!(String::from_utf8(out).expect("utf-8"), "hello\n");
-}
-
 #[tokio::test]
 async fn missing_program_reports_that_it_did_not_start() {
     let err = Command::new("belmont-no-such-program")

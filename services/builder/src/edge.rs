@@ -141,14 +141,15 @@ impl Edge for Nix {
     }
 
     fn resolve<'a>(&'a self, rev: &'a Rev) -> BoxFuture<'a, Result<Resolved>> {
-        // The fetch runs nix and the verification walks the tree; both block,
-        // so both are announced to the runtime.
         Box::pin(async move {
+            let clusters = self
+                .remote
+                .fetch(rev)
+                .await
+                .map_err(|e| Error::Fetch(Box::new(e)))?;
+            // The verification walks the tree, which blocks, so it is
+            // announced to the runtime.
             block_in_place(|| {
-                let clusters = self
-                    .remote
-                    .fetch(rev)
-                    .map_err(|e| Error::Fetch(Box::new(e)))?;
                 let cluster = clusters
                     .into_iter()
                     .find(|cluster| cluster.name() == &self.cluster)
@@ -176,18 +177,14 @@ impl Edge for Nix {
     ) -> BoxFuture<'a, Result<Realised>> {
         Box::pin(async move {
             fs_err::create_dir_all(&self.roots)?;
-            let (link, options) =
-                options(&self.roots, host, &at.lock, self.jobs, self.cores, items);
+            let (link, options) = options(&self.roots, host, self.jobs, self.cores, items);
             // Taken before the build so a build that fails part way releases
             // whatever nix did link.
             let root = GcRoot::held(link);
-            let artifact = Category::new(&at.lock, host)?
+            let path = Category::new(&at.lock, host)?
                 .build(&at.lock, &at.cluster, host, &options)
                 .await?;
-            Ok(Realised {
-                path: StorePath::try_from(artifact.path())?,
-                root,
-            })
+            Ok(Realised { path, root })
         })
     }
 
@@ -212,7 +209,6 @@ impl Edge for Nix {
 fn options(
     roots: &Path,
     host: &Name,
-    lock: &Lock,
     jobs: u32,
     cores: u32,
     items: Sender<Item>,
@@ -221,8 +217,7 @@ fn options(
     let options = Options::default()
         .jobs(jobs)
         .cores(cores)
-        .root(link.clone())
-        .belmont(&lock.belmont().rev)
+        .out_link(link.clone())
         .items(items);
     (link, options)
 }
@@ -277,20 +272,15 @@ mod tests {
         name.parse().expect("a host name")
     }
 
-    // nix reads the first `rev` a reference carries and drops the rest, so a
-    // second would evaluate a belmont the lock does not declare.
+    // The out-link nix writes and the root this pass holds come from the one
+    // join, so they cannot drift.
     #[test]
-    fn build_evaluates_the_belmont_the_lock_declares() {
-        let lock = locked();
+    fn a_build_links_its_root_under_the_hosts_name() {
         let roots = Path::new("/var/lib/belmont-builder/roots");
         let (items, _backlog) = channel(1);
-        let (link, options) = options(roots, &host("dev-3"), &lock, 4, 2, items);
+        let (link, _options) = options(roots, &host("dev-3"), 4, 2, items);
 
         assert_eq!(link, roots.join("dev-3"));
-        let rev = &lock.belmont().rev;
-        let flake = options.flake().expect("the reference pins");
-        assert_eq!(flake.matches("rev=").count(), 1, "{flake}");
-        assert!(flake.ends_with(&format!("rev={rev}")), "{flake}");
     }
 
     #[test]

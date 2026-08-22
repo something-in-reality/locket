@@ -39,7 +39,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
     /// nix did not run, or ran and refused.
     #[error(transparent)]
-    Nix(#[from] proc::Error),
+    Nix(#[from] belmont_nix::Error),
     /// The lock does not answer for what is being built.
     #[error(transparent)]
     Lock(#[from] lock::Error),

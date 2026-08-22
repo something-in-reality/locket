@@ -14,10 +14,9 @@ use std::path::{Path, PathBuf};
 
 use fs_err::File;
 use fs_err::os::unix::fs::FileExt;
-use protocol::{Format, Label, Partition, Pool};
+use protocol::{Format, Label, Partition, Pool, StorePath};
 use walkdir::WalkDir;
 
-use crate::Artifact;
 use crate::error::{Error, Result};
 use crate::image::disk::Region;
 
@@ -36,7 +35,7 @@ const SLACK: u64 = 512 << 20;
 /// The file is temporary: assembly copies it into the disk and the disk is
 /// the artifact.
 pub(super) async fn prepare(
-    closure: &Artifact,
+    closure: &StorePath,
     section: &Partition,
 ) -> Result<tempfile::NamedTempFile> {
     if section.format != Format::Ext4 {
@@ -64,7 +63,11 @@ pub(super) async fn prepare(
 ///
 /// The store paths under `nix/store`, the registration that makes them valid to
 /// nix, the pointer naming the toplevel, and the layout's own directories.
-async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u64> {
+///
+/// One query answers what the closure reaches, and the paths it names are
+/// the ones the registration is dumped for, so the store laid here and the
+/// database describing it cannot disagree.
+async fn stage(closure: &StorePath, section: &Partition, root: &Path) -> Result<u64> {
     for dir in &section.make_directories {
         let dir = root.join(dir.trim_start_matches('/'));
         fs_err::create_dir_all(&dir)?;
@@ -72,45 +75,19 @@ async fn stage(closure: &Artifact, section: &Partition, root: &Path) -> Result<u
 
     let store = root.join("nix/store");
     fs_err::create_dir_all(&store)?;
+    let requisites: Vec<StorePath> = belmont_nix::path_info(closure).await?.into_keys().collect();
     let mut bytes = 0;
-    for path in requisites(closure).await? {
-        let name = path
-            .file_name()
-            .ok_or_else(|| Error::realised(format!("{} names no store path", path.display())))?;
-        bytes += copy(&path, &store.join(name))?;
+    for path in &requisites {
+        bytes += copy(&PathBuf::from(path), &store.join(path.base_name()))?;
     }
 
-    let registration = registration(closure).await?;
+    let registration = belmont_nix::dump_db(&requisites).await?;
     bytes += registration.len() as u64;
     fs_err::write(root.join(Pool::declared().registration), &registration)?;
 
-    std::os::unix::fs::symlink(closure.path(), root.join(Pool::declared().toplevel))
+    std::os::unix::fs::symlink(PathBuf::from(closure), root.join(Pool::declared().toplevel))
         .map_err(Error::assembly("writing the pointer to the closure"))?;
     Ok(bytes)
-}
-
-/// Returns every store path the closure reaches, the toplevel included.
-async fn requisites(closure: &Artifact) -> Result<Vec<PathBuf>> {
-    let out = proc::Command::new("nix")
-        .args(["path-info", "--recursive"])
-        .arg(closure.path())
-        .output()
-        .await?;
-    let printed = String::from_utf8(out).map_err(|_| {
-        Error::realised("expected store paths from `nix path-info`, found no UTF-8")
-    })?;
-    Ok(printed.split_whitespace().map(PathBuf::from).collect())
-}
-
-/// Returns the `nix-store --load-db` material for the closure, which the
-/// first switch reads to make the shipped store paths valid.
-async fn registration(closure: &Artifact) -> Result<Vec<u8>> {
-    let paths = requisites(closure).await?;
-    Ok(proc::Command::new("nix-store")
-        .arg("--dump-db")
-        .args(&paths)
-        .output()
-        .await?)
 }
 
 /// Formats `file` as ext4 populated from `root`.
@@ -123,7 +100,8 @@ async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
         .arg(root)
         .arg(file)
         .output()
-        .await?;
+        .await
+        .map_err(Error::assembly("formatting the pool"))?;
     Ok(())
 }
 

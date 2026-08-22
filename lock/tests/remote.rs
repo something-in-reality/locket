@@ -120,10 +120,10 @@ fn url_naming_no_repository_is_refused() {
 }
 
 // Each cluster verifies through the same call a working tree takes.
-#[test]
-fn fetched_revision_is_the_clusters_it_declares() {
+#[tokio::test]
+async fn fetched_revision_is_the_clusters_it_declares() {
     let (_dir, remote, rev) = fixture_remote();
-    let clusters = remote.fetch(&rev).expect("the revision's clusters");
+    let clusters = remote.fetch(&rev).await.expect("the revision's clusters");
     let names: Vec<String> = clusters.iter().map(|c| c.name().to_string()).collect();
     assert_eq!(names, ["dev"]);
 
@@ -133,12 +133,13 @@ fn fetched_revision_is_the_clusters_it_declares() {
     assert!(lock.digest(&host).is_ok());
 }
 
-#[test]
-fn revision_the_remote_does_not_hold_is_refused() {
+#[tokio::test]
+async fn revision_the_remote_does_not_hold_is_refused() {
     let (_dir, remote, _rev) = fixture_remote();
     let absent: Rev = "0".repeat(40).parse().expect("a revision");
     let err = remote
         .fetch(&absent)
+        .await
         .expect_err("no such revision")
         .to_string();
     assert!(err.contains("\"flake\" \"prefetch\""), "{err}");

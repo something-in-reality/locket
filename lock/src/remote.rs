@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use belmont_nix::FlakeRef;
 use gix::protocol::transport::client::TransportWithoutIO;
 use gix::protocol::transport::client::blocking_io::{connect, http};
-use serde::Deserialize;
 
 use crate::Cluster;
 use crate::error::{Error, Result};
@@ -38,9 +38,6 @@ const PREFETCH: Duration = Duration::from_mins(10);
 
 /// The agent belmont identifies itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
-
-/// The scheme the nix fetcher reads a git url under.
-const GIT: &str = "git+";
 
 /// A data repo, by url. Every read of a revision goes through one, and the
 /// url is the whole of what it holds.
@@ -132,32 +129,18 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// [`Error::Nix`] when the fetcher does not run or refuses the revision,
-    /// [`Error::Json`] when it prints something else, and whatever
-    /// [`Cluster::all`] refuses with over the fetched tree.
-    pub fn fetch(&self, rev: &Rev) -> Result<Vec<Cluster>> {
-        Cluster::all(&self.prefetch(rev)?)
-    }
-
-    /// Fetches the revision's tree into the nix store.
-    // TODO: this verb belongs in `belmont-nix` beside the others, held out
-    // until the ruling on where a flake reference's revision lives: a
-    // `FlakeRef` carrying one would put `lock::Rev` under a crate `lock`
-    // depends on.
-    fn prefetch(&self, rev: &Rev) -> Result<PathBuf> {
-        /// What `nix flake prefetch --json` prints of the tree it fetched.
-        #[derive(Debug, Deserialize)]
-        struct Prefetched {
-            #[serde(rename = "storePath")]
-            store_path: PathBuf,
-        }
-
-        let flakeref = format!("{GIT}{}?rev={rev}", self.url);
-        let printed = proc::Command::new("nix")
-            .args(["flake", "prefetch", "--json", &flakeref])
-            .output_blocking(PREFETCH)?;
-        let prefetched: Prefetched = serde_json::from_slice(&printed)?;
-        Ok(prefetched.store_path)
+    /// [`Error::Remote`] when the fetcher does not answer inside its
+    /// deadline, [`Error::Nix`] when it does not run or refuses the revision,
+    /// and whatever [`Cluster::all`] refuses with over the fetched tree.
+    pub async fn fetch(&self, rev: &Rev) -> Result<Vec<Cluster>> {
+        let flake = FlakeRef::git(&self.url).pinned(rev)?;
+        let tree = tokio::time::timeout(PREFETCH, belmont_nix::prefetch(&flake))
+            .await
+            .map_err(|_| Error::Remote {
+                url: self.url.clone(),
+                source: format!("the fetcher did not finish within {PREFETCH:?}").into(),
+            })??;
+        Cluster::all(&PathBuf::from(&tree))
     }
 }
 

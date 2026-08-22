@@ -5,8 +5,8 @@
 //! carries. The host's own configuration arrives by converging.
 //!
 //! The nix expressions ship embedded in the binary: nix receives a rendered
-//! [`lock::Input`] and reads neither the lock nor the tree, and every
-//! invocation goes out through [`proc::Command`].
+//! [`lock::Input`] and reads neither the lock nor the tree, and every run of
+//! nix goes out through `belmont-nix`.
 //!
 //! # Examples
 //!
@@ -16,10 +16,10 @@
 //! use lock::{Cluster, Lock};
 //!
 //! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> build::Result<()> {
-//! let artifact = Category::new(lock, host)?
+//! let toplevel = Category::new(lock, host)?
 //!     .build(lock, cluster, host, &Options::default())
 //!     .await?;
-//! println!("{}", artifact.path().display());
+//! println!("{toplevel}");
 //! # Ok(())
 //! # }
 //! ```
@@ -31,21 +31,23 @@ mod nix;
 mod nixos;
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
 
 use identity::Name;
 use lock::{Cluster, Lock};
+use protocol::StorePath;
 
+/// How a build runs: the boundary's own knobs, since a build is one
+/// `nix build`.
+pub use belmont_nix::Options;
 pub use embedded::Embedded;
 pub use error::{Error, Result};
 pub use image::{Image, Parts, Uki};
-pub use nix::Options;
 pub use nixos::{Closure, Nixos};
 
 /// What a host is built into.
 ///
 /// Each category composes its own kind of subject, and every one of them
-/// answers with an [`Artifact`].
+/// answers with the store path nix realised.
 pub trait Build {
     /// Builds `host` of `cluster` as `lock` declares it, under `options`.
     fn build(
@@ -54,7 +56,7 @@ pub trait Build {
         cluster: &Cluster,
         host: &Name,
         options: &Options,
-    ) -> impl Future<Output = Result<Artifact>> + Send;
+    ) -> impl Future<Output = Result<StorePath>> + Send;
 }
 
 /// The host category a host is built through, read off the lock's own
@@ -99,7 +101,7 @@ impl Build for Category {
         cluster: &Cluster,
         host: &Name,
         options: &Options,
-    ) -> Result<Artifact> {
+    ) -> Result<StorePath> {
         match self {
             Category::Nixos => Nixos.build(lock, cluster, host, options).await,
             Category::Embedded => Embedded.build(lock, cluster, host, options).await,
@@ -127,25 +129,6 @@ mod tests {
         let typo: Name = "dev-33".parse().unwrap();
         let err = Category::new(&lock, &typo).unwrap_err().to_string();
         assert!(err.contains("declares no host `dev-33`"), "{err}");
-    }
-}
-
-/// A realised artifact: the store path nix produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Artifact {
-    path: PathBuf,
-}
-
-impl Artifact {
-    /// Returns the artifact nix realised at `path`.
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Artifact { path }
-    }
-
-    /// Returns the store path nix realised.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 
