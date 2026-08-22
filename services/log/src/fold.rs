@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 use futures_util::StreamExt;
@@ -16,6 +17,7 @@ use futures_util::future::poll_immediate;
 use futures_util::stream::select_all;
 use protocol::{Payload, Topic};
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::client::Encoded;
@@ -369,13 +371,47 @@ impl<S> Fold<S> {
 /// store path. One partition totally orders a topic, so the offset decides and any
 /// delivery order folds to one value.
 ///
-/// The record is kept whole, so a state that reads publication time reads
-/// [`Record::published`] rather than a copy of it carried in the payload.
+/// The record is kept whole, so a state that compares publication time reads
+/// [`Record::published`] rather than a copy of it carried in the payload, and
+/// beside it the moment this reader first observed the record, which is what
+/// every wait is measured from.
 ///
 /// Every record it holds is one the log handed over, at the offset the broker
 /// assigned it, so there is one kind of record here and one rule over it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Latest<T>(Option<Record<T>>);
+#[derive(Clone, Debug)]
+pub struct Latest<T>(Option<Newest<T>>);
+
+/// The newest record for a value, and when this reader first read it.
+#[derive(Clone, Debug)]
+struct Newest<T> {
+    /// The record the log handed over.
+    record: Record<T>,
+    /// The runtime's monotonic clock at the moment this reader first read the
+    /// record: the origin every wait over this value runs from, and the same
+    /// clock every pace in the workspace is measured on.
+    observed: Instant,
+}
+
+impl<T> Newest<T> {
+    /// Returns `record` as the newest, observed now.
+    fn read(record: Record<T>) -> Self {
+        Newest {
+            record,
+            observed: Instant::now(),
+        }
+    }
+}
+
+/// Equal when the log decided them equal: the observation origin is this
+/// reader's own and is no part of what the log says.
+impl<T: PartialEq> PartialEq for Latest<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(|newest| &newest.record)
+            == other.0.as_ref().map(|newest| &newest.record)
+    }
+}
+
+impl<T: Eq> Eq for Latest<T> {}
 
 impl<T> Default for Latest<T> {
     fn default() -> Self {
@@ -387,27 +423,38 @@ impl<T> Latest<T> {
     /// Folds one record in.
     ///
     /// The record at the highest offset wins, and one redelivered at the
-    /// offset it already stands at folds to itself.
+    /// offset it already stands at folds to itself, origin included: a
+    /// redelivery is the record already held, so it cannot restart a wait.
     pub fn observe(&mut self, record: Record<T>) {
-        if self
-            .0
-            .as_ref()
-            .is_none_or(|have| record.offset >= have.offset)
-        {
-            self.0 = Some(record);
+        match &mut self.0 {
+            Some(newest) if record.offset > newest.record.offset => {
+                *newest = Newest::read(record);
+            }
+            Some(_) => {}
+            None => self.0 = Some(Newest::read(record)),
         }
     }
 
     /// Returns the newest value, absent while the log holds no record for
     /// it.
     pub fn get(&self) -> Option<&T> {
-        Some(&self.0.as_ref()?.payload)
+        Some(&self.0.as_ref()?.record.payload)
     }
 
-    /// Returns the newest record's publication time, which a state measures a
-    /// wait from.
+    /// Returns the newest record's publication time, which a state compares
+    /// against another record's.
     pub fn published(&self) -> Option<Published> {
-        Some(self.0.as_ref()?.published)
+        Some(self.0.as_ref()?.record.published)
+    }
+
+    /// Returns how long since this reader first observed the newest record.
+    ///
+    /// The one quantity a wait is measured against: a monotonic duration this
+    /// reader owns, never a broker instant subtracted from a host one. A
+    /// reader that restarts observes afresh, which lengthens every wait it
+    /// holds.
+    pub fn elapsed(&self) -> Option<Duration> {
+        Some(self.0.as_ref()?.observed.elapsed())
     }
 }
 
@@ -427,7 +474,7 @@ mod tests {
 
     use identity::EndpointId;
     use prost::Message;
-    use protocol::{Deploy, Event, Hash, PathInfo, Rev, StorePath, content_type, output};
+    use protocol::{Deploy, Event, Hash, PathInfo, Rev, StorePath, content_type};
 
     use super::*;
     use crate::fixture;
@@ -645,14 +692,6 @@ mod tests {
         log.publish_all(&[deploy(1, 1), deploy(2, 1)])
             .await
             .unwrap();
-        // A topic the fold does not read, so replaying it would be a bug.
-        log.publish_all([&protocol::Output {
-            digest: Hash::from([1; 32]),
-            kind: output::Kind::End,
-        }])
-        .await
-        .unwrap();
-
         let (paths, deployed) = Fold::new((Vec::new(), Vec::new()))
             .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
                 paths.push(record.payload.store_hash().to_string());

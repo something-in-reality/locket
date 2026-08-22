@@ -120,6 +120,42 @@ async fn mark(
     gc::mark(&open(broker).await, retention.window()).await
 }
 
+// A run that died part way is not a value: the ingest answers with the run's
+// own refusal, nothing stands under the address the whole run would have had,
+// and no tag stands over the bytes that did arrive, so the sweep collects
+// them. Every byte this store holds enters through the one verb, so this is
+// the property a closure's nars and a build's transcript both rest on, and it
+// is the dependency's behaviour, so it is pinned here rather than assumed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_ends_on_a_refusal_is_refused_and_leaves_no_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    // The sweep never fires inside this test, so the way to the log is never
+    // dialed.
+    let dial = Arc::new(Scratch(SocketAddr::from((Ipv4Addr::LOCALHOST, 1))));
+    let store = Store::open(dir.path(), Policy::new(dial, Retention::Rooted))
+        .await
+        .unwrap();
+    let (arrived, rest) = (b"partial".as_slice(), b" and the rest".as_slice());
+
+    let torn = store
+        .add_stream(futures_util::stream::iter([
+            Ok(bytes::Bytes::from_static(b"partial")),
+            Err(std::io::Error::other("the tool objects")),
+        ]))
+        .await;
+
+    let refusal = torn
+        .expect_err("a torn stream answered with a blob")
+        .to_string();
+    assert!(refusal.contains("the tool objects"), "{refusal}");
+    let whole: Vec<u8> = [arrived, rest].concat();
+    assert!(!store.blobs.blobs().has(Hash::new(&whole)).await.unwrap());
+    assert_eq!(
+        futures_util::StreamExt::count(store.blobs.tags().list().await.unwrap()).await,
+        0
+    );
+}
+
 // Returns the store path the store hash `store_hash` names.
 fn path(store_hash: &str) -> StorePath {
     format!("/nix/store/{store_hash}-hello-1.0")

@@ -48,6 +48,10 @@ in
   # re-derives what it lost and the builder republishes on its next poll.
   # `PathInfo.blob` moving from field 8 to field 9 is such a break: the log
   # this belmont reads must have been wiped since the belmont before it.
+  #
+  # The `output` topic is retired. Nothing creates it and nothing reads it, so
+  # a broker that predates this belmont holds it with its records and its disk
+  # until the same wipe reclaims them.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
   # The broker's account, generated at start. Its own unit, because systemd

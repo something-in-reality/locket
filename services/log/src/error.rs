@@ -47,12 +47,6 @@ pub enum Error {
         /// The variable the broker's unit writes.
         name: &'static str,
     },
-    /// This host's clock does not read as microseconds since the epoch.
-    #[error("expected a clock reading inside the microsecond epoch, found {found:?}")]
-    Clock {
-        /// What the clock read.
-        found: std::time::SystemTime,
-    },
     /// The broker holds a topic under a configuration other than the one
     /// this belmont creates.
     ///

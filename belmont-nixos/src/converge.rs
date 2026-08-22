@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Latest, Log, Position, Published, Record};
+use belmont_log::{Fold, Latest, Log, Position, Record};
 use identity::EndpointId;
 use protocol::{Deploy, Event, Hash, Status, Topology, status::Outcome};
 use tracing::{info, warn};
@@ -28,11 +28,10 @@ use crate::switch::{Switch, SwitchStatus};
 const TICK: Duration = Duration::from_mins(5);
 
 /// The wait before a failed switch is attempted again, measured from the
-/// failure record's own publication time.
+/// moment this host's fold first read the failure record.
 ///
 /// The pace's own value: a failed switch is attempted again no sooner than a
-/// paced wake reaches it, derived from the log rather than from which wake ran
-/// the pass.
+/// paced wake reaches it, rather than on whichever wake ran the pass.
 const RETRY: Duration = TICK;
 
 /// The state the fold writes and the passes beside it read.
@@ -150,12 +149,11 @@ impl State {
 
     /// Returns whether a failed switch is due another attempt.
     ///
-    /// Measured from this host's newest Status, which in the branch that reads
-    /// it is the failure itself.
-    fn retry(&self, now: Published) -> bool {
-        self.status
-            .published()
-            .is_none_or(|failed| now >= failed + RETRY)
+    /// Measured on this host's own monotonic clock from the moment its fold
+    /// first read the newest Status, which in the branch that reads it is the
+    /// failure itself.
+    fn retry(&self) -> bool {
+        self.status.elapsed().is_none_or(|since| since >= RETRY)
     }
 }
 
@@ -237,7 +235,6 @@ async fn pass<S: Switch>(
     publisher: &Log,
     addresses: &TopologyWatch,
 ) -> Result<()> {
-    let now = Published::now()?;
     // The topology is carried in each Deploy and written through before any
     // switch work, so the addresses are current even while a deploy is
     // mid-flight.
@@ -296,7 +293,7 @@ async fn pass<S: Switch>(
         publish_status(state, at, &deploy, Outcome::Failed, detail, publisher).await?;
         // The wait runs from the failure's own record, so a busy log cannot
         // retry an attempt without delay.
-        let due = state.read().expect("this host's state").retry(now);
+        let due = state.read().expect("this host's state").retry();
         if due {
             info!(store_path = %deploy.store_path, "retrying the failed switch");
             switch.start(closure).await?;
@@ -360,7 +357,7 @@ async fn publish_status(
 mod tests {
     use std::sync::Mutex;
 
-    use belmont_log::fixture;
+    use belmont_log::{Published, fixture};
     use protocol::{Digest, Rev, StorePath};
 
     use super::*;
@@ -657,10 +654,29 @@ mod tests {
         assert_eq!(seen[1].outcome, Outcome::Switched);
     }
 
+    // The wait runs on this host's own monotonic clock from the moment its
+    // fold read the failure, so a reading of any wall clock — a suspended VM,
+    // an NTP step, a dead RTC — moves neither direction of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_switch_waits_out_the_status_it_read() {
+        let mut state = State::new(endpoint(b'a'));
+
+        // No status at all: nothing has been attempted, so nothing is paced.
+        assert!(state.retry());
+
+        state.status(status(b'a', 2, Outcome::Failed), envelope(1));
+        assert!(!state.retry());
+
+        tokio::time::advance(RETRY / 2).await;
+        assert!(!state.retry());
+        tokio::time::advance(RETRY / 2).await;
+        assert!(state.retry());
+    }
+
     // The retry keys on the failure's own record, so the records other hosts
     // publish cannot retry the attempt without delay.
     #[tokio::test(flavor = "multi_thread")]
-    async fn failure_is_published_and_retried_once_its_record_is_older_than_the_wait() {
+    async fn failure_is_published_once_and_not_retried_inside_the_wait() {
         let broker = fixture::Broker::start();
         let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
@@ -690,25 +706,21 @@ mod tests {
         );
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
 
-        // The same failure, its record now older than the wait: the switch is
-        // attempted again and nothing is republished.
+        // A redelivery of the same failure is the record already held, so it
+        // neither republishes nor restarts the wait.
         observed(
             &state,
             Status {
                 detail: "belmont-switch-2.service: result=exit-code status=1".into(),
                 ..status(b'a', 2, Outcome::Failed)
             },
-            Record {
-                offset: u64::MAX,
-                published: Published::micros(0),
-                payload: (),
-            },
+            envelope(1),
         );
         pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await.len(), 1);
-        assert_eq!(*switch.started.lock().unwrap(), [toplevel(2)]);
+        assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
     }
 
     // Acting is prompt and only retries are paced, so a fresh instruction

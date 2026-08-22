@@ -59,10 +59,9 @@ impl Error {
 
 /// A refusal and its causes, rendered for a wire field.
 ///
-/// Two fields the log carries hold a rendered error: `Refusal.detail`, and
-/// the words a build's own refusal puts on the `Output` topic. This is the
-/// one spelling of that rendering, and it lives here because the wire is this
-/// crate's. Everywhere else a refusal reaches `tracing` as a
+/// `Refusal.detail` holds one, and so does the transcript a build's own
+/// refusal is the whole of. This is the one spelling of that rendering, and it
+/// lives here because the wire is this crate's. Everywhere else a refusal reaches `tracing` as a
 /// `&dyn std::error::Error`, which walks the same chain into a structured
 /// field.
 ///

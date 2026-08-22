@@ -52,16 +52,12 @@ impl Index {
     /// Returns the closures this host must hold: the hash sequence the newest
     /// Deploy per host names.
     ///
-    /// The fetch list's reader, and it takes no clock: publication time alone
-    /// decides which deploy per host is the newest. A closure the walk could
-    /// not finish is fetched all the same, because what names it is the
+    /// The fetch list's reader, and no window enters it: publication time
+    /// alone decides which deploy per host is the newest. A closure the walk
+    /// could not finish is fetched all the same, because what names it is the
     /// `Deploy` and not the path infos below it.
     pub(crate) fn rooted(&self) -> BTreeSet<Hash> {
-        self.ask(|state| {
-            state
-                .reached(Duration::ZERO, Published::micros(u64::MAX))
-                .rooted
-        })
+        self.ask(|state| state.reached(Duration::ZERO, state.newest).rooted)
     }
 
     /// Returns what must live once the mark reaches its fixpoint, and the
@@ -70,8 +66,8 @@ impl Index {
     /// The sweep's reader. A rooting deploy the walk could not finish leaves
     /// store paths the running generation needs outside the kept set, and a
     /// sweep on that mark deletes bytes no host can fetch back.
-    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Live, Vec<Held>> {
-        self.ask(|state| state.liveness(grace, now))
+    pub(crate) fn liveness(&self, grace: Duration) -> Result<Live, Vec<Held>> {
+        self.ask(|state| state.liveness(grace, state.newest))
     }
 }
 
@@ -85,6 +81,14 @@ const CONSUMER: &str = "object";
 /// every deploy per host.
 #[derive(Debug, Default, PartialEq)]
 struct State {
+    /// The newest publication time this read has observed, across both topics:
+    /// the log's own clock.
+    ///
+    /// Every window is measured against it, so no host clock enters a decision
+    /// here and a suspended VM, a dead RTC or an NTP step moves nothing. It is
+    /// a lower bound on the broker's own now, so a window it decides is long
+    /// rather than short.
+    newest: Published,
     /// The path-info topic by store hash, newest record per hash.
     path_infos: HashMap<Digest, Latest<PathInfo>>,
     /// Every Deploy per host endpoint, keyed by log offset.
@@ -92,6 +96,12 @@ struct State {
     /// The newest roots, and the rest are supersession history the grace window
     /// reads.
     deploys: BTreeMap<EndpointId, BTreeMap<u64, Record<Generation>>>,
+    /// The blob the newest attempt per host recorded its transcript in.
+    ///
+    /// A build's words are a value, addressed by the attempt that produced
+    /// them: the newest attempt roots its transcript and a superseded one
+    /// releases it. Absent where the store did not take the words.
+    transcripts: BTreeMap<EndpointId, Latest<Option<Hash>>>,
 }
 
 /// One host's generation, as a Deploy names it: the toplevel the closure is
@@ -160,6 +170,12 @@ impl std::fmt::Display for Held {
 }
 
 impl State {
+    /// Folds one record's publication time in: the newest the log has handed
+    /// this read, which is the instant every window is measured against.
+    fn advance(&mut self, published: Published) {
+        self.newest = self.newest.max(published);
+    }
+
     /// Folds one path info in, keyed by its own store path's digest: the newest
     /// wins whole.
     ///
@@ -172,6 +188,17 @@ impl State {
             .entry(*record.payload.store_hash())
             .or_default()
             .observe(record);
+    }
+
+    /// Folds one attempt's transcript in, keyed by the host it built.
+    ///
+    /// The offset totally orders a host's attempts on the one event topic, so
+    /// insertion order cannot matter.
+    fn attempt(&mut self, endpoint: EndpointId, transcript: Record<Option<Hash>>) {
+        self.transcripts
+            .entry(endpoint)
+            .or_default()
+            .observe(transcript);
     }
 
     /// Folds one deploy in, keyed by the endpoint it names.
@@ -213,9 +240,9 @@ impl State {
     ///
     /// A superseded closure is kept until `grace` after the publication time of
     /// the deploy that superseded it; a never-deployed path until `grace` after
-    /// its newest publication. Every comparison is publication time against
-    /// publication time; `now` enters only to ask "has grace elapsed", the
-    /// caller's one honest clock read.
+    /// its newest publication. `now` is the log's own newest instant, so every
+    /// comparison here is publication time against publication time and no
+    /// clock but the broker's decides anything.
     fn mark(&self, grace: Duration, now: Published) -> (Live, Vec<Held>) {
         let mut live = Live::default();
         let mut rooting = Vec::new();
@@ -248,6 +275,14 @@ impl State {
                 .filter(|latest| latest.published().is_some_and(|at| at + grace > now))
                 .filter_map(Latest::get)
                 .map(blob),
+        );
+        // The newest attempt per host keeps its transcript, under every
+        // window: the record naming it is what roots it, which is the rule the
+        // closures follow.
+        live.keep.extend(
+            self.transcripts
+                .values()
+                .filter_map(|latest| latest.get().copied().flatten()),
         );
         (live, rooting)
     }
@@ -306,9 +341,10 @@ fn reduce(index: Index) -> Fold<Index> {
     Fold::new(index)
         .on::<Event>(|index: &mut Index, record| {
             let (envelope, event) = record.into_parts();
-            match event {
-                Event::Deploy(deploy) => index.fold(|state| {
-                    state.deploy(
+            index.fold(|state| {
+                state.advance(envelope.published);
+                match event {
+                    Event::Deploy(deploy) => state.deploy(
                         deploy.endpoint,
                         Record::from_parts(
                             envelope,
@@ -317,13 +353,23 @@ fn reduce(index: Index) -> Fold<Index> {
                                 closure: Hash::from(*deploy.closure.as_bytes()),
                             },
                         ),
-                    );
-                }),
-                Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
-            }
+                    ),
+                    Event::Build(build) => state.attempt(
+                        build.endpoint,
+                        Record::from_parts(
+                            envelope,
+                            build.transcript.map(|blob| Hash::from(*blob.as_bytes())),
+                        ),
+                    ),
+                    Event::Head(_) | Event::Status(_) | Event::Refusal(_) => {}
+                }
+            });
         })
         .on::<PathInfo>(|index: &mut Index, record| {
-            index.fold(|state| state.observe(record));
+            index.fold(|state| {
+                state.advance(record.published);
+                state.observe(record);
+            });
         })
 }
 
@@ -377,6 +423,12 @@ mod tests {
         Hash::from([n | 0x80; 32])
     }
 
+    // The blob one attempt's transcript lives in, distinct from every member
+    // blob and every hash sequence.
+    fn transcript(n: u8) -> Hash {
+        Hash::from([n | 0x40; 32])
+    }
+
     fn path_info(n: u8, refs: &[u8]) -> PathInfo {
         PathInfo {
             store_path: path(n),
@@ -417,6 +469,24 @@ mod tests {
                     store_path,
                     closure,
                 },
+            },
+        );
+    }
+
+    // Folds one attempt's transcript in, as the reduce does.
+    fn attempt(
+        state: &mut State,
+        endpoint: EndpointId,
+        transcript: Option<Hash>,
+        offset: u64,
+        ts: u64,
+    ) {
+        state.attempt(
+            endpoint,
+            Record {
+                offset,
+                published: Published::micros(ts),
+                payload: transcript,
             },
         );
     }
@@ -588,6 +658,69 @@ mod tests {
         );
     }
 
+    // Returns the index `state` is, as the readers below take it.
+    fn index(state: State) -> Index {
+        Index(Arc::new(RwLock::new(state)))
+    }
+
+    // The window runs on the log's own clock: the newest publication time the
+    // read observed, and nothing else. An object host reads no clock, so a VM
+    // resuming from suspend, an NTP step forward or a dead RTC moves no window
+    // and collapses none — the state that would delete a closure another host
+    // is mid-fetch on is unreachable rather than documented.
+    #[test]
+    fn the_window_runs_on_the_logs_clock_and_no_host_clock_enters_it() {
+        let folded = || {
+            let mut state = State::default();
+            observe(&mut state, path_info(1, &[]), 0, 100);
+            observe(&mut state, path_info(5, &[]), 1, 100);
+            deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 1_000);
+            deploy(&mut state, endpoint(b'a'), path(5), sequence(5), 1, 2_000);
+            state
+        };
+
+        // The supersession is the newest record the log holds, so the closure
+        // it superseded has its whole window ahead of it.
+        let mut state = folded();
+        state.advance(at(2_000));
+        let live = index(state).liveness(GRACE).expect("every closure walked");
+        assert!(live.keep.contains(&sequence(1)));
+        assert_eq!(index(folded()).rooted(), BTreeSet::from([sequence(5)]));
+
+        // The log moves past the window, and only then does it leave.
+        let mut state = folded();
+        state.advance(at(2_001) + GRACE);
+        let live = index(state).liveness(GRACE).expect("every closure walked");
+        assert!(!live.keep.contains(&sequence(1)));
+        assert!(live.keep.contains(&sequence(5)));
+    }
+
+    // A build's words are a value the attempt that produced them names, so
+    // the newest attempt per host roots its transcript under every window and
+    // a superseded one releases it.
+    #[test]
+    fn the_newest_attempt_per_host_keeps_its_transcript() {
+        let mut state = State::default();
+        attempt(&mut state, endpoint(b'a'), Some(transcript(1)), 0, 100);
+        attempt(&mut state, endpoint(b'b'), Some(transcript(2)), 1, 100);
+
+        // No window at all, which is every host's rule.
+        let live = state.reached(Duration::ZERO, at(200));
+        assert_eq!(kept(&live), BTreeSet::from([transcript(1), transcript(2)]));
+
+        // A newer attempt for one host supersedes that host's transcript
+        // whole, and leaves the other's alone.
+        attempt(&mut state, endpoint(b'a'), Some(transcript(3)), 2, 300);
+        let live = state.reached(GRACE, at(400));
+        assert_eq!(kept(&live), BTreeSet::from([transcript(3), transcript(2)]));
+
+        // An attempt whose words the store did not take names nothing, and
+        // releases what the attempt before it named.
+        attempt(&mut state, endpoint(b'a'), None, 3, 500);
+        let live = state.reached(GRACE, at(600));
+        assert_eq!(kept(&live), BTreeSet::from([transcript(2)]));
+    }
+
     #[test]
     fn never_deployed_path_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
@@ -623,6 +756,7 @@ mod tests {
         enum Ev {
             PathInfo(PathInfo, u64, u64),
             Deploy(EndpointId, StorePath, Hash, u64, u64),
+            Attempt(EndpointId, Option<Hash>, u64, u64),
         }
         let published = |n: u8, ingest: &str| PathInfo {
             signatures: vec![format!("{ingest}:{n}")],
@@ -637,6 +771,9 @@ mod tests {
                 Ev::Deploy(endpoint(b'a'), path(1), sequence(1), 0, 1000),
                 Ev::Deploy(endpoint(b'a'), path(3), sequence(3), 1, 2000),
                 Ev::Deploy(endpoint(b'b'), path(5), sequence(5), 2, 3000),
+                Ev::Attempt(endpoint(b'a'), Some(transcript(1)), 3, 1000),
+                Ev::Attempt(endpoint(b'a'), Some(transcript(3)), 4, 2000),
+                Ev::Attempt(endpoint(b'b'), None, 5, 3000),
             ])
             .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
@@ -645,6 +782,9 @@ mod tests {
             }
             Ev::Deploy(endpoint, store_path, closure, offset, ts) => {
                 deploy(state, *endpoint, store_path.clone(), *closure, *offset, *ts);
+            }
+            Ev::Attempt(endpoint, transcript, offset, ts) => {
+                attempt(state, *endpoint, *transcript, *offset, *ts);
             }
         };
 

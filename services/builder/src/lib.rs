@@ -68,10 +68,10 @@ const CONSUMER: &str = "builder";
 /// writes is work for it and the pace is the whole of its wake.
 const POLL: Duration = Duration::from_secs(30);
 
-/// How many of a build's items may be waiting to be published.
+/// How many of a build's items may be waiting to enter its transcript.
 ///
-/// The channel is what holds the build to the log's pace: full, the run's own
-/// pipe applies the backpressure, and nothing is dropped.
+/// The channel is what holds the build to the store's pace: full, the run's
+/// own pipe applies the backpressure, and nothing is dropped.
 const BACKLOG: usize = 256;
 
 /// What the daemon's builder section states, and where this host keeps what

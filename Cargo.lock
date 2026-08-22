@@ -709,6 +709,7 @@ version = "0.25.0"
 dependencies = [
  "belmont-log",
  "build",
+ "bytes",
  "fs-err",
  "futures-util",
  "identity",
@@ -5031,6 +5032,7 @@ version = "0.25.0"
 dependencies = [
  "belmont-log",
  "belmont-nix",
+ "bytes",
  "futures-util",
  "hex",
  "http-body-util",

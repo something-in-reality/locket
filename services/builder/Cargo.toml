@@ -9,6 +9,8 @@ workspace = true
 [dependencies]
 belmont-log = { path = "../log" }
 build.workspace = true
+# The chunk a build's words reach the blob store as.
+bytes.workspace = true
 # The path an `io::Error` drops, folded back in where the root is released.
 fs-err.workspace = true
 # The edge is one boxed trait, so its methods answer with boxed futures.
@@ -30,3 +32,6 @@ tracing.workspace = true
 belmont-log = { path = "../log", features = ["fixture"] }
 object = { path = "../object", features = ["fixture"] }
 tempfile.workspace = true
+# `start_paused`: the runtime's own clock, which is what a monotonic wait is
+# measured on, moved by a test rather than waited out.
+tokio = { workspace = true, features = ["test-util"] }
