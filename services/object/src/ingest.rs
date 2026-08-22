@@ -22,6 +22,11 @@ use crate::error::Result;
 /// its own schedule. Hold it until the `Deploy` naming [`blob`](Closure::blob)
 /// is on the log: that record is what the mark re-derives the closure from,
 /// and until it lands nothing else keeps the bytes.
+///
+/// The two answers are public fields and the pin is not: a public field is
+/// fine where the type has no path into an invariant-carrying one, and these
+/// two are values a caller publishes. The pin is the invariant, so it is
+/// private and released by dropping the whole.
 #[derive(Debug)]
 pub struct Closure {
     /// The hash sequence over the closure's member blobs, in the order
@@ -37,15 +42,10 @@ impl Closure {
     /// Returns the closure `path_infos` name: one hash sequence over the blobs
     /// they name, in the order they arrive, pinned in `store`.
     ///
-    /// The blobs are already the store's — [`closure`] is the reader that puts
-    /// them there — and something must hold them until this returns, because
-    /// only the sequence protects them afterwards.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take the
-    /// sequence.
-    pub async fn new(store: &Store, path_infos: Vec<PathInfo>) -> Result<Self> {
+    /// The blobs are already the store's — [`Store::ingest`] is the reader
+    /// that puts them there — and something must hold them until this
+    /// returns, because only the sequence protects them afterwards.
+    pub(crate) async fn new(store: &Store, path_infos: Vec<PathInfo>) -> Result<Self> {
         let sequence: HashSeq = path_infos
             .iter()
             .map(|info| Hash::from(*info.blob.as_bytes()))
@@ -66,72 +66,82 @@ impl Closure {
     }
 }
 
-/// Ingests `toplevel`'s closure and returns it as one object.
-///
-/// The narinfo is always the fresh `nix path-info` one, so a record states what
-/// this store just read rather than what an earlier ingest recorded. What the
-/// index buys is the dump: a store path's NAR is a function of the path, so a
-/// blob this store already holds under the indexed ref is the same bytes.
-///
-/// A NAR is never whole in memory: the dump is a stream and the store takes
-/// it as one, so a truncated run ends on its refusal and leaves no blob and
-/// no tag.
-///
-/// # Panics
-///
-/// Panics if the index lock was poisoned by a panicking fold handler.
-///
-/// # Errors
-///
-/// [`Error::Nix`](crate::Error::Nix) when a query refuses or prints something
-/// this host does not read, and [`Error::Blobs`](crate::Error::Blobs) when the
-/// store does not take a nar.
-pub async fn closure(store: &Store, toplevel: &StorePath) -> Result<Closure> {
-    let paths = belmont_nix::path_info(toplevel).await?;
-    let mut path_infos = Vec::new();
-    // Each member is pinned as it lands and released only once the sequence
-    // naming them all exists, so a sweep cannot take one in between.
-    let mut members = Vec::new();
-    for (store_path, info) in paths {
-        let indexed = store
-            .index
-            .read()
-            .expect("index lock")
-            .blob(store_path.digest());
-        let held = match indexed {
-            Some(blob)
-                if store
-                    .blobs
-                    .blobs()
-                    .has(blob)
-                    .await
-                    .map_err(BlobsError::from)? =>
-            {
-                store
-                    .blobs
-                    .tags()
-                    .temp_tag(blob)
-                    .await
-                    .map_err(BlobsError::from)?
-            }
-            _ => {
-                let nar = belmont_nix::dump(&store_path)?;
-                store.blobs.add_stream(nar).await.temp_tag().await?
-            }
-        };
-        let blob = held.hash();
-        members.push(held);
-        path_infos.push(PathInfo {
-            store_path,
-            nar_hash: info.nar_hash.to_string(),
-            nar_size: info.nar_size,
-            references: info.references,
-            signatures: info.signatures.iter().map(ToString::to_string).collect(),
-            ca: info.ca.map(|ca| ca.to_string()),
-            blob: protocol::Hash::from(*blob.as_bytes()),
-        });
+impl Store {
+    /// Ingests `toplevel`'s closure and returns it as one object.
+    ///
+    /// The narinfo is always the fresh `nix path-info` one, so a record states
+    /// what this store just read rather than what an earlier ingest recorded.
+    /// What the index buys is the dump: a store path's NAR is a function of
+    /// the path, so a blob this store already holds under the indexed ref is
+    /// the same bytes.
+    ///
+    /// A NAR is never whole in memory: the dump is a stream and the store
+    /// takes it as one, so a truncated run ends on its refusal and leaves no
+    /// blob and no tag.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`](crate::Error::Nix) when a query refuses or prints
+    /// something this host does not read, and
+    /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take a
+    /// nar.
+    pub async fn ingest(&self, toplevel: &StorePath) -> Result<Closure> {
+        let paths = belmont_nix::path_info(toplevel).await?;
+        let mut path_infos = Vec::new();
+        // Each member is pinned as it lands and released only once the
+        // sequence naming them all exists, so a sweep cannot take one in
+        // between.
+        let mut members = Vec::new();
+        for (store_path, info) in paths {
+            let held = match self.index.blob(store_path.digest()) {
+                Some(blob)
+                    if self
+                        .blobs
+                        .blobs()
+                        .has(blob)
+                        .await
+                        .map_err(BlobsError::from)? =>
+                {
+                    self.blobs
+                        .tags()
+                        .temp_tag(blob)
+                        .await
+                        .map_err(BlobsError::from)?
+                }
+                _ => {
+                    let nar = belmont_nix::dump(&store_path)?;
+                    self.blobs.add_stream(nar).await.temp_tag().await?
+                }
+            };
+            let blob = held.hash();
+            members.push(held);
+            path_infos.push(PathInfo {
+                store_path,
+                nar_hash: info.nar_hash.to_string(),
+                nar_size: info.nar_size,
+                references: info.references,
+                signatures: info.signatures.iter().map(ToString::to_string).collect(),
+                ca: info.ca.map(|ca| ca.to_string()),
+                blob: protocol::Hash::from(*blob.as_bytes()),
+            });
+        }
+        let closure = Closure::new(self, path_infos).await?;
+        drop(members);
+        Ok(closure)
     }
-    let closure = Closure::new(store, path_infos).await?;
-    drop(members);
-    Ok(closure)
+
+    /// Returns the closure `path_infos` name, pinned in this store: the half
+    /// of [`ingest`](Store::ingest) that does not run nix.
+    ///
+    /// The seam a consumer's tests stand a scripted ingest across, gated so a
+    /// caller of it is visible in a manifest rather than only in a `pub`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take the
+    /// sequence.
+    #[cfg(feature = "fixture")]
+    pub async fn closure(&self, path_infos: Vec<PathInfo>) -> Result<Closure> {
+        Closure::new(self, path_infos).await
+    }
 }

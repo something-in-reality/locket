@@ -12,22 +12,23 @@ use protocol::Topology;
 /// what makes it the blob store's own `ContentDiscovery` through that trait's
 /// blanket impl — the peer set the downloader tries, in declaration order.
 #[derive(Clone, Debug, Default)]
-pub struct Peers {
+pub(crate) struct Peers {
     others: Vec<EndpointId>,
     hosting: bool,
 }
 
 impl Peers {
     /// Returns the object hosts a [`Topology`] names, read against
-    /// `endpoint`.
-    #[must_use]
-    pub fn new(topology: &Topology, endpoint: EndpointId) -> Self {
-        Self::among(topology.object.iter().copied(), endpoint)
+    /// `endpoint`. With none named yet, nobody to ask and no role to run.
+    pub(crate) fn read(topology: Option<&Topology>, endpoint: EndpointId) -> Self {
+        topology.map_or_else(Self::default, |topology| {
+            Self::among(topology.object.iter().copied(), endpoint)
+        })
     }
 
-    /// Returns the same read over an explicit list; [`new`](Peers::new) is
+    /// Returns the same read over an explicit list; [`read`](Peers::read) is
     /// the wire's spelling of it.
-    pub fn among(hosts: impl IntoIterator<Item = EndpointId>, endpoint: EndpointId) -> Self {
+    pub(crate) fn among(hosts: impl IntoIterator<Item = EndpointId>, endpoint: EndpointId) -> Self {
         let mut peers = Self::default();
         for host in hosts {
             if host == endpoint {
@@ -41,17 +42,43 @@ impl Peers {
 
     /// Returns whether this host runs the object service: read from its own
     /// presence in the host list, never a flag of its own.
-    #[must_use]
-    pub fn hosting(&self) -> bool {
+    pub(crate) fn hosting(&self) -> bool {
         self.hosting
     }
 
     /// Returns the hosts to ask, in declaration order.
     ///
     /// Empty, a blob this host lacks is simply one it does not have.
-    #[must_use]
-    pub fn others(&self) -> &[EndpointId] {
+    pub(crate) fn others(&self) -> &[EndpointId] {
         &self.others
+    }
+}
+
+/// The object hosts as the newest `Deploy` names them, read at each moment of
+/// use.
+///
+/// The topology is written through by whoever folds the deploys; this host's
+/// role and the hosts it asks are both derived from it, so a host the
+/// declaration promotes at runtime starts pulling on its next tick and one
+/// demoted stops on the same wake.
+#[derive(Clone, Debug)]
+pub(crate) struct Watch {
+    topology: tokio::sync::watch::Receiver<Option<Topology>>,
+    endpoint: EndpointId,
+}
+
+impl Watch {
+    /// Returns the watch over `topology`, read against `endpoint`.
+    pub(crate) fn new(
+        topology: tokio::sync::watch::Receiver<Option<Topology>>,
+        endpoint: EndpointId,
+    ) -> Self {
+        Self { topology, endpoint }
+    }
+
+    /// Returns the object hosts as they are now.
+    pub(crate) fn peers(&self) -> Peers {
+        Peers::read(self.topology.borrow().as_ref(), self.endpoint)
     }
 }
 
@@ -83,13 +110,18 @@ mod tests {
             log: vec![endpoint(1)],
             object: vec![endpoint(2), endpoint(3)],
         };
-        let peers = Peers::new(&topology, endpoint(3));
+        let peers = Peers::read(Some(&topology), endpoint(3));
         assert!(peers.hosting());
         assert_eq!(peers.others(), [endpoint(2)]);
 
-        let peers = Peers::new(&topology, endpoint(1));
+        let peers = Peers::read(Some(&topology), endpoint(1));
         assert!(!peers.hosting());
         assert_eq!(peers.others().len(), 2);
+
+        // No Deploy names a topology yet: nobody to ask, and no role to run.
+        let peers = Peers::read(None, endpoint(1));
+        assert!(!peers.hosting());
+        assert!(peers.others().is_empty());
     }
 
     // The peer set is what the downloader asks, in the order declared: the

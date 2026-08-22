@@ -14,14 +14,16 @@
 //! # Examples
 //!
 //! ```no_run
-//! use belmont_log::Log;
+//! use std::convert::Infallible;
+//! use std::sync::Arc;
+//!
+//! use belmont_log::Dial;
 //! use builder::{Builder, Config};
 //! use identity::Name;
 //!
-//! # async fn watch(cluster: Name, store: object::Store, events: &Log, publisher: Log)
-//! # -> builder::Result<()> {
-//! let builder = Builder::new(cluster, Config::new("https://example.invalid/infra", 4, 0), store);
-//! builder.follow(events, publisher).await
+//! # async fn watch(cluster: Name, store: object::Store, dial: Arc<dyn Dial>) -> Infallible {
+//! let config = Config::new("https://example.invalid/infra", 4, 0);
+//! Builder::new(cluster, config, store, dial).run().await
 //! # }
 //! ```
 
@@ -30,11 +32,12 @@ mod error;
 mod pass;
 mod state;
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use belmont_log::{Log, Position};
+use belmont_log::{Dial, Log, Position};
 use identity::Name;
 use lock::Remote;
 
@@ -111,50 +114,54 @@ impl Config {
     }
 }
 
-/// The builder: the store its builds land in, and the edge it reaches nix and
-/// the data repo through.
+/// The builder: the edge it reaches nix, the data repo and the blob store
+/// through, and the way it reaches the log.
 ///
 /// Cloning shares both.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Builder {
-    store: object::Store,
     edge: Arc<dyn Edge>,
-}
-
-/// Prints the store: the edge is a boxed trait object, which carries no
-/// `Debug`.
-impl std::fmt::Debug for Builder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Builder")
-            .field("store", &self.store)
-            .finish_non_exhaustive()
-    }
+    dial: Arc<dyn Dial>,
 }
 
 impl Builder {
-    /// Returns the builder for `cluster`, watching the repo `config` names
-    /// and building into `store`.
+    /// Returns the builder for `cluster`, watching the repo `config` names,
+    /// building into `store` and reaching the log through `dial`.
     #[must_use]
-    pub fn new(cluster: Name, config: Config, store: object::Store) -> Self {
+    pub fn new(cluster: Name, config: Config, store: object::Store, dial: Arc<dyn Dial>) -> Self {
         let edge = Nix::new(
             cluster,
             Remote::new(config.repo),
-            store.clone(),
+            store,
             config.state.join(ROOTS),
             config.jobs,
             config.cores,
         );
         Builder {
-            store,
             edge: Arc::new(edge),
+            dial,
         }
     }
 
     /// Returns the builder with `edge` in nix's place. The crate's tests
     /// stand the loop against a scripted one.
     #[cfg(test)]
-    pub(crate) fn with(store: object::Store, edge: Arc<dyn Edge>) -> Self {
-        Builder { store, edge }
+    pub(crate) fn with(edge: Arc<dyn Edge>, dial: Arc<dyn Dial>) -> Self {
+        Builder { edge, dial }
+    }
+
+    /// Watches remote main, forever.
+    ///
+    /// Each round takes two connections of its own — the fold's, and the one
+    /// every record goes out on — and holds them until one dies. A round that
+    /// dies re-derives from a fresh replay, so recovery and steady state are
+    /// the same code.
+    pub async fn run(&self) -> Infallible {
+        belmont_log::rounds(&*self.dial, "builder", |events: Log| async move {
+            let publisher = self.dial.dial().await.map_err(Error::Dial)?;
+            self.follow(&events, publisher).await
+        })
+        .await
     }
 
     /// Folds the event topic from offset zero and runs a pass on the builder's
@@ -173,7 +180,7 @@ impl Builder {
     ///
     /// [`Error::Log`] when the fold's read stops, and whatever a pass refuses
     /// with.
-    pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
+    async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
         let state = Shared::default();
         let fold = state::reduce(state.clone());
         let at = fold.position();

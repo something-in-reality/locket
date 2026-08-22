@@ -497,6 +497,7 @@ dependencies = [
  "belmont-nix",
  "builder",
  "fs-err",
+ "futures-util",
  "identity",
  "iroh",
  "lock",

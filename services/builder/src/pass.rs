@@ -367,8 +367,7 @@ mod tests {
     use belmont_log::{At, Log};
     use futures_util::future::BoxFuture;
     use lock::{Cluster, Lock};
-    use object::ingest::Closure;
-    use object::{Policy, Retention, Store};
+    use object::{Closure, Policy, Retention, Store};
     use proc::Item;
     use protocol::{Digest, PathInfo, StorePath};
     use tokio::sync::mpsc::Sender;
@@ -406,9 +405,10 @@ mod tests {
     //
     // Cloning shares the script, so the test reads what the loop did while
     // the loop is still running.
-    #[derive(Clone)]
+    #[derive(Clone, Debug)]
     struct Fake(std::sync::Arc<Script>);
 
+    #[derive(Debug)]
     struct Script {
         head: Mutex<Rev>,
         // Whether the revision's tree is fetched at all.
@@ -576,15 +576,10 @@ mod tests {
                     ))
                     .into());
                 }
-                // A scripted nar: one blob per toplevel, pinned until the
-                // sequence naming it exists, exactly as the real ingest is.
+                // A scripted nar: one path info per toplevel, and the hash
+                // sequence over it pinned in the store, exactly as the real
+                // ingest leaves a closure.
                 let store = self.0.store.get().expect("the builder's store");
-                let nar = store
-                    .blobs
-                    .add_bytes(toplevel.to_string().into_bytes())
-                    .temp_tag()
-                    .await
-                    .map_err(object::Error::from)?;
                 let path_infos = vec![PathInfo {
                     store_path: toplevel.clone(),
                     nar_hash: "sha256-x".into(),
@@ -592,11 +587,9 @@ mod tests {
                     references: Vec::new(),
                     signatures: Vec::new(),
                     ca: None,
-                    blob: Hash::from(*nar.hash().as_bytes()),
+                    blob: Hash::new(toplevel.to_string().as_bytes()),
                 }];
-                let closure = Closure::new(store, path_infos).await?;
-                drop(nar);
-                Ok(closure)
+                Ok(store.closure(path_infos).await?)
             })
         }
 
@@ -654,17 +647,28 @@ mod tests {
         Log::open(broker.at()).await.expect("the scratch broker")
     }
 
+    // A builder's way to the log: a fresh connection per ask, exactly the
+    // production shape.
+    #[derive(Debug)]
+    struct Scratch(std::net::SocketAddr);
+
+    impl belmont_log::Dial for Scratch {
+        fn dial(&self) -> BoxFuture<'_, Result<Log, Box<dyn std::error::Error + Send + Sync>>> {
+            let addr = self.0;
+            Box::pin(
+                async move { Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?) },
+            )
+        }
+    }
+
     // Returns a builder over a scratch store, with `edge` in nix's place.
     async fn service(broker: &Broker, dir: &Path, edge: Fake) -> Builder {
-        let addr = broker.addr;
-        let dial = object::dial(move || async move {
-            Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?)
-        });
-        let store = Store::open(dir, Policy::new(dial, Retention::Rooted))
+        let dial = std::sync::Arc::new(Scratch(broker.addr));
+        let store = Store::open(dir, Policy::new(dial.clone(), Retention::Rooted))
             .await
             .expect("the blob store");
-        edge.holds(store.clone());
-        Builder::with(store, std::sync::Arc::new(edge))
+        edge.holds(store);
+        Builder::with(std::sync::Arc::new(edge), dial)
     }
 
     // The events the log carries, split by message type: the one place the sum

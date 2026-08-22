@@ -9,7 +9,7 @@ use build::{Build, Category, Options};
 use futures_util::future::BoxFuture;
 use identity::Name;
 use lock::{Cluster, Lock, Remote};
-use object::ingest::Closure;
+use object::Closure;
 use proc::Item;
 use protocol::{Rev, StorePath};
 use tokio::sync::mpsc::Sender;
@@ -36,7 +36,7 @@ pub(crate) struct Realised {
 }
 
 /// The edge itself.
-pub(crate) trait Edge: Send + Sync {
+pub(crate) trait Edge: std::fmt::Debug + Send + Sync {
     /// Returns the head of the data repo's default branch: the sensor a pass
     /// reads main with.
     fn head(&self) -> BoxFuture<'_, Result<Rev>>;
@@ -95,6 +95,7 @@ impl Drop for GcRoot {
 
 /// The service's edge: gix lists the remote's refs, nix fetches a revision
 /// and realises a closure, and the store this host serves takes the bytes.
+#[derive(Debug)]
 pub(crate) struct Nix {
     /// The cluster this builder serves: its credential's, and the one
     /// cluster of the data repo it reads.
@@ -185,7 +186,7 @@ impl Edge for Nix {
     }
 
     fn ingest<'a>(&'a self, toplevel: &'a StorePath) -> BoxFuture<'a, Result<Closure>> {
-        Box::pin(async move { Ok(object::ingest::closure(&self.store, toplevel).await?) })
+        Box::pin(async move { Ok(self.store.ingest(toplevel).await?) })
     }
 
     fn release(&self, lock: &Lock) -> Result<()> {

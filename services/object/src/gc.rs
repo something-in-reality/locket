@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::error::{Error, Result};
-use belmont_log::{Log, Published};
+use belmont_log::{Dial, Log, Published};
 use iroh_blobs::Hash;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::{ProtectCb, ProtectOutcome};
@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use crate::index;
 
 /// How often a sweep fires. Grace is measured in days; hourly is dense.
-pub const SWEEP: Duration = Duration::from_hours(1);
+const SWEEP: Duration = Duration::from_hours(1);
 
 /// What a host keeps beyond what the deploys root.
 ///
@@ -57,40 +57,37 @@ impl Retention {
     }
 }
 
-/// How a store collects: the dial its mark reaches the log by, what this
-/// host keeps, and how often it checks.
-///
-/// The fields are public because a caller overrides `sweep` through struct
-/// update syntax over [`Policy::new`]; the type carries no invariant of its
-/// own, which is the reason `C-STRUCT-PRIVATE` asks for.
-#[derive(Clone)]
+/// How a store collects: the way its mark reaches the log, what this host
+/// keeps, and how often it checks.
+#[derive(Clone, Debug)]
 pub struct Policy {
     /// How the mark reaches the log, dialed afresh per sweep.
-    pub dial: crate::Dial,
+    pub(crate) dial: Arc<dyn Dial>,
     /// What this host keeps beyond what the deploys root.
-    pub retention: Retention,
+    pub(crate) retention: Retention,
     /// How often a sweep fires.
-    pub sweep: Duration,
-}
-
-/// Prints the retention and the sweep interval: the dial is a boxed closure,
-/// which carries no `Debug`.
-impl std::fmt::Debug for Policy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Policy")
-            .field("retention", &self.retention)
-            .field("sweep", &self.sweep)
-            .finish_non_exhaustive()
-    }
+    pub(crate) sweep: Duration,
 }
 
 impl Policy {
-    /// Returns the cluster's policy, sweeping every [`SWEEP`].
-    pub fn new(dial: crate::Dial, retention: Retention) -> Self {
+    /// Returns the cluster's policy, sweeping hourly: grace is measured in
+    /// days, so anything denser buys nothing.
+    #[must_use]
+    pub fn new(dial: Arc<dyn Dial>, retention: Retention) -> Self {
         Self {
             dial,
             retention,
             sweep: SWEEP,
+        }
+    }
+
+    /// Puts `every` in the hourly sweep's place. The crate's tests sweep on a
+    /// pace a test can wait out.
+    #[cfg(test)]
+    pub(crate) fn sweeping(self, every: Duration) -> Self {
+        Self {
+            sweep: every,
+            ..self
         }
     }
 }
@@ -106,7 +103,7 @@ impl Policy {
 /// The hook is documented as additive, and this is an additive use of it: the
 /// mark reads the log, extends the live set, and writes nowhere.
 pub(crate) fn protect(
-    dial: crate::Dial,
+    dial: Arc<dyn Dial>,
     opened: Arc<OnceLock<FsStore>>,
     grace: Duration,
     runtime: tokio::runtime::Handle,
@@ -122,7 +119,7 @@ pub(crate) fn protect(
             }
             match runtime
                 .spawn(async move {
-                    let log = dial().await.map_err(Error::Dial)?;
+                    let log = dial.dial().await.map_err(Error::Dial)?;
                     mark(&log, grace).await
                 })
                 .await
@@ -156,10 +153,6 @@ pub(crate) fn protect(
 /// The sweep that follows deletes whatever is neither returned here nor held by
 /// a tag the store keeps itself. A read the fold cannot complete rides out as
 /// the refusal, so no sweep ever begins on a partial mark.
-///
-/// # Panics
-///
-/// Panics if the index lock was poisoned by a panicking fold handler.
 pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
@@ -168,9 +161,7 @@ pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
     // supersession; the one wall-clock read asks "has grace elapsed". The
     // determinism boundary is the publish, so the daemon may read clocks,
     // honestly.
-    let now = Published::now()?;
-    let keep = read(&index.read().expect("index lock"), grace, now)?;
-    Ok(keep)
+    read(&index, grace, Published::now()?)
 }
 
 /// Returns what the mark phase concluded, or the rooting deploys that left the
@@ -185,8 +176,8 @@ pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
 /// A superseded closure the walk could not finish is warned about instead: no
 /// running generation names it, so its cost is the grace window on the store
 /// paths the walk never reached.
-fn read(state: &index::State, grace: Duration, now: Published) -> Result<HashSet<Hash>> {
-    let live = state.liveness(grace, now).map_err(|rooting| {
+fn read(index: &index::Index, grace: Duration, now: Published) -> Result<HashSet<Hash>> {
+    let live = index.liveness(grace, now).map_err(|rooting| {
         Error::record(format!(
             "expected a path info for every store path a rooting deploy reaches, found {}; \
              publish a newer Deploy for each host named — commit a revision to main and let the \

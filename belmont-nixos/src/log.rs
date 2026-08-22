@@ -8,8 +8,10 @@
 
 use anyhow::{Context, Result, anyhow};
 use belmont_log::{Account, At, Log};
+use futures_util::future::BoxFuture;
 use identity::EndpointId;
 use mesh::{Endpoint, EndpointAddr};
+use protocol::Topology;
 
 /// One handle to everything a dial needs. Cloning gives a task its own copy.
 #[derive(Clone, Debug)]
@@ -26,9 +28,19 @@ pub(crate) struct LogDialer {
     /// The config the closure carries where one was rendered, the credential's
     /// bootstrap values on the generic image.
     pub fallback: Vec<EndpointId>,
-    /// The log hosts the newest Deploy names, written by the converge fold
-    /// and empty until a Deploy names one.
-    pub log: tokio::sync::watch::Receiver<Vec<EndpointId>>,
+    /// The cluster's newest topology, written by the converge fold; `None`
+    /// until a Deploy names one.
+    pub topology: tokio::sync::watch::Receiver<Option<Topology>>,
+}
+
+/// One bounded round per ask, so a log outage costs attempts and the caller's
+/// backoff, never a hang.
+impl belmont_log::Dial for LogDialer {
+    fn dial(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<Log, Box<dyn std::error::Error + Send + Sync>>> {
+        Box::pin(async move { Ok(LogDialer::dial(self).await?) })
+    }
 }
 
 impl LogDialer {
@@ -48,7 +60,12 @@ impl LogDialer {
                 .await
                 .context("the broker beside this daemon");
         }
-        let mut hosts = self.log.borrow().clone();
+        let mut hosts = self
+            .topology
+            .borrow()
+            .as_ref()
+            .map(|topology| topology.log.clone())
+            .unwrap_or_default();
         for id in &self.fallback {
             if !hosts.contains(id) {
                 hosts.push(*id);

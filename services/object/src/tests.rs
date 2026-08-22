@@ -2,6 +2,10 @@
 //! endpoint A, its records published through a scratch broker, the fold and the
 //! cache booted on endpoint B, and the bytes reaching B by pull alone — one
 //! connection for the whole closure.
+//!
+//! Inside the crate, so what a test reaches for is what the crate keeps
+//! private: the public surface is the daemon's and the builder's, and no
+//! wider.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -10,15 +14,26 @@ use std::time::{Duration, Instant};
 
 use belmont_log::fixture::Broker;
 use belmont_log::{At, Log};
+use futures_util::future::BoxFuture;
 use iroh::address_lookup::MemoryLookup;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, endpoint::presets};
 use iroh_blobs::{BlobsProtocol, Hash};
 use mesh::{AcceptError, Connection, Handlers, ProtocolHandler};
-use object::ingest::Closure;
-use object::{Peers, Policy, Retention, Store};
-use protocol::{Deploy, Event, PathInfo, Rev, StorePath};
+use protocol::{Deploy, Event, PathInfo, Rev, StorePath, Topology};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+use crate::peers::Watch;
+use crate::{Closure, Policy, Retention, Store, cache, gc, index, replicate};
+
+// The ALPN is iroh-blobs' own and this is where it is pinned. An iroh-blobs
+// bump that moves it would make hosts mid-rollout mutually unreachable on the
+// object wire, and the symptom "object hosts still lack N blobs" names
+// durability rather than the protocol.
+#[test]
+fn object_wire_is_the_alpn_iroh_blobs_publishes() {
+    assert_eq!(crate::ALPN, b"/iroh-bytes/4");
+}
 
 // Returns a relayless endpoint on the loopback, resolving whatever addresses
 // it is told: the tests exercise the service, not reachability, and the
@@ -61,13 +76,45 @@ async fn open(broker: &Broker) -> Log {
     Log::open(broker.at()).await.unwrap()
 }
 
-// Returns a store's way to the log: a fresh connection per ask, exactly the
+// A store's way to the log: a fresh connection per ask, exactly the
 // production shape.
-fn dial(broker: &Broker) -> object::Dial {
-    let addr = broker.addr;
-    object::dial(move || async move {
-        Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?)
-    })
+#[derive(Debug)]
+struct Scratch(SocketAddr);
+
+impl belmont_log::Dial for Scratch {
+    fn dial(&self) -> BoxFuture<'_, Result<Log, Box<dyn std::error::Error + Send + Sync>>> {
+        let addr = self.0;
+        Box::pin(
+            async move { Ok(Log::open(At::Local(addr.to_string(), Broker::account())).await?) },
+        )
+    }
+}
+
+// Returns a store's way to `broker`.
+fn dial(broker: &Broker) -> Arc<dyn belmont_log::Dial> {
+    Arc::new(Scratch(broker.addr))
+}
+
+// Returns the object hosts `object` names, watched, read against `endpoint`.
+//
+// The sender is dropped: a watch still borrows the last value sent, and
+// nothing here moves the topology after the boot.
+fn hosts(object: Vec<identity::EndpointId>, endpoint: identity::EndpointId) -> Watch {
+    let (_, watching) = tokio::sync::watch::channel(Some(Topology {
+        log: Vec::new(),
+        object,
+    }));
+    Watch::new(watching, endpoint)
+}
+
+// Marks against `broker` under `retention`, as the sweep's protect callback
+// does: a connection of its own, a replay of its own, and the liveness
+// derived from it.
+async fn mark(
+    broker: &Broker,
+    retention: Retention,
+) -> crate::Result<std::collections::HashSet<Hash>> {
+    gc::mark(&open(broker).await, retention.window()).await
 }
 
 // Returns the store path the store hash `store_hash` names.
@@ -196,7 +243,7 @@ async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     let (ep_a, _lookup_a) = endpoint().await;
     let host = addr(&ep_a);
     let _router_a = Handlers::new()
-        .route(object::ALPN, store_a.protocol())
+        .route(crate::ALPN, store_a.protocol())
         .serve(ep_a)
         .unwrap();
 
@@ -211,9 +258,9 @@ async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     let store_b = Store::open(dir_b.path(), Policy::new(dial(&broker), Retention::Rooted))
         .await
         .unwrap();
-    let folding = store_b.clone();
+    let folding = store_b.index.clone();
     let follow = open(&broker).await;
-    tokio::spawn(async move { folding.follow(&follow).await });
+    tokio::spawn(async move { index::follow(&follow, folding).await });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cache_addr = listener.local_addr().unwrap();
     let (ep_b, lookup_b) = endpoint().await;
@@ -221,11 +268,13 @@ async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     // A peer nobody is listening on, ahead of the one that holds the blob:
     // the read-through tries the list in order, not its head alone.
     let dead = SecretKey::from_bytes(&[7u8; 32]).public();
-    let peers = Peers::among([dead, host.id], SecretKey::from_bytes(&[9u8; 32]).public());
-    assert!(!peers.hosting());
-    let (_peers_tx, peers_rx) = tokio::sync::watch::channel(peers);
-    let the_cache = object::cache::Cache::new(store_b.clone(), store_b.downloader(&ep_b), peers_rx);
-    tokio::spawn(object::cache::serve(listener, the_cache));
+    let watching = hosts(
+        vec![dead, host.id],
+        SecretKey::from_bytes(&[9u8; 32]).public(),
+    );
+    assert!(!watching.peers().hosting());
+    let the_cache = cache::Cache::new(store_b.clone(), store_b.downloader(&ep_b), watching);
+    tokio::spawn(cache::serve(listener, the_cache));
 
     let (status, body) = get(cache_addr, "/nix-cache-info").await;
     assert_eq!(status, 200);
@@ -288,7 +337,7 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
     let accepted = Arc::new(AtomicUsize::new(0));
     let _router_a = Handlers::new()
         .route(
-            object::ALPN,
+            crate::ALPN,
             Counted {
                 inner: store_a.protocol(),
                 accepted: accepted.clone(),
@@ -312,24 +361,26 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
     )
     .await
     .unwrap();
-    let folding = store_b.clone();
+    let folding = store_b.index.clone();
     let follow = open(&broker).await;
-    tokio::spawn(async move { folding.follow(&follow).await });
+    tokio::spawn(async move { index::follow(&follow, folding).await });
     until("the fold never rooted the closure", async || {
-        !store_b.index.read().unwrap().rooted().is_empty()
+        !store_b.index.rooted().is_empty()
     })
     .await;
 
     let (ep_b, lookup_b) = endpoint().await;
     lookup_b.add_endpoint_info(host_a.clone());
-    let peers = Peers::among([host_a.id, ep_b.id()], ep_b.id());
-    assert!(peers.hosting(), "B reads its role out of the host list");
-    assert_eq!(peers.others().len(), 1, "and never asks itself");
-    let (_peers_tx, peers) = tokio::sync::watch::channel(peers);
+    let watching = hosts(vec![host_a.id, ep_b.id()], ep_b.id());
+    assert!(
+        watching.peers().hosting(),
+        "B reads its role out of the host list"
+    );
+    assert_eq!(watching.peers().others().len(), 1, "and never asks itself");
     let downloader = store_b.downloader(&ep_b);
 
     assert_eq!(
-        object::replicate::sync(&store_b, &downloader, &peers)
+        replicate::sync(&store_b, &downloader, &watching)
             .await
             .unwrap(),
         1,
@@ -350,7 +401,7 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
 
     // A second pass fetches nothing: the host converged, and asks nobody.
     assert_eq!(
-        object::replicate::sync(&store_b, &downloader, &peers)
+        replicate::sync(&store_b, &downloader, &watching)
             .await
             .unwrap(),
         0
@@ -365,7 +416,7 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
         .temp_tag()
         .await
         .unwrap();
-    let keep = store_b.mark().await.unwrap();
+    let keep = mark(&broker, Retention::GraceDays(7)).await.unwrap();
     for blob in blobs.iter().chain([&closure.blob]) {
         assert!(keep.contains(blob));
     }
@@ -402,7 +453,9 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
     log.publish_all([&deploy(2, &toplevel, closure.blob)])
         .await
         .unwrap();
-    let keep = store.mark().await.expect("a mark at its fixpoint");
+    let keep = mark(&broker, Retention::GraceDays(7))
+        .await
+        .expect("a mark at its fixpoint");
     assert_eq!(keep, [rooted, closure.blob].into_iter().collect());
 
     // Two Deploys naming closures whose path info never arrives: the log
@@ -415,8 +468,7 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
             .await
             .unwrap();
     }
-    let refusal = store
-        .mark()
+    let refusal = mark(&broker, Retention::GraceDays(7))
         .await
         .expect_err("the mark answered on a state the log does not describe")
         .to_string();
@@ -435,8 +487,7 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
             .await
             .unwrap();
     }
-    let keep = store
-        .mark()
+    let keep = mark(&broker, Retention::GraceDays(7))
         .await
         .expect("a newer Deploy clears the refusal");
     assert_eq!(keep, [rooted, closure.blob].into_iter().collect());
@@ -456,10 +507,7 @@ async fn sweep_keeps_a_closure_the_ingest_pins_before_its_records_land() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(
         dir.path(),
-        Policy {
-            sweep: Duration::from_millis(200),
-            ..Policy::new(dial(&broker), Retention::GraceDays(7))
-        },
+        Policy::new(dial(&broker), Retention::GraceDays(7)).sweeping(Duration::from_millis(200)),
     )
     .await
     .unwrap();
@@ -526,10 +574,7 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(
         dir.path(),
-        Policy {
-            sweep: Duration::from_millis(200),
-            ..Policy::new(dial(&broker), Retention::Rooted)
-        },
+        Policy::new(dial(&broker), Retention::Rooted).sweeping(Duration::from_millis(200)),
     )
     .await
     .unwrap();
@@ -585,7 +630,10 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
 
     // And the refusal names the deploy, the store path under it the log does
     // not describe, and the move that clears it.
-    let refusal = store.mark().await.expect_err("a partial mark").to_string();
+    let refusal = mark(&broker, Retention::Rooted)
+        .await
+        .expect_err("a partial mark")
+        .to_string();
     for named in [toplevel.to_string().as_str(), "commit a revision to main"] {
         assert!(refusal.contains(named), "{refusal}");
     }

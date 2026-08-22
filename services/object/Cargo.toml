@@ -25,6 +25,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+# The seam a consumer's tests stand a scripted ingest across: a closure built
+# from path infos, with no nix in the way. Off for the platform's binaries, on
+# for anyone's tests.
+[features]
+fixture = []
+
 [dev-dependencies]
 # The tests stand two hosts up against a scratch broker: this crate's
 # fixture-enabled log, endpoints bound without a relay, and the handler table
