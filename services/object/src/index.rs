@@ -13,8 +13,67 @@ use identity::EndpointId;
 use iroh_blobs::Hash;
 use protocol::{Digest, Event, PathInfo, StorePath};
 
-/// The folded state, shared with the cache and the follow loops.
-pub type Index = Arc<RwLock<State>>;
+/// What the service knows, shared between the read that writes it and the
+/// readers beside it.
+///
+/// The lock is held for one question at a time and never handed out, so the
+/// index answers in values: the fold's handlers are sync, which is what makes
+/// a std lock the right one here.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Index(Arc<RwLock<State>>);
+
+impl Index {
+    /// Returns what `ask` derives from the folded state.
+    ///
+    /// The crate's one read of the lock; every question below is one call of
+    /// it, so the guard never leaves this impl.
+    fn ask<T>(&self, ask: impl FnOnce(&State) -> T) -> T {
+        ask(&self.0.read().expect("index lock"))
+    }
+
+    /// Applies `fold` to the folded state.
+    ///
+    /// The crate's one write of the lock, taken by [`reduce`]'s handlers
+    /// alone: the fold is the only writer, and the readers beside it query.
+    fn fold(&self, fold: impl FnOnce(&mut State)) {
+        fold(&mut self.0.write().expect("index lock"));
+    }
+
+    /// Returns the blob a store hash's path info names.
+    pub(crate) fn blob(&self, store_hash: &Digest) -> Option<Hash> {
+        self.ask(|state| state.path_info(store_hash).map(blob))
+    }
+
+    /// Returns the path info for a store hash, as the cache renders it.
+    pub(crate) fn path_info(&self, store_hash: &Digest) -> Option<PathInfo> {
+        self.ask(|state| state.path_info(store_hash).cloned())
+    }
+
+    /// Returns the closures this host must hold: the hash sequence the newest
+    /// Deploy per host names.
+    ///
+    /// The fetch list's reader, and it takes no clock: publication time alone
+    /// decides which deploy per host is the newest. A closure the walk could
+    /// not finish is fetched all the same, because what names it is the
+    /// `Deploy` and not the path infos below it.
+    pub(crate) fn rooted(&self) -> BTreeSet<Hash> {
+        self.ask(|state| {
+            state
+                .reached(Duration::ZERO, Published::micros(u64::MAX))
+                .rooted
+        })
+    }
+
+    /// Returns what must live once the mark reaches its fixpoint, and the
+    /// rooting deploys that held it short of one otherwise.
+    ///
+    /// The sweep's reader. A rooting deploy the walk could not finish leaves
+    /// store paths the running generation needs outside the kept set, and a
+    /// sweep on that mark deletes bytes no host can fetch back.
+    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Live, Vec<Held>> {
+        self.ask(|state| state.liveness(grace, now))
+    }
+}
 
 /// This reader's name at the broker.
 ///
@@ -25,7 +84,7 @@ const CONSUMER: &str = "object";
 /// What the two topics fold to: the newest path info per store path, and
 /// every deploy per host.
 #[derive(Debug, Default, PartialEq)]
-pub struct State {
+struct State {
     /// The path-info topic by store hash, newest record per hash.
     path_infos: HashMap<Digest, Latest<PathInfo>>,
     /// Every Deploy per host endpoint, keyed by log offset.
@@ -126,36 +185,14 @@ impl State {
             .insert(target.offset, target);
     }
 
-    /// Returns the path info for a store hash, as the cache renders it.
-    pub(crate) fn path_info(&self, store_hash: &Digest) -> Option<&PathInfo> {
+    /// Returns the path info for a store hash, newest record per hash.
+    fn path_info(&self, store_hash: &Digest) -> Option<&PathInfo> {
         self.path_infos.get(store_hash).and_then(Latest::get)
-    }
-
-    /// Returns the blob a store hash's path info names, the question every
-    /// reader but the cache asks of the fold.
-    #[must_use]
-    pub fn blob(&self, store_hash: &Digest) -> Option<Hash> {
-        Some(blob(self.path_info(store_hash)?))
-    }
-
-    /// Returns the closures this host must hold: the hash sequence the newest
-    /// Deploy per host names, whatever it keeps besides.
-    ///
-    /// Read at a time past every deadline with no window open, because no
-    /// clock enters rooting: publication time decides it.
-    #[must_use]
-    pub fn rooted(&self) -> BTreeSet<Hash> {
-        self.reached(Duration::ZERO, Published::micros(u64::MAX))
-            .rooted
     }
 
     /// Returns what must live once the mark reaches its fixpoint, and the
     /// rooting deploys that held it short of one otherwise.
-    ///
-    /// The sweep's reader. A rooting deploy the walk could not finish leaves
-    /// store paths the running generation needs outside the kept set, and a
-    /// sweep on that mark deletes bytes no host can fetch back.
-    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Live, Vec<Held>> {
+    fn liveness(&self, grace: Duration, now: Published) -> Result<Live, Vec<Held>> {
         let (live, rooting) = self.mark(grace, now);
         if rooting.is_empty() {
             Ok(live)
@@ -165,11 +202,7 @@ impl State {
     }
 
     /// Returns what the mark reached, whether or not it reached a fixpoint.
-    ///
-    /// The fetch list's reader. A closure the walk could not finish defers the
-    /// fetches below it to the pass after its path info lands, which is the
-    /// whole cost of reading a partial mark here.
-    pub(crate) fn reached(&self, grace: Duration, now: Published) -> Live {
+    fn reached(&self, grace: Duration, now: Published) -> Live {
         self.mark(grace, now).0
     }
 
@@ -274,21 +307,23 @@ fn reduce(index: Index) -> Fold<Index> {
         .on::<Event>(|index: &mut Index, record| {
             let (envelope, event) = record.into_parts();
             match event {
-                Event::Deploy(deploy) => index.write().expect("index lock").deploy(
-                    deploy.endpoint,
-                    Record::from_parts(
-                        envelope,
-                        Generation {
-                            store_path: deploy.store_path,
-                            closure: Hash::from(*deploy.closure.as_bytes()),
-                        },
-                    ),
-                ),
+                Event::Deploy(deploy) => index.fold(|state| {
+                    state.deploy(
+                        deploy.endpoint,
+                        Record::from_parts(
+                            envelope,
+                            Generation {
+                                store_path: deploy.store_path,
+                                closure: Hash::from(*deploy.closure.as_bytes()),
+                            },
+                        ),
+                    );
+                }),
                 Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
             }
         })
         .on::<PathInfo>(|index: &mut Index, record| {
-            index.write().expect("index lock").observe(record);
+            index.fold(|state| state.observe(record));
         })
 }
 

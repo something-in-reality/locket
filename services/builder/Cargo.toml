@@ -25,6 +25,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 # The loop's tests stand the fold against a scratch broker and the lock
-# crate's committed data repo, with a scripted edge in nix's place.
+# crate's committed data repo, with a scripted edge in nix's place: the
+# object crate's fixture seam is how that edge builds a closure without nix.
 belmont-log = { path = "../log", features = ["fixture"] }
+object = { path = "../object", features = ["fixture"] }
 tempfile.workspace = true

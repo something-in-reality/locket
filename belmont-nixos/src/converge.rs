@@ -6,18 +6,17 @@
 //! memory survives one, so a daemon killed by its own switch replays and
 //! publishes what its predecessor never could.
 
+use std::convert::Infallible;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use belmont_log::{Fold, Latest, Log, Position, Published, Record};
 use identity::EndpointId;
-use object::Peers;
 use protocol::{Deploy, Event, Hash, Status, Topology, status::Outcome};
 use tracing::{info, warn};
 
 use crate::log::LogDialer;
-use crate::retry::Backoff;
 use crate::switch::{Switch, SwitchStatus};
 
 /// The pace: how often a pass runs with nothing landing.
@@ -45,22 +44,19 @@ type Shared = Arc<RwLock<State>>;
 /// be its own.
 const CONSUMER: &str = "converge";
 
-/// What a pass writes outside the log.
+/// What a pass writes outside the log: the newest Deploy's topology, held as
+/// one watched value every consumer derives its own answer from.
 ///
-/// The newest Deploy's topology, held as watched values every consumer reads
-/// at its own moment of use.
-///
-/// The topology is carried in each Deploy, so a host added at runtime
-/// reconverges on its first one and the credential's bootstrap values serve a
-/// host with no Deploy of its own.
+/// The object service reads which hosts to ask and whether this host is one of
+/// them; the dialer reads which hosts carry the log. The topology is carried
+/// in each Deploy, so a host added at runtime reconverges on its first one and
+/// the credential's bootstrap values serve a host with no Deploy of its own.
+#[derive(Debug)]
 pub(crate) struct TopologyWatch {
-    /// Whose presence is read out of the Deploy's object list.
+    /// This host, whom every consumer reads the topology against.
     pub endpoint: EndpointId,
-    /// The object peers: the cache's read-through order, and what enables
-    /// replication on this host.
-    pub peers: tokio::sync::watch::Sender<Peers>,
-    /// The log hosts every dial asks first; empty while no Deploy names one.
-    pub log: tokio::sync::watch::Sender<Vec<EndpointId>>,
+    /// The cluster's newest topology; `None` while no Deploy names one.
+    pub topology: tokio::sync::watch::Sender<Option<Topology>>,
 }
 
 impl TopologyWatch {
@@ -69,13 +65,7 @@ impl TopologyWatch {
     /// Both lists are parsed before a Deploy reaches the fold, so a topology in
     /// hand is a topology of endpoint ids and the write is total.
     fn note(&self, state: &State) {
-        let topology = state.topology.get();
-        self.peers
-            .send(topology.map_or_else(Peers::default, |t| Peers::new(t, self.endpoint)))
-            .ok();
-        self.log
-            .send(topology.map(|t| t.log.clone()).unwrap_or_default())
-            .ok();
+        self.topology.send(state.topology.get().cloned()).ok();
     }
 }
 
@@ -174,35 +164,29 @@ fn reduce(state: Shared) -> Fold<Shared> {
 }
 
 /// Converges forever: dial, fold, and a pass per wake beside it.
-///
-/// A dead connection or a failed pass tears the round down; the backoff waits
-/// it out and the next round re-derives everything from a fresh replay.
-/// Recovery and steady state are the same code.
 pub(crate) async fn run<S: Switch>(
-    dialer: &LogDialer,
-    switch: &S,
-    addresses: &TopologyWatch,
-) -> Result<()> {
-    let mut backoff = Backoff::new();
-    loop {
-        let started = Instant::now();
-        if let Err(e) = round(dialer, switch, addresses).await {
-            warn!(
-                error = &*e as &dyn std::error::Error,
-                "the converge round died; re-deriving"
-            );
-        }
-        tokio::time::sleep(backoff.after(started.elapsed())).await;
-    }
+    dialer: Arc<LogDialer>,
+    switch: S,
+    addresses: TopologyWatch,
+) -> Infallible {
+    belmont_log::rounds(&*dialer, "converge", |deploys| {
+        round(&dialer, &switch, &addresses, deploys)
+    })
+    .await
 }
 
 /// Runs one round: two connections of this loop's own, the fold, and the
 /// passes beside it.
 ///
 /// The fold's tail must never queue behind a publish: a [`Log`] is one
-/// connection and is never shared, so two opens is the whole of it.
-async fn round<S: Switch>(dialer: &LogDialer, switch: &S, addresses: &TopologyWatch) -> Result<()> {
-    let deploys = dialer.dial().await?;
+/// connection and is never shared, so `deploys` and the publisher this dials
+/// beside it are two opens and never one handle twice.
+async fn round<S: Switch>(
+    dialer: &LogDialer,
+    switch: &S,
+    addresses: &TopologyWatch,
+    deploys: Log,
+) -> Result<()> {
     let publisher = dialer.dial().await?;
     let state: Shared = Arc::new(RwLock::new(State::new(addresses.endpoint)));
     let fold = reduce(state.clone());
@@ -469,23 +453,18 @@ mod tests {
             .collect()
     }
 
-    // Returns a watch over the topology, with the receivers to read it
-    // back.
+    // Returns a watch over the topology, with the receiver to read it back.
     fn addresses() -> (
         TopologyWatch,
-        tokio::sync::watch::Receiver<Peers>,
-        tokio::sync::watch::Receiver<Vec<EndpointId>>,
+        tokio::sync::watch::Receiver<Option<Topology>>,
     ) {
-        let (peers_tx, peers_rx) = tokio::sync::watch::channel(Peers::default());
-        let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::new());
+        let (topology, watching) = tokio::sync::watch::channel(None);
         (
             TopologyWatch {
                 endpoint: endpoint(b'a'),
-                peers: peers_tx,
-                log: log_tx,
+                topology,
             },
-            peers_rx,
-            log_rx,
+            watching,
         )
     }
 
@@ -567,7 +546,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn converged_pass_with_its_status_published_publishes_nothing() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
@@ -595,7 +574,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn unpublished_outcome_publishes_exactly_once() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
@@ -638,7 +617,7 @@ mod tests {
             current: Some(toplevel(2)),
             ..FakeSwitch::default()
         };
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
@@ -654,7 +633,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn failure_is_published_and_retried_once_its_record_is_older_than_the_wait() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             status: SwitchStatus::Failed(
@@ -708,7 +687,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn due_closure_launches_and_publishes_nothing_yet() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
@@ -728,7 +707,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn running_switch_defers_the_pass() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             status: SwitchStatus::Running,
@@ -752,7 +731,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn switch_running_past_the_generation_flip_defers_the_status() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let (state, at, publisher) = folding(&broker).await;
         deployed(&state, deploy(b'a', 2), envelope(1));
 
@@ -790,7 +769,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn converged_pass_clears_the_failed_instances() {
         let broker = fixture::Broker::start();
-        let (addresses, _, _) = addresses();
+        let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(2)),
             status: SwitchStatus::Dead,
@@ -810,15 +789,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn addresses_are_set_from_the_first_deploy() {
         let broker = fixture::Broker::start();
-        let (addresses, peers_rx, log_rx) = addresses();
+        let (addresses, watching) = addresses();
         let switch = FakeSwitch::default();
         let (state, at, publisher) = folding(&broker).await;
 
         pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
-        assert!(!peers_rx.borrow().hosting());
-        assert!(log_rx.borrow().is_empty());
+        assert!(watching.borrow().is_none());
 
         deployed(
             &state,
@@ -834,9 +812,13 @@ mod tests {
         pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
-        assert!(peers_rx.borrow().hosting());
-        assert_eq!(peers_rx.borrow().others(), [endpoint(2)]);
-        assert_eq!(*log_rx.borrow(), [endpoint(1)]);
+        assert_eq!(
+            *watching.borrow(),
+            Some(Topology {
+                log: vec![endpoint(1)],
+                object: vec![endpoint(b'a'), endpoint(2)],
+            })
+        );
 
         // A newer instruction that says nothing about topology supersedes
         // the switch without demoting the addresses.
@@ -844,8 +826,10 @@ mod tests {
         pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
-        assert!(peers_rx.borrow().hosting());
-        assert_eq!(*log_rx.borrow(), [endpoint(1)]);
+        assert_eq!(
+            watching.borrow().as_ref().map(|t| t.log.clone()),
+            Some(vec![endpoint(1)])
+        );
         assert_eq!(
             state
                 .read()

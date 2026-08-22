@@ -27,6 +27,7 @@
 
 mod bridge;
 mod client;
+mod dial;
 mod error;
 #[cfg(feature = "fixture")]
 pub mod fixture;
@@ -35,5 +36,6 @@ mod mesh;
 
 pub use bridge::Bridge;
 pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM, Watermark};
+pub use dial::{Dial, rounds};
 pub use error::{Error, Result};
 pub use fold::{Fold, Latest, Position};

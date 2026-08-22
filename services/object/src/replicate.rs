@@ -5,20 +5,21 @@
 //! downloader carries the pool, the per-provider failover and the split across
 //! peers. Nothing pushes. A host that lacks bytes goes and gets them.
 
-use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 use iroh_blobs::api::Error as BlobsError;
 
 use crate::error::{Error, Result};
-use belmont_log::Published;
+use crate::peers::{Peers, Watch};
+use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::{Hash, HashAndFormat};
 use tracing::{info, warn};
 
-use crate::{Downloader, Peers, Store};
+use crate::Store;
 
 /// How often an object host reconciles its blob set against the fold.
-pub const INTERVAL: Duration = Duration::from_secs(30);
+const INTERVAL: Duration = Duration::from_secs(30);
 
 /// How long one pass may run before it stops and lets the next tick derive
 /// afresh.
@@ -41,13 +42,18 @@ const PASS: Duration = Duration::from_mins(30);
 /// The downloader is the task's, not the pass's: its connection pool is what
 /// makes a thousand-blob closure one connection per peer, and a pool rebuilt
 /// per pass would be one connection per pass instead.
-pub async fn run(store: Store, downloader: Downloader, peers: tokio::sync::watch::Receiver<Peers>) {
+pub(crate) async fn run(store: Store, downloader: Downloader, hosts: Watch) -> Infallible {
+    // The first tick is a whole interval away: a host that just booted has a
+    // fold with nothing in it yet.
+    let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
+    // A long pass must not be followed by a burst of catch-up ticks.
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::time::sleep(INTERVAL).await;
-        if !peers.borrow().hosting() {
+        pace.tick().await;
+        if !hosts.peers().hosting() {
             continue;
         }
-        if let Err(e) = sync(&store, &downloader, &peers).await {
+        if let Err(e) = sync(&store, &downloader, &hosts).await {
             warn!(
                 error = &e as &dyn std::error::Error,
                 "replication pass failed"
@@ -68,28 +74,13 @@ pub async fn run(store: Store, downloader: Downloader, peers: tokio::sync::watch
 /// enough for the cluster to have moved, and dialing an endpoint that left it,
 /// or pulling after this host's own demotion, is work nothing asked for.
 ///
-/// # Panics
-///
-/// Panics if the index lock was poisoned by a panicking fold handler.
-///
 /// # Errors
 ///
-/// [`Error::Blobs`] when the store does not answer, and [`Error::Log`] when
-/// this host's clock reads before the epoch.
-pub async fn sync(
-    store: &Store,
-    downloader: &Downloader,
-    peers: &tokio::sync::watch::Receiver<Peers>,
-) -> Result<usize> {
-    // Publication time decides liveness; the wall clock enters only to ask "has
-    // grace elapsed", the same one honest read GC's mark takes.
-    let now = Published::now()?;
-    let wanted: BTreeSet<Hash> = store
-        .index
-        .read()
-        .expect("index lock")
-        .reached(store.grace, now)
-        .rooted;
+/// [`Error::Blobs`] when the store does not answer.
+pub(crate) async fn sync(store: &Store, downloader: &Downloader, hosts: &Watch) -> Result<usize> {
+    // What an object host holds needs no clock: publication time alone decides
+    // which deploy per host is the newest.
+    let wanted = store.index.rooted();
     let deadline = Instant::now() + PASS;
     let mut fetched = 0;
     for closure in wanted {
@@ -103,7 +94,7 @@ pub async fn sync(
         }
         // The role and the peer set as they are now, not as they were when
         // the pass began.
-        let peers = peers.borrow().clone();
+        let peers = hosts.peers();
         if !peers.hosting() {
             info!("this host is no longer an object host; the pass ends here");
             break;

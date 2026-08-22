@@ -8,20 +8,20 @@ mod config;
 mod converge;
 mod genesis;
 mod log;
-mod retry;
 mod secrets;
 mod switch;
 
+use std::convert::Infallible;
 use std::io::IsTerminal;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
-use identity::EndpointId;
 use mesh::Handlers;
 use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{info, warn};
+use tracing::info;
 
 const USAGE: &str =
     "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel> | belmont-nixos open";
@@ -67,7 +67,16 @@ fn noted(error: &anyhow::Error, remedy: &str) -> anyhow::Error {
 const PORT: u16 = protocol::Machine::declared().mesh_port;
 
 /// One supervised task and the name a failure is reported under.
-type Task = (&'static str, tokio::task::JoinHandle<()>);
+///
+/// Every one of them runs forever by construction — the retry is inside the
+/// loop — which the output type states: a handle that completes at all is one
+/// that panicked.
+type Task = (&'static str, tokio::task::JoinHandle<Infallible>);
+
+/// Spawns `task` under `what`, so a failure names the subsystem.
+fn spawn(what: &'static str, task: impl Future<Output = Infallible> + Send + 'static) -> Task {
+    (what, tokio::spawn(task))
+}
 
 /// Returns the runtime both entries run on.
 ///
@@ -82,20 +91,16 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 
 /// Waits for the first of `tasks` to end, and returns the error it means.
 ///
-/// Every one of them loops forever by construction, the retry inside the
-/// loop, so a handle that completes at all is a task that died, usually a
-/// panic tokio caught. Failing the process is what makes `Restart=on-failure`
-/// mean anything: a dropped handle leaves the unit green with replication,
-/// the cache, the index or the builder gone for the process's whole life.
+/// A task ends by panicking, and nothing else. Failing the process is what
+/// makes `Restart=on-failure` mean anything: a dropped handle leaves the unit
+/// green with the object service, the converge or the builder gone for the
+/// process's whole life.
 async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
     let mut watching = tokio::task::JoinSet::new();
     for (what, handle) in tasks {
         watching.spawn(async move { (what, handle.await) });
     }
     match watching.join_next().await {
-        Some(Ok((what, Ok(())))) => {
-            anyhow::anyhow!("the {what} task ended, and it was to run forever")
-        }
         Some(Ok((what, Err(e)))) => anyhow::anyhow!("the {what} task died: {e}"),
         Some(Err(e)) => anyhow::anyhow!("a task's own supervisor died: {e}"),
         None => anyhow::anyhow!("the daemon supervises no tasks at all"),
@@ -198,11 +203,10 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // beside this daemon is the closure's doing.
     let hosts_log = config.log_hosts(&credential).contains(&endpoint.id());
 
-    // The addresses, empty until the converge fold writes the first Deploy
-    // through them: the object peers, and the log hosts every dial asks
-    // first.
-    let (peers_tx, peers_rx) = tokio::sync::watch::channel(object::Peers::default());
-    let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::<EndpointId>::new());
+    // The cluster's topology, empty until the converge fold writes the first
+    // Deploy through it: who carries the log, and who serves the objects.
+    // Every consumer derives its own answer from it at its moment of use.
+    let (topology, watching) = tokio::sync::watch::channel(None);
 
     // The broker's account, where a broker sits beside this daemon: generated
     // by its credential unit at start and shared through the environment file
@@ -217,33 +221,21 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // How every task reaches the log: the log hosts the newest Deploy names,
     // the config the closure carries as the fallback before the first Deploy,
     // one bounded round per request.
-    let dialer = log::LogDialer {
+    let dialer = Arc::new(log::LogDialer {
         endpoint: endpoint.clone(),
         local: account.clone(),
         fallback: config.log_hosts(&credential),
-        log: log_rx,
-    };
+        topology: watching.clone(),
+    });
 
     // Every host holds a blob store and serves it. The store stands with
     // no log answering: GC dials at each mark, and a mark that cannot
     // complete aborts that sweep alone.
-    let gc_dialer = dialer.clone();
     let store = object::Store::open(
         Path::new(object::STATE),
-        object::Policy::new(
-            object::dial(move || {
-                let dialer = gc_dialer.clone();
-                async move { dialer.dial().await.map_err(Into::into) }
-            }),
-            config.retention(),
-        ),
+        object::Policy::new(dialer.clone(), config.retention()),
     )
     .await?;
-
-    // The one connection pool this host fetches through: replication and the
-    // cache's read-through share it, so a closure's worth of blobs is one
-    // connection per peer rather than one per blob.
-    let downloader = store.downloader(&endpoint);
 
     // The handler table: each cluster service only on the host that runs it,
     // the foreign protocol adapted where it lives. Everyone else uses the service's
@@ -258,177 +250,51 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     }
     let router = handlers.serve(endpoint.clone())?;
 
-    // Every task that runs beside the foreground one is spawned and
-    // supervised: a task that ends is a subsystem gone, and this process
-    // must die for the unit to restart it.
+    // Every task is spawned and supervised: a task that ends is a subsystem
+    // gone, and this process must die for the unit to restart it.
     let mut tasks: Vec<Task> = Vec::new();
 
-    // Replication runs on every host; each tick reads the watched peers
-    // and pulls exactly when this host is among the object hosts.
-    tasks.push((
-        "replication",
-        tokio::spawn(object::replicate::run(
-            store.clone(),
-            downloader.clone(),
-            peers_rx.clone(),
-        )),
+    // The object service: the index fold, the replication pass and the binary
+    // cache, bound here so a cache that cannot bind is a boot failure.
+    tasks.push(spawn(
+        "object",
+        store
+            .clone()
+            .serve(endpoint.clone(), watching.clone())
+            .await?,
     ));
-
-    // The binary cache: nix substitutes every host through its own daemon;
-    // a nar miss reads through the mesh from the object hosts. A bind that
-    // fails at boot is fatal, because the address comes from the config the
-    // closure carries.
-    let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
-        .await
-        .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
-    tasks.push((
-        "binary cache",
-        tokio::spawn(binary_cache(
-            listener,
-            store.clone(),
-            downloader,
-            peers_rx.clone(),
-        )),
-    ));
-    info!(addr = %object::cache::ADDR, "serving the binary cache");
-
-    let addresses = converge::TopologyWatch {
-        endpoint: endpoint.id(),
-        peers: peers_tx,
-        log: log_tx,
-    };
-    let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-        result = run_tasks(&dialer, &config, &credential, &store, &addresses, tasks) => result?,
-    }
-    router.shutdown().await.ok();
-    endpoint.close().await;
-    Ok(())
-}
-
-/// Serves the binary cache on `listener`, forever.
-///
-/// A serve that dies is rebound after the backoff: every deploy's realise reads
-/// through here, so the listener uses the same backoff as every task.
-async fn binary_cache(
-    listener: tokio::net::TcpListener,
-    store: object::Store,
-    downloader: object::Downloader,
-    peers: tokio::sync::watch::Receiver<object::Peers>,
-) {
-    let mut backoff = retry::Backoff::new();
-    let mut bound = Some(listener);
-    loop {
-        let started = std::time::Instant::now();
-        let listener = match bound.take() {
-            Some(listener) => Ok(listener),
-            None => tokio::net::TcpListener::bind(object::cache::ADDR).await,
-        };
-        match listener {
-            Ok(listener) => {
-                let cache =
-                    object::cache::Cache::new(store.clone(), downloader.clone(), peers.clone());
-                if let Err(e) = object::cache::serve(listener, cache).await {
-                    warn!(
-                        error = &e as &dyn std::error::Error,
-                        "the binary cache died; rebinding"
-                    );
-                }
-            }
-            Err(e) => warn!(
-                error = &e as &dyn std::error::Error,
-                "the binary cache cannot bind"
-            ),
-        }
-        tokio::time::sleep(backoff.after(started.elapsed())).await;
-    }
-}
-
-/// Runs the task loops.
-///
-/// Every one of them is rounds of dial-and-follow with the backoff between, so
-/// a log outage is waited out with a slow knock and recovery is a fresh replay.
-///
-/// Converge runs in the foreground and every other task is supervised beside
-/// it, `tasks` carrying the ones the caller already started; no committed
-/// positions exist anywhere, and a restarted daemon re-derives.
-async fn run_tasks(
-    dialer: &log::LogDialer,
-    config: &Config,
-    credential: &Credential,
-    store: &object::Store,
-    addresses: &converge::TopologyWatch,
-    mut tasks: Vec<Task>,
-) -> Result<()> {
-    // The index fold: the path info and the deploys that root it, behind the
-    // binary cache, forever.
-    let index_dialer = dialer.clone();
-    let index_store = store.clone();
-    let index = tokio::spawn(async move {
-        let mut backoff = retry::Backoff::new();
-        loop {
-            let started = std::time::Instant::now();
-            match index_dialer.dial().await {
-                Ok(log) => {
-                    if let Err(e) = index_store.follow(&log).await {
-                        warn!(
-                            error = &e as &dyn std::error::Error,
-                            "the index fold died; re-deriving"
-                        );
-                    }
-                }
-                Err(e) => warn!(
-                    error = &*e as &dyn std::error::Error,
-                    "the index fold cannot reach the log"
-                ),
-            }
-            tokio::time::sleep(backoff.after(started.elapsed())).await;
-        }
-    });
-    tasks.push(("index fold", index));
 
     // The builder task, enabled by its config section, which is rendered
-    // exactly onto the lock's builder hosts. A failed pass (a broken build, a
-    // log that stopped answering) is re-derived from a fresh replay after the
-    // backoff: everything already done is skipped by derivation, not memory.
+    // exactly onto the lock's builder hosts.
     if let Some(section) = config.builder() {
         info!(repo = %section.repo, "holding the builder task");
         let builder = builder::Builder::new(
             credential.cluster.clone(),
             builder::Config::new(section.repo.clone(), section.jobs, section.cores),
-            store.clone(),
+            store,
+            dialer.clone(),
         );
-        let builder_dialer = dialer.clone();
-        let task = tokio::spawn(async move {
-            let mut backoff = retry::Backoff::new();
-            loop {
-                let started = std::time::Instant::now();
-                if let Err(e) = build_round(&builder_dialer, &builder).await {
-                    warn!(
-                        error = &*e as &dyn std::error::Error,
-                        "the builder round died; re-deriving"
-                    );
-                }
-                tokio::time::sleep(backoff.after(started.elapsed())).await;
-            }
-        });
-        tasks.push(("builder", task));
+        tasks.push(spawn("builder", async move { builder.run().await }));
     }
 
-    tokio::select! {
-        result = converge::run(dialer, &switch::Systemd, addresses) => result,
+    // Converge: this host's own Deploys, the switch they instruct, and the
+    // topology every other task reads.
+    let addresses = converge::TopologyWatch {
+        endpoint: endpoint.id(),
+        topology,
+    };
+    tasks.push(spawn("converge", {
+        let dialer = dialer.clone();
+        async move { converge::run(dialer, switch::Systemd, addresses).await }
+    }));
+
+    let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
+    let outcome = tokio::select! {
+        _ = tokio::signal::ctrl_c() => Ok(()),
+        _ = term.recv() => Ok(()),
         e = supervise(tasks) => Err(e),
-    }
-}
-
-/// Runs one builder round: two connections of the task's own, and the follow
-/// until it dies.
-///
-/// The fold's tail must never queue behind a publish.
-async fn build_round(dialer: &log::LogDialer, builder: &builder::Builder) -> Result<()> {
-    let events = dialer.dial().await?;
-    let publisher = dialer.dial().await?;
-    Ok(builder.follow(&events, publisher).await?)
+    };
+    router.shutdown().await.ok();
+    endpoint.close().await;
+    outcome
 }

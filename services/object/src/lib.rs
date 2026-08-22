@@ -7,82 +7,68 @@
 //! then one hash sequence over them all, so holding a closure, fetching it and
 //! keeping it are each one question rather than one per store path.
 //!
-//! A library the daemon composes. Nothing here dials a name it was not
-//! handed: the transport is an argument, the provider half is a handler the
-//! daemon routes on [`ALPN`], and the other object hosts arrive as [`Peers`].
+//! A library the daemon composes, and it owns its own loops: [`Store::serve`]
+//! is everything a host serves, [`Store::ingest`] is what a builder puts into
+//! it. Nothing here dials a name it was not handed — the transport is an
+//! argument, the way to the log is a [`belmont_log::Dial`], the provider half
+//! is a handler the daemon routes on [`ALPN`], and the other object hosts
+//! arrive on a watched [`protocol::Topology`].
 //!
 //! # Examples
 //!
 //! ```no_run
 //! use std::path::Path;
+//! use std::sync::Arc;
 //!
 //! use object::{Policy, Retention, Store};
 //!
-//! # async fn open(dial: object::Dial) -> object::Result<()> {
+//! # async fn hold(dial: Arc<dyn belmont_log::Dial>, toplevel: &protocol::StorePath)
+//! # -> object::Result<()> {
 //! let store = Store::open(Path::new(object::STATE), Policy::new(dial, Retention::Rooted)).await?;
-//! let live = store.mark().await?;
-//! println!("{} blobs survive the sweep", live.len());
+//! let closure = store.ingest(toplevel).await?;
+//! println!("{} store paths under {}", closure.path_infos.len(), closure.blob);
 //! # Ok(())
 //! # }
 //! ```
 
-pub mod cache;
+mod cache;
 mod error;
 mod gc;
-pub mod index;
-pub mod ingest;
+mod index;
+mod ingest;
 mod peers;
-pub mod replicate;
+mod replicate;
+#[cfg(test)]
+mod tests;
 
-use std::collections::HashSet;
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use belmont_log::Log;
-use futures_util::future::BoxFuture;
+use belmont_log::{Dial, Log};
+use iroh_blobs::BlobsProtocol;
 use iroh_blobs::api::Error as BlobsError;
+use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
-use iroh_blobs::{BlobsProtocol, Hash};
+use protocol::Topology;
+use tokio::net::TcpListener;
+use tracing::info;
 
 pub use error::{Error, Result};
-pub use gc::{Policy, Retention, SWEEP};
-pub use index::Index;
+pub use gc::{Policy, Retention};
+pub use ingest::Closure;
 /// The object service's wire: iroh-blobs' own protocol, served and dialed
 /// under the name that crate publishes it as.
 pub use iroh_blobs::ALPN;
-/// The pooled, multi-provider fetch: one connection per peer for however many
-/// blobs, per-provider failover, and the crate's own splitting of a hash
-/// sequence across the peers that hold it.
-pub use iroh_blobs::api::downloader::Downloader;
-pub use peers::Peers;
+
+use index::Index;
+use peers::Watch;
 
 /// The blob store's home. Its other expression is the `belmont.persist` entry
 /// in `nix/`, one directory away.
 pub const STATE: &str = "/var/lib/belmont-object";
-
-/// How the store reaches the log at the moment of use.
-///
-/// A connection asked for per pass, the GC mark before each sweep, so the store
-/// opens and serves with no log standing, and a log outage costs the asking
-/// pass alone.
-///
-/// [`dial`] builds one from an async closure.
-pub type Dial = Arc<
-    dyn Fn() -> BoxFuture<'static, Result<Log, Box<dyn std::error::Error + Send + Sync>>>
-        + Send
-        + Sync,
->;
-
-/// Returns the [`Dial`] `f` is: the constructor.
-pub fn dial<F, Fut>(f: F) -> Dial
-where
-    F: Fn() -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Log, Box<dyn std::error::Error + Send + Sync>>> + Send + 'static,
-{
-    Arc::new(move || Box::pin(f()))
-}
 
 /// How long a dial to another object host may take.
 ///
@@ -107,30 +93,18 @@ pub(crate) const FETCH: std::time::Duration = std::time::Duration::from_mins(10)
 
 /// The blobs one host holds, and the index it folded them against. Cloning
 /// shares both.
-///
-/// The two halves are public because a `Store` is a bundle rather than an
-/// invariant: the daemon composes them and the crate's own tests read the
-/// blob set directly, which is the reason `C-STRUCT-PRIVATE` asks for.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Store {
     /// The bytes this host holds, content-addressed.
-    pub blobs: FsStore,
+    blobs: FsStore,
     /// The log folded into what this host knows about them.
-    pub index: Index,
-    dial: Dial,
-    /// The retention window past rootedness. Zero under [`Retention::Rooted`].
-    grace: std::time::Duration,
-}
-
-/// Prints the index and the retention window: the dial is a boxed closure,
-/// which carries no `Debug`.
-impl std::fmt::Debug for Store {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store")
-            .field("index", &self.index)
-            .field("grace", &self.grace)
-            .finish_non_exhaustive()
-    }
+    index: Index,
+    /// How the mark reaches the log, dialed afresh per sweep.
+    ///
+    /// The retention window rides with it, in the protect callback the sweep
+    /// calls: nothing a `Store` answers depends on a window, because what an
+    /// object host holds is what the deploys root.
+    dial: Arc<dyn Dial>,
 }
 
 impl Store {
@@ -153,14 +127,13 @@ impl Store {
         // the store reaches itself through a cell filled the instant `load`
         // returns. A sweep that somehow fires before that aborts.
         let opened: Arc<OnceLock<FsStore>> = Arc::default();
-        let grace = policy.retention.window();
         let mut options = Options::new(dir);
         options.gc = Some(GcConfig {
             interval: policy.sweep,
             add_protected: Some(gc::protect(
                 policy.dial.clone(),
                 opened.clone(),
-                grace,
+                policy.retention.window(),
                 tokio::runtime::Handle::current(),
             )),
         });
@@ -172,7 +145,6 @@ impl Store {
             blobs,
             index: Index::default(),
             dial: policy.dial,
-            grace,
         })
     }
 
@@ -183,13 +155,47 @@ impl Store {
         BlobsProtocol::new(&self.blobs, None)
     }
 
-    /// Returns the pooled fetch this host reads blobs through, on `endpoint`.
+    /// Binds everything this host serves and returns the task that runs it.
     ///
-    /// One per host, shared by replication and the cache: the pool is what
-    /// makes a closure's worth of blobs one connection per peer, and a pool
-    /// built per pass would be one connection per pass instead.
-    #[must_use]
-    pub fn downloader(&self, endpoint: &mesh::Endpoint) -> Downloader {
+    /// Three loops beside each other, none of which ends: the index fold, the
+    /// replication pass an object host reconciles on, and the binary cache
+    /// nix substitutes through. `topology` is the newest `Deploy`'s, read at
+    /// each moment of use, so this host's role and the peers it asks are
+    /// derived rather than fixed at the boot.
+    ///
+    /// The cache's address is this host's own (`protocol/machine.json`), so
+    /// it binds here, where a bind that does not take is a boot failure an
+    /// operator reads rather than a task that quietly never serves.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the binary cache does not bind.
+    pub async fn serve(
+        self,
+        endpoint: mesh::Endpoint,
+        topology: tokio::sync::watch::Receiver<Option<Topology>>,
+    ) -> Result<impl Future<Output = Infallible> + Send> {
+        let listener = TcpListener::bind(cache::ADDR).await?;
+        info!(addr = %cache::ADDR, "serving the binary cache");
+        let hosts = Watch::new(topology, endpoint.id());
+        // One connection pool for this host: replication and the cache's
+        // read-through share it, so a closure's worth of blobs is one
+        // connection per peer rather than one per blob.
+        let downloader = self.downloader(&endpoint);
+        let folding = self.clone();
+        let replicating = replicate::run(self.clone(), downloader.clone(), hosts.clone());
+        let caching = cache::serve(listener, cache::Cache::new(self, downloader, hosts));
+        Ok(async move {
+            tokio::select! {
+                never = folding.follow() => never,
+                never = replicating => never,
+                never = caching => never,
+            }
+        })
+    }
+
+    /// Returns the pooled fetch this host reads blobs through, on `endpoint`.
+    fn downloader(&self, endpoint: &mesh::Endpoint) -> Downloader {
         Downloader::new_with_opts(
             &self.blobs,
             endpoint,
@@ -201,49 +207,15 @@ impl Store {
         )
     }
 
-    /// Folds the path-info and event topics into the index from offset zero,
-    /// then keeps folding, forever.
+    /// Folds the path-info and event topics into the index, forever.
     ///
-    /// `log` is this read's own handle: one connection serialises every
-    /// exchange on it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Log`] when the fold's read stops.
-    pub async fn follow(&self, log: &Log) -> Result<()> {
-        index::follow(log, self.index.clone()).await
-    }
-
-    /// Marks on demand: a connection of its own, a replay of its own, and the
-    /// liveness derived from it.
-    ///
-    /// Every blob named here must survive the sweep. A mark short of its
-    /// fixpoint answers with the refusal instead.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the index lock was poisoned by a panicking fold handler.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Dial`] when the store reaches no log,
-    /// [`Error::Log`] when the replay does not finish, and
-    /// [`Error::Record`] when a rooting deploy leaves
-    /// the mark short of its fixpoint.
-    pub async fn mark(&self) -> Result<HashSet<Hash>> {
-        let log = (self.dial)().await.map_err(Error::Dial)?;
-        gc::mark(&log, self.grace).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    // The ALPN is iroh-blobs' own and this is where it is pinned. An iroh-blobs
-    // bump that moves it would make hosts mid-rollout mutually unreachable on
-    // the object wire, and the symptom "object hosts still lack N blobs" names
-    // durability rather than the protocol.
-    #[test]
-    fn object_wire_is_the_alpn_iroh_blobs_publishes() {
-        assert_eq!(super::ALPN, b"/iroh-bytes/4");
+    /// Each round is a connection of its own replayed from offset zero: no
+    /// position is committed anywhere, so a round that dies re-derives.
+    async fn follow(&self) -> Infallible {
+        belmont_log::rounds(&*self.dial, "index fold", |log: Log| {
+            let index = self.index.clone();
+            async move { index::follow(&log, index).await }
+        })
+        .await
     }
 }

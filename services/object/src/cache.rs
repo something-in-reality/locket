@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iroh_blobs::api::Error as BlobsError;
 
@@ -25,11 +26,17 @@ use tracing::{debug, warn};
 
 use protocol::{Digest, PathInfo};
 
-use crate::{Downloader, Peers, Store};
+use crate::Store;
+use crate::peers::Watch;
+use iroh_blobs::api::downloader::Downloader;
 
 /// Where the cache binds: every host's own substituter, from the one copy
 /// the host's nix settings are rendered from (`protocol/machine.json`).
-pub const ADDR: &str = protocol::Machine::declared().cache;
+pub(crate) const ADDR: &str = protocol::Machine::declared().cache;
+
+/// The pause after an accept that refused, so an exhausted file table costs a
+/// slow retry rather than a hot loop.
+const ACCEPT: Duration = Duration::from_secs(1);
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
 ///
@@ -42,47 +49,49 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// The binary cache over one host's store.
 #[derive(Debug)]
-pub struct Cache {
+pub(crate) struct Cache {
     store: Store,
     /// The pooled fetch a miss reads through with: one connection per peer,
     /// however many nars this host asks for.
     downloader: Downloader,
-    /// Where a nar miss reads through to.
-    ///
-    /// The object hosts, tried in order, read at each miss from the watch the
-    /// deploy fold writes, which is the newest Deploy's list and not the
-    /// boot's.
+    /// Where a nar miss reads through to: the object hosts, tried in order,
+    /// read at each miss rather than at the boot.
     ///
     /// With none, a miss is a real miss.
-    peers: tokio::sync::watch::Receiver<Peers>,
+    hosts: Watch,
 }
 
 impl Cache {
-    /// Returns the cache over `store`, reading misses through from `peers`
+    /// Returns the cache over `store`, reading misses through from `hosts`
     /// with `downloader`.
-    #[must_use]
-    pub fn new(
-        store: Store,
-        downloader: Downloader,
-        peers: tokio::sync::watch::Receiver<Peers>,
-    ) -> Self {
+    pub(crate) fn new(store: Store, downloader: Downloader, hosts: Watch) -> Self {
         Self {
             store,
             downloader,
-            peers,
+            hosts,
         }
     }
 }
 
 /// Serves the cache on `listener`, forever.
 ///
-/// # Errors
-///
-/// [`Error::Io`] when the listener stops accepting.
-pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
+/// An accept that refuses is this host's own file table, not the request's:
+/// it is reported and the next one is taken, because every deploy's realise
+/// reads through here.
+pub(crate) async fn serve(listener: TcpListener, cache: Cache) -> Infallible {
     let cache = Arc::new(cache);
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                warn!(
+                    error = &e as &dyn std::error::Error,
+                    "the binary cache did not accept"
+                );
+                tokio::time::sleep(ACCEPT).await;
+                continue;
+            }
+        };
         let cache = cache.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
@@ -127,13 +136,7 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
         .and_then(|p| p.strip_suffix(".narinfo"))
         .and_then(|hash| hash.parse::<Digest>().ok())
     {
-        let held = cache
-            .store
-            .index
-            .read()
-            .expect("index lock")
-            .path_info(&store_hash)
-            .cloned();
+        let held = cache.store.index.path_info(&store_hash);
         return match held {
             Some(held) => text(narinfo(&held)),
             None => not_found(),
@@ -221,7 +224,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
 /// Bounded by [`crate::FETCH`] whole, so a stalled peer costs the deadline
 /// and never hangs the request.
 async fn read_through(cache: &Cache, hash: Hash) -> Result<()> {
-    let peers = cache.peers.borrow().clone();
+    let peers = cache.hosts.peers();
     if peers.others().is_empty() {
         return Err(Error::Peers);
     }

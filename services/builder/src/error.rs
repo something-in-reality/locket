@@ -48,4 +48,10 @@ pub enum Error {
     /// A build root did not read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The way to the log did not reach one.
+    ///
+    /// [`Dial`](belmont_log::Dial) is a seam the composing binary supplies, so
+    /// what did not answer behind it is whatever that binary reaches.
+    #[error("the builder found no log to publish on")]
+    Dial(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
