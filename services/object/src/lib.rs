@@ -3,6 +3,10 @@
 //! cache nix substitutes through, the fetch an object host must perform, and
 //! GC over the fold.
 //!
+//! A closure is one object. Ingest writes each store path's nar as a blob and
+//! then one hash sequence over them all, so holding a closure, fetching it and
+//! keeping it are each one question rather than one per store path.
+//!
 //! A library the daemon composes. Nothing here dials a name it was not
 //! handed: the transport is an argument, the provider half is a handler the
 //! daemon routes on [`ALPN`], and the other object hosts arrive as [`Peers`].
@@ -28,7 +32,6 @@ mod gc;
 pub mod index;
 pub mod ingest;
 mod peers;
-pub mod probe;
 pub mod replicate;
 
 use std::collections::HashSet;
@@ -44,11 +47,15 @@ use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::{BlobsProtocol, Hash};
 
 pub use error::{Error, Result};
-pub use gc::{Policy, Retention, SWEEP, root_tag};
+pub use gc::{Policy, Retention, SWEEP};
 pub use index::Index;
 /// The object service's wire: iroh-blobs' own protocol, served and dialed
 /// under the name that crate publishes it as.
 pub use iroh_blobs::ALPN;
+/// The pooled, multi-provider fetch: one connection per peer for however many
+/// blobs, per-provider failover, and the crate's own splitting of a hash
+/// sequence across the peers that hold it.
+pub use iroh_blobs::api::downloader::Downloader;
 pub use peers::Peers;
 
 /// The blob store's home. Its other expression is the `belmont.persist` entry
@@ -77,15 +84,26 @@ where
     Arc::new(move || Box::pin(f()))
 }
 
-/// How long fetching one blob across the mesh may take: replication's pull and
-/// the cache's read-through.
+/// How long a dial to another object host may take.
 ///
-/// A stalled peer costs this much, then the next peer or the next pass takes
-/// over; a healthy transfer of the largest single nar sits far inside it.
-/// Public because the builder's durability wait must clear it: progress there
-/// is counted in whole blobs, so a legitimately slow nar shows none for the
-/// whole of one of these.
-pub const FETCH: std::time::Duration = std::time::Duration::from_mins(10);
+/// The connection pool's own default is a second, which is a local network's
+/// number: a mesh dial resolves an endpoint id and punches a hole first.
+const DIAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a peer's connection is held with nothing on it.
+///
+/// The pool's own default is five seconds. nix realises a closure one nar at a
+/// time with a store write between each, so anything that short would open a
+/// connection per nar; this holds one open across the gaps.
+const IDLE: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// How long reading one nar through the mesh may take.
+///
+/// A stalled peer costs this much and the request answers as a miss; a healthy
+/// transfer of the largest single nar sits far inside it. Replication is
+/// bounded by its own pass instead, because what it fetches is a whole
+/// closure.
+pub(crate) const FETCH: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// The blobs one host holds, and the index it folded them against. Cloning
 /// shares both.
@@ -165,6 +183,24 @@ impl Store {
         BlobsProtocol::new(&self.blobs, None)
     }
 
+    /// Returns the pooled fetch this host reads blobs through, on `endpoint`.
+    ///
+    /// One per host, shared by replication and the cache: the pool is what
+    /// makes a closure's worth of blobs one connection per peer, and a pool
+    /// built per pass would be one connection per pass instead.
+    #[must_use]
+    pub fn downloader(&self, endpoint: &mesh::Endpoint) -> Downloader {
+        Downloader::new_with_opts(
+            &self.blobs,
+            endpoint,
+            iroh_blobs::util::connection_pool::Options {
+                connect_timeout: DIAL,
+                idle_timeout: IDLE,
+                ..Default::default()
+            },
+        )
+    }
+
     /// Folds the path-info and event topics into the index from offset zero,
     /// then keeps folding, forever.
     ///
@@ -178,12 +214,11 @@ impl Store {
         index::follow(log, self.index.clone()).await
     }
 
-    /// Marks on demand: a connection of its own, a replay of its own, the
-    /// liveness derived from it, and the root tags reconciled against it.
+    /// Marks on demand: a connection of its own, a replay of its own, and the
+    /// liveness derived from it.
     ///
     /// Every blob named here must survive the sweep. A mark short of its
-    /// fixpoint answers with the refusal instead, and no tag is reconciled
-    /// against it.
+    /// fixpoint answers with the refusal instead.
     ///
     /// # Panics
     ///
@@ -197,7 +232,7 @@ impl Store {
     /// the mark short of its fixpoint.
     pub async fn mark(&self) -> Result<HashSet<Hash>> {
         let log = (self.dial)().await.map_err(Error::Dial)?;
-        gc::mark(&log, &self.blobs, self.grace).await
+        gc::mark(&log, self.grace).await
     }
 }
 

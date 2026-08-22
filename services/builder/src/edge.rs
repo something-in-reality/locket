@@ -9,9 +9,9 @@ use build::{Build, Category, Options};
 use futures_util::future::BoxFuture;
 use identity::Name;
 use lock::{Cluster, Lock, Remote};
-use object::ingest::Pins;
+use object::ingest::Closure;
 use proc::Item;
-use protocol::{PathInfo, Rev, StorePath};
+use protocol::{Rev, StorePath};
 use tokio::sync::mpsc::Sender;
 use tokio::task::block_in_place;
 use tracing::trace;
@@ -54,13 +54,9 @@ pub(crate) trait Edge: Send + Sync {
         items: Sender<Item>,
     ) -> BoxFuture<'a, Result<Realised>>;
 
-    /// Ingests `toplevel`'s closure into the store this host serves, pinned
-    /// in `pins`, and returns the path info it produced.
-    fn ingest<'a>(
-        &'a self,
-        pins: &'a mut Pins,
-        toplevel: &'a StorePath,
-    ) -> BoxFuture<'a, Result<Vec<PathInfo>>>;
+    /// Ingests `toplevel`'s closure into the store this host serves and
+    /// returns it as one object, pinned until a record names it.
+    fn ingest<'a>(&'a self, toplevel: &'a StorePath) -> BoxFuture<'a, Result<Closure>>;
 
     /// Releases the out-links of hosts `lock` does not declare.
     ///
@@ -188,12 +184,8 @@ impl Edge for Nix {
         })
     }
 
-    fn ingest<'a>(
-        &'a self,
-        pins: &'a mut Pins,
-        toplevel: &'a StorePath,
-    ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
-        Box::pin(async move { Ok(object::ingest::closure(&self.store, pins, toplevel).await?) })
+    fn ingest<'a>(&'a self, toplevel: &'a StorePath) -> BoxFuture<'a, Result<Closure>> {
+        Box::pin(async move { Ok(object::ingest::closure(&self.store, toplevel).await?) })
     }
 
     fn release(&self, lock: &Lock) -> Result<()> {

@@ -67,6 +67,10 @@ message Deploy {
   string   store_path = 4;
   repeated App    apps    = 5;
   Topology topology       = 7;
+  // The closure's hash sequence: one blob listing every member blob, in the
+  // order `nix path-info --recursive` answers. It is the whole closure's
+  // address — the one a replica fetches, holds and keeps as a single object.
+  bytes    closure        = 8;
 
   // 6 is retired with `secrets`, which carried a destination and a bare blob
   // for the host to fetch. A sealed blob rides the closure now: the lock

@@ -32,18 +32,30 @@ pub struct State {
     ///
     /// The newest roots, and the rest are supersession history the grace window
     /// reads.
-    deploys: BTreeMap<EndpointId, BTreeMap<u64, Record<StorePath>>>,
+    deploys: BTreeMap<EndpointId, BTreeMap<u64, Record<Generation>>>,
 }
 
-/// What the fold says must live: the mark half of mark-and-sweep, and the
-/// fetch list an object host works from.
+/// One host's generation, as a Deploy names it: the toplevel the closure is
+/// walked from, and the hash sequence its bytes are one object under.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Generation {
+    /// The `/nix/store` toplevel the references walk starts at.
+    store_path: StorePath,
+    /// The hash sequence over every member blob.
+    closure: Hash,
+}
+
+/// What the fold says must live, in the blob store's own addresses: the mark
+/// half of mark-and-sweep, and the closures an object host works from.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Liveness {
-    /// Store hashes reachable from the newest Deploy per host.
-    pub(crate) rooted: BTreeSet<Digest>,
-    /// Unrooted store hashes still inside the grace window, with the
-    /// publication time their protection ends.
-    pub(crate) grace: BTreeMap<Digest, Published>,
+pub(crate) struct Live {
+    /// Every blob that must survive the sweep: the members of every closure
+    /// the deploys reach, the hash sequences naming them, and whatever a
+    /// window still stands behind.
+    pub(crate) keep: HashSet<Hash>,
+    /// The hash sequences the newest Deploy per host names: what an object
+    /// host holds, each one fetched, held and kept as a single object.
+    pub(crate) rooted: BTreeSet<Hash>,
     /// Superseded deploys inside their grace window whose closures the walk
     /// could not finish.
     ///
@@ -88,19 +100,6 @@ impl std::fmt::Display for Held {
     }
 }
 
-impl Liveness {
-    /// Holds `hash` to `deadline`, the one merge rule for the grace map.
-    ///
-    /// A hash reached by several routes keeps the latest deadline any of them
-    /// asks for.
-    fn hold(&mut self, hash: Digest, deadline: Published) {
-        self.grace
-            .entry(hash)
-            .and_modify(|held| *held = (*held).max(deadline))
-            .or_insert(deadline);
-    }
-}
-
 impl State {
     /// Folds one path info in, keyed by its own store path's digest: the newest
     /// wins whole.
@@ -120,7 +119,7 @@ impl State {
     ///
     /// The offset totally orders a host's deploys on the one event topic, so
     /// insertion order cannot matter.
-    fn deploy(&mut self, endpoint: EndpointId, target: Record<StorePath>) {
+    fn deploy(&mut self, endpoint: EndpointId, target: Record<Generation>) {
         self.deploys
             .entry(endpoint)
             .or_default()
@@ -139,21 +138,13 @@ impl State {
         Some(blob(self.path_info(store_hash)?))
     }
 
-    /// Returns every blob the fold names: the blobs it is entitled to judge.
-    ///
-    /// A blob outside it is one the log has said nothing about, which a
-    /// replay cannot tell from one whose path info has not landed yet.
-    pub(crate) fn blobs(&self) -> impl Iterator<Item = Hash> {
-        self.path_infos.values().filter_map(Latest::get).map(blob)
-    }
-
-    /// Returns the rooted set alone: what an object host must hold, whatever
-    /// it keeps besides.
+    /// Returns the closures this host must hold: the hash sequence the newest
+    /// Deploy per host names, whatever it keeps besides.
     ///
     /// Read at a time past every deadline with no window open, because no
     /// clock enters rooting: publication time decides it.
     #[must_use]
-    pub fn rooted(&self) -> BTreeSet<Digest> {
+    pub fn rooted(&self) -> BTreeSet<Hash> {
         self.reached(Duration::ZERO, Published::micros(u64::MAX))
             .rooted
     }
@@ -162,9 +153,9 @@ impl State {
     /// rooting deploys that held it short of one otherwise.
     ///
     /// The sweep's reader. A rooting deploy the walk could not finish leaves
-    /// store paths the running generation needs outside the rooted set, and a
+    /// store paths the running generation needs outside the kept set, and a
     /// sweep on that mark deletes bytes no host can fetch back.
-    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Liveness, Vec<Held>> {
+    pub(crate) fn liveness(&self, grace: Duration, now: Published) -> Result<Live, Vec<Held>> {
         let (live, rooting) = self.mark(grace, now);
         if rooting.is_empty() {
             Ok(live)
@@ -178,70 +169,72 @@ impl State {
     /// The fetch list's reader. A closure the walk could not finish defers the
     /// fetches below it to the pass after its path info lands, which is the
     /// whole cost of reading a partial mark here.
-    pub(crate) fn reached(&self, grace: Duration, now: Published) -> Liveness {
+    pub(crate) fn reached(&self, grace: Duration, now: Published) -> Live {
         self.mark(grace, now).0
     }
 
-    /// Marks from every deploy: the newest Deploy per host roots its closure,
-    /// the transitive closure over the references graph, and every rooting
-    /// deploy the walk could not finish rides out beside it.
+    /// Marks from every deploy: the newest Deploy per host roots its closure —
+    /// the hash sequence it names and the transitive closure over the
+    /// references graph — and every rooting deploy the walk could not finish
+    /// rides out beside it.
     ///
-    /// A superseded closure stays in grace until `grace` after the publication
-    /// time of the deploy that superseded it; a never-deployed path until
-    /// `grace` after its newest publication. Every comparison is publication
-    /// time against publication time; `now` enters only to ask "has grace
-    /// elapsed", the caller's one honest clock read.
-    fn mark(&self, grace: Duration, now: Published) -> (Liveness, Vec<Held>) {
-        let mut live = Liveness::default();
+    /// A superseded closure is kept until `grace` after the publication time of
+    /// the deploy that superseded it; a never-deployed path until `grace` after
+    /// its newest publication. Every comparison is publication time against
+    /// publication time; `now` enters only to ask "has grace elapsed", the
+    /// caller's one honest clock read.
+    fn mark(&self, grace: Duration, now: Published) -> (Live, Vec<Held>) {
+        let mut live = Live::default();
         let mut rooting = Vec::new();
         for (endpoint, targets) in &self.deploys {
             let mut superseded_by: Option<Published> = None;
             for target in targets.values().rev() {
+                let generation = &target.payload;
                 match superseded_by {
                     None => {
-                        rooting.extend(self.walk(*endpoint, &target.payload, None, &mut live));
+                        live.rooted.insert(generation.closure);
+                        live.keep.insert(generation.closure);
+                        rooting.extend(self.walk(*endpoint, generation, &mut live.keep));
                     }
-                    Some(published) => {
-                        let deadline = published + grace;
-                        if deadline > now {
-                            let held =
-                                self.walk(*endpoint, &target.payload, Some(deadline), &mut live);
-                            live.held.extend(held);
-                        }
+                    Some(published) if published + grace > now => {
+                        live.keep.insert(generation.closure);
+                        let held = self.walk(*endpoint, generation, &mut live.keep);
+                        live.held.extend(held);
                     }
+                    Some(_) => {}
                 }
                 superseded_by = Some(target.published);
             }
         }
-        for (hash, published) in self
-            .path_infos
-            .iter()
-            .filter_map(|(hash, latest)| Some((hash, latest.published()?)))
-        {
-            let deadline = published + grace;
-            if deadline > now {
-                live.hold(*hash, deadline);
-            }
-        }
-        // Rooted wins over grace, by whichever route grace claimed it.
-        for hash in &live.rooted {
-            live.grace.remove(hash);
-        }
+        // A path info published and not yet deployed: its own window, which is
+        // what carries a closure from the ingest that published it to the
+        // deploy that roots it.
+        live.keep.extend(
+            self.path_infos
+                .values()
+                .filter(|latest| latest.published().is_some_and(|at| at + grace > now))
+                .filter_map(Latest::get)
+                .map(blob),
+        );
         (live, rooting)
     }
 
-    /// Walks one closure from `toplevel` over the references graph, into the
-    /// rooted set (`deadline` none) or the grace map, and returns the deploy
-    /// when the walk reached store paths the log does not describe.
+    /// Walks one generation's closure over the references graph into `keep`,
+    /// and returns the deploy when the walk reached store paths the log does
+    /// not describe.
+    ///
+    /// The graph is the log's, not the store's: a host holding one member of a
+    /// closure and not its hash sequence — every host's binary cache, reading
+    /// nars through one at a time — is a host whose blobs only this walk
+    /// reaches.
     fn walk(
         &self,
         endpoint: EndpointId,
-        toplevel: &StorePath,
-        deadline: Option<Published>,
-        live: &mut Liveness,
+        generation: &Generation,
+        keep: &mut HashSet<Hash>,
     ) -> Option<Held> {
         let mut missing = Vec::new();
-        let mut queue = vec![*toplevel.digest()];
+        let mut queue = vec![*generation.store_path.digest()];
         let mut seen = HashSet::new();
         while let Some(hash) = queue.pop() {
             if !seen.insert(hash) {
@@ -252,16 +245,11 @@ impl State {
                 continue;
             };
             queue.extend(info.references.iter().map(|path| *path.digest()));
-            match deadline {
-                None => {
-                    live.rooted.insert(hash);
-                }
-                Some(deadline) => live.hold(hash, deadline),
-            }
+            keep.insert(blob(info));
         }
         (!missing.is_empty()).then(|| Held {
             endpoint,
-            store_path: toplevel.clone(),
+            store_path: generation.store_path.clone(),
             missing,
         })
     }
@@ -288,7 +276,13 @@ fn reduce(index: Index) -> Fold<Index> {
             match event {
                 Event::Deploy(deploy) => index.write().expect("index lock").deploy(
                     deploy.endpoint,
-                    Record::from_parts(envelope, deploy.store_path),
+                    Record::from_parts(
+                        envelope,
+                        Generation {
+                            store_path: deploy.store_path,
+                            closure: Hash::from(*deploy.closure.as_bytes()),
+                        },
+                    ),
                 ),
                 Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
             }
@@ -338,6 +332,18 @@ mod tests {
             .expect("a store path")
     }
 
+    // The blob one store path's nar lives in.
+    fn blob_of(n: u8) -> Hash {
+        Hash::from([n; 32])
+    }
+
+    // The hash sequence one deploy names, distinct from every member blob:
+    // nothing in the references graph reaches it, so only the deploy that
+    // names it keeps it.
+    fn sequence(n: u8) -> Hash {
+        Hash::from([n | 0x80; 32])
+    }
+
     fn path_info(n: u8, refs: &[u8]) -> PathInfo {
         PathInfo {
             store_path: path(n),
@@ -359,11 +365,13 @@ mod tests {
         });
     }
 
-    // Folds one deploy in, as the reduce does.
+    // Folds one deploy in, as the reduce does: the toplevel it names and the
+    // hash sequence its bytes are one object under.
     fn deploy(
         state: &mut State,
         endpoint: EndpointId,
         store_path: StorePath,
+        closure: Hash,
         offset: u64,
         ts: u64,
     ) {
@@ -372,7 +380,10 @@ mod tests {
             Record {
                 offset,
                 published: Published::micros(ts),
-                payload: store_path,
+                payload: Generation {
+                    store_path,
+                    closure,
+                },
             },
         );
     }
@@ -386,89 +397,114 @@ mod tests {
         identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    fn rooted(live: &Liveness) -> Vec<u8> {
-        live.rooted
-            .iter()
-            .map(|h| {
-                let text = h.to_string();
-                u8::from_str_radix(&text[31..], 16).unwrap()
-            })
-            .collect()
+    // The kept set as the addresses that made it, sorted, for a plain
+    // assertion.
+    fn kept(live: &Live) -> BTreeSet<Hash> {
+        live.keep.iter().copied().collect()
     }
 
-    // 1 to 2 to 3 with 4 beside them, deployed at 1. The deploy roots the whole
-    // references closure and the bystander only has publication-time grace.
+    // 1 to 2 to 3 with 4 beside them, deployed at 1. The deploy keeps the whole
+    // references closure and the hash sequence naming it; the bystander only
+    // has publication-time grace.
     #[test]
-    fn newest_deploy_roots_the_references_closure() {
+    fn newest_deploy_keeps_the_references_closure_and_the_sequence_naming_it() {
         let mut state = State::default();
         observe(&mut state, path_info(1, &[2]), 0, 100);
         observe(&mut state, path_info(2, &[3, 2]), 1, 100);
         observe(&mut state, path_info(3, &[]), 2, 100);
         observe(&mut state, path_info(4, &[]), 3, 100);
-        deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
+        deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 200);
 
         let live = state
             .liveness(GRACE, at(300))
             .expect("every closure walked");
         assert!(live.held.is_empty());
-        assert_eq!(rooted(&live), vec![1, 2, 3]);
-        assert_eq!(live.grace, BTreeMap::from([(digest(4), at(100) + GRACE)]));
+        assert_eq!(live.rooted, BTreeSet::from([sequence(1)]));
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(1), blob_of(1), blob_of(2), blob_of(3), blob_of(4)])
+        );
+
+        // Past every window, the bystander leaves and the closure stands.
+        let live = state.reached(GRACE, at(301) + GRACE);
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(1), blob_of(1), blob_of(2), blob_of(3)])
+        );
     }
 
+    // What an object host holds is the closures, and no clock enters that:
+    // publication time alone decides which deploy per host is the newest.
     #[test]
-    fn rooted_set_needs_no_clock_and_no_window() {
+    fn the_closures_an_object_host_holds_need_no_clock_and_no_window() {
         let mut state = State::default();
         observe(&mut state, path_info(1, &[2]), 0, 100);
         observe(&mut state, path_info(2, &[]), 1, 100);
         observe(&mut state, path_info(4, &[]), 2, 100);
-        deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
+        deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 200);
 
-        assert_eq!(state.rooted(), state.reached(GRACE, at(300)).rooted);
-        assert!(!state.rooted().contains(&digest(4)));
+        assert_eq!(
+            state.reached(GRACE, at(300)).rooted,
+            state
+                .reached(Duration::ZERO, Published::micros(u64::MAX))
+                .rooted
+        );
+        assert_eq!(
+            state.reached(GRACE, at(300)).rooted,
+            BTreeSet::from([sequence(1)])
+        );
     }
 
-    // The grace deadline is the superseding deploy's publication time plus the
-    // window, and a path the new closure still references stays rooted.
+    // The window is the superseding deploy's publication time plus the grace,
+    // and a path the new closure still references is kept by it whatever
+    // happens to the old one.
     #[test]
-    fn superseded_closure_enters_grace_and_shared_paths_stay_rooted() {
+    fn superseded_closure_keeps_its_window_and_shared_paths_stay_kept() {
         let mut state = State::default();
         observe(&mut state, path_info(1, &[2]), 0, 100);
         observe(&mut state, path_info(2, &[]), 1, 100);
         observe(&mut state, path_info(5, &[2]), 2, 100);
-        deploy(&mut state, endpoint(b'a'), path(1), 0, 1000);
-        deploy(&mut state, endpoint(b'a'), path(5), 1, 2000);
+        deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 1000);
+        deploy(&mut state, endpoint(b'a'), path(5), sequence(5), 1, 2000);
 
         let live = state
             .liveness(GRACE, at(3000))
             .expect("every closure walked");
         assert!(live.held.is_empty());
-        assert_eq!(rooted(&live), vec![2, 5]);
-        assert_eq!(live.grace, BTreeMap::from([(digest(1), at(2000) + GRACE)]));
+        assert_eq!(live.rooted, BTreeSet::from([sequence(5)]));
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(5), blob_of(5), blob_of(2), sequence(1), blob_of(1),])
+        );
 
-        // Grace elapsed: the superseded path is released; the rooted set
-        // stands.
+        // Grace elapsed: the superseded closure and its sequence are released;
+        // the newest closure stands.
         let live = state.reached(GRACE, at(2001) + GRACE);
-        assert_eq!(rooted(&live), vec![2, 5]);
-        assert!(live.grace.is_empty());
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(5), blob_of(5), blob_of(2)])
+        );
 
         // And with no window at all, which is every host's rule, supersession
-        // releases the path the moment it is superseded.
+        // releases them the moment it lands.
         let live = state.reached(Duration::ZERO, at(3000));
-        assert_eq!(rooted(&live), vec![2, 5]);
-        assert!(live.grace.is_empty());
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(5), blob_of(5), blob_of(2)])
+        );
     }
 
     // A toplevel whose record the fold refuses strands the closure below it:
     // the walk cannot traverse a path info the fold never held, so the
-    // referenced path never enters the rooted set. The mark is short of its
-    // fixpoint, and the sweep's reader refuses it while the fetch list's reader
-    // takes what it reached.
+    // referenced path is never kept. The mark is short of its fixpoint, and the
+    // sweep's reader refuses it while the fetch list's reader takes what it
+    // reached.
     #[test]
     fn a_rooting_deploy_the_walk_cannot_finish_refuses_the_mark() {
         let mut state = State::default();
         // The referenced path is well formed and folded; its toplevel is not.
         observe(&mut state, path_info(2, &[]), 0, 100);
-        deploy(&mut state, endpoint(b'a'), path(1), 0, 200);
+        deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 200);
 
         assert_eq!(
             state.liveness(Duration::ZERO, at(300)),
@@ -478,16 +514,21 @@ mod tests {
                 missing: vec![digest(1)],
             }])
         );
+        // The sequence is kept all the same — the deploy names it, and it is
+        // what a replica fetches the missing members through.
         let live = state.reached(Duration::ZERO, at(300));
-        assert!(live.rooted.is_empty(), "the referenced path is unrooted");
-        assert!(live.grace.is_empty(), "and no window stands behind it");
+        assert_eq!(kept(&live), BTreeSet::from([sequence(1)]));
+        assert_eq!(live.rooted, BTreeSet::from([sequence(1)]));
 
         // The toplevel's record lands, and the mark reaches its fixpoint.
         observe(&mut state, path_info(1, &[2]), 1, 250);
         let live = state
             .liveness(Duration::ZERO, at(300))
             .expect("every closure walked");
-        assert_eq!(rooted(&live), vec![1, 2]);
+        assert_eq!(
+            kept(&live),
+            BTreeSet::from([sequence(1), blob_of(1), blob_of(2)])
+        );
     }
 
     // The other class: no running generation names a superseded closure, so a
@@ -497,13 +538,13 @@ mod tests {
     fn a_superseded_deploy_the_walk_cannot_finish_costs_only_its_window() {
         let mut state = State::default();
         observe(&mut state, path_info(5, &[]), 0, 100);
-        deploy(&mut state, endpoint(b'a'), path(1), 0, 1000);
-        deploy(&mut state, endpoint(b'a'), path(5), 1, 2000);
+        deploy(&mut state, endpoint(b'a'), path(1), sequence(1), 0, 1000);
+        deploy(&mut state, endpoint(b'a'), path(5), sequence(5), 1, 2000);
 
         let live = state
             .liveness(GRACE, at(3000))
             .expect("the rooting deploy walked whole");
-        assert_eq!(rooted(&live), vec![5]);
+        assert_eq!(live.rooted, BTreeSet::from([sequence(5)]));
         assert_eq!(
             live.held,
             vec![Held {
@@ -518,12 +559,12 @@ mod tests {
     fn never_deployed_path_expires_after_grace_and_republication_refreshes() {
         let mut state = State::default();
         observe(&mut state, path_info(4, &[]), 0, 100);
-        assert!(state.reached(GRACE, at(101) + GRACE).grace.is_empty());
+        assert!(state.reached(GRACE, at(101) + GRACE).keep.is_empty());
 
         observe(&mut state, path_info(4, &[]), 1, 500);
         assert_eq!(
-            state.reached(GRACE, at(101) + GRACE).grace,
-            BTreeMap::from([(digest(4), at(500) + GRACE)])
+            kept(&state.reached(GRACE, at(101) + GRACE)),
+            BTreeSet::from([blob_of(4)])
         );
     }
 
@@ -548,7 +589,7 @@ mod tests {
     fn shuffled_replay_with_redelivery_folds_to_the_same_state() {
         enum Ev {
             PathInfo(PathInfo, u64, u64),
-            Deploy(EndpointId, StorePath, u64, u64),
+            Deploy(EndpointId, StorePath, Hash, u64, u64),
         }
         let published = |n: u8, ingest: &str| PathInfo {
             signatures: vec![format!("{ingest}:{n}")],
@@ -560,17 +601,17 @@ mod tests {
                 Ev::PathInfo(published(n, "second"), 8 + u64::from(n), 200 + u64::from(n))
             }))
             .chain([
-                Ev::Deploy(endpoint(b'a'), path(1), 0, 1000),
-                Ev::Deploy(endpoint(b'a'), path(3), 1, 2000),
-                Ev::Deploy(endpoint(b'b'), path(5), 2, 3000),
+                Ev::Deploy(endpoint(b'a'), path(1), sequence(1), 0, 1000),
+                Ev::Deploy(endpoint(b'a'), path(3), sequence(3), 1, 2000),
+                Ev::Deploy(endpoint(b'b'), path(5), sequence(5), 2, 3000),
             ])
             .collect();
         let apply = |state: &mut State, ev: &Ev| match ev {
             Ev::PathInfo(info, offset, ts) => {
                 observe(state, info.clone(), *offset, *ts);
             }
-            Ev::Deploy(endpoint, store_path, offset, ts) => {
-                deploy(state, *endpoint, store_path.clone(), *offset, *ts);
+            Ev::Deploy(endpoint, store_path, closure, offset, ts) => {
+                deploy(state, *endpoint, store_path.clone(), *closure, *offset, *ts);
             }
         };
 

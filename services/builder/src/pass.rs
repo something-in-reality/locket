@@ -6,7 +6,6 @@
 
 use belmont_log::{Log, Published, Record, Trigger};
 use identity::{EndpointId, Name};
-use object::ingest::Pins;
 use protocol::{
     Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Stream, Topology,
     build::Outcome, output,
@@ -234,8 +233,9 @@ impl Builder {
     /// Makes the generation reachable and tells the host to converge on it.
     ///
     /// The closure's path info and the blobs it names, then the `Deploy` that
-    /// names the generation. A sealed blob is inside that closure, so it is
-    /// ingested, rooted and fetched as one of its store paths.
+    /// names the generation and the hash sequence carrying it. A sealed blob is
+    /// inside that closure, so it is ingested, rooted and fetched as one of its
+    /// store paths.
     async fn instruct(
         &self,
         state: &mut State,
@@ -250,13 +250,13 @@ impl Builder {
             digest,
         } = subject;
         let Realised { path, root } = realised;
-        // The closure's path info first, then the tags that root the blobs it
-        // names: before those records land nothing outlives the process, so an
-        // abandoned build leaves no bytes a sweep cannot account for.
-        let mut closure = Pins::default();
-        let path_infos = self.edge.ingest(&mut closure, &path).await?;
-        publisher.publish_all(&path_infos).await?;
-        closure.persist(&self.store).await?;
+        // The closure, pinned by the ingest until the records naming it land:
+        // its path infos first, then the `Deploy` that names the hash sequence
+        // the whole closure is one object under. Before those records land
+        // nothing outlives the process, so an abandoned build leaves no bytes a
+        // sweep cannot account for.
+        let closure = self.edge.ingest(&path).await?;
+        publisher.publish_all(&closure.path_infos).await?;
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
 
@@ -272,9 +272,13 @@ impl Builder {
                 log: topology.log,
                 object: topology.object,
             }),
+            closure: Hash::from(*closure.blob.as_bytes()),
         });
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
+        // The record naming the closure is on the log, so every host's mark
+        // re-derives it from here on and the pin has nothing left to hold.
+        drop(closure);
         Ok(())
     }
 
@@ -355,6 +359,7 @@ mod tests {
     use belmont_log::{At, Log};
     use futures_util::future::BoxFuture;
     use lock::{Cluster, Lock};
+    use object::ingest::Closure;
     use object::{Policy, Retention, Store};
     use proc::Item;
     use protocol::{Digest, PathInfo, StorePath};
@@ -403,6 +408,9 @@ mod tests {
         resolves: Mutex<bool>,
         // Whether the store takes a built closure.
         ingests: Mutex<bool>,
+        // The store a scripted ingest writes into: the builder's own, handed
+        // over by `service` once it is open.
+        store: std::sync::OnceLock<Store>,
         // How each host's build ends; a host the test says nothing about
         // builds.
         endings: Mutex<BTreeMap<String, Ending>>,
@@ -418,6 +426,7 @@ mod tests {
                 fetches: Mutex::new(true),
                 resolves: Mutex::new(true),
                 ingests: Mutex::new(true),
+                store: std::sync::OnceLock::new(),
                 endings: Mutex::new(BTreeMap::new()),
                 built: Mutex::new(Vec::new()),
             }))
@@ -452,6 +461,11 @@ mod tests {
         // Sets whether the revision resolves.
         fn resolves(&self, resolves: bool) {
             *self.0.resolves.lock().expect("the resolution") = resolves;
+        }
+
+        // Hands the scripted edge the store its ingest writes into.
+        fn holds(&self, store: Store) {
+            self.0.store.set(store).ok();
         }
 
         // Sets whether the store takes a built closure.
@@ -545,11 +559,7 @@ mod tests {
             })
         }
 
-        fn ingest<'a>(
-            &'a self,
-            _pins: &'a mut Pins,
-            toplevel: &'a StorePath,
-        ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
+        fn ingest<'a>(&'a self, toplevel: &'a StorePath) -> BoxFuture<'a, Result<Closure>> {
             Box::pin(async move {
                 if !*self.0.ingests.lock().expect("the ingest") {
                     return Err(object::Error::Record(format!(
@@ -557,15 +567,27 @@ mod tests {
                     ))
                     .into());
                 }
-                Ok(vec![PathInfo {
+                // A scripted nar: one blob per toplevel, pinned until the
+                // sequence naming it exists, exactly as the real ingest is.
+                let store = self.0.store.get().expect("the builder's store");
+                let nar = store
+                    .blobs
+                    .add_bytes(toplevel.to_string().into_bytes())
+                    .temp_tag()
+                    .await
+                    .map_err(object::Error::from)?;
+                let path_infos = vec![PathInfo {
                     store_path: toplevel.clone(),
                     nar_hash: "sha256-x".into(),
                     nar_size: 1,
                     references: Vec::new(),
                     signatures: Vec::new(),
                     ca: None,
-                    blob: Hash::from([0x0b; 32]),
-                }])
+                    blob: Hash::from(*nar.hash().as_bytes()),
+                }];
+                let closure = Closure::new(store, path_infos).await?;
+                drop(nar);
+                Ok(closure)
             })
         }
 
@@ -632,6 +654,7 @@ mod tests {
         let store = Store::open(dir, Policy::new(dial, Retention::Rooted))
             .await
             .expect("the blob store");
+        edge.holds(store.clone());
         Builder::with(store, std::sync::Arc::new(edge))
     }
 

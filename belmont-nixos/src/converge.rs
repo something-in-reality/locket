@@ -342,6 +342,7 @@ mod tests {
             store_path: toplevel(n),
             apps: vec![],
             topology: None,
+            closure: Hash::from([n; 32]),
         }
     }
 
@@ -761,15 +762,7 @@ mod tests {
             .await
             .unwrap();
         assert!(peers_rx.borrow().hosting());
-        assert_eq!(
-            peers_rx
-                .borrow()
-                .others()
-                .iter()
-                .map(|a| a.id)
-                .collect::<Vec<_>>(),
-            [endpoint(2)]
-        );
+        assert_eq!(peers_rx.borrow().others(), [endpoint(2)]);
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
 
         // A newer instruction that says nothing about topology supersedes

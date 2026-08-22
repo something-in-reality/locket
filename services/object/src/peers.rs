@@ -2,17 +2,18 @@
 //! from the topology its closure was rendered with and holds them as a value.
 
 use identity::EndpointId;
-use mesh::EndpointAddr;
 use protocol::Topology;
 
 /// Where blobs come from, in the order to ask, and whether this host is one of
 /// the places they come from.
 ///
 /// Constructed from what the caller was told: nothing here is learned from a
-/// peer, and nothing is written down.
+/// peer, and nothing is written down. It iterates the hosts to ask, which is
+/// what makes it the blob store's own `ContentDiscovery` through that trait's
+/// blanket impl — the peer set the downloader tries, in declaration order.
 #[derive(Clone, Debug, Default)]
 pub struct Peers {
-    others: Vec<EndpointAddr>,
+    others: Vec<EndpointId>,
     hosting: bool,
 }
 
@@ -21,21 +22,15 @@ impl Peers {
     /// `endpoint`.
     #[must_use]
     pub fn new(topology: &Topology, endpoint: EndpointId) -> Self {
-        Self::among(
-            topology.object.iter().copied().map(EndpointAddr::new),
-            endpoint,
-        )
+        Self::among(topology.object.iter().copied(), endpoint)
     }
 
     /// Returns the same read over an explicit list; [`new`](Peers::new) is
     /// the wire's spelling of it.
-    ///
-    /// An address carrying more than an id is the caller's to supply and this
-    /// crate's to use verbatim.
-    pub fn among(hosts: impl IntoIterator<Item = EndpointAddr>, endpoint: EndpointId) -> Self {
+    pub fn among(hosts: impl IntoIterator<Item = EndpointId>, endpoint: EndpointId) -> Self {
         let mut peers = Self::default();
         for host in hosts {
-            if host.id == endpoint {
+            if host == endpoint {
                 peers.hosting = true;
             } else {
                 peers.others.push(host);
@@ -55,8 +50,19 @@ impl Peers {
     ///
     /// Empty, a blob this host lacks is simply one it does not have.
     #[must_use]
-    pub fn others(&self) -> &[EndpointAddr] {
+    pub fn others(&self) -> &[EndpointId] {
         &self.others
+    }
+}
+
+/// The hosts to ask, in declaration order: what the downloader reads a peer
+/// set as.
+impl IntoIterator for Peers {
+    type Item = EndpointId;
+    type IntoIter = std::vec::IntoIter<EndpointId>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.others.into_iter()
     }
 }
 
@@ -79,13 +85,21 @@ mod tests {
         };
         let peers = Peers::new(&topology, endpoint(3));
         assert!(peers.hosting());
-        assert_eq!(
-            peers.others().iter().map(|a| a.id).collect::<Vec<_>>(),
-            [endpoint(2)]
-        );
+        assert_eq!(peers.others(), [endpoint(2)]);
 
         let peers = Peers::new(&topology, endpoint(1));
         assert!(!peers.hosting());
         assert_eq!(peers.others().len(), 2);
+    }
+
+    // The peer set is what the downloader asks, in the order declared: the
+    // blanket `ContentDiscovery` impl reads exactly this iteration.
+    #[test]
+    fn peers_iterate_the_hosts_to_ask() {
+        let peers = Peers::among([endpoint(2), endpoint(3), endpoint(4)], endpoint(3));
+        assert_eq!(
+            peers.into_iter().collect::<Vec<_>>(),
+            [endpoint(2), endpoint(4)]
+        );
     }
 }
