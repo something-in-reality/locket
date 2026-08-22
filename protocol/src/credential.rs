@@ -140,7 +140,7 @@ impl Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::Decode`] when the bytes are not the message, [`Error::Wire`]
+    /// [`Error::Decode`] when the bytes are not the message, [`Error::Value`]
     /// when it carries another version, a seed of another length or a field
     /// left empty, [`Error::Endpoint`] when a log host is no public key, and
     /// [`Error::Identity`] when a name is no label.
@@ -148,7 +148,7 @@ impl Credential {
         let mut wire = wire::Credential::decode(bytes)?;
         if wire.version != Self::VERSION {
             wire.seed.zeroize();
-            return Err(Error::Wire {
+            return Err(Error::Value {
                 expected: "credential version 1",
                 found: format!("version {}", wire.version),
             });
@@ -156,7 +156,7 @@ impl Credential {
         // Zeroizing from the moment the bytes are lifted: every refusal below
         // drops the seed rather than leaving it on the stack.
         let seed = Zeroizing::new(<[u8; 32]>::try_from(wire.seed.as_slice()).map_err(|_| {
-            Error::Wire {
+            Error::Value {
                 expected: "a 32-byte credential seed",
                 found: format!("{} bytes", wire.seed.len()),
             }
@@ -164,7 +164,7 @@ impl Credential {
         wire.seed.zeroize();
         let named = |field: &'static str, value: &str| -> Result<()> {
             if value.is_empty() {
-                return Err(Error::Wire {
+                return Err(Error::Value {
                     expected: field,
                     found: "an empty field".to_owned(),
                 });
@@ -174,7 +174,7 @@ impl Credential {
         named("the credential's cluster", &wire.cluster)?;
         named("the credential's host", &wire.host)?;
         if wire.log.is_empty() {
-            return Err(Error::Wire {
+            return Err(Error::Value {
                 expected: "the credential's log hosts",
                 found: "an empty field".to_owned(),
             });
@@ -319,7 +319,7 @@ mod tests {
             log: vec![],
         };
         let err = Credential::decode(&wire.encode_to_vec()).unwrap_err();
-        assert!(err.to_string().contains("found 16 bytes"), "{err}");
+        assert!(err.to_string().contains("found `16 bytes`"), "{err}");
     }
 
     #[test]

@@ -1,5 +1,7 @@
-//! The crate's one refusal: a record the wire carries that this belmont does
+//! The crate's one refusal: a value the wire carries that this belmont does
 //! not read.
+
+use std::fmt;
 
 /// The result of reading a wire value.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -11,9 +13,13 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A field carries a value this belmont does not read.
-    #[error("expected {expected}, found {found}")]
-    Wire {
+    /// The value is not this crate's spelling of what the field carries.
+    ///
+    /// Every [`FromStr`](std::str::FromStr), [`TryFrom`] and
+    /// [`Payload::parse`](crate::Payload::parse) refuses here, so a parse
+    /// names what it wanted and what it was given.
+    #[error("expected {expected}, found `{found}`")]
+    Value {
         /// What the field carries when a belmont of this version wrote it.
         expected: &'static str,
         /// What was on the wire.
@@ -39,6 +45,16 @@ pub enum Error {
     /// systemd handed this program no credentials directory.
     #[error("expected $CREDENTIALS_DIRECTORY in the environment, found none")]
     Boot,
+}
+
+impl Error {
+    /// Returns the refusal a value that is not `expected` is.
+    pub(crate) fn value(expected: &'static str, found: impl fmt::Display) -> Self {
+        Error::Value {
+            expected,
+            found: found.to_string(),
+        }
+    }
 }
 
 /// A refusal and its causes, rendered for a wire field.
@@ -78,8 +94,8 @@ impl<'a, E: std::error::Error + 'static> From<&'a E> for Report<'a> {
     }
 }
 
-impl std::fmt::Display for Report<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Report<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)?;
         let mut cause = self.0.source();
         while let Some(error) = cause {

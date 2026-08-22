@@ -1,5 +1,5 @@
 //! The git revision: one spelling of an object id for everything the lock
-//! pins and everything the builder polls.
+//! pins, everything the builder polls and every record that names one.
 
 use std::fmt;
 use std::str::FromStr;

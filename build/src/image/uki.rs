@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lock::Hash;
+use protocol::Hash;
 
 use crate::error::{Error, Result};
 

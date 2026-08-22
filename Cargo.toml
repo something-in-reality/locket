@@ -75,6 +75,9 @@ gix = { version = "0.86", default-features = false, features = [
 ] }
 base64 = "0.22"
 blake3 = "1"
+# nix's own base32, alphabet and bit order both: the digest of a store path and
+# the hash a `CA` line renders.
+nix-base32 = "0.2"
 # The sealed envelope: XChaCha20-Poly1305, its 24-byte nonce derived from the
 # seal's inputs so identical inputs seal to identical blobs.
 chacha20poly1305 = "0.10"

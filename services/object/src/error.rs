@@ -28,11 +28,8 @@ pub enum Error {
     /// The topology names no other object host to reach.
     #[error("expected another object host in the topology, found none")]
     Peers,
-    /// The log carries a record this host cannot serve from.
-    ///
-    /// A path info whose store hash is not its store path's, a reference that
-    /// names no store path, a mark the rooting deploys leave short of its
-    /// fixpoint.
+    /// The log describes a state this host cannot sweep on: a mark the rooting
+    /// deploys leave short of its fixpoint.
     #[error("{0}")]
     Record(String),
     /// nix ran and refused, or printed something this host does not read.
@@ -50,9 +47,6 @@ pub enum Error {
     /// did not answer behind it is whatever that binary reaches.
     #[error("the store found no log to fold")]
     Dial(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A record off the wire does not read.
-    #[error(transparent)]
-    Protocol(#[from] protocol::Error),
     /// A document did not parse as JSON.
     #[error(transparent)]
     Json(#[from] serde_json::Error),

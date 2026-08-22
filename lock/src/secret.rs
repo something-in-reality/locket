@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use identity::Name;
 use serde::{Deserialize, Serialize};
 
-use crate::Hash;
 use crate::host::{Host, Selects};
 use crate::selection::Selections;
 use crate::tree::{Root, Tree};
+use protocol::Hash;
 
 /// The suffix that marks a sealed file.
 ///

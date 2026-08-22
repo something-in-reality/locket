@@ -12,8 +12,9 @@ use gix::protocol::transport::client::TransportWithoutIO;
 use gix::protocol::transport::client::blocking_io::{connect, http};
 use serde::Deserialize;
 
+use crate::Cluster;
 use crate::error::{Error, Result};
-use crate::{Cluster, Rev};
+use protocol::Rev;
 
 /// The ref a remote's default branch is advertised under.
 const HEAD: &str = "HEAD";
@@ -121,6 +122,7 @@ impl Remote {
             })
             .ok_or_else(|| refused(format!("expected {HEAD}, found none").into()))?
             .parse()
+            .map_err(Error::from)
     }
 
     /// Fetches every cluster `rev` declares.

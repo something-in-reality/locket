@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use futures_util::StreamExt;
 use futures_util::future::poll_immediate;
 use futures_util::stream::select_all;
-use protocol::Payload;
+use protocol::{Payload, Topic};
 use tracing::warn;
 
 use crate::client::Encoded;
@@ -34,7 +34,7 @@ pub enum Trigger {
 type Handler<S> = Box<dyn FnMut(&mut S, Record<Encoded>) + Send>;
 
 struct Registration<S> {
-    topic: &'static str,
+    topic: Topic,
     handler: Handler<S>,
 }
 
@@ -48,12 +48,13 @@ struct Registration<S> {
 /// function of the log and not of the reading. Everything derived from it is
 /// a query over that state.
 ///
-/// A record that does not parse as the message its topic carries is
-/// corruption: it is warned about by topic and offset and skipped, so one
-/// malformed payload is skipped and logged rather than stalling every reader
-/// of the log. The topics are `NeverExpire` and hosts are denied purge, so a
-/// fold that failed on it would be a fold only the seed owner could ever
-/// restart.
+/// A record this reader cannot read whole — bytes that are not the message its
+/// topic carries, a field carrying what this belmont does not read, or a
+/// message a later belmont wrote — is warned about by topic and offset and
+/// skipped, so one such record is skipped and logged rather than stalling
+/// every reader of the log. The topics are `NeverExpire` and hosts are denied
+/// purge, so a fold that failed on it would be a fold only the seed owner
+/// could ever restart.
 pub struct Fold<S> {
     state: S,
     registrations: Vec<Registration<S>>,
@@ -91,10 +92,10 @@ impl<S> Fold<S> {
                 match record.parse::<M>() {
                     Ok(record) => fold(state, record),
                     Err(e) => warn!(
-                        topic = M::TOPIC,
+                        topic = %M::TOPIC,
                         offset,
                         error = &e as &dyn std::error::Error,
-                        "a record is not the message its topic carries; skipped and logged, not folded"
+                        "a record this belmont cannot read whole; skipped and logged, not folded"
                     ),
                 }
             }),
@@ -238,7 +239,7 @@ impl<S> Fold<S> {
 
     /// Returns the registered topics, in the order [`Fold::replay`] and
     /// [`Fold::follow`] drain them.
-    pub fn topics(&self) -> Vec<&'static str> {
+    pub fn topics(&self) -> Vec<Topic> {
         self.registrations.iter().map(|r| r.topic).collect()
     }
 
@@ -328,7 +329,7 @@ mod tests {
 
     use identity::EndpointId;
     use prost::Message;
-    use protocol::{Deploy, Event, PathInfo, content_type, event, output};
+    use protocol::{Deploy, Event, Hash, PathInfo, Rev, StorePath, content_type, output};
 
     use super::*;
     use crate::fixture;
@@ -338,13 +339,30 @@ mod tests {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
+    // Returns the revision `n` names.
+    fn rev(n: u8) -> Rev {
+        format!("{n:02x}").repeat(20).parse().expect("a revision")
+    }
+
+    // Returns the store path `name` names, under the digest `n`.
+    fn path(n: u8, name: &str) -> StorePath {
+        format!("/nix/store/{}-{name}", digest(n))
+            .parse()
+            .expect("a store path")
+    }
+
+    // Returns the 32 nixbase32 characters `n` names.
+    fn digest(n: u8) -> String {
+        format!("{}{n:x}", "c".repeat(31))
+    }
+
     // Returns a Deploy event placing `host` on `rev`.
-    fn deploy(host: u8, rev: &str) -> Event {
+    fn deploy(host: u8, rev: u8) -> Event {
         Deploy {
-            endpoint: endpoint(host).as_bytes().to_vec(),
-            rev: rev.into(),
-            digest: vec![host; 32],
-            store_path: format!("/nix/store/{rev}-toplevel"),
+            endpoint: endpoint(host),
+            rev: self::rev(rev),
+            digest: Hash::from([host; 32]),
+            store_path: path(rev, "toplevel"),
             apps: vec![],
             secrets: vec![],
             topology: None,
@@ -352,18 +370,22 @@ mod tests {
         .into()
     }
 
-    // Returns a PathInfo for the store path `store_hash` names.
-    fn path_info(store_hash: &str) -> PathInfo {
+    // Returns a PathInfo for the store path the digest `n` names.
+    fn path_info(n: u8) -> PathInfo {
         PathInfo {
-            store_path: format!("/nix/store/{store_hash}-hi"),
-            store_hash: store_hash.into(),
+            store_path: path(n, "hi"),
             nar_hash: "sha256-x".into(),
             nar_size: 1,
             references: vec![],
             signatures: vec![],
             ca: None,
-            blob: vec![0x0b; 32],
+            blob: Hash::from([0x0b; 32]),
         }
+    }
+
+    // Returns the bytes an `M` is published as.
+    fn encoded<M: Payload>(message: &M) -> Vec<u8> {
+        M::Wire::from(message).encode_to_vec()
     }
 
     // Returns a record at `offset`, carrying `payload` under `content_type`.
@@ -380,28 +402,19 @@ mod tests {
 
     // The newest system per host, by offset: the state every reader of the
     // event topic folds a Deploy to.
-    type Newest = BTreeMap<EndpointId, Latest<String>>;
+    type Newest = BTreeMap<EndpointId, Latest<StorePath>>;
 
     // Returns the fold that keeps the newest system per host.
     fn newest() -> Fold<Newest> {
         Fold::new(Newest::new()).on::<Event>(|seen: &mut Newest, record| {
             let (envelope, event) = record.into_parts();
-            match event.kind {
-                Some(event::Kind::Deploy(deploy)) => {
-                    let Ok(endpoint) = deploy.endpoint() else {
-                        return;
-                    };
-                    seen.entry(endpoint)
+            match event {
+                Event::Deploy(deploy) => {
+                    seen.entry(deploy.endpoint)
                         .or_default()
                         .observe(Record::from_parts(envelope, deploy.store_path));
                 }
-                Some(
-                    event::Kind::Head(_)
-                    | event::Kind::Build(_)
-                    | event::Kind::Status(_)
-                    | event::Kind::Refusal(_),
-                ) => {}
-                None => tracing::trace!(offset = envelope.offset, "an event this belmont predates"),
+                Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
             }
         })
     }
@@ -411,21 +424,14 @@ mod tests {
         let mut fold = newest();
         fold.apply(
             0,
-            record(
-                0,
-                deploy(1, "rev-1").encode_to_vec(),
-                &content_type::<Event>(),
-            ),
+            record(0, encoded(&deploy(1, 1)), &content_type::<Event>()),
         );
         // A message this fold ignores folds to nothing.
         fold.apply(
             0,
             record(
                 2,
-                Event::from(protocol::Head {
-                    rev: "rev-1".into(),
-                })
-                .encode_to_vec(),
+                encoded(&Event::from(protocol::Head { rev: rev(1) })),
                 &content_type::<Event>(),
             ),
         );
@@ -435,7 +441,7 @@ mod tests {
             0,
             record(
                 3,
-                deploy(3, "rev-1").encode_to_vec(),
+                encoded(&deploy(3, 1)),
                 &format!("{}; charset=utf-8", content_type::<Event>()),
             ),
         );
@@ -455,47 +461,31 @@ mod tests {
         let mut fold = Fold::new((Newest::new(), Vec::new()))
             .on::<Event>(|(seen, _): &mut (Newest, Vec<String>), record| {
                 let (envelope, event) = record.into_parts();
-                match event.kind {
-                    Some(event::Kind::Deploy(deploy)) => {
-                        if let Ok(endpoint) = deploy.endpoint() {
-                            seen.entry(endpoint)
-                                .or_default()
-                                .observe(Record::from_parts(envelope, deploy.store_path));
-                        }
+                match event {
+                    Event::Deploy(deploy) => {
+                        seen.entry(deploy.endpoint)
+                            .or_default()
+                            .observe(Record::from_parts(envelope, deploy.store_path));
                     }
-                    Some(
-                        event::Kind::Head(_)
-                        | event::Kind::Build(_)
-                        | event::Kind::Status(_)
-                        | event::Kind::Refusal(_),
-                    )
-                    | None => {}
+                    Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
                 }
             })
             .on::<PathInfo>(|(_, paths): &mut (Newest, Vec<String>), record| {
-                paths.push(record.payload.store_hash);
+                paths.push(record.payload.store_hash().to_string());
             });
         fold.fold(
             0,
             vec![
                 // A payload that is not the message the topic carries.
-                record(
-                    7,
-                    path_info("aa").encode_to_vec(),
-                    &content_type::<PathInfo>(),
-                ),
-                record(
-                    8,
-                    deploy(1, "rev-1").encode_to_vec(),
-                    &content_type::<Event>(),
-                ),
+                record(7, encoded(&path_info(1)), &content_type::<PathInfo>()),
+                record(8, encoded(&deploy(1, 1)), &content_type::<Event>()),
             ],
         );
         fold.fold(
             1,
             vec![record(
                 0,
-                path_info("bb").encode_to_vec(),
+                encoded(&path_info(2)),
                 &content_type::<PathInfo>(),
             )],
         );
@@ -503,7 +493,7 @@ mod tests {
             fold.state.0.keys().copied().collect::<Vec<_>>(),
             [endpoint(1)]
         );
-        assert_eq!(fold.state.1, ["bb"]);
+        assert_eq!(fold.state.1, [digest(2)]);
     }
 
     #[test]
@@ -517,13 +507,13 @@ mod tests {
     // converge. The handler is a fold and not a transition.
     #[test]
     fn redelivery_and_disorder_fold_to_the_same_state() {
-        let records: Vec<Record<Encoded>> = [(1, "rev-1"), (2, "rev-1"), (1, "rev-2")]
+        let records: Vec<Record<Encoded>> = [(1, 1), (2, 1), (1, 2)]
             .iter()
             .enumerate()
             .map(|(n, (host, rev))| {
                 record(
                     n as u64,
-                    deploy(*host, rev).encode_to_vec(),
+                    encoded(&deploy(*host, *rev)),
                     &content_type::<Event>(),
                 )
             })
@@ -539,8 +529,8 @@ mod tests {
 
         assert_eq!(ordered.state, shuffled.state);
         assert_eq!(
-            ordered.state[&endpoint(1)].get().map(String::as_str),
-            Some("/nix/store/rev-2-toplevel")
+            ordered.state[&endpoint(1)].get(),
+            Some(&path(2, "toplevel"))
         );
     }
 
@@ -553,21 +543,21 @@ mod tests {
     async fn replay_folds_every_registered_topic() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&path_info("aa")).await.unwrap();
+        log.publish(&path_info(1)).await.unwrap();
         for host in [1, 2] {
-            log.publish(&deploy(host, "rev-1")).await.unwrap();
+            log.publish(&deploy(host, 1)).await.unwrap();
         }
         // A topic the fold does not read, so replaying it would be a bug.
         log.publish(&protocol::Output {
-            digest: vec![1; 32],
-            kind: Some(output::Kind::End(protocol::End {})),
+            digest: Hash::from([1; 32]),
+            kind: output::Kind::End,
         })
         .await
         .unwrap();
 
         let (paths, deployed) = Fold::new((Vec::new(), Vec::new()))
             .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
-                paths.push(record.payload.store_hash);
+                paths.push(record.payload.store_hash().to_string());
             })
             .on::<Event>(
                 |(_, deployed): &mut (Vec<String>, Vec<EndpointId>), record| {
@@ -578,7 +568,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(paths, ["aa"]);
+        assert_eq!(paths, [digest(1)]);
         assert_eq!(deployed, [endpoint(1), endpoint(2)]);
     }
 
@@ -591,7 +581,7 @@ mod tests {
     async fn replay_drains_topics_in_registration_order() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&deploy(1, "rev-1")).await.unwrap();
+        log.publish(&deploy(1, 1)).await.unwrap();
 
         // Published from inside the first topic's handler, which is to say
         // between the two drains.
@@ -601,14 +591,13 @@ mod tests {
                 move |(_, deployed): &mut (Vec<String>, Vec<EndpointId>), record| {
                     deployed_endpoints(deployed, record);
                     tokio::task::block_in_place(|| {
-                        tokio::runtime::Handle::current()
-                            .block_on(publisher.publish(&path_info("aa")))
+                        tokio::runtime::Handle::current().block_on(publisher.publish(&path_info(1)))
                     })
                     .unwrap();
                 },
             )
             .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
-                paths.push(record.payload.store_hash);
+                paths.push(record.payload.store_hash().to_string());
             })
             .replay(&log)
             .await
@@ -617,7 +606,7 @@ mod tests {
         assert_eq!(deployed, [endpoint(1)]);
         assert_eq!(
             paths,
-            ["aa"],
+            [digest(1)],
             "the second drain reads what the first topic's fold published"
         );
     }
@@ -628,13 +617,13 @@ mod tests {
     async fn follow_derives_at_the_head_and_after_every_batch() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&deploy(1, "rev-1")).await.unwrap();
+        log.publish(&deploy(1, 1)).await.unwrap();
 
         let publisher = scratch(&broker).await;
         let feed = tokio::spawn(async move {
             for host in [2, 3] {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                publisher.publish(&deploy(host, "rev-1")).await?;
+                publisher.publish(&deploy(host, 1)).await?;
             }
             Ok::<(), Error>(())
         });
@@ -678,19 +667,9 @@ mod tests {
     // Folds every Deploy's endpoint in, in log order: the handler the
     // replay and follow tests share.
     fn deployed_endpoints(seen: &mut Vec<EndpointId>, record: Record<Event>) {
-        match record.payload.kind {
-            Some(event::Kind::Deploy(deploy)) => {
-                if let Ok(endpoint) = deploy.endpoint() {
-                    seen.push(endpoint);
-                }
-            }
-            Some(
-                event::Kind::Head(_)
-                | event::Kind::Build(_)
-                | event::Kind::Status(_)
-                | event::Kind::Refusal(_),
-            )
-            | None => {}
+        match record.payload {
+            Event::Deploy(deploy) => seen.push(deploy.endpoint),
+            Event::Head(_) | Event::Build(_) | Event::Status(_) | Event::Refusal(_) => {}
         }
     }
 
@@ -707,15 +686,12 @@ mod tests {
         let log = scratch(&broker).await;
         let events = scratch(&broker).await;
         let path_infos = scratch(&broker).await;
-        let hash = |n: u8| format!("{}{n:x}", "c".repeat(31));
 
         let feed = tokio::spawn(async move {
             for n in [1u8, 2] {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                events.publish(&deploy(n, "rev-1")).await?;
-                path_infos
-                    .publish(&path_info(&format!("{}{n:x}", "c".repeat(31))))
-                    .await?;
+                events.publish(&deploy(n, 1)).await?;
+                path_infos.publish(&path_info(n)).await?;
             }
             Ok::<(), Error>(())
         });
@@ -726,7 +702,7 @@ mod tests {
                 deployed_endpoints(deployed, record);
             })
             .on::<PathInfo>(|(_, paths): &mut Seen, record| {
-                paths.push(record.payload.store_hash);
+                paths.push(record.payload.store_hash().to_string());
             })
             .follow(&log, "interleaved", None, async |seen: &mut Seen, _| {
                 tx.send(seen.clone()).expect("the receiver");
@@ -736,7 +712,7 @@ mod tests {
             while let Some((deployed, paths)) = rx.recv().await {
                 if deployed.len() == 2 && paths.len() == 2 {
                     assert_eq!(deployed, [endpoint(1), endpoint(2)]);
-                    assert_eq!(paths, [hash(1), hash(2)]);
+                    assert_eq!(paths, [digest(1), digest(2)]);
                     return;
                 }
             }
@@ -758,7 +734,7 @@ mod tests {
     async fn tick_derives_while_nothing_arrives() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&deploy(1, "rev-1")).await.unwrap();
+        log.publish(&deploy(1, 1)).await.unwrap();
 
         let publisher = scratch(&broker).await;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -782,7 +758,7 @@ mod tests {
                 let (trigger, seen) = rx.recv().await.unwrap();
                 assert_eq!((trigger, seen), (Trigger::Tick, 1));
                 // A record lands; the next derive is its batch.
-                publisher.publish(&deploy(1, "rev-2")).await.unwrap();
+                publisher.publish(&deploy(2, 2)).await.unwrap();
                 loop {
                     let (trigger, seen) = rx.recv().await.unwrap();
                     if trigger == Trigger::Batch {

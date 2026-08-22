@@ -14,7 +14,8 @@ use crate::error::{Error, Result};
 use crate::hash::field;
 use crate::host::{Host, ROOT, Selects, UserName};
 use crate::selection::{Destination, Placement};
-use crate::{Hash, Location, Lock, Nixpkgs, Rev, Root, RootName, Selection, Service, Topology};
+use crate::{Location, Lock, Nixpkgs, Root, RootName, Selection, Service, Topology};
+use protocol::{Hash, Rev};
 
 /// The mode an ancestor directory is created with.
 ///
@@ -295,7 +296,7 @@ impl Lock {
             let selection = self.selection(host, selected.root, selected.name)?;
             field(&mut hasher, selection.hash.as_bytes());
         }
-        Ok(Hash::blake3(hasher.finalize().as_bytes()))
+        Ok(Hash::from(*hasher.finalize().as_bytes()))
     }
 
     /// Returns the host the lock states, or the refusal that names it.

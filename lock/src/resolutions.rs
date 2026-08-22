@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use identity::{EndpointId, Name, Seed};
 use serde::{Deserialize, Serialize};
 
+use crate::Cluster;
 use crate::error::Result;
-use crate::{Cluster, Hash, Rev};
+use protocol::{Hash, Rev};
 
 /// The belmont that authored the lock: the version it reports and the revision
 /// it was built from.

@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use belmont_nix::{NarInfo, PathInfo, StorePath};
+use belmont_nix::{NarInfo, PathInfo};
 use futures_util::{Stream, StreamExt as _};
+use protocol::StorePath;
 
 /// A narinfo belmont's binary cache serves, held byte for byte.
 const NARINFO: &str = include_str!("fixture/hello.narinfo");

@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use identity::Name;
 
+use crate::Lock;
 use crate::error::{Error, Result};
 use crate::manifest::Manifest;
-use crate::{Hash, Lock};
+use protocol::Hash;
 
 /// The file a cluster's lock is written to.
 const LOCK: &str = "cluster.lock";

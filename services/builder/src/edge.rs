@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use build::{Build, Category, Options};
 use futures_util::future::BoxFuture;
 use identity::Name;
-use lock::{Cluster, Lock, Remote, Rev};
+use lock::{Cluster, Lock, Remote};
 use object::ingest::Pins;
 use proc::Item;
-use protocol::PathInfo;
+use protocol::{PathInfo, Rev, StorePath};
 use tokio::sync::mpsc::Sender;
 use tokio::task::block_in_place;
 use tracing::trace;
@@ -31,7 +31,7 @@ pub(crate) struct Resolved {
 /// What a build realised: the store path nix printed, and the root holding
 /// it until the blobs that carry it are rooted.
 pub(crate) struct Realised {
-    pub(crate) path: PathBuf,
+    pub(crate) path: StorePath,
     pub(crate) root: GcRoot,
 }
 
@@ -59,7 +59,7 @@ pub(crate) trait Edge: Send + Sync {
     fn ingest<'a>(
         &'a self,
         pins: &'a mut Pins,
-        toplevel: &'a Path,
+        toplevel: &'a StorePath,
     ) -> BoxFuture<'a, Result<Vec<PathInfo>>>;
 
     /// Releases the out-links of hosts `lock` does not declare.
@@ -185,7 +185,7 @@ impl Edge for Nix {
                 .build(&at.lock, &at.cluster, host, &options)
                 .await?;
             Ok(Realised {
-                path: artifact.path().to_owned(),
+                path: StorePath::try_from(artifact.path())?,
                 root,
             })
         })
@@ -194,7 +194,7 @@ impl Edge for Nix {
     fn ingest<'a>(
         &'a self,
         pins: &'a mut Pins,
-        toplevel: &'a Path,
+        toplevel: &'a StorePath,
     ) -> BoxFuture<'a, Result<Vec<PathInfo>>> {
         Box::pin(async move { Ok(object::ingest::closure(&self.store, pins, toplevel).await?) })
     }
