@@ -506,14 +506,17 @@ impl From<&Refusal> for wire::Refusal {
     }
 }
 
-/// Where the cluster's services are: the values every host's config is
-/// rendered with.
+/// Where the cluster's services are, and who the cluster is: the values every
+/// host's config is rendered with, plus the endpoint of every host the lock
+/// holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Topology {
     /// The log hosts.
     pub log: Vec<EndpointId>,
     /// The object replicas.
     pub object: Vec<EndpointId>,
+    /// Every host the lock names: the cluster's membership at this revision.
+    pub member: Vec<EndpointId>,
 }
 
 impl TryFrom<wire::Topology> for Topology {
@@ -523,6 +526,7 @@ impl TryFrom<wire::Topology> for Topology {
         Ok(Topology {
             log: endpoints("log", &topology.log)?,
             object: endpoints("object", &topology.object)?,
+            member: endpoints("member", &topology.member)?,
         })
     }
 }
@@ -533,6 +537,7 @@ impl From<&Topology> for wire::Topology {
         wire::Topology {
             log: bytes(&topology.log),
             object: bytes(&topology.object),
+            member: bytes(&topology.member),
         }
     }
 }
@@ -826,6 +831,7 @@ mod tests {
             topology: Some(Topology {
                 log: vec![endpoint(1)],
                 object: vec![endpoint(2), endpoint(3)],
+                member: vec![endpoint(1), endpoint(2), endpoint(3)],
             }),
             closure: Hash::from([0xcc; 32]),
         }
@@ -917,10 +923,19 @@ mod tests {
         let topology = wire::Topology {
             log: vec![vec![7; 31]],
             object: vec![],
+            member: vec![],
         };
         let err = crate::Report::from(&Topology::try_from(topology).unwrap_err()).to_string();
         assert!(err.contains("`log`"), "{err}");
         assert!(err.contains("not a valid public key"), "{err}");
+
+        let topology = wire::Topology {
+            log: vec![],
+            object: vec![],
+            member: vec![vec![7; 31]],
+        };
+        let err = crate::Report::from(&Topology::try_from(topology).unwrap_err()).to_string();
+        assert!(err.contains("`member`"), "{err}");
 
         let deploy = wire::Deploy {
             endpoint: vec![7; 31],
@@ -1033,6 +1048,7 @@ mod tests {
         let topology = wire::Topology {
             log: vec![vec![0xab; 32]],
             object: vec![vec![0xcd; 32], vec![0xef; 32]],
+            member: vec![vec![0x01; 32]],
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: log
@@ -1041,6 +1057,8 @@ mod tests {
         expected.extend_from_slice(&[0xcd; 32]);
         expected.extend_from_slice(&[0x12, 32]);
         expected.extend_from_slice(&[0xef; 32]);
+        expected.extend_from_slice(&[0x22, 32]); // 4: member, past the retired 3
+        expected.extend_from_slice(&[0x01; 32]);
         assert_eq!(topology.encode_to_vec(), expected);
     }
 
@@ -1057,6 +1075,7 @@ mod tests {
             topology: Some(wire::Topology {
                 log: vec![vec![0xab; 32]],
                 object: vec![],
+                member: vec![],
             }),
             closure: vec![0xef; 32],
         };

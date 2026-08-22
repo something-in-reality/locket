@@ -6,8 +6,8 @@
 use belmont_log::fixture::Broker;
 use belmont_log::{ALPN, At, Bridge, Fold, Log};
 use identity::EndpointId;
+use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode, endpoint::presets};
-use mesh::Handlers;
 use protocol::{Event, Hash, Status, status::Outcome};
 
 // Returns the endpoint id derived from the one-byte key `n`.
@@ -64,10 +64,9 @@ async fn publish_and_fold_across_the_mesh() {
         .await
         .unwrap();
     let to = server.addr();
-    let router = Handlers::new()
-        .route(ALPN, Bridge::new(broker.addr, Broker::account()))
-        .serve(server)
-        .unwrap();
+    let router = Router::builder(server)
+        .accept(ALPN, Bridge::new(broker.addr, Broker::account()))
+        .spawn();
 
     let log = Log::open(At::Mesh(host().await, to.clone())).await.unwrap();
     for host in [1, 2] {

@@ -12,7 +12,8 @@
 //! it. Nothing here dials a name it was not handed — the transport is an
 //! argument, the way to the log is a [`belmont_log::Dial`], the provider half
 //! is a handler the daemon routes on [`ALPN`], and the other object hosts
-//! arrive on a watched [`protocol::Topology`].
+//! arrive on a watched [`protocol::Topology`]. The wire is read-only: a store
+//! holds what this host's own ingest and its own pull put there.
 //!
 //! # Examples
 //!
@@ -37,6 +38,7 @@ mod gc;
 mod index;
 mod ingest;
 mod peers;
+mod provider;
 mod replicate;
 #[cfg(test)]
 mod tests;
@@ -149,10 +151,18 @@ impl Store {
     }
 
     /// Returns the provider half, for the daemon's handler table: a host
-    /// serves whatever blobs it holds, to anyone who asks.
+    /// serves whatever blobs it holds and refuses every write into it.
+    ///
+    /// Which peers reach the handler at all is the endpoint's own rule, so
+    /// what this decides is what an admitted peer may ask for.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless a tokio runtime is running: the answering half is
+    /// delegated to it.
     #[must_use]
     pub fn protocol(&self) -> BlobsProtocol {
-        BlobsProtocol::new(&self.blobs, None)
+        provider::protocol(&self.blobs)
     }
 
     /// Binds everything this host serves and returns the task that runs it.
@@ -172,7 +182,7 @@ impl Store {
     /// [`Error::Io`] when the binary cache does not bind.
     pub async fn serve(
         self,
-        endpoint: mesh::Endpoint,
+        endpoint: iroh::Endpoint,
         topology: tokio::sync::watch::Receiver<Option<Topology>>,
     ) -> Result<impl Future<Output = Infallible> + Send> {
         let listener = TcpListener::bind(cache::ADDR).await?;
@@ -195,7 +205,7 @@ impl Store {
     }
 
     /// Returns the pooled fetch this host reads blobs through, on `endpoint`.
-    fn downloader(&self, endpoint: &mesh::Endpoint) -> Downloader {
+    fn downloader(&self, endpoint: &iroh::Endpoint) -> Downloader {
         Downloader::new_with_opts(
             &self.blobs,
             endpoint,

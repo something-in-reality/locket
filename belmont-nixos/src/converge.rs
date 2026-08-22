@@ -48,9 +48,10 @@ const CONSUMER: &str = "converge";
 /// one watched value every consumer derives its own answer from.
 ///
 /// The object service reads which hosts to ask and whether this host is one of
-/// them; the dialer reads which hosts carry the log. The topology is carried
-/// in each Deploy, so a host added at runtime reconverges on its first one and
-/// the credential's bootstrap values serve a host with no Deploy of its own.
+/// them; the dialer reads which hosts carry the log; the mesh endpoint reads
+/// which peers reach this host. The topology is carried in each Deploy, so a
+/// host added at runtime reaches every other one on its own first Deploy, and
+/// the credential's bootstrap values serve a host with no topology yet.
 #[derive(Debug)]
 pub(crate) struct TopologyWatch {
     /// This host, whom every consumer reads the topology against.
@@ -62,25 +63,26 @@ pub(crate) struct TopologyWatch {
 impl TopologyWatch {
     /// Writes the newest topology through.
     ///
-    /// Both lists are parsed before a Deploy reaches the fold, so a topology in
+    /// Every list is parsed before a Deploy reaches the fold, so a topology in
     /// hand is a topology of endpoint ids and the write is total.
     fn note(&self, state: &State) {
         self.topology.send(state.topology.get().cloned()).ok();
     }
 }
 
-/// The folded state: the log reduced to this host's newest Deploy and its own
-/// newest Status.
+/// The folded state: the log reduced to this host's newest Deploy, its own
+/// newest Status, and the cluster's newest topology.
 #[derive(Debug, PartialEq)]
 struct State {
-    /// This host's endpoint. Records naming anyone else fold to nothing.
+    /// This host's endpoint. An instruction naming anyone else folds to
+    /// nothing; the topology is the cluster's and folds from every Deploy.
     endpoint: EndpointId,
     /// The newest Deploy naming this host.
     deploy: Latest<Deploy>,
     /// The newest Status from this host, which is what the log already records
     /// and what a pass decides against.
     status: Latest<Status>,
-    /// The newest topology, kept apart from `deploy`.
+    /// The newest topology any Deploy names, kept apart from `deploy`.
     ///
     /// A Deploy that names no topology supersedes the switch without demoting
     /// the addresses.
@@ -114,14 +116,18 @@ impl State {
     /// Folds one `Deploy` in, and the topology it carries.
     ///
     /// The topology is held apart, so a Deploy that names none supersedes the
-    /// switch without demoting the addresses.
+    /// switch without demoting the addresses. It is also the cluster's rather
+    /// than this host's: every Deploy of a revision carries the same one, so
+    /// the newest to land decides whichever host it instructs. That is how a
+    /// host the lock has just gained reaches every other one — on its own
+    /// Deploy, moving no other host's digest.
     fn deploy(&mut self, deploy: Deploy, envelope: Record<()>) {
-        if deploy.endpoint != self.endpoint {
-            return;
-        }
         if let Some(topology) = deploy.topology.clone() {
             self.topology
                 .observe(Record::from_parts(envelope, topology));
+        }
+        if deploy.endpoint != self.endpoint {
+            return;
         }
         self.deploy.observe(Record::from_parts(envelope, deploy));
     }
@@ -153,8 +159,8 @@ impl State {
     }
 }
 
-/// Returns the daemon's one read of the log: this host's own Deploys and its
-/// own Statuses.
+/// Returns the daemon's one read of the log: this host's own Deploys, its own
+/// Statuses, and the topology every Deploy carries.
 ///
 /// The fold is the only writer of `state`; the passes beside it read.
 fn reduce(state: Shared) -> Fold<Shared> {
@@ -543,6 +549,29 @@ mod tests {
         assert_eq!(state.status.get(), None);
     }
 
+    // The topology is the cluster's, so it folds from a Deploy instructing
+    // anyone. A host the lock has just gained is named by its own Deploy and
+    // by nobody else's, and every other host's membership has to learn it
+    // there or refuse the newcomer forever.
+    #[test]
+    fn the_topology_folds_from_a_deploy_instructing_another_host() {
+        let mut state = State::new(endpoint(b'a'));
+        let joining = Deploy {
+            topology: Some(Topology {
+                log: vec![endpoint(1)],
+                object: Vec::new(),
+                member: vec![endpoint(b'a'), endpoint(b'b')],
+            }),
+            ..deploy(b'b', 1)
+        };
+        state.deploy(joining, envelope(7));
+        assert_eq!(state.deploy.get(), None);
+        assert_eq!(
+            state.topology.get().map(|topology| topology.member.clone()),
+            Some(vec![endpoint(b'a'), endpoint(b'b')])
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn converged_pass_with_its_status_published_publishes_nothing() {
         let broker = fixture::Broker::start();
@@ -804,6 +833,7 @@ mod tests {
                 topology: Some(Topology {
                     log: vec![endpoint(1)],
                     object: vec![endpoint(b'a'), endpoint(2)],
+                    member: vec![endpoint(b'a'), endpoint(1), endpoint(2)],
                 }),
                 ..deploy(b'a', 1)
             },
@@ -817,6 +847,7 @@ mod tests {
             Some(Topology {
                 log: vec![endpoint(1)],
                 object: vec![endpoint(b'a'), endpoint(2)],
+                member: vec![endpoint(b'a'), endpoint(1), endpoint(2)],
             })
         );
 

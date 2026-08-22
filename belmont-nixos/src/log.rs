@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use belmont_log::{Account, At, Log};
 use futures_util::future::BoxFuture;
 use identity::EndpointId;
-use mesh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr};
 use protocol::Topology;
 
 /// One handle to everything a dial needs. Cloning gives a task its own copy.
