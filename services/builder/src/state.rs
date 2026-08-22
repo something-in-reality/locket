@@ -239,6 +239,7 @@ mod tests {
                     .expect("a store path"),
                 apps: Vec::new(),
                 topology: None,
+                closure: Hash::from([0xcc; 32]),
             },
             at(100),
         );

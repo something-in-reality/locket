@@ -1,7 +1,7 @@
 //! The crate's one refusal: the store, the peers it pulls from, and the
 //! records it folds.
 
-use identity::EndpointId;
+use iroh_blobs::Hash;
 
 /// The result of an `object` verb.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -13,15 +13,16 @@ pub enum Error {
     /// The blob store did not answer.
     #[error(transparent)]
     Blobs(#[from] iroh_blobs::api::Error),
-    /// One object host did not serve what was asked of it.
+    /// No object host served what the fold says must be here.
     ///
-    /// A dial that did not land, a fetch that did not finish, an observation
-    /// that did not answer inside its budget.
-    #[error("{} did not serve", id.fmt_short())]
-    Peer {
-        /// The host that was asked.
-        id: EndpointId,
-        /// What the exchange failed with.
+    /// The downloader tries every peer in turn, so this is the last one's
+    /// failure standing for all of them: a dial that did not land, or a fetch
+    /// that did not finish.
+    #[error("no object host served {content}")]
+    Download {
+        /// The blob or hash sequence that was asked for.
+        content: Hash,
+        /// What the last attempt failed with.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -63,13 +64,13 @@ impl Error {
         Error::Record(statement.into())
     }
 
-    /// Returns the refusal an exchange with `id` is.
-    pub(crate) fn peer<E>(id: EndpointId) -> impl FnOnce(E) -> Self
+    /// Returns the refusal a fetch of `content` that no peer served is.
+    pub(crate) fn download<E>(content: Hash) -> impl FnOnce(E) -> Self
     where
         E: std::error::Error + Send + Sync + 'static,
     {
-        move |source| Error::Peer {
-            id,
+        move |source| Error::Download {
+            content,
             source: Box::new(source),
         }
     }

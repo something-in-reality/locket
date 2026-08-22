@@ -19,14 +19,13 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
-use mesh::{Endpoint, EndpointAddr};
 use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
 use protocol::{Digest, PathInfo};
 
-use crate::{ALPN, Peers, Store};
+use crate::{Downloader, Peers, Store};
 
 /// Where the cache binds: every host's own substituter, from the one copy
 /// the host's nix settings are rendered from (`protocol/machine.json`).
@@ -45,7 +44,9 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 #[derive(Debug)]
 pub struct Cache {
     store: Store,
-    endpoint: Endpoint,
+    /// The pooled fetch a miss reads through with: one connection per peer,
+    /// however many nars this host asks for.
+    downloader: Downloader,
     /// Where a nar miss reads through to.
     ///
     /// The object hosts, tried in order, read at each miss from the watch the
@@ -57,16 +58,17 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// Returns the cache over `store`, reading misses through from `peers`.
+    /// Returns the cache over `store`, reading misses through from `peers`
+    /// with `downloader`.
     #[must_use]
     pub fn new(
         store: Store,
-        endpoint: Endpoint,
+        downloader: Downloader,
         peers: tokio::sync::watch::Receiver<Peers>,
     ) -> Self {
         Self {
             store,
-            endpoint,
+            downloader,
             peers,
         }
     }
@@ -180,9 +182,9 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     else {
         return Ok(not_found());
     };
-    // A sweep runs on its own schedule, and only what is tagged survives one.
-    // The pin spans the read-through and the response after it, whose last
-    // frame can be minutes behind its first. A stalled download writes
+    // A sweep runs on its own schedule and takes whatever the mark does not
+    // name. The pin spans the read-through and the response after it, whose
+    // last frame can be minutes behind its first. A stalled download writes
     // nothing, so nothing else shields its partial data.
     let pinned = cache
         .store
@@ -199,15 +201,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .await
         .map_err(BlobsError::from)?
     {
-        let peers = cache.peers.borrow().clone();
-        let mut outcome = Err(Error::Peers);
-        for peer in peers.others() {
-            outcome = read_through(cache, peer, hash).await;
-            if outcome.is_ok() {
-                break;
-            }
-        }
-        outcome?;
+        read_through(cache, hash).await?;
     }
     let stream = ReaderStream::new(cache.store.blobs.reader(hash))
         .map_ok(Frame::data)
@@ -218,30 +212,24 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .expect("static response"))
 }
 
-/// Reads one blob through from `peer`: the blob is the whole request, so a
-/// peer that cannot serve it leaves the next one to try.
+/// Reads one blob through from the object hosts.
+///
+/// The blob is the whole request and the downloader tries the peers in turn,
+/// over the connections its pool already holds, so a host realising a closure
+/// nar by nar opens one connection per peer rather than one per nar.
 ///
 /// Bounded by [`crate::FETCH`] whole, so a stalled peer costs the deadline
 /// and never hangs the request.
-async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
-    let attempt = async {
-        let connection = cache
-            .endpoint
-            .connect(peer.clone(), ALPN)
-            .await
-            .map_err(Error::peer(peer.id))?;
-        cache
-            .store
-            .blobs
-            .remote()
-            .fetch(connection, hash)
-            .await
-            .map_err(Error::peer(peer.id))?;
-        Ok(())
-    };
-    tokio::time::timeout(crate::FETCH, attempt)
+async fn read_through(cache: &Cache, hash: Hash) -> Result<()> {
+    let peers = cache.peers.borrow().clone();
+    if peers.others().is_empty() {
+        return Err(Error::Peers);
+    }
+    let fetch = cache.downloader.download(hash, peers);
+    tokio::time::timeout(crate::FETCH, fetch)
         .await
-        .map_err(Error::peer(peer.id))?
+        .map_err(Error::download(hash))?
+        .map_err(Error::download(hash))
 }
 
 /// Returns `body` as a plain-text response.

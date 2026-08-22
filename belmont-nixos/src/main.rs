@@ -240,6 +240,11 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     )
     .await?;
 
+    // The one connection pool this host fetches through: replication and the
+    // cache's read-through share it, so a closure's worth of blobs is one
+    // connection per peer rather than one per blob.
+    let downloader = store.downloader(&endpoint);
+
     // The handler table: each cluster service only on the host that runs it,
     // the foreign protocol adapted where it lives. Everyone else uses the service's
     // wire across the mesh; no loopback carry remains anywhere.
@@ -264,7 +269,7 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         "replication",
         tokio::spawn(object::replicate::run(
             store.clone(),
-            endpoint.clone(),
+            downloader.clone(),
             peers_rx.clone(),
         )),
     ));
@@ -272,46 +277,19 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // The binary cache: nix substitutes every host through its own daemon;
     // a nar miss reads through the mesh from the object hosts. A bind that
     // fails at boot is fatal, because the address comes from the config the
-    // closure carries. A serve that dies later is rebound after the backoff:
-    // every deploy's realise reads through here, so the listener uses the
-    // same backoff as every task.
+    // closure carries.
     let listener = tokio::net::TcpListener::bind(object::cache::ADDR)
         .await
         .with_context(|| format!("binding the binary cache at {}", object::cache::ADDR))?;
-    let cache_store = store.clone();
-    let cache_endpoint = endpoint.clone();
-    let cache = tokio::spawn(async move {
-        let mut backoff = retry::Backoff::new();
-        let mut bound = Some(listener);
-        loop {
-            let started = std::time::Instant::now();
-            let listener = match bound.take() {
-                Some(listener) => Ok(listener),
-                None => tokio::net::TcpListener::bind(object::cache::ADDR).await,
-            };
-            match listener {
-                Ok(listener) => {
-                    let cache = object::cache::Cache::new(
-                        cache_store.clone(),
-                        cache_endpoint.clone(),
-                        peers_rx.clone(),
-                    );
-                    if let Err(e) = object::cache::serve(listener, cache).await {
-                        warn!(
-                            error = &e as &dyn std::error::Error,
-                            "the binary cache died; rebinding"
-                        );
-                    }
-                }
-                Err(e) => warn!(
-                    error = &e as &dyn std::error::Error,
-                    "the binary cache cannot bind"
-                ),
-            }
-            tokio::time::sleep(backoff.after(started.elapsed())).await;
-        }
-    });
-    tasks.push(("binary cache", cache));
+    tasks.push((
+        "binary cache",
+        tokio::spawn(binary_cache(
+            listener,
+            store.clone(),
+            downloader,
+            peers_rx.clone(),
+        )),
+    ));
     info!(addr = %object::cache::ADDR, "serving the binary cache");
 
     let addresses = converge::TopologyWatch {
@@ -328,6 +306,44 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     router.shutdown().await.ok();
     endpoint.close().await;
     Ok(())
+}
+
+/// Serves the binary cache on `listener`, forever.
+///
+/// A serve that dies is rebound after the backoff: every deploy's realise reads
+/// through here, so the listener uses the same backoff as every task.
+async fn binary_cache(
+    listener: tokio::net::TcpListener,
+    store: object::Store,
+    downloader: object::Downloader,
+    peers: tokio::sync::watch::Receiver<object::Peers>,
+) {
+    let mut backoff = retry::Backoff::new();
+    let mut bound = Some(listener);
+    loop {
+        let started = std::time::Instant::now();
+        let listener = match bound.take() {
+            Some(listener) => Ok(listener),
+            None => tokio::net::TcpListener::bind(object::cache::ADDR).await,
+        };
+        match listener {
+            Ok(listener) => {
+                let cache =
+                    object::cache::Cache::new(store.clone(), downloader.clone(), peers.clone());
+                if let Err(e) = object::cache::serve(listener, cache).await {
+                    warn!(
+                        error = &e as &dyn std::error::Error,
+                        "the binary cache died; rebinding"
+                    );
+                }
+            }
+            Err(e) => warn!(
+                error = &e as &dyn std::error::Error,
+                "the binary cache cannot bind"
+            ),
+        }
+        tokio::time::sleep(backoff.after(started.elapsed())).await;
+    }
 }
 
 /// Runs the task loops.

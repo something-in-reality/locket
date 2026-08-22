@@ -1,18 +1,19 @@
-//! GC: mark-and-sweep over the fold, through the blob store's own tags. The
-//! mark is a fresh bounded replay; a replay that cannot complete aborts the
-//! sweep by construction, because deleting on a partial state is the one
-//! unrecoverable move. A rooting deploy whose closure the log does not
-//! describe is that state, and [`read`] refuses it.
+//! GC: mark-and-sweep over the fold. The mark is a fresh bounded replay and
+//! reads only; a replay that cannot complete aborts the sweep by construction,
+//! because deleting on a partial state is the one unrecoverable move. A rooting
+//! deploy whose closure the log does not describe is that state, and [`read`]
+//! refuses it.
+//!
+//! Nothing is written down: the log describes what must live and the replay
+//! starts at offset zero every sweep. The one thing the log does not yet
+//! describe is the ingest window, which the blob store's own temp tags hold.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use iroh_blobs::api::Error as BlobsError;
-
 use crate::error::{Error, Result};
 use belmont_log::{Log, Published};
-use futures_util::StreamExt;
 use iroh_blobs::Hash;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::{ProtectCb, ProtectOutcome};
@@ -94,12 +95,6 @@ impl Policy {
     }
 }
 
-/// Returns a rooted ref's persistent tag.
-#[must_use]
-pub fn root_tag(blob: &Hash) -> String {
-    format!("root/{blob}")
-}
-
 /// Returns the protect callback the blob store's own GC loop calls before
 /// each sweep.
 ///
@@ -107,25 +102,28 @@ pub fn root_tag(blob: &Hash) -> String {
 /// mark is delegated to `runtime`, the daemon's. Each sweep dials the log
 /// afresh at the moment it marks; a log that does not answer aborts that
 /// sweep and costs nothing else.
+///
+/// The hook is documented as additive, and this is an additive use of it: the
+/// mark reads the log, extends the live set, and writes nowhere.
 pub(crate) fn protect(
     dial: crate::Dial,
-    blobs: Arc<OnceLock<FsStore>>,
+    opened: Arc<OnceLock<FsStore>>,
     grace: Duration,
     runtime: tokio::runtime::Handle,
 ) -> ProtectCb {
     Arc::new(move |live| {
         let dial = dial.clone();
-        let blobs = blobs.clone();
+        let opened = opened.clone();
         let runtime = runtime.clone();
         Box::pin(async move {
-            let Some(blobs) = blobs.get().cloned() else {
+            if opened.get().is_none() {
                 info!("sweep aborted: the store is not open yet");
                 return ProtectOutcome::Abort;
-            };
+            }
             match runtime
                 .spawn(async move {
                     let log = dial().await.map_err(Error::Dial)?;
-                    mark(&log, &blobs, grace).await
+                    mark(&log, grace).await
                 })
                 .await
             {
@@ -152,66 +150,27 @@ pub(crate) fn protect(
     })
 }
 
-/// Replays both topics to their heads, reads the fold in blob addresses,
-/// reconciles the persistent root tags against it, and returns every blob
-/// that must survive.
+/// Replays both topics to their heads and returns every blob that must
+/// survive the sweep.
 ///
-/// The sweep that follows deletes what is neither tagged nor returned here.
-/// A read the fold cannot complete rides out before the reconcile, so no tag
-/// is ever judged against a partial mark.
+/// The sweep that follows deletes whatever is neither returned here nor held by
+/// a tag the store keeps itself. A read the fold cannot complete rides out as
+/// the refusal, so no sweep ever begins on a partial mark.
 ///
 /// # Panics
 ///
 /// Panics if the index lock was poisoned by a panicking fold handler.
-pub(crate) async fn mark(log: &Log, blobs: &FsStore, grace: Duration) -> Result<HashSet<Hash>> {
+pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
     let index = index::replay(log).await?;
     // Publication time against publication time decides rooting and
-    // supersession; the one
-    // wall-clock read asks "has grace elapsed". The determinism boundary is
-    // the publish, so the daemon may read clocks, honestly.
+    // supersession; the one wall-clock read asks "has grace elapsed". The
+    // determinism boundary is the publish, so the daemon may read clocks,
+    // honestly.
     let now = Published::now()?;
-    let marks = read(&index.read().expect("index lock"), grace, now)?;
-
-    // Reconcile the tags: exactly one `root/…` tag per rooted blob, nothing
-    // else the fold can account for. Deleting a superseded ref's tag is its
-    // move into the grace window, where `keep` carries it.
-    let tags = blobs.tags();
-    let mut have = BTreeSet::new();
-    let listing = tags.list().await.map_err(BlobsError::from)?;
-    futures_util::pin_mut!(listing);
-    while let Some(tag) = listing.next().await {
-        let tag = tag?;
-        let ours = tag.name.as_ref() == root_tag(&tag.hash).as_bytes();
-        if ours && marks.rooted.contains(&tag.hash) {
-            have.insert(tag.hash);
-        } else if !ours || marks.known.contains(&tag.hash) {
-            tags.delete(tag.name.clone()).await?;
-        }
-    }
-    for blob in marks.rooted.difference(&have) {
-        tags.set(root_tag(blob), *blob).await?;
-    }
-    Ok(marks.keep)
-}
-
-/// What the mark phase concluded, in blob addresses.
-struct Marks {
-    /// Every blob that must survive the sweep.
-    keep: HashSet<Hash>,
-    /// Those of them the deploys root, which carry a persistent tag.
-    rooted: BTreeSet<Hash>,
-    /// Every blob some record names: the only tags this replay may judge.
-    ///
-    /// Membership is the condition on which [`mark`] deletes a `root/…` tag, so
-    /// non-membership is what protects. A tag on a blob no record names belongs
-    /// to work this replay is simply too old to see — an ingest whose records
-    /// landed after the replay was taken, or a replica that just arrived — and
-    /// deleting it deletes bytes no host can fetch back. After a sanctioned log
-    /// wipe `known` is empty, so every tag survives. A record naming no blob
-    /// names no tag either way.
-    known: HashSet<Hash>,
+    let keep = read(&index.read().expect("index lock"), grace, now)?;
+    Ok(keep)
 }
 
 /// Returns what the mark phase concluded, or the rooting deploys that left the
@@ -226,7 +185,7 @@ struct Marks {
 /// A superseded closure the walk could not finish is warned about instead: no
 /// running generation names it, so its cost is the grace window on the store
 /// paths the walk never reached.
-fn read(state: &index::State, grace: Duration, now: Published) -> Result<Marks> {
+fn read(state: &index::State, grace: Duration, now: Published) -> Result<HashSet<Hash>> {
     let live = state.liveness(grace, now).map_err(|rooting| {
         Error::record(format!(
             "expected a path info for every store path a rooting deploy reaches, found {}; \
@@ -247,18 +206,7 @@ fn read(state: &index::State, grace: Duration, now: Published) -> Result<Marks> 
             "a superseded closure the log does not describe; its grace window ends here"
         );
     }
-    let rooted: BTreeSet<Hash> = live
-        .rooted
-        .iter()
-        .filter_map(|hash| state.blob(hash))
-        .collect();
-    let mut keep: HashSet<Hash> = rooted.iter().copied().collect();
-    keep.extend(live.grace.keys().filter_map(|hash| state.blob(hash)));
-    Ok(Marks {
-        keep,
-        rooted,
-        known: state.blobs().collect(),
-    })
+    Ok(live.keep)
 }
 
 #[cfg(test)]

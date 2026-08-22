@@ -376,6 +376,9 @@ pub struct Deploy {
     pub apps: Vec<App>,
     /// Where the cluster's services are, when this Deploy names them.
     pub topology: Option<Topology>,
+    /// The closure's hash sequence: the one address that names every blob the
+    /// generation is made of.
+    pub closure: Hash,
 }
 
 impl TryFrom<wire::Deploy> for Deploy {
@@ -389,6 +392,7 @@ impl TryFrom<wire::Deploy> for Deploy {
             store_path: deploy.store_path.parse()?,
             apps: deploy.apps.into_iter().map(App::from).collect(),
             topology: deploy.topology.map(Topology::try_from).transpose()?,
+            closure: Hash::try_from(deploy.closure.as_slice())?,
         })
     }
 }
@@ -402,6 +406,7 @@ impl From<&Deploy> for wire::Deploy {
             store_path: deploy.store_path.to_string(),
             apps: deploy.apps.iter().map(wire::App::from).collect(),
             topology: deploy.topology.as_ref().map(wire::Topology::from),
+            closure: deploy.closure.as_bytes().to_vec(),
         }
     }
 }
@@ -822,6 +827,7 @@ mod tests {
                 log: vec![endpoint(1)],
                 object: vec![endpoint(2), endpoint(3)],
             }),
+            closure: Hash::from([0xcc; 32]),
         }
     }
 
@@ -1052,6 +1058,7 @@ mod tests {
                 log: vec![vec![0xab; 32]],
                 object: vec![],
             }),
+            closure: vec![0xef; 32],
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
@@ -1065,6 +1072,8 @@ mod tests {
         expected.extend_from_slice(&[0x3a, 34]); // 7: topology
         expected.extend_from_slice(&[0x0a, 32]);
         expected.extend_from_slice(&[0xab; 32]);
+        expected.extend_from_slice(&[0x42, 32]); // 8: closure
+        expected.extend_from_slice(&[0xef; 32]);
         assert_eq!(deploy.encode_to_vec(), expected);
     }
 
@@ -1140,6 +1149,7 @@ mod tests {
             store_path: store_path("toplevel"),
             apps: Vec::new(),
             topology: None,
+            closure: Hash::from([0xcc; 32]),
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
@@ -1150,6 +1160,8 @@ mod tests {
         expected.extend_from_slice(&[0xaa; 32]);
         expected.extend_from_slice(&[0x22, 52]); // 4: store_path
         expected.extend_from_slice(b"/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-toplevel");
+        expected.extend_from_slice(&[0x42, 32]); // 8: closure
+        expected.extend_from_slice(&[0xcc; 32]);
         assert_eq!(wire::Deploy::from(&deploy).encode_to_vec(), expected);
     }
 

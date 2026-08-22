@@ -368,6 +368,7 @@ mod tests {
             store_path: path(rev, "toplevel"),
             apps: vec![],
             topology: None,
+            closure: Hash::from([rev; 32]),
         }
         .into()
     }
