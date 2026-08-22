@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::error::{Error, Result};
-use belmont_log::{Dial, Log, Published};
+use belmont_log::{Dial, Log};
 use iroh_blobs::Hash;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::{ProtectCb, ProtectOutcome};
@@ -157,11 +157,13 @@ pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
     // A replay of its own: a read that failed mid-flight fails it, because
     // deleting on a partial state is unrecoverable.
     let index = index::replay(log).await?;
-    // Publication time against publication time decides rooting and
-    // supersession; the one wall-clock read asks "has grace elapsed". The
-    // determinism boundary is the publish, so the daemon may read clocks,
-    // honestly.
-    read(&index, grace, Published::now()?)
+    // The window is measured against the newest instant the replay observed,
+    // so an object host reads no clock of its own: publication time against
+    // publication time, the one comparison `Published` exists for. The log's
+    // now is a lower bound on the broker's, so a window is long rather than
+    // short, and a quiet log holds a superseded closure past its window rather
+    // than collecting it early.
+    read(&index, grace)
 }
 
 /// Returns what the mark phase concluded, or the rooting deploys that left the
@@ -176,8 +178,8 @@ pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
 /// A superseded closure the walk could not finish is warned about instead: no
 /// running generation names it, so its cost is the grace window on the store
 /// paths the walk never reached.
-fn read(index: &index::Index, grace: Duration, now: Published) -> Result<HashSet<Hash>> {
-    let live = index.liveness(grace, now).map_err(|rooting| {
+fn read(index: &index::Index, grace: Duration) -> Result<HashSet<Hash>> {
+    let live = index.liveness(grace).map_err(|rooting| {
         Error::record(format!(
             "expected a path info for every store path a rooting deploy reaches, found {}; \
              publish a newer Deploy for each host named — commit a revision to main and let the \

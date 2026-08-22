@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use belmont_log::{Fold, Latest, Published, Record};
+use belmont_log::{Fold, Latest, Record};
 use identity::EndpointId;
 use protocol::{Deploy, Event, Hash, Rev, build::Outcome};
 
@@ -18,7 +18,8 @@ use protocol::{Deploy, Event, Hash, Rev, build::Outcome};
 pub(crate) type Shared = Arc<RwLock<State>>;
 
 /// The first wait before a digest whose newest record is a failure is
-/// attempted again, measured from that record's own publication time.
+/// attempted again, measured from the moment this builder's fold first read
+/// that record.
 const RETRY: Duration = Duration::from_mins(5);
 
 /// The longest that wait grows to, however many attempts have failed.
@@ -42,8 +43,9 @@ pub(crate) struct State {
 /// What the log records of one digest.
 #[derive(Debug, Default, PartialEq)]
 struct Attempts {
-    /// The newest attempt: its outcome, at the publication time the retry's
-    /// wait is measured from, so a busy log cannot drive a retry early.
+    /// The newest attempt and its outcome. The retry's wait runs from the
+    /// moment the fold first read this record, so a busy log cannot drive a
+    /// retry early.
     newest: Latest<Outcome>,
     /// The offset of every attempt that ended in a failure, which is what the
     /// retry's wait grows with.
@@ -122,19 +124,16 @@ impl State {
     ///
     /// A digest with no record, or one whose newest record is a build with no
     /// instruction behind it, is work; a digest whose newest record is a
-    /// failure is work once the wait measured from that record's publication
-    /// time has elapsed. The wait is a function of the log, so a pass on any
-    /// pace reads the same answer.
-    ///
-    /// `now` is this host's wall clock and the record's time is the broker's,
-    /// so the wait a retry serves is off by the skew between the two. The
-    /// waits are minutes; a builder whose clock sits within seconds of the
-    /// log's paces as declared.
-    pub(crate) fn due(&self, digest: &Hash, now: Published) -> bool {
+    /// failure is work once the wait has run from the moment this fold first
+    /// read that record. How long the wait is, is a function of the log; when
+    /// it started is this builder's own monotonic clock, so no reading of a
+    /// broker's clock enters and a restart lengthens the wait rather than
+    /// shortening it.
+    pub(crate) fn due(&self, digest: &Hash) -> bool {
         let Some(attempts) = self.builds.get(digest) else {
             return true;
         };
-        let (Some(outcome), Some(published)) = (attempts.newest.get(), attempts.newest.published())
+        let (Some(outcome), Some(elapsed)) = (attempts.newest.get(), attempts.newest.elapsed())
         else {
             return true;
         };
@@ -142,7 +141,7 @@ impl State {
             Outcome::Built => true,
             Outcome::Failed => {
                 let failures = u32::try_from(attempts.failures.len()).unwrap_or(u32::MAX);
-                now >= published + wait(failures)
+                elapsed >= wait(failures)
             }
         }
     }
@@ -171,6 +170,8 @@ fn wait(failures: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use belmont_log::Published;
+
     use super::*;
 
     // Returns the digest of the one-byte input `n`.
@@ -212,6 +213,7 @@ mod tests {
                 rev: revision(1),
                 digest: *digest,
                 outcome,
+                transcript: None,
             }),
         ));
     }
@@ -219,7 +221,7 @@ mod tests {
     #[test]
     fn digest_with_no_record_is_work() {
         let state = folded();
-        assert!(state.due(&digest(1), Published::micros(0)));
+        assert!(state.due(&digest(1)));
     }
 
     // A crash between the build and the Deploy would otherwise strand the host
@@ -228,7 +230,7 @@ mod tests {
     fn built_digest_with_no_instruction_is_work_again() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Built, 100);
-        assert!(state.due(&digest(1), Published::micros(100)));
+        assert!(state.due(&digest(1)));
 
         let endpoint = endpoint(7);
         state.deploy(
@@ -249,16 +251,20 @@ mod tests {
         assert!(!state.instructed(&endpoint, &digest(2)));
     }
 
-    // The wait runs from the failure record's own publication time, so nothing
-    // another host publishes can bring a retry forward.
-    #[test]
-    fn failed_digest_waits_out_its_record() {
+    // The wait runs on this builder's own monotonic clock from the moment its
+    // fold read the failure, so neither another host's records nor any wall
+    // clock — a suspended VM, an NTP step, a dead RTC — can bring the retry
+    // forward or hold it off forever.
+    #[tokio::test(start_paused = true)]
+    async fn failed_digest_waits_out_the_record_it_read() {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Failed, 1_000);
-        let due = Published::micros(1_000) + wait(1);
+        assert!(!state.due(&digest(1)));
 
-        assert!(!state.due(&digest(1), Published::micros(999) + wait(1)));
-        assert!(state.due(&digest(1), due));
+        tokio::time::advance(wait(1) / 2).await;
+        assert!(!state.due(&digest(1)));
+        tokio::time::advance(wait(1) / 2).await;
+        assert!(state.due(&digest(1)));
     }
 
     // The wait settles at the ceiling, so a permanently broken host is a slow
@@ -281,12 +287,12 @@ mod tests {
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Failed, 100);
         record(&mut state, &digest(1), Outcome::Built, 200);
-        assert!(state.due(&digest(1), Published::micros(200)));
+        assert!(state.due(&digest(1)));
 
         let mut state = folded();
         record(&mut state, &digest(1), Outcome::Built, 200);
         record(&mut state, &digest(1), Outcome::Failed, 100);
-        assert!(state.due(&digest(1), Published::micros(200)));
+        assert!(state.due(&digest(1)));
 
         // One failure record, delivered once and delivered again: the failure
         // set is keyed by offset, so the count and the wait it grows are the
@@ -297,11 +303,22 @@ mod tests {
         record(&mut again, &digest(2), Outcome::Failed, 1_000);
         record(&mut again, &digest(2), Outcome::Failed, 1_000);
         assert_eq!(once, again);
-        let due = Published::micros(1_000) + wait(1);
-        for state in [&once, &again] {
-            assert!(!state.due(&digest(2), Published::micros(999) + wait(1)));
-            assert!(state.due(&digest(2), due));
-        }
+    }
+
+    // A redelivered record is the record already held, so the wait it started
+    // keeps running: a busy tail cannot hold a retry off forever by handing
+    // the same failure back.
+    #[tokio::test(start_paused = true)]
+    async fn redelivery_does_not_restart_the_wait() {
+        let mut state = folded();
+        record(&mut state, &digest(2), Outcome::Failed, 1_000);
+
+        tokio::time::advance(wait(1) / 2).await;
+        record(&mut state, &digest(2), Outcome::Failed, 1_000);
+        assert!(!state.due(&digest(2)));
+
+        tokio::time::advance(wait(1) / 2).await;
+        assert!(state.due(&digest(2)));
     }
 
     #[test]

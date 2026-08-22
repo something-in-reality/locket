@@ -1,8 +1,7 @@
-// The log's three messages, one per topic. `Event` carries the cluster's own
+// The log's two messages, one per topic. `Event` carries the cluster's own
 // Head, Build, Deploy, Status and Refusal as one sum: message types that need
 // one order share a topic by sharing a sum. `PathInfo` carries one store path,
-// its graph edges and its bytes. `Output` carries one build's words and the
-// record that ends them.
+// its graph edges and its bytes.
 //
 // Field-number discipline: a field number is never reused. A retired field
 // keeps its number as a `reserved` line and the next field takes the next
@@ -46,8 +45,8 @@ message Build {
     OUTCOME_FAILED      = 2;   // nix ran and said no, or never ran
 
     // 3 is retired with OUTCOME_REFUSED: a build nix never started is a
-    // failure like any other, and the words explaining it are already on the
-    // output topic before the outcome is decided.
+    // failure like any other, and the words explaining it are in the
+    // transcript this attempt's record names.
     reserved 3;
     reserved "OUTCOME_REFUSED";
   }
@@ -55,6 +54,11 @@ message Build {
   string  rev      = 2;   // the revision that occasioned it
   bytes   digest   = 3;   // Lock::digest(host): the build's identity
   int32   outcome  = 4;   // a Build.Outcome
+  // The blob holding this attempt's transcript: everything the build wrote,
+  // in arrival order, as one value addressed by the attempt that produced it.
+  // A BLAKE3 hash's 32 bytes, the one encoding every address on this wire
+  // takes. Absent when the store did not take the words.
+  optional bytes transcript = 5;
 }
 
 // A host's whole desired state at one revision. Latest wins per host.
@@ -110,23 +114,15 @@ message Status {
 // Refusal names no cluster.
 message Refusal { string rev = 1; string detail = 2; }
 
-// One build's words, and the record that says there are no more.
-message Output {
-  bytes digest = 1;
-  oneof kind {
-    Line line = 2;
-    End  end  = 3;
-  }
-}
-
-message Line { int32 stream = 1; string text = 2; }   // stream is a Stream
-message End {}
-
-enum Stream {
-  STREAM_UNSPECIFIED = 0;
-  STREAM_STDOUT      = 1;
-  STREAM_STDERR      = 2;
-}
+// `message Output`, `message Line`, `message End` and `enum Stream` are
+// retired with the `output` topic they were the whole of, and their names are
+// never reused. protobuf reserves numbers and field names, not message or
+// enum names, so the discipline is stated here: a build's words are a value,
+// addressed by the attempt that produced them and carried in
+// `Build.transcript` above, and the log carries the address rather than the
+// bytes. The topic was the only stream whose volume a third party set, on the
+// single unreplicated broker whose data directory is the one state a cluster
+// cannot re-derive.
 
 // Where the cluster's services are, and who the cluster is: the values every
 // host's config is rendered with, plus the endpoint of every host the lock

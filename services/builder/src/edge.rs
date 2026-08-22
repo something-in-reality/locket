@@ -3,15 +3,19 @@
 //! bytes they become. [`Nix`] is the service's; the crate's tests stand their
 //! own across it, so the loop runs with no network and no nix.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use build::{Build, Category, Options};
+use bytes::Bytes;
+use futures_util::Stream;
 use futures_util::future::BoxFuture;
 use identity::Name;
 use lock::{Cluster, Lock, Remote};
-use object::Closure;
+use object::{Blob, Closure};
 use proc::Item;
 use protocol::{Rev, StorePath};
+use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::Sender;
 use tokio::task::block_in_place;
 use tracing::trace;
@@ -53,6 +57,13 @@ pub(crate) trait Edge: std::fmt::Debug + Send + Sync {
         host: &'a Name,
         items: Sender<Item>,
     ) -> BoxFuture<'a, Result<Realised>>;
+
+    /// Ingests one build's words into the store this host serves and returns
+    /// the blob holding them, pinned until a record names it.
+    ///
+    /// The stream ends when every sender of `backlog` is dropped, which is
+    /// what makes the transcript a value with an address.
+    fn transcript(&self, backlog: Receiver<Item>) -> BoxFuture<'_, Result<Blob>>;
 
     /// Ingests `toplevel`'s closure into the store this host serves and
     /// returns it as one object, pinned until a record names it.
@@ -185,6 +196,10 @@ impl Edge for Nix {
         })
     }
 
+    fn transcript(&self, backlog: Receiver<Item>) -> BoxFuture<'_, Result<Blob>> {
+        Box::pin(async move { Ok(self.store.add_stream(words(backlog)).await?) })
+    }
+
     fn ingest<'a>(&'a self, toplevel: &'a StorePath) -> BoxFuture<'a, Result<Closure>> {
         Box::pin(async move { Ok(self.store.ingest(toplevel).await?) })
     }
@@ -192,6 +207,27 @@ impl Edge for Nix {
     fn release(&self, lock: &Lock) -> Result<()> {
         release(&self.roots, lock)
     }
+}
+
+/// Returns a build's words as the stream the blob store takes: each line as
+/// it was written, newline-terminated, in the order the two streams arrived.
+///
+/// A transcript is what a terminal showed, so the pipe a line came from is not
+/// part of it. The exit rides back in the build's own answer, so it is not
+/// part of it either.
+pub(crate) fn words(
+    backlog: Receiver<Item>,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + Sync + 'static {
+    futures_util::stream::unfold(backlog, |mut backlog| async move {
+        loop {
+            match backlog.recv().await? {
+                Item::Line { text, .. } => {
+                    return Some((Ok(Bytes::from(format!("{text}\n"))), backlog));
+                }
+                Item::Exit(_) => {}
+            }
+        }
+    })
 }
 
 /// Returns one host's build: the out-link nix writes its result to, and the
@@ -223,7 +259,7 @@ fn options(
 fn release(roots: &Path, lock: &Lock) -> Result<()> {
     let entries = match fs_err::read_dir(roots) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
     for entry in entries {

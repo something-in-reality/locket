@@ -1,8 +1,13 @@
 //! Ingest: after a build, every store path of a closure enters the blob store
 //! as its NAR, and the closure itself enters it as one hash sequence over
-//! those blobs. The metadata channel is the log, and no registration protocol
-//! exists.
+//! those blobs. A build's transcript enters it the same way, as one blob the
+//! attempt's record names. The metadata channel is the log, and no
+//! registration protocol exists.
 
+use std::sync::{Arc, OnceLock};
+
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
 use iroh_blobs::api::blobs::AddBytesOptions;
 use iroh_blobs::api::{Error as BlobsError, TempTag};
 use iroh_blobs::hashseq::HashSeq;
@@ -66,7 +71,76 @@ impl Closure {
     }
 }
 
+/// One ingested blob: its address, and the pin holding it until a record
+/// names it.
+///
+/// Dropping it releases the bytes, so an ingest whose record never reached
+/// the log leaves nothing rooted and the sweep collects on its own schedule.
+/// The address is a public field and the pin is not: the address is a value a
+/// caller publishes, the pin is the invariant.
+#[derive(Debug)]
+pub struct Blob {
+    /// Where the bytes sit, content-addressed.
+    pub hash: Hash,
+    /// Released once a record names the blob.
+    _pin: TempTag,
+}
+
+impl Blob {
+    /// Returns the blob `pin` holds.
+    pub(crate) fn held(pin: TempTag) -> Self {
+        Blob {
+            hash: pin.hash(),
+            _pin: pin,
+        }
+    }
+}
+
 impl Store {
+    /// Ingests `data` as one blob, pinned until a record names it.
+    ///
+    /// The one way bytes enter this store. They are never whole in memory: the
+    /// store takes the stream as one. Hold the answer until the record naming
+    /// it is on the log.
+    ///
+    /// A run that ends part way is refused here. What it did write sits under
+    /// the address of those bytes alone, which no record names and no tag
+    /// holds, so the next sweep collects it and the address of the whole run
+    /// stands empty — a truncated run is never read as a complete one.
+    ///
+    /// `iroh_blobs`' import closes the stream where the stream ends, and a
+    /// stream that yields an error does not end: the refusal ends this one
+    /// and is answered from beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`](crate::Error::Io) when the stream ends on a refusal, and
+    /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take it.
+    pub async fn add_stream(
+        &self,
+        data: impl Stream<Item = std::io::Result<Bytes>> + Send + Sync + 'static,
+    ) -> Result<Blob> {
+        let torn: Arc<OnceLock<std::io::Error>> = Arc::default();
+        let refusal = torn.clone();
+        let whole = futures_util::stream::unfold(Box::pin(data), move |mut data| {
+            let refusal = refusal.clone();
+            async move {
+                match data.next().await? {
+                    Ok(chunk) => Some((Ok(chunk), data)),
+                    Err(e) => {
+                        refusal.set(e).ok();
+                        None
+                    }
+                }
+            }
+        });
+        let pin = self.blobs.add_stream(whole).await.temp_tag().await?;
+        match torn.get() {
+            Some(e) => Err(std::io::Error::new(e.kind(), e.to_string()).into()),
+            None => Ok(Blob::held(pin)),
+        }
+    }
+
     /// Ingests `toplevel`'s closure and returns it as one object.
     ///
     /// The narinfo is always the fresh `nix path-info` one, so a record states
@@ -75,14 +149,16 @@ impl Store {
     /// the path, so a blob this store already holds under the indexed ref is
     /// the same bytes.
     ///
-    /// A NAR is never whole in memory: the dump is a stream and the store
-    /// takes it as one, so a truncated run ends on its refusal and leaves no
-    /// blob and no tag.
+    /// A NAR is never whole in memory: the dump is a stream and
+    /// [`add_stream`](Store::add_stream) takes it as one, so a truncated run
+    /// ends on its refusal, leaves no tag, and puts nothing under the address
+    /// of the whole NAR.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when a query refuses or prints
-    /// something this host does not read, and
+    /// something this host does not read,
+    /// [`Error::Io`](crate::Error::Io) when a dump ends part way, and
     /// [`Error::Blobs`](crate::Error::Blobs) when the store does not take a
     /// nar.
     pub async fn ingest(&self, toplevel: &StorePath) -> Result<Closure> {
@@ -102,18 +178,20 @@ impl Store {
                         .await
                         .map_err(BlobsError::from)? =>
                 {
-                    self.blobs
-                        .tags()
-                        .temp_tag(blob)
-                        .await
-                        .map_err(BlobsError::from)?
+                    Blob::held(
+                        self.blobs
+                            .tags()
+                            .temp_tag(blob)
+                            .await
+                            .map_err(BlobsError::from)?,
+                    )
                 }
                 _ => {
                     let nar = belmont_nix::dump(&store_path)?;
-                    self.blobs.add_stream(nar).await.temp_tag().await?
+                    self.add_stream(nar).await?
                 }
             };
-            let blob = held.hash();
+            let blob = held.hash;
             members.push(held);
             path_infos.push(PathInfo {
                 store_path,

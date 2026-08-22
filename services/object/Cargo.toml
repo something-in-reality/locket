@@ -11,6 +11,8 @@ belmont-log = { path = "../log" }
 # The ingest's two runs: the closure's path info, and each path's NAR as the
 # stream the blob store takes.
 belmont-nix.workspace = true
+# The chunk a stream the blob store takes delivers.
+bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 http-body-util.workspace = true

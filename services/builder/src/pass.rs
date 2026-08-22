@@ -4,13 +4,10 @@
 //! remote, never on what a previous pass remembered, so a torn-down round
 //! re-derives rather than resuming.
 
-use belmont_log::{Log, Position, Published};
+use belmont_log::{Log, Position};
 use identity::{EndpointId, Name};
-use protocol::{
-    Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Stream, Topology,
-    build::Outcome, output,
-};
-use tokio::sync::mpsc::{Receiver, channel};
+use protocol::{Deploy, Event, Hash, Head, Refusal, Report, Rev, Topology, build::Outcome};
+use tokio::sync::mpsc::channel;
 use tracing::{info, warn};
 
 use crate::edge::{Realised, Resolved};
@@ -38,7 +35,6 @@ impl Builder {
     /// The pass reads the fold and never writes it: every record it publishes
     /// comes back through the fold beside it, which is what `at` waits for.
     pub(crate) async fn pass(&self, state: &Shared, at: &Position, publisher: &Log) -> Result<()> {
-        let now = Published::now()?;
         self.watch(state, at, publisher).await;
 
         let (rev, refused) = {
@@ -95,7 +91,7 @@ impl Builder {
             };
             let done = {
                 let state = state.read().expect("the builder's state");
-                state.instructed(&subject.endpoint, &digest) || !state.due(&digest, now)
+                state.instructed(&subject.endpoint, &digest) || !state.due(&digest)
             };
             if done {
                 continue;
@@ -148,8 +144,8 @@ impl Builder {
         record(at, publisher, &Event::from(Refusal { rev: *rev, detail })).await
     }
 
-    /// Builds one host's generation with its words on the log, records the
-    /// attempt, then on success makes the bytes reachable and instructs the
+    /// Builds one host's generation into a transcript, records the attempt
+    /// against it, then on success makes the bytes reachable and instructs the
     /// host.
     async fn generation(
         &self,
@@ -157,48 +153,60 @@ impl Builder {
         subject: &Subject<'_>,
         publisher: &Log,
     ) -> Result<()> {
-        let Subject {
-            resolved,
-            host,
-            digest,
-            ..
-        } = subject;
+        let Subject { resolved, host, .. } = subject;
         let rev = &resolved.rev;
         info!(%host, %rev, "building");
         let (items, backlog) = channel(BACKLOG);
-        let (built, ()) = tokio::join!(
-            self.edge.build(resolved, host, items),
-            words(publisher, digest, backlog)
+        // The pass's own end of the words: a build that never reached nix has
+        // no words but the builder's own, and they belong in the transcript
+        // like every other line.
+        let refusal = items.clone();
+        let (built, transcript) = tokio::join!(
+            async move {
+                let built = self.edge.build(resolved, host, items).await;
+                if let Err(e) = &built {
+                    let words = Report::from(e).to_string();
+                    for text in words.lines() {
+                        refusal
+                            .send(proc::Item::Line {
+                                stream: proc::Stream::Stderr,
+                                text: text.to_owned(),
+                            })
+                            .await
+                            .ok();
+                    }
+                }
+                built
+            },
+            self.edge.transcript(backlog),
         );
-        // The builder's own refusal words, on the stream the digest keys: a
-        // build that never reached nix has no other words at all.
-        if let Err(e) = &built {
-            let words = Report::from(e).to_string();
-            for text in words.lines() {
-                line(publisher, digest, Stream::Stderr, text).await;
-            }
-        }
-        // The verdict is the build's, and it is recorded before the stream is
-        // closed: a digest with no record is work on every pass and the
-        // backoff is keyed on the record, so a terminator that failed to
-        // publish would leave this host rebuilding on every pass with
-        // nothing pacing it.
+        // The verdict is the build's: a digest with no record is work on every
+        // pass and the backoff is keyed on the record, so an attempt that
+        // failed to publish would leave this host rebuilding on every pass
+        // with nothing pacing it.
         let outcome = if built.is_ok() {
             Outcome::Built
         } else {
             Outcome::Failed
         };
-        self.attempt(at, subject, outcome, publisher).await?;
-        // The stream is closed however the attempt ended: nix exited, nix
-        // failed, or nix never ran. The batch verb, as every append to this
-        // topic is: nothing reads an output record's position, and the one a
-        // publish answers with costs an exchange of its own.
-        publisher
-            .publish_all([&Output {
-                digest: *digest,
-                kind: output::Kind::End,
-            }])
+        // The words as one value, addressed by the attempt that produced them.
+        // A store that did not take them costs the transcript, never the
+        // attempt's record.
+        let (pinned, transcript) = match transcript {
+            Ok(blob) => {
+                let address = Hash::from(*blob.hash.as_bytes());
+                (Some(blob), Some(address))
+            }
+            Err(e) => {
+                warn!(%host, error = &e as &dyn std::error::Error, "the store did not take the build's words");
+                (None, None)
+            }
+        };
+        self.attempt(at, subject, outcome, transcript, publisher)
             .await?;
+        // The record naming the transcript is on the log, so the pin has
+        // nothing left to hold.
+        drop(pinned);
         let realised = match built {
             Ok(realised) => realised,
             Err(e) => {
@@ -216,7 +224,9 @@ impl Builder {
         // then means the process died mid-chain, which is work at once.
         if let Err(e) = self.instruct(at, subject, realised, publisher).await {
             warn!(%host, error = &e as &dyn std::error::Error, "the generation did not reach the cluster");
-            return self.attempt(at, subject, Outcome::Failed, publisher).await;
+            return self
+                .attempt(at, subject, Outcome::Failed, transcript, publisher)
+                .await;
         }
         info!(%host, "deployed");
         Ok(())
@@ -285,6 +295,7 @@ impl Builder {
         at: &Position,
         subject: &Subject<'_>,
         outcome: Outcome,
+        transcript: Option<Hash>,
         publisher: &Log,
     ) -> Result<()> {
         record(
@@ -295,6 +306,7 @@ impl Builder {
                 rev: subject.resolved.rev,
                 digest: subject.digest,
                 outcome,
+                transcript,
             }),
         )
         .await
@@ -312,49 +324,6 @@ async fn record(at: &Position, publisher: &Log, event: &Event) -> Result<()> {
     Ok(at.reach(publisher.publish(event).await?).await?)
 }
 
-/// Publishes every item a build produced, keyed by its digest.
-///
-/// The backlog is drained past a publish that failed, so a log that stopped
-/// answering cannot stall the build behind a full channel; the pass fails on
-/// the terminator instead.
-async fn words(publisher: &Log, digest: &Hash, mut backlog: Receiver<proc::Item>) {
-    while let Some(item) = backlog.recv().await {
-        match item {
-            proc::Item::Line { stream, text } => {
-                let stream = match stream {
-                    proc::Stream::Stdout => Stream::Stdout,
-                    proc::Stream::Stderr => Stream::Stderr,
-                };
-                line(publisher, digest, stream, &text).await;
-            }
-            // The exit rides back in the edge's own answer, which is what
-            // decides the outcome.
-            proc::Item::Exit(_) => {}
-        }
-    }
-}
-
-/// Publishes one line of a build's words.
-///
-/// A line that does not reach the log is warned about and dropped: the
-/// attempt's verdict is the `Build` record, and holding the build for its own
-/// commentary would trade the generation for the transcript.
-async fn line(publisher: &Log, digest: &Hash, stream: Stream, text: &str) {
-    let output = Output {
-        digest: *digest,
-        kind: output::Kind::Line(Line {
-            stream,
-            text: text.to_owned(),
-        }),
-    };
-    if let Err(e) = publisher.publish_all([&output]).await {
-        warn!(
-            error = &e as &dyn std::error::Error,
-            "publishing a build's words"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashSet};
@@ -366,15 +335,16 @@ mod tests {
 
     use belmont_log::fixture::Broker;
     use belmont_log::{At, Log};
+    use futures_util::StreamExt;
     use futures_util::future::BoxFuture;
     use lock::{Cluster, Lock};
     use object::{Closure, Policy, Retention, Store};
     use proc::Item;
     use protocol::{Digest, PathInfo, StorePath};
-    use tokio::sync::mpsc::Sender;
+    use tokio::sync::mpsc::{Receiver, Sender};
 
     use super::*;
-    use crate::edge::{Edge, GcRoot, Realised, Resolved};
+    use crate::edge::{Edge, GcRoot, Realised, Resolved, words};
     use crate::state::Shared;
 
     // The revisions the fixture remote answers with, in the order a test
@@ -421,6 +391,9 @@ mod tests {
         // The store a scripted ingest writes into: the builder's own, handed
         // over by `service` once it is open.
         store: std::sync::OnceLock<Store>,
+        // Every transcript the store took, in the order the passes ingested
+        // them: the bytes the record's address is of.
+        transcripts: Mutex<Vec<Vec<u8>>>,
         // How each host's build ends; a host the test says nothing about
         // builds.
         endings: Mutex<BTreeMap<String, Ending>>,
@@ -437,6 +410,7 @@ mod tests {
                 resolves: Mutex::new(true),
                 ingests: Mutex::new(true),
                 store: std::sync::OnceLock::new(),
+                transcripts: Mutex::new(Vec::new()),
                 endings: Mutex::new(BTreeMap::new()),
                 built: Mutex::new(Vec::new()),
             }))
@@ -445,6 +419,11 @@ mod tests {
         // Returns every host built, in order.
         fn built(&self) -> Vec<String> {
             self.0.built.lock().expect("the built hosts").clone()
+        }
+
+        // Returns every transcript the store took, in ingest order.
+        fn transcripts(&self) -> Vec<Vec<u8>> {
+            self.0.transcripts.lock().expect("the transcripts").clone()
         }
 
         // Returns how `host`'s build ends.
@@ -566,6 +545,31 @@ mod tests {
                         Err(build::Error::Declared("embedded: not implemented".into()).into())
                     }
                 }
+            })
+        }
+
+        fn transcript(&self, backlog: Receiver<Item>) -> BoxFuture<'_, Result<object::Blob>> {
+            Box::pin(async move {
+                // The stream the real edge builds, teed into the script: the
+                // bytes the store hashed are the bytes a test reads back.
+                let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
+                let seen = taken.clone();
+                let words = words(backlog).inspect(move |chunk| {
+                    if let Ok(chunk) = chunk {
+                        seen.lock()
+                            .expect("the transcript")
+                            .extend_from_slice(chunk);
+                    }
+                });
+                let store = self.0.store.get().expect("the builder's store");
+                let blob = store.add_stream(words).await?;
+                let taken = std::mem::take(&mut *taken.lock().expect("the transcript"));
+                self.0
+                    .transcripts
+                    .lock()
+                    .expect("the transcripts")
+                    .push(taken);
+                Ok(blob)
             })
         }
 
@@ -702,16 +706,6 @@ mod tests {
         fn outcomes(&self) -> Vec<Outcome> {
             self.builds.iter().map(|build| build.outcome).collect()
         }
-    }
-
-    // Returns the output topic, in order.
-    async fn output(log: &Log) -> Vec<Output> {
-        log.replay::<Output>()
-            .await
-            .expect("the output topic")
-            .into_iter()
-            .map(|record| record.payload)
-            .collect()
     }
 
     // Returns the fold `Builder::follow` runs, as a task of its own, with the
@@ -879,6 +873,7 @@ mod tests {
                     rev: rev(0),
                     digest,
                     outcome: Outcome::Built,
+                    transcript: None,
                 })])
                 .await
                 .unwrap();
@@ -909,6 +904,7 @@ mod tests {
                     rev: rev(0),
                     digest,
                     outcome: Outcome::Failed,
+                    transcript: None,
                 })])
                 .await
                 .unwrap();
@@ -1027,38 +1023,6 @@ mod tests {
         assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
     }
 
-    // A digest with no `Build` record is work on every pass and the backoff
-    // is keyed on that record, so an attempt published behind the terminator is
-    // an attempt a failed terminator erases, leaving the host rebuilding on
-    // every pass with nothing pacing it. The pass publishes the record
-    // first, so a terminator implies a record: the digests carrying an `End`
-    // are a subset of those carrying a `Build`.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_closed_stream_implies_a_recorded_attempt() {
-        let broker = Broker::start();
-        let dir = tempfile::tempdir().unwrap();
-        let edge = Fake::new();
-        edge.ends("dev-3", Ending::Failed);
-        edge.ends("local-server", Ending::Unstarted);
-        let builder = service(&broker, dir.path(), edge).await;
-        let (state, at, publisher) = folding(&broker).await;
-        builder.pass(&state, &at, &publisher).await.unwrap();
-        let seen = Seen::new(&scratch(&broker).await).await;
-
-        let recorded: HashSet<Hash> = seen.builds.into_iter().map(|build| build.digest).collect();
-        let closed: HashSet<Hash> = output(&scratch(&broker).await)
-            .await
-            .into_iter()
-            .filter(|published| matches!(published.kind, output::Kind::End))
-            .map(|published| published.digest)
-            .collect();
-        assert_eq!(closed.len(), 2);
-        assert!(
-            closed.is_subset(&recorded),
-            "a stream closed for a digest with no attempt: {closed:?} against {recorded:?}"
-        );
-    }
-
     // The failure set is keyed by log offset, so one failure counted twice
     // doubles the wait before the next attempt. The count is a record's, not a
     // pass's: with another writer on the topic, the position a publish answers
@@ -1123,48 +1087,39 @@ mod tests {
         .into()
     }
 
+    // A transcript is a value: the words are complete before the attempt's
+    // record exists, because the address the record names cannot be known
+    // otherwise. Every attempt records one, whatever the build came to, and
+    // the address is of exactly the bytes the store took.
     #[tokio::test(flavor = "multi_thread")]
-    async fn every_attempt_closes_its_output_stream() {
+    async fn every_attempt_records_a_transcript_of_its_words() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
         let edge = Fake::new();
         edge.ends("dev-3", Ending::Failed);
         edge.ends("local-server", Ending::Unstarted);
-        let builder = service(&broker, dir.path(), edge).await;
+        let builder = service(&broker, dir.path(), edge.clone()).await;
         let (state, at, publisher) = folding(&broker).await;
         builder.pass(&state, &at, &publisher).await.unwrap();
         let seen = Seen::new(&scratch(&broker).await).await;
         assert_eq!(seen.outcomes(), [Outcome::Failed, Outcome::Failed]);
         assert!(seen.deploys.is_empty());
 
-        let lock = locked();
-        let words = output(&scratch(&broker).await).await;
-        for (name, expected) in [("dev-3", "error: builder"), ("local-server", "embedded")] {
-            let (digest, _) = declared(&lock, name);
-            let stream: Vec<&Output> = words
-                .iter()
-                .filter(|output| output.digest == digest)
-                .collect();
-            let ends = stream
-                .iter()
-                .filter(|output| matches!(output.kind, output::Kind::End))
-                .count();
-            assert_eq!(ends, 1, "{name}");
-            assert!(
-                matches!(stream.last().map(|o| &o.kind), Some(output::Kind::End)),
-                "{name}: {stream:?}"
-            );
-            let lines: Vec<String> = stream
-                .iter()
-                .filter_map(|output| match &output.kind {
-                    output::Kind::Line(line) => Some(line.text.clone()),
-                    output::Kind::End => None,
-                })
-                .collect();
-            assert!(
-                lines.iter().any(|line| line.contains(expected)),
-                "{name}: {lines:?}"
-            );
+        // nix said no, and nix never ran: each attempt's own words, the
+        // builder's own refusal among them.
+        let taken = edge.transcripts();
+        assert_eq!(taken.len(), 2);
+        for (words, expected) in taken.iter().zip(["error: builder", "embedded"]) {
+            let words = String::from_utf8(words.clone()).expect("a transcript");
+            assert!(words.contains(expected), "{words:?}");
+            assert!(words.ends_with('\n'), "{words:?}");
         }
+
+        // The record names the address of exactly those bytes.
+        let recorded: HashSet<Option<Hash>> =
+            seen.builds.iter().map(|build| build.transcript).collect();
+        let ingested: HashSet<Option<Hash>> =
+            taken.iter().map(|words| Some(Hash::new(words))).collect();
+        assert_eq!(recorded, ingested);
     }
 }

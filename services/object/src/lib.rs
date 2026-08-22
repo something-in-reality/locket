@@ -60,7 +60,7 @@ use tracing::info;
 
 pub use error::{Error, Result};
 pub use gc::{Policy, Retention};
-pub use ingest::Closure;
+pub use ingest::{Blob, Closure};
 /// The object service's wire: iroh-blobs' own protocol, served and dialed
 /// under the name that crate publishes it as.
 pub use iroh_blobs::ALPN;

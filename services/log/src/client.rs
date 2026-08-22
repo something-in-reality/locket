@@ -9,7 +9,7 @@ use std::fmt;
 use std::ops::Add;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 use async_stream::stream;
@@ -146,30 +146,17 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
 /// The quantity `iggy_common::IggyTimestamp` names on the wire, kept in
 /// belmont's own type so a fold compares publication time against publication
 /// time and a duration can never stand where an instant belongs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// Every value of it comes from the broker. A host's own clock cannot produce
+/// one, so no comparison here crosses two clocks: a wait is measured on the
+/// reader's monotonic clock instead ([`Latest::elapsed`](crate::Latest::elapsed)).
+///
+/// The default is the epoch, which is the identity a fold accumulates the
+/// newest publication time it has observed from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Published(u64);
 
 impl Published {
-    /// Returns this host's clock reading.
-    ///
-    /// A reader compares a wait against publication time with it. That
-    /// comparison is this host's clock against the broker's, so a wait is off
-    /// by the skew between the two.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Clock`] when the reading is before the epoch, or past what
-    /// microseconds since it can hold.
-    pub fn now() -> Result<Self> {
-        let now = SystemTime::now();
-        let clock = || Error::Clock { found: now };
-        let micros = now
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| clock())?
-            .as_micros();
-        Ok(Published(u64::try_from(micros).map_err(|_| clock())?))
-    }
-
     /// Returns the reading `micros` is: μs since the epoch, the unit the
     /// broker stamps a record with.
     #[must_use]
@@ -961,7 +948,7 @@ mod tests {
     // refused.
     #[test]
     fn no_topic_name_reads_as_a_numeric_id() {
-        for topic in [Event::TOPIC, PathInfo::TOPIC, protocol::Output::TOPIC] {
+        for topic in [Event::TOPIC, PathInfo::TOPIC] {
             assert!(topic.as_str().parse::<u64>().is_err(), "{topic}");
         }
     }

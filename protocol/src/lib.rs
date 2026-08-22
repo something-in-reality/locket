@@ -69,8 +69,8 @@ pub use hash::Hash;
 pub use layout::{Format, Label, Layout, Partition};
 pub use machine::Machine;
 pub use message::{
-    App, Build, Deploy, Event, Head, Line, Output, PathInfo, Payload, Refusal, Status, Stream,
-    Topic, Topology, build, content_type, message_name, output, status,
+    App, Build, Deploy, Event, Head, PathInfo, Payload, Refusal, Status, Topic, Topology, build,
+    content_type, message_name, status,
 };
 pub use pool::Pool;
 pub use rev::Rev;

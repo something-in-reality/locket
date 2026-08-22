@@ -401,90 +401,152 @@ impl Lock {
     /// rendering there is, and fallible because a TOML value serializer is:
     /// `Display` cannot carry what a refusal here says.
     ///
+    /// Every struct the document is written from is destructured whole, here
+    /// and in the writers below, so a field added to the grammar does not
+    /// compile until it is rendered. A field bound to `_` is one a line beside
+    /// it reads through a method.
+    ///
     /// # Errors
     ///
     /// [`Error::Render`] when a value does not render as a TOML value.
     pub fn render(&self) -> Result<String> {
+        let Lock {
+            version,
+            repo,
+            belmont,
+            nixpkgs,
+            identity: Identity { cluster },
+            // Read through `Lock::selections`, over every `Root`, below.
+            features: _,
+            settings: _,
+            users: _,
+            services,
+            hosts,
+            secrets,
+        } = self;
         let mut out = String::new();
         for (key, rendered) in [
-            ("version", value(&self.version)?),
-            ("repo", value(&self.repo)?),
-            ("belmont", value(&self.belmont)?),
-            ("nixpkgs", value(&self.nixpkgs)?),
+            ("version", value(version)?),
+            ("repo", value(repo)?),
+            ("belmont", value(belmont)?),
+            ("nixpkgs", value(nixpkgs)?),
         ] {
             row(&mut out, 0, key, &rendered);
         }
         table(&mut out, "identity");
-        row(&mut out, 0, "cluster", &value(&self.identity.cluster)?);
+        row(&mut out, 0, "cluster", &value(cluster)?);
 
         for root in Root::ALL {
-            for (name, selection) in self.selections(root) {
-                const WIDTH: usize = "packages".len();
-                table(&mut out, &format!("{root}.{name}"));
-                row(&mut out, WIDTH, "hash", &value(&selection.hash)?);
-                for (key, list) in [
-                    ("modules", &selection.modules),
-                    ("packages", &selection.packages),
-                ] {
-                    if !list.is_empty() {
-                        row(&mut out, WIDTH, key, &value(list)?);
-                    }
-                }
-                if !selection.files.is_empty() {
-                    let mut files = String::from("[\n");
-                    for file in &selection.files {
-                        files.push_str("  ");
-                        files.push_str(&value(file)?);
-                        files.push_str(",\n");
-                    }
-                    files.push(']');
-                    row(&mut out, WIDTH, "files", &files);
-                }
+            for (name, held) in self.selections(root) {
+                selection(&mut out, &format!("{root}.{name}"), held)?;
             }
         }
-
-        if let Some(log) = &self.services.log {
-            const WIDTH: usize = "hosts".len();
-            table(&mut out, "services.log");
-            row(&mut out, WIDTH, "hosts", &value(&log.hosts)?);
+        services_of(&mut out, services)?;
+        for (name, declared) in hosts {
+            host(&mut out, name, declared)?;
         }
-        if let Some(object) = &self.services.object {
-            const WIDTH: usize = "grace-days".len();
-            table(&mut out, "services.object");
-            row(&mut out, WIDTH, "hosts", &value(&object.hosts)?);
-            row(&mut out, WIDTH, "grace-days", &value(&object.grace_days)?);
-        }
-        if let Some(builder) = &self.services.builder {
-            const WIDTH: usize = "cores".len();
-            table(&mut out, "services.builder");
-            row(&mut out, WIDTH, "hosts", &value(&builder.hosts)?);
-            row(&mut out, WIDTH, "jobs", &value(&builder.jobs)?);
-            row(&mut out, WIDTH, "cores", &value(&builder.cores)?);
-        }
-
-        for (name, host) in &self.hosts {
-            const WIDTH: usize = "location".len();
-            table(&mut out, &format!("hosts.{name}"));
-            row(&mut out, WIDTH, "location", &value(&host.location)?);
-            row(&mut out, WIDTH, "system", &value(&host.system)?);
-            for root in Root::ALL {
-                let names: Vec<&RootName> = host.names(root).collect();
-                if !names.is_empty() {
-                    row(&mut out, WIDTH, root.as_str(), &value(&names)?);
-                }
-            }
-            row(&mut out, WIDTH, "identity", &value(&host.identity)?);
-        }
-
-        for secret in &self.secrets {
-            const WIDTH: usize = "audience".len();
-            out.push_str("\n[[secrets]]\n");
-            row(&mut out, WIDTH, "src", &value(&secret.src)?);
-            row(&mut out, WIDTH, "audience", &value(&secret.audience)?);
-            row(&mut out, WIDTH, "sealed", &value(&secret.sealed)?);
+        for held in secrets {
+            secret(&mut out, held)?;
         }
         Ok(out)
     }
+}
+
+/// Writes one selection's table, headed `header`.
+fn selection(out: &mut String, header: &str, selection: &Selection) -> Result<()> {
+    const WIDTH: usize = "packages".len();
+    let Selection {
+        hash,
+        modules,
+        packages,
+        files,
+    } = selection;
+    table(out, header);
+    row(out, WIDTH, "hash", &value(hash)?);
+    for (key, list) in [("modules", modules), ("packages", packages)] {
+        if !list.is_empty() {
+            row(out, WIDTH, key, &value(list)?);
+        }
+    }
+    if !files.is_empty() {
+        let mut rendered = String::from("[\n");
+        for file in files {
+            rendered.push_str("  ");
+            rendered.push_str(&value(file)?);
+            rendered.push_str(",\n");
+        }
+        rendered.push(']');
+        row(out, WIDTH, "files", &rendered);
+    }
+    Ok(())
+}
+
+/// Writes a table per service the cluster declares.
+fn services_of(out: &mut String, services: &Services) -> Result<()> {
+    let Services {
+        log,
+        object,
+        builder,
+    } = services;
+    if let Some(ServiceHosts { hosts }) = log {
+        const WIDTH: usize = "hosts".len();
+        table(out, "services.log");
+        row(out, WIDTH, "hosts", &value(hosts)?);
+    }
+    if let Some(Object { hosts, grace_days }) = object {
+        const WIDTH: usize = "grace-days".len();
+        table(out, "services.object");
+        row(out, WIDTH, "hosts", &value(hosts)?);
+        row(out, WIDTH, "grace-days", &value(grace_days)?);
+    }
+    if let Some(Builder { hosts, jobs, cores }) = builder {
+        const WIDTH: usize = "cores".len();
+        table(out, "services.builder");
+        row(out, WIDTH, "hosts", &value(hosts)?);
+        row(out, WIDTH, "jobs", &value(jobs)?);
+        row(out, WIDTH, "cores", &value(cores)?);
+    }
+    Ok(())
+}
+
+/// Writes one host's table.
+fn host(out: &mut String, name: &Name, host: &Host) -> Result<()> {
+    const WIDTH: usize = "location".len();
+    let Host {
+        location,
+        system,
+        // Read through `Host::names`, over every `Root`, below.
+        features: _,
+        settings: _,
+        users: _,
+        identity,
+    } = host;
+    table(out, &format!("hosts.{name}"));
+    row(out, WIDTH, "location", &value(location)?);
+    row(out, WIDTH, "system", &value(system)?);
+    for root in Root::ALL {
+        let names: Vec<&RootName> = host.names(root).collect();
+        if !names.is_empty() {
+            row(out, WIDTH, root.as_str(), &value(&names)?);
+        }
+    }
+    row(out, WIDTH, "identity", &value(identity)?);
+    Ok(())
+}
+
+/// Writes one secret's table, as an entry of the document's one array.
+fn secret(out: &mut String, secret: &Secret) -> Result<()> {
+    const WIDTH: usize = "audience".len();
+    let Secret {
+        src,
+        audience,
+        sealed,
+    } = secret;
+    out.push_str("\n[[secrets]]\n");
+    row(out, WIDTH, "src", &value(src)?);
+    row(out, WIDTH, "audience", &value(audience)?);
+    row(out, WIDTH, "sealed", &value(sealed)?);
+    Ok(())
 }
 
 /// Returns names as a refusal lists them.
