@@ -30,11 +30,65 @@ pub const LOCAL: &str = protocol::Machine::declared().log;
 /// connection.
 pub const ALPN: &[u8] = b"belmont/log/0";
 
-/// One stream namespaces the cluster; a topic is one ordered sequence on a
-/// single partition.
+/// One stream namespaces the cluster.
 pub const STREAM: &str = "log";
-const PARTITION_COUNT: u32 = 1;
+
+/// The partition every write names and every read polls.
 const PARTITION_ID: u32 = 0;
+
+/// The configuration a topic is created with and held to.
+///
+/// One partition, so a topic is one totally ordered sequence and an offset
+/// means the same to every reader. Nothing expires and nothing is bounded:
+/// the object sweep marks from a full replay of `event` and `path-info`, so a
+/// topic the broker trims deletes blobs the cluster is still using.
+const CONFIGURATION: Configuration = Configuration {
+    partitions: 1,
+    expiry: IggyExpiry::NeverExpire,
+    max_size: MaxTopicSize::Unlimited,
+    compression: CompressionAlgorithm::None,
+};
+
+/// A topic's shape and retention: the values [`Log::ensure`] creates a topic
+/// with, and the values it reads back off one that already exists.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Configuration {
+    /// How many partitions the topic is split across.
+    partitions: u32,
+    /// When the broker drops a record.
+    expiry: IggyExpiry,
+    /// How large the topic may grow before the broker drops records.
+    max_size: MaxTopicSize,
+    /// What the broker compresses a segment with.
+    compression: CompressionAlgorithm,
+}
+
+impl From<&TopicDetails> for Configuration {
+    fn from(details: &TopicDetails) -> Self {
+        Configuration {
+            partitions: details.partitions_count,
+            expiry: details.message_expiry,
+            max_size: details.max_topic_size,
+            compression: details.compression_algorithm,
+        }
+    }
+}
+
+impl fmt::Display for Configuration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Configuration {
+            partitions,
+            expiry,
+            max_size,
+            compression,
+        } = self;
+        write!(
+            f,
+            "{partitions} partitions, expiry {expiry}, max size {max_size}, \
+             compression {compression}"
+        )
+    }
+}
 
 /// How many records a poll draws, and how long a drained consumer waits
 /// before polling again.
@@ -510,7 +564,7 @@ impl Log {
         deadline(self.client.send_messages(
             &Identifier::named(STREAM)?,
             &Identifier::named(M::TOPIC.as_str())?,
-            &Partitioning::balanced(),
+            &Partitioning::partition_id(PARTITION_ID),
             &mut batch,
         ))
         .await?;
@@ -532,10 +586,16 @@ impl Log {
         }
     }
 
-    /// Creates the stream and `topic` on first use.
+    /// Creates the stream and `topic` on first use, and holds a topic that
+    /// already exists to [`CONFIGURATION`].
     ///
     /// Losing the creation race to another writer is success: the topic
     /// exists.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Topic`] when the broker holds `topic` under another
+    /// configuration.
     async fn ensure(&self, topic: Topic) -> Result<()> {
         let mut topics = self.topics.lock().await;
         if topics.contains(&topic) {
@@ -543,27 +603,36 @@ impl Log {
         }
         self.stream().await?;
         let stream_id = Identifier::named(STREAM)?;
-        if deadline(
+        match deadline(
             self.client
                 .get_topic(&stream_id, &Identifier::named(topic.as_str())?),
         )
         .await?
-        .is_none()
         {
-            match deadline(self.client.create_topic(
+            Some(held) => {
+                let held = Configuration::from(&held);
+                if held != CONFIGURATION {
+                    return Err(Error::Topic {
+                        topic,
+                        expected: CONFIGURATION.to_string(),
+                        found: held.to_string(),
+                    });
+                }
+            }
+            None => match deadline(self.client.create_topic(
                 &stream_id,
                 topic.as_str(),
-                PARTITION_COUNT,
-                CompressionAlgorithm::None,
+                CONFIGURATION.partitions,
+                CONFIGURATION.compression,
                 None,
-                IggyExpiry::NeverExpire,
-                MaxTopicSize::Unlimited,
+                CONFIGURATION.expiry,
+                CONFIGURATION.max_size,
             ))
             .await
             {
                 Ok(_) | Err(IggyError::TopicNameAlreadyExists(_, _)) => {}
                 Err(e) => return Err(e.into()),
-            }
+            },
         }
         topics.insert(topic);
         Ok(())
@@ -591,11 +660,12 @@ impl Log {
         let consumer = Consumer::new(Identifier::named(consumer)?);
         let client = self.client.clone();
 
-        // Hand-rolled over IggyConsumer, whose contract differs: it wants the
-        // topic to exist up front, it surfaces poll errors to the caller, and
-        // it commits a position on receipt. Here a topic may be younger than
-        // its reader, retries are handled inside the stream, and the offset is
-        // the caller's. Nothing on the log commits a position.
+        // Hand-rolled because `IggyConsumer` is built over an
+        // `IggyRwLock<ClientWrapper>`, and `ClientWrapper` is a closed enum
+        // over iggy's own five transports with no custom variant. This client
+        // is an `Arc<dyn Client>`, which off a log host is the mesh, so the
+        // enum has no spelling for it and the crate's consumer layer is
+        // unreachable from here.
         Ok(stream! {
             let mut next = from;
             loop {

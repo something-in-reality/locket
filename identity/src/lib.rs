@@ -13,7 +13,7 @@
 //! [`Seed::child`] and [`Seed::endpoint_key`] are written once and every level
 //! gets them. [`Host`] terminates the chain by holding no [`Parent`] impl.
 //! The fence is the absence of a trait, not a bespoke method set. Adding a
-//! level is a marker enum, a label and a `Child` line.
+//! level is a marker enum, a label, a `Sealed` impl and a `Child` line.
 //!
 //! # Examples
 //!
@@ -139,8 +139,9 @@ impl<L: Level> Seed<L> {
         Self::new(bytes)
     }
 
-    /// Returns the one identity this seed holds: the ed25519 key it speaks,
-    /// seals to and opens with.
+    /// Returns the one identity this seed holds: the ed25519 key it dials
+    /// with, is dialled at and is attributed by. Sealing is a second
+    /// derivation, [`Self::secret_key`].
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
         SecretKey::from_bytes(&Zeroizing::new(blake3::derive_key(

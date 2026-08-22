@@ -63,9 +63,9 @@ impl Closure {
     ///
     /// The generic system carries the daemon, and the UKI's cmdline names its
     /// toplevel, so the reference is held here and every other attribute of
-    /// this system is realised from the same one. A `path:` source refuses, so
-    /// a development build refuses rather than pinning a revision it does not
-    /// hold.
+    /// this system is realised from the same one. A `path:` source refuses,
+    /// because nix echoes a claimed revision back on one having held the
+    /// source to nothing.
     ///
     /// # Errors
     ///

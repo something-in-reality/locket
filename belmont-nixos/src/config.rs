@@ -102,7 +102,8 @@ impl Config {
     /// The declared grace window where the closure carries the object policy,
     /// rootedness everywhere else.
     ///
-    /// Fixed here, never declared.
+    /// Which of the two applies is this host's presence in the object
+    /// service's list; the window itself is `grace-days` in the declaration.
     pub(crate) fn retention(&self) -> Retention {
         match &self.object {
             Some(object) => Retention::GraceDays(object.grace_days),

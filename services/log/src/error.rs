@@ -47,6 +47,21 @@ pub enum Error {
         /// What the clock read.
         found: std::time::SystemTime,
     },
+    /// The broker holds a topic under a configuration other than the one
+    /// this belmont creates.
+    ///
+    /// Retention is the one that breaks the cluster: expiring `path-info` and
+    /// not `event` turns the object sweep permanently off, and expiring
+    /// `event` and not `path-info` collects every blob past its grace window.
+    #[error("expected `{topic}` with {expected}, found {found}")]
+    Topic {
+        /// The topic the broker answered for.
+        topic: protocol::Topic,
+        /// The configuration a topic is created with.
+        expected: String,
+        /// The configuration the broker holds this one under.
+        found: String,
+    },
     /// The broker refused the front's login.
     #[error("expected the broker to accept the login, found status {status}")]
     Login {

@@ -452,8 +452,9 @@ impl fmt::Display for Stream {
     }
 }
 
-/// A run that produced no output: the program did not start, exited nonzero,
-/// or could not be read.
+/// What a run refuses with: the program did not start, it exited nonzero, or
+/// a read of its output or its status failed. The two streaming shapes raise
+/// these after whatever they have already delivered.
 ///
 /// Names the command and the failure, then hands over the program's own
 /// words: a foreign tool's stderr is its message to give, not ours to
@@ -471,8 +472,9 @@ pub enum Error {
     },
     /// The program ran and exited nonzero, with the stderr it wrote.
     ///
-    /// Built by [`Command::output`] and [`Run::exited`]; the variant itself
-    /// is closed, so one exit reads one way wherever it is raised.
+    /// Built by [`Command::output`], [`Run::exited`] and [`Pipe::next`];
+    /// `#[non_exhaustive]` keeps the construction inside this crate, so one
+    /// exit reads one way wherever it is raised.
     #[error("`{command}` exited with {status}{}", words(stderr))]
     #[non_exhaustive]
     Exit {
