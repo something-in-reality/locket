@@ -16,14 +16,14 @@ use tracing::{info, warn};
 
 use crate::log::LogDialer;
 use crate::retry::Backoff;
-use crate::switch::Switch;
+use crate::switch::{Switch, SwitchStatus};
 
 /// The pace: how often a pass runs with nothing new.
 ///
 /// It carries the retry of a failed switch and the re-derivation of anything a
-/// crash left undone. A failed switch is retried on the paced wakes alone, so
-/// the batches other hosts' records drive cannot retry an attempt without
-/// delay.
+/// crash left undone. A failed switch is retried on the replay's head and the
+/// paced wakes, so the batches other hosts' records drive cannot retry an
+/// attempt without delay.
 const TICK: Duration = Duration::from_mins(5);
 
 /// This reader's name at the broker.
@@ -215,7 +215,7 @@ async fn pass<S: Switch>(
     let closure = &deploy.store_path;
     let status = switch.status(closure).await?;
 
-    if status.running {
+    if status == SwitchStatus::Running {
         // Mid-mutation, and the running unit outranks the disk:
         // switch-to-configuration sets /run/current-system inside activate,
         // ahead of the units it starts and restarts, so the generation
@@ -232,20 +232,22 @@ async fn pass<S: Switch>(
         // publish. The derivation cannot tell them apart, which is the point.
         // A unit that failed after the generation flipped is a partial
         // activation: switched, with the failure as diagnostic detail.
-        let detail = match &status.failed {
-            Some(failure) => format!("switched; the activation reported a failure: {failure}"),
-            None => "switched".into(),
+        let detail = match &status {
+            SwitchStatus::Failed(failure) => {
+                format!("switched; the activation reported a failure: {failure}")
+            }
+            SwitchStatus::Clear | SwitchStatus::Dead | SwitchStatus::Running => "switched".into(),
         };
         publish_status(state, &deploy, Outcome::Switched, &detail, publisher).await?;
         // A dead attempt still loaded turns every later activation's exit
-        // code to 4; nothing is running here, so clear the failed instances.
-        if status.loaded {
+        // code to 4; nothing is running here, so clear what is loaded.
+        if status != SwitchStatus::Clear {
             switch.clear().await?;
         }
         return Ok(());
     }
 
-    if let Some(detail) = &status.failed {
+    if let SwitchStatus::Failed(detail) = &status {
         // The unit's result and journal tail, captured before any clear
         // destroys them and published once per (digest, outcome). Retries that
         // fail the same way add journal, not records.
@@ -308,7 +310,6 @@ mod tests {
     use protocol::{Digest, Rev, StorePath};
 
     use super::*;
-    use crate::switch::SwitchStatus;
 
     // Returns the endpoint id derived from the one-byte key `n`.
     fn endpoint(n: u8) -> EndpointId {
@@ -580,11 +581,9 @@ mod tests {
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
-            status: SwitchStatus {
-                failed: Some("belmont-switch-2.service: result=exit-code status=1".into()),
-                loaded: true,
-                running: false,
-            },
+            status: SwitchStatus::Failed(
+                "belmont-switch-2.service: result=exit-code status=1".into(),
+            ),
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
@@ -644,11 +643,7 @@ mod tests {
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
-            status: SwitchStatus {
-                running: true,
-                loaded: true,
-                failed: None,
-            },
+            status: SwitchStatus::Running,
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));
@@ -676,11 +671,7 @@ mod tests {
 
         let activating = FakeSwitch {
             current: Some(toplevel(2)),
-            status: SwitchStatus {
-                running: true,
-                loaded: true,
-                failed: None,
-            },
+            status: SwitchStatus::Running,
             ..FakeSwitch::default()
         };
         pass(
@@ -699,11 +690,9 @@ mod tests {
         // flipped. The pass that sees the dead unit derives the failure.
         let partial = FakeSwitch {
             current: Some(toplevel(2)),
-            status: SwitchStatus {
-                running: false,
-                loaded: true,
-                failed: Some("belmont-switch-2.service: result=exit-code status=4".into()),
-            },
+            status: SwitchStatus::Failed(
+                "belmont-switch-2.service: result=exit-code status=4".into(),
+            ),
             ..FakeSwitch::default()
         };
         pass(&mut state, Trigger::Tick, &partial, &publisher, &addresses)
@@ -724,11 +713,7 @@ mod tests {
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(2)),
-            status: SwitchStatus {
-                loaded: true,
-                running: false,
-                failed: None,
-            },
+            status: SwitchStatus::Dead,
             ..FakeSwitch::default()
         };
         let mut state = State::new(endpoint(b'a'));

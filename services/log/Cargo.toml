@@ -14,15 +14,14 @@ async-stream = "0.3"
 async-trait = "0.1"
 bytes.workspace = true
 futures-util.workspace = true
-hex.workspace = true
 identity.workspace = true
-iggy = "0.10"
+iggy.workspace = true
 # The wire the front speaks on the broker's behalf: the login command and its
 # encoding, the same ones iggy's own client surface is built from.
-iggy_binary_protocol = "0.10"
+iggy_binary_protocol.workspace = true
 # The client trait surface (BinaryTransport, Client, ClientState) that the
 # sdk crate consumes but does not re-export.
-iggy_common = "0.10"
+iggy_common.workspace = true
 iroh.workspace = true
 mesh = { path = "../../mesh" }
 prost.workspace = true

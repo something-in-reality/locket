@@ -1,11 +1,10 @@
-//! Genesis: the converge that happens before any log exists. A host that
-//! bootstraps with its closure in the pool boots straight into it (the UKI's
-//! cmdline names the toplevel), and what remains is ownership: the closure
-//! registered in the nix database and the generation set, so every later
-//! deploy switches from a registered generation. The decision is a read of the
-//! disk on every boot, never a flag: the genesis pointer the pool carries and
-//! the absence of a system profile. First boot is not special and a re-image
-//! is a non-event.
+//! Genesis: the converge that happens before any log exists. A host boots the
+//! generic system its UKI's cmdline names, and genesis switches it to the
+//! closure the pool carries: the closure registered in the nix database, the
+//! system switched, and the generation set, so every later deploy switches
+//! from a registered generation. The decision is a read of the disk on every
+//! boot, never a flag: the genesis pointer the pool carries and the absence of
+//! a system profile. First boot is not special and a re-image is a non-event.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

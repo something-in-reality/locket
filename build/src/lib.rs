@@ -1,8 +1,9 @@
 //! build: what a cluster's declaration produces, which is NixOS closures and
 //! the disk a machine with no log to read boots from. Every host of a system
 //! boots the same generic system, one closure and one UKI naming its
-//! toplevel, and a disk differs from its sibling only in the credential it
-//! carries. The host's own configuration arrives by converging.
+//! toplevel, and a disk differs from its sibling in the credential it carries
+//! and in the pool, where it carries one. The host's own configuration
+//! arrives by converging.
 //!
 //! The nix expressions ship embedded in the binary: nix receives a rendered
 //! [`lock::Input`] and reads neither the lock nor the tree, and every run of

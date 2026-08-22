@@ -455,7 +455,6 @@ dependencies = [
  "belmont-log",
  "bytes",
  "futures-util",
- "hex",
  "identity",
  "iggy",
  "iggy_binary_protocol",
@@ -500,7 +499,6 @@ dependencies = [
  "fs-err",
  "identity",
  "iroh",
- "libc",
  "lock",
  "mesh",
  "object",
@@ -514,7 +512,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uzers",
- "zeroize",
 ]
 
 [[package]]
@@ -2030,7 +2027,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b91aa448ca50d7e79433bdf3ee8d99215430d2ec02ade5aefab2a073a1822e8a"
 dependencies = [
  "autocfg",
- "tokio",
 ]
 
 [[package]]

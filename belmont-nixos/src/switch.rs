@@ -89,23 +89,27 @@ pub(crate) async fn switch_to(toplevel: &Path, install_bootloader: bool) -> Resu
 
 /// One read of the switch units: the observable state of the transient
 /// attempt, from which a pass derives what to publish and whether to act.
+///
+/// One `list-units` answer reads as exactly one of these, so the four states
+/// a pass branches on are the four the type spells.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SwitchStatus {
-    // The three observations a pass derives from, each read from the same
-    // `list-units` answer.
+pub(crate) enum SwitchStatus {
+    /// The manager holds no switch unit: nothing has been attempted, or an
+    /// operator cleared what was.
+    #[default]
+    Clear,
     /// A switch unit is running, so the system is mid-mutation.
     ///
     /// The pass returns without acting and the next pass reads the outcome.
-    pub running: bool,
-    /// The asked closure's attempt failed: the unit result and journal
-    /// tail, carried in a Failed.
-    pub failed: Option<String>,
-    /// Any switch unit is loaded at all, failed instances included, whoever
-    /// they belonged to.
+    Running,
+    /// The asked closure's attempt failed: the unit result and journal tail,
+    /// carried in a Failed.
+    Failed(String),
+    /// Dead switch units are loaded, none of them the asked closure's.
     ///
     /// A converged pass clears these, because a lingering failed unit turns
     /// every later activation's exit code to 4.
-    pub loaded: bool,
+    Dead,
 }
 
 /// The machine as a pass observes and drives it.
@@ -175,20 +179,17 @@ impl Switch for Systemd {
             .await
             .context("listing the switch units")?;
         let units = parse_units(&listing);
-        let mine = unit_name(closure);
-        let mut status = SwitchStatus {
-            loaded: !units.is_empty(),
-            ..SwitchStatus::default()
-        };
-        for (unit, active) in &units {
-            if active != "failed" {
-                status.running = true;
-            }
-            if *unit == mine && active == "failed" {
-                status.failed = Some(failure_detail(unit).await);
-            }
+        if units.is_empty() {
+            return Ok(SwitchStatus::Clear);
         }
-        Ok(status)
+        if units.iter().any(|(_, active)| active != "failed") {
+            return Ok(SwitchStatus::Running);
+        }
+        let mine = unit_name(closure);
+        if units.iter().any(|(unit, _)| *unit == mine) {
+            return Ok(SwitchStatus::Failed(failure_detail(&mine).await));
+        }
+        Ok(SwitchStatus::Dead)
     }
 
     /// Clears every dead switch attempt from the manager's memory.

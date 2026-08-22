@@ -190,15 +190,18 @@ impl<S> Fold<S> {
             }
             derive(&mut self.state, trigger).await?;
             let landed = match pace.as_mut() {
-                // Biased: a record that landed outranks the pace, so a record
-                // waiting to be folded is never left for the next tick.
+                // Biased, the pace first: a bias polls in order, so the
+                // low-volume branch is the one it must carry, and the pace is
+                // what drives a retry and the re-derivation a crash left
+                // undone. A record losing the race is folded on the next
+                // pass, which drains the batch whole.
                 Some(pace) => tokio::select! {
                     biased;
-                    record = live.next() => record,
                     _ = pace.tick() => {
                         trigger = Trigger::Tick;
                         continue;
                     }
+                    record = live.next() => record,
                 },
                 None => live.next().await,
             };

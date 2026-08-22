@@ -25,6 +25,7 @@ version = "0.25.0"
 name = "belmont"
 
 [workspace.lints.rust]
+unsafe_code = "forbid"
 rust_2018_idioms = { level = "warn", priority = -1 }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
@@ -63,7 +64,7 @@ anyhow = "1"
 thiserror = "2"
 # `std::fs` drops the path from `io::Error`; this folds it back in at the
 # source, which is what a refusal has to name.
-fs-err = { version = "3", features = ["tokio"] }
+fs-err = "3"
 sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
@@ -85,9 +86,6 @@ nix-base32 = "0.2"
 # seal's inputs so identical inputs seal to identical blobs.
 chacha20poly1305 = "0.10"
 tempfile = "3"
-# Two things std cannot express: the effective uid, and a signal other than
-# the SIGKILL behind `Child::kill`.
-libc = "0.2"
 # The passwd and group lookups std has none of: a placement states its owner by
 # name and `std::os::unix::fs::chown` takes ids. Default features off drops the
 # caching, logging and mock layers this uses none of.
@@ -96,6 +94,12 @@ iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
 iroh-blobs = "0.103"
 iroh-mdns-address-lookup = "0.4.0"
+# The broker and the two crates its client surface is built from. One vendor,
+# one version: the wire the front speaks and the traits it implements are the
+# broker's own, so the three move together.
+iggy = "0.10"
+iggy_binary_protocol = "0.10"
+iggy_common = "0.10"
 # The substituter face is three fixed routes on loopback: hyper directly, since
 # no router earns its place, and hyper/http-body-util are already in the
 # tree via iggy.
@@ -119,13 +123,6 @@ zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
 prost = "0.14"
 protox = "0.9"
-# The cloud module uses REST with an ADC bearer token: four request shapes and
-# a file upload, against a client the tree already carries. The module is
-# synchronous end to end, so `blocking` keeps a runtime out of it entirely.
-reqwest = { version = "0.13", features = ["blocking", "form", "json"] }
-# The image import's tarball: one gzipped `disk.raw` in old GNU format.
-tar = "0.4"
-flate2 = "1"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1"
 

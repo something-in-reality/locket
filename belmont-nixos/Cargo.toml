@@ -15,7 +15,6 @@ belmont-nix.workspace = true
 builder = { path = "../services/builder" }
 fs-err.workspace = true
 identity.workspace = true
-libc.workspace = true
 lock.workspace = true
 mesh = { path = "../mesh" }
 object = { path = "../services/object" }
@@ -29,7 +28,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 # The owner and group a placement states, resolved to the ids a chown takes.
 uzers.workspace = true
-zeroize.workspace = true
 
 [dev-dependencies]
 # The tests stand the daemon's pieces against a scratch broker and relayless
