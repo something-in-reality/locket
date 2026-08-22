@@ -1,14 +1,16 @@
 //! The converge loop: fold the event topic to this host's newest Deploy and
 //! its own newest Status, and each pass derive the observed outcome from the
 //! generation on the disk and publish it exactly when the log does not already
-//! say it. The Status is derived on every pass: no in-process memory survives
-//! one, so a daemon killed by its own switch replays and publishes what its
-//! predecessor never could.
+//! say it. The fold is a task and the passes are another beside it: the fold
+//! reads, the passes act. The Status is derived on every pass: no in-process
+//! memory survives one, so a daemon killed by its own switch replays and
+//! publishes what its predecessor never could.
 
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Latest, Log, Record, Trigger};
+use belmont_log::{Fold, Latest, Log, Position, Published, Record};
 use identity::EndpointId;
 use object::Peers;
 use protocol::{Deploy, Event, Hash, Status, Topology, status::Outcome};
@@ -18,13 +20,24 @@ use crate::log::LogDialer;
 use crate::retry::Backoff;
 use crate::switch::{Switch, SwitchStatus};
 
-/// The pace: how often a pass runs with nothing new.
+/// The pace: how often a pass runs with nothing landing.
 ///
 /// It carries the retry of a failed switch and the re-derivation of anything a
-/// crash left undone. A failed switch is retried on the replay's head and the
-/// paced wakes, so the batches other hosts' records drive cannot retry an
-/// attempt without delay.
+/// crash left undone. A record this host's fold reads wakes a pass of its own,
+/// so an instruction is acted on as it lands and the pace is what a quiet log
+/// leaves.
 const TICK: Duration = Duration::from_mins(5);
+
+/// The wait before a failed switch is attempted again, measured from the
+/// failure record's own publication time.
+///
+/// The pace's own value: a failed switch is attempted again no sooner than a
+/// paced wake reaches it, derived from the log rather than from which wake ran
+/// the pass.
+const RETRY: Duration = TICK;
+
+/// The state the fold writes and the passes beside it read.
+type Shared = Arc<RwLock<State>>;
 
 /// This reader's name at the broker.
 ///
@@ -97,9 +110,8 @@ impl State {
 
     /// Folds one event in.
     ///
-    /// The log's delivery and this daemon's own publish both arrive here: a
-    /// publish answers with the position the broker assigned it, so folding
-    /// what was just published is folding the record.
+    /// Every record arrives from the log, at the offset the broker assigned it,
+    /// so one record folds once however many times it is delivered.
     fn fold(&mut self, record: Record<Event>) {
         let (envelope, event) = record.into_parts();
         match event {
@@ -139,16 +151,29 @@ impl State {
             .get()
             .is_some_and(|said| said.digest == *digest && said.outcome == outcome)
     }
+
+    /// Returns whether a failed switch is due another attempt.
+    ///
+    /// Measured from this host's newest Status, which in the branch that reads
+    /// it is the failure itself.
+    fn retry(&self, now: Published) -> bool {
+        self.status
+            .published()
+            .is_none_or(|failed| now >= failed + RETRY)
+    }
 }
 
 /// Returns the daemon's one read of the log: this host's own Deploys and its
 /// own Statuses.
-fn reduce(endpoint: EndpointId) -> Fold<State> {
-    Fold::new(State::new(endpoint)).on::<Event>(State::fold)
+///
+/// The fold is the only writer of `state`; the passes beside it read.
+fn reduce(state: Shared) -> Fold<Shared> {
+    Fold::new(state).on::<Event>(|state: &mut Shared, record| {
+        state.write().expect("this host's state").fold(record);
+    })
 }
 
-/// Converges forever: dial, replay, follow with the pace, a pass per
-/// trigger.
+/// Converges forever: dial, fold, and a pass per wake beside it.
 ///
 /// A dead connection or a failed pass tears the round down; the backoff waits
 /// it out and the next round re-derives everything from a fresh replay.
@@ -171,47 +196,74 @@ pub(crate) async fn run<S: Switch>(
     }
 }
 
-/// Runs one round: two connections of this loop's own, and the paced follow.
+/// Runs one round: two connections of this loop's own, the fold, and the
+/// passes beside it.
 ///
-/// The fold's tail must never queue behind a publish.
+/// The fold's tail must never queue behind a publish: a [`Log`] is one
+/// connection and is never shared, so two opens is the whole of it.
 async fn round<S: Switch>(dialer: &LogDialer, switch: &S, addresses: &TopologyWatch) -> Result<()> {
     let deploys = dialer.dial().await?;
     let publisher = dialer.dial().await?;
+    let state: Shared = Arc::new(RwLock::new(State::new(addresses.endpoint)));
+    let fold = reduce(state.clone());
+    let mut at = fold.position();
     info!(endpoint = %addresses.endpoint, "folding the event topic");
-    reduce(addresses.endpoint)
-        .follow(
-            &deploys,
-            CONSUMER,
-            Some(TICK),
-            async |state: &mut State, trigger| {
-                pass(state, trigger, switch, &publisher, addresses).await
-            },
-        )
-        .await
+    tokio::select! {
+        result = fold.follow(&deploys, CONSUMER) => Ok(result?),
+        result = passes(&state, &mut at, switch, &publisher, addresses) => result,
+    }
 }
 
-/// Runs one pass: write the addresses, observe, publish on difference, act.
+/// Runs a pass per wake, forever, over the state the fold beside it writes.
 ///
-/// Passes run at boot (the replay's head), on every batch of records, and on
-/// [`TICK`].
-async fn pass<S: Switch>(
-    state: &mut State,
-    trigger: Trigger,
+/// A wake is a record this host's fold read or [`TICK`] with none. The first
+/// pass waits for the replay, so nothing reads an empty fold as a host with no
+/// instruction.
+async fn passes<S: Switch>(
+    state: &Shared,
+    at: &mut Position,
     switch: &S,
     publisher: &Log,
     addresses: &TopologyWatch,
 ) -> Result<()> {
+    at.replayed().await?;
+    let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+    // A long pass must not be followed by a burst of catch-up ticks.
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        pass(state, at, switch, publisher, addresses).await?;
+        tokio::select! {
+            _ = pace.tick() => {}
+            result = at.changed() => result?,
+        }
+    }
+}
+
+/// Runs one pass: write the addresses, observe, publish on difference, act.
+async fn pass<S: Switch>(
+    state: &Shared,
+    at: &Position,
+    switch: &S,
+    publisher: &Log,
+    addresses: &TopologyWatch,
+) -> Result<()> {
+    let now = Published::now()?;
     // The topology is carried in each Deploy and written through before any
     // switch work, so the addresses are current even while a deploy is
     // mid-flight.
-    addresses.note(state);
+    addresses.note(&state.read().expect("this host's state"));
 
     // No Deploy yet: genesis's business is the disk, and this pass has nothing
     // to derive an outcome from.
-    let Some(deploy) = state.deploy.get() else {
+    let Some(deploy) = state
+        .read()
+        .expect("this host's state")
+        .deploy
+        .get()
+        .cloned()
+    else {
         return Ok(());
     };
-    let deploy = deploy.clone();
     let closure = &deploy.store_path;
     let status = switch.status(closure).await?;
 
@@ -238,7 +290,7 @@ async fn pass<S: Switch>(
             }
             SwitchStatus::Clear | SwitchStatus::Dead | SwitchStatus::Running => "switched".into(),
         };
-        publish_status(state, &deploy, Outcome::Switched, &detail, publisher).await?;
+        publish_status(state, at, &deploy, Outcome::Switched, &detail, publisher).await?;
         // A dead attempt still loaded turns every later activation's exit
         // code to 4; nothing is running here, so clear what is loaded.
         if status != SwitchStatus::Clear {
@@ -251,8 +303,11 @@ async fn pass<S: Switch>(
         // The unit's result and journal tail, captured before any clear
         // destroys them and published once per (digest, outcome). Retries that
         // fail the same way add journal, not records.
-        publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
-        if matches!(trigger, Trigger::ReplayComplete | Trigger::Tick) {
+        publish_status(state, at, &deploy, Outcome::Failed, detail, publisher).await?;
+        // The wait runs from the failure's own record, so a busy log cannot
+        // retry an attempt without delay.
+        let due = state.read().expect("this host's state").retry(now);
+        if due {
             info!(store_path = %deploy.store_path, "retrying the failed switch");
             switch.start(closure).await?;
         }
@@ -260,7 +315,7 @@ async fn pass<S: Switch>(
     }
 
     // Due and unattempted: a fresh Deploy, a rebooted machine, or an attempt
-    // an operator cleared. Launch now, on any trigger; only re-tries are
+    // an operator cleared. Launch now, on any wake; only re-tries are
     // paced.
     info!(store_path = %deploy.store_path, "switching");
     switch.start(closure).await?;
@@ -273,32 +328,41 @@ async fn pass<S: Switch>(
 /// Identity is (digest, outcome): the detail is diagnostic, not a new record,
 /// so a retry failing with a fresh journal republishes nothing.
 async fn publish_status(
-    state: &mut State,
+    state: &Shared,
+    at: &Position,
     deploy: &Deploy,
     outcome: Outcome,
     detail: &str,
     publisher: &Log,
 ) -> Result<()> {
-    if state.already_published(&deploy.digest, outcome) {
-        return Ok(());
-    }
-    let event = Event::from(Status {
-        endpoint: state.endpoint,
-        digest: deploy.digest,
-        outcome,
-        detail: detail.to_owned(),
-    });
-    let at = publisher
-        .publish(&event)
-        .await
-        .context("publishing status")?;
+    let event = {
+        let state = state.read().expect("this host's state");
+        if state.already_published(&deploy.digest, outcome) {
+            return Ok(());
+        }
+        Event::from(Status {
+            endpoint: state.endpoint,
+            digest: deploy.digest,
+            outcome,
+            detail: detail.to_owned(),
+        })
+    };
+    // The wait is what makes the next pass read this record rather than
+    // publish it again, and what makes the retry's wait run from it.
+    at.reach(
+        publisher
+            .publish(&event)
+            .await
+            .context("publishing status")?,
+    )
+    .await
+    .context("waiting for this host's fold to read the status")?;
     match outcome {
         Outcome::Switched => info!(store_path = %deploy.store_path, "converged"),
         Outcome::Failed => {
             warn!(store_path = %deploy.store_path, detail = %detail, "converge failed");
         }
     }
-    state.fold(Record::from_parts(at, event));
     Ok(())
 }
 
@@ -416,7 +480,7 @@ mod tests {
         let (log_tx, log_rx) = tokio::sync::watch::channel(Vec::new());
         (
             TopologyWatch {
-                endpoint: endpoint(9),
+                endpoint: endpoint(b'a'),
                 peers: peers_tx,
                 log: log_tx,
             },
@@ -426,12 +490,34 @@ mod tests {
     }
 
     // Returns the envelope of a record at `offset`.
-    fn at(offset: u64) -> Record<()> {
+    fn envelope(offset: u64) -> Record<()> {
         Record {
             offset,
-            published: belmont_log::Published::micros(100 + offset),
+            published: Published::micros(100 + offset),
             payload: (),
         }
+    }
+
+    // Returns the fold `round` runs, as a task of its own, with the position
+    // and the publisher a pass takes. The tests drive the passes one at a time.
+    async fn folding(broker: &fixture::Broker) -> (Shared, Position, Log) {
+        let state: Shared = Arc::new(RwLock::new(State::new(endpoint(b'a'))));
+        let fold = reduce(state.clone());
+        let at = fold.position();
+        let log = scratch(broker).await;
+        tokio::spawn(async move { fold.follow(&log, CONSUMER).await });
+        at.replayed().await.expect("the fold's replay");
+        (state, at, scratch(broker).await)
+    }
+
+    // Folds one Deploy into the shared state, as the log's delivery does.
+    fn deployed(state: &Shared, deploy: Deploy, at: Record<()>) {
+        state.write().expect("this host's state").deploy(deploy, at);
+    }
+
+    // Folds one Status into the shared state, as the log's delivery does.
+    fn observed(state: &Shared, status: Status, at: Record<()>) {
+        state.write().expect("this host's state").status(status, at);
     }
 
     #[test]
@@ -450,18 +536,18 @@ mod tests {
 
         let mut ordered = State::new(endpoint(b'a'));
         for (d, offset) in &deploys {
-            ordered.deploy(d.clone(), at(*offset));
+            ordered.deploy(d.clone(), envelope(*offset));
         }
         for (s, offset) in &published {
-            ordered.status(s.clone(), at(*offset));
+            ordered.status(s.clone(), envelope(*offset));
         }
 
         let mut shuffled = State::new(endpoint(b'a'));
         for (d, offset) in deploys.iter().rev().chain(&deploys) {
-            shuffled.deploy(d.clone(), at(*offset));
+            shuffled.deploy(d.clone(), envelope(*offset));
         }
         for (s, offset) in published.iter().rev().chain(&published) {
-            shuffled.status(s.clone(), at(*offset));
+            shuffled.status(s.clone(), envelope(*offset));
         }
 
         assert_eq!(ordered, shuffled);
@@ -472,58 +558,53 @@ mod tests {
     #[test]
     fn records_naming_another_host_fold_to_nothing() {
         let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'b', 1), at(7));
-        state.status(status(b'b', 1, Outcome::Switched), at(7));
+        state.deploy(deploy(b'b', 1), envelope(7));
+        state.status(status(b'b', 1, Outcome::Switched), envelope(7));
         assert_eq!(state.deploy.get(), None);
         assert_eq!(state.status.get(), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn converged_pass_with_its_status_published_publishes_nothing() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 1), at(0));
-        state.status(
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 1), envelope(0));
+        observed(
+            &state,
             Status {
                 detail: "switched".into(),
                 ..status(b'a', 1, Outcome::Switched)
             },
-            at(0),
+            envelope(0),
         );
 
-        pass(
-            &mut state,
-            Trigger::ReplayComplete,
-            &switch,
-            &publisher,
-            &addresses,
-        )
-        .await
-        .unwrap();
+        pass(&state, &at, &switch, &publisher, &addresses)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
     }
 
-    #[tokio::test]
+    // A pass acts on the fold, so a pass that returned before its own Status
+    // arrived would publish it again on the next.
+    #[tokio::test(flavor = "multi_thread")]
     async fn unpublished_outcome_publishes_exactly_once() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 1), at(0));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 1), envelope(0));
 
-        for _ in 0..2 {
-            pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
+        for _ in 0..3 {
+            pass(&state, &at, &switch, &publisher, &addresses)
                 .await
                 .unwrap();
         }
@@ -536,36 +617,31 @@ mod tests {
     // The predecessor switched and died before publishing. The restarted daemon
     // replays the log as it stands, observes current == deployed, and publishes
     // the Switched its predecessor never could.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn crashed_predecessor_s_switch_is_derived_not_lost() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&Event::from(deploy(b'a', 1))).await.unwrap();
-        log.publish(&Event::from(Status {
-            detail: "switched".into(),
-            ..status(b'a', 1, Outcome::Switched)
-        }))
+        log.publish_all([
+            &Event::from(deploy(b'a', 1)),
+            &Event::from(Status {
+                detail: "switched".into(),
+                ..status(b'a', 1, Outcome::Switched)
+            }),
+            &Event::from(deploy(b'a', 2)),
+        ])
         .await
         .unwrap();
-        log.publish(&Event::from(deploy(b'a', 2))).await.unwrap();
 
         // The restarted daemon: a fresh replay, the disk already switched.
-        let mut state = reduce(endpoint(b'a')).replay(&log).await.unwrap();
+        let (state, at, publisher) = folding(&broker).await;
         let switch = FakeSwitch {
             current: Some(toplevel(2)),
             ..FakeSwitch::default()
         };
         let (addresses, _, _) = addresses();
-        let publisher = scratch(&broker).await;
-        pass(
-            &mut state,
-            Trigger::ReplayComplete,
-            &switch,
-            &publisher,
-            &addresses,
-        )
-        .await
-        .unwrap();
+        pass(&state, &at, &switch, &publisher, &addresses)
+            .await
+            .unwrap();
 
         let seen = statuses(&publisher).await;
         assert_eq!(seen.len(), 2);
@@ -573,12 +649,11 @@ mod tests {
         assert_eq!(seen[1].outcome, Outcome::Switched);
     }
 
-    // The retry keys on the paced ticks alone, so the batches other hosts drive
-    // cannot retry the attempt without delay.
-    #[tokio::test]
-    async fn failure_is_published_with_its_detail_and_retried_on_the_tick() {
+    // The retry keys on the failure's own record, so the records other hosts
+    // publish cannot retry the attempt without delay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failure_is_published_and_retried_once_its_record_is_older_than_the_wait() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
@@ -587,12 +662,13 @@ mod tests {
             ),
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), at(1));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
 
-        // Batches publish the observation and pace the retry out.
+        // The failure is published, and the record it just wrote paces the
+        // retry out.
         for _ in 0..2 {
-            pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
+            pass(&state, &at, &switch, &publisher, &addresses)
                 .await
                 .unwrap();
         }
@@ -606,8 +682,21 @@ mod tests {
         );
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
 
-        // The tick retries; the Status is already published, so once it stays.
-        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
+        // The same failure, its record now older than the wait: the switch is
+        // attempted again and nothing is republished.
+        observed(
+            &state,
+            Status {
+                detail: "belmont-switch-2.service: result=exit-code status=1".into(),
+                ..status(b'a', 2, Outcome::Failed)
+            },
+            Record {
+                offset: u64::MAX,
+                published: Published::micros(0),
+                payload: (),
+            },
+        );
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await.len(), 1);
@@ -615,20 +704,19 @@ mod tests {
     }
 
     // Acting is prompt and only retries are paced, so a fresh instruction
-    // launches on any trigger.
-    #[tokio::test]
+    // launches on any wake.
+    #[tokio::test(flavor = "multi_thread")]
     async fn due_closure_launches_and_publishes_nothing_yet() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), at(1));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
 
-        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
@@ -637,20 +725,19 @@ mod tests {
 
     // Mid-mutation is not an outcome. A running unit publishes nothing and
     // launches nothing, and the outcome set stays {Switched, Failed}.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn running_switch_defers_the_pass() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(1)),
             status: SwitchStatus::Running,
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), at(1));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
 
-        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
@@ -662,28 +749,21 @@ mod tests {
     // converged. The running unit wins. The Status the log ends up with is
     // derived after the unit is gone, here a partial activation whose failure
     // is carried as the Switched's detail.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn switch_running_past_the_generation_flip_defers_the_status() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), at(1));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
 
         let activating = FakeSwitch {
             current: Some(toplevel(2)),
             status: SwitchStatus::Running,
             ..FakeSwitch::default()
         };
-        pass(
-            &mut state,
-            Trigger::Tick,
-            &activating,
-            &publisher,
-            &addresses,
-        )
-        .await
-        .unwrap();
+        pass(&state, &at, &activating, &publisher, &addresses)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*activating.cleared.lock().unwrap(), 0);
 
@@ -696,7 +776,7 @@ mod tests {
             ),
             ..FakeSwitch::default()
         };
-        pass(&mut state, Trigger::Tick, &partial, &publisher, &addresses)
+        pass(&state, &at, &partial, &publisher, &addresses)
             .await
             .unwrap();
         let seen = statuses(&publisher).await;
@@ -707,58 +787,51 @@ mod tests {
 
     // A dead attempt left in memory turns every later activation's exit code to
     // 4, so a converged pass clears it.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn converged_pass_clears_the_failed_instances() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, _, _) = addresses();
         let switch = FakeSwitch {
             current: Some(toplevel(2)),
             status: SwitchStatus::Dead,
             ..FakeSwitch::default()
         };
-        let mut state = State::new(endpoint(b'a'));
-        state.deploy(deploy(b'a', 2), at(1));
-        state.status(status(b'a', 2, Outcome::Switched), at(0));
+        let (state, at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
+        observed(&state, status(b'a', 2, Outcome::Switched), envelope(0));
 
-        pass(&mut state, Trigger::Tick, &switch, &publisher, &addresses)
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.cleared.lock().unwrap(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn addresses_are_set_from_the_first_deploy() {
         let broker = fixture::Broker::start();
-        let publisher = scratch(&broker).await;
         let (addresses, peers_rx, log_rx) = addresses();
         let switch = FakeSwitch::default();
-        let mut state = State::new(endpoint(b'a'));
+        let (state, at, publisher) = folding(&broker).await;
 
-        pass(
-            &mut state,
-            Trigger::ReplayComplete,
-            &switch,
-            &publisher,
-            &addresses,
-        )
-        .await
-        .unwrap();
+        pass(&state, &at, &switch, &publisher, &addresses)
+            .await
+            .unwrap();
         assert!(!peers_rx.borrow().hosting());
         assert!(log_rx.borrow().is_empty());
 
-        state.deploy(
+        deployed(
+            &state,
             Deploy {
                 topology: Some(Topology {
                     log: vec![endpoint(1)],
-                    object: vec![endpoint(9), endpoint(2)],
+                    object: vec![endpoint(b'a'), endpoint(2)],
                 }),
                 ..deploy(b'a', 1)
             },
-            at(0),
+            envelope(0),
         );
-        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert!(peers_rx.borrow().hosting());
@@ -767,12 +840,21 @@ mod tests {
 
         // A newer instruction that says nothing about topology supersedes
         // the switch without demoting the addresses.
-        state.deploy(deploy(b'a', 2), at(5));
-        pass(&mut state, Trigger::Batch, &switch, &publisher, &addresses)
+        deployed(&state, deploy(b'a', 2), envelope(5));
+        pass(&state, &at, &switch, &publisher, &addresses)
             .await
             .unwrap();
         assert!(peers_rx.borrow().hosting());
         assert_eq!(*log_rx.borrow(), [endpoint(1)]);
-        assert_eq!(state.deploy.get().unwrap().store_path, toplevel(2));
+        assert_eq!(
+            state
+                .read()
+                .expect("this host's state")
+                .deploy
+                .get()
+                .unwrap()
+                .store_path,
+            toplevel(2)
+        );
     }
 }

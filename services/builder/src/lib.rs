@@ -31,17 +31,16 @@ mod pass;
 mod state;
 
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use belmont_log::{Log, Trigger};
+use belmont_log::{Log, Position};
 use identity::Name;
 use lock::Remote;
 
 use edge::{Edge, Nix};
 pub use error::{Error, Result};
-use state::State;
+use state::Shared;
 
 /// The builder's home: where a built path is rooted until the blobs that carry
 /// it are.
@@ -59,11 +58,11 @@ const ROOTS: &str = "roots";
 /// to be its own.
 const CONSUMER: &str = "builder";
 
-/// The pace: how often a pass runs with nothing landing.
+/// The pace: how often a pass runs.
 ///
-/// It carries the poll of remote main and the retry of a failed digest, so a
-/// busy log, with other hosts' records arriving as batches, cannot drive
-/// either without delay.
+/// It carries the poll of remote main and the retry of a failed digest. Every
+/// record the builder folds is one it published itself, so nothing another host
+/// writes is work for it and the pace is the whole of its wake.
 const POLL: Duration = Duration::from_secs(30);
 
 /// How many of a build's items may be waiting to be published.
@@ -132,21 +131,6 @@ impl std::fmt::Debug for Builder {
     }
 }
 
-/// Spells the lending shape rustc's higher-ranked `Send` inference needs.
-///
-/// An async closure borrowing the builder trips that inference, and the
-/// daemon spawns [`Builder::follow`] as a task; the future this constrains
-/// owns everything but the state it folds.
-fn constrain<F>(f: F) -> F
-where
-    F: for<'a> FnMut(
-        &'a mut State,
-        Trigger,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
-{
-    f
-}
-
 impl Builder {
     /// Returns the builder for `cluster`, watching the repo `config` names
     /// and building into `store`.
@@ -173,37 +157,45 @@ impl Builder {
         Builder { store, edge }
     }
 
-    /// Folds the event topic from offset zero and runs a pass per trigger,
-    /// forever.
+    /// Folds the event topic from offset zero and runs a pass on the builder's
+    /// pace, forever.
     ///
-    /// `log` is this fold's own connection and `publisher` is the one every
-    /// record goes out on, taken by value: one connection serialises every
-    /// exchange on it, so a shared handle would stall the fold's tail behind
-    /// every publish. Two handles of one connection are refused here.
+    /// The fold and the passes are two tasks: the fold reads, the passes act,
+    /// and neither waits on the other. A pass that publishes waits for the fold
+    /// to read its own record back before it returns, so the next pass acts on
+    /// the log rather than on the record again.
+    ///
+    /// `log` is the fold's own connection and `publisher` is the one every
+    /// record goes out on: one connection serialises every exchange on it, so
+    /// the two are two opens and never one handle twice.
     ///
     /// # Errors
     ///
-    /// [`Error::Connection`] when the two handles share a connection, and
-    /// whatever a pass refuses with.
+    /// [`Error::Log`] when the fold's read stops, and whatever a pass refuses
+    /// with.
     pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
-        if log.shares(&publisher) {
-            return Err(Error::Connection);
+        let state = Shared::default();
+        let fold = state::reduce(state.clone());
+        let at = fold.position();
+        tokio::select! {
+            result = fold.follow(log, CONSUMER) => Ok(result?),
+            result = self.passes(&state, &at, &publisher) => result,
         }
-        // The derive is a plain closure returning a boxed future over its own
-        // handles: a builder clone shares the store and the edge, and a
-        // publisher clone shares the one connection the caller handed over,
-        // which the pass alone uses.
-        let builder = self.clone();
-        state::reduce()
-            .follow(
-                log,
-                CONSUMER,
-                Some(POLL),
-                constrain(move |state, trigger| {
-                    let (builder, publisher) = (builder.clone(), publisher.clone());
-                    Box::pin(async move { builder.pass(state, trigger, &publisher).await })
-                }),
-            )
-            .await
+    }
+
+    /// Runs a pass on [`POLL`], forever, over the state the fold beside it
+    /// writes.
+    ///
+    /// The first pass waits for the replay, so no pass ever reads an empty
+    /// fold as a cluster with nothing built.
+    async fn passes(&self, state: &Shared, at: &Position, publisher: &Log) -> Result<()> {
+        at.replayed().await?;
+        let mut pace = tokio::time::interval(POLL);
+        // A long pass must not be followed by a burst of catch-up ticks.
+        pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            pace.tick().await;
+            self.pass(state, at, publisher).await?;
+        }
     }
 }

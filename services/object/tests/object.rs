@@ -204,7 +204,7 @@ async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     let log = open(&broker).await;
     let store_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let info = path_info(store_hash, tag.hash, nar.len() as u64);
-    log.publish(&info).await.unwrap();
+    log.publish_all([&info]).await.unwrap();
 
     // Host B: empty blob store, the fold, and the cache pointed at A.
     let dir_b = tempfile::tempdir().unwrap();
@@ -300,7 +300,7 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
     // The records: the path infos, then the Deploy naming the sequence.
     let log = open(&broker).await;
     log.publish_all(&closure.path_infos).await.unwrap();
-    log.publish(&deploy(2, &path(&members[0].0), closure.blob))
+    log.publish_all([&deploy(2, &path(&members[0].0), closure.blob)])
         .await
         .unwrap();
 
@@ -399,7 +399,7 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
     let rooted = Hash::from(*closure.path_infos[0].blob.as_bytes());
     let toplevel = path(&store_hash);
     log.publish_all(&closure.path_infos).await.unwrap();
-    log.publish(&deploy(2, &toplevel, closure.blob))
+    log.publish_all([&deploy(2, &toplevel, closure.blob)])
         .await
         .unwrap();
     let keep = store.mark().await.expect("a mark at its fixpoint");
@@ -411,7 +411,7 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
     // a `PathInfo` is parsed before it is published.
     let ghosts = ["z".repeat(32), "d".repeat(32)];
     for (host, ghost) in [3u8, 4].into_iter().zip(&ghosts) {
-        log.publish(&deploy(host, &path(ghost), closure.blob))
+        log.publish_all([&deploy(host, &path(ghost), closure.blob)])
             .await
             .unwrap();
     }
@@ -431,7 +431,7 @@ async fn a_deploy_the_log_cannot_describe_refuses_the_mark_until_a_newer_one_lan
     // A newer Deploy per host clears it. The superseded ones stay inside the
     // grace window, where a walk that cannot finish costs the window alone.
     for host in [3, 4] {
-        log.publish(&deploy(host, &toplevel, closure.blob))
+        log.publish_all([&deploy(host, &toplevel, closure.blob)])
             .await
             .unwrap();
     }
@@ -469,7 +469,7 @@ async fn sweep_keeps_a_closure_the_ingest_pins_before_its_records_land() {
     let store_hash = "a".repeat(32);
     let rooted = ingest(&store, &members(&["a"])).await;
     log.publish_all(&rooted.path_infos).await.unwrap();
-    log.publish(&deploy(2, &path(&store_hash), rooted.blob))
+    log.publish_all([&deploy(2, &path(&store_hash), rooted.blob)])
         .await
         .unwrap();
 
@@ -542,10 +542,10 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
         .await
         .unwrap();
     let below = "b".repeat(32);
-    log.publish(&PathInfo {
+    log.publish_all([&PathInfo {
         references: vec![],
         ..path_info(&below, referenced.hash(), 32)
-    })
+    }])
     .await
     .unwrap();
     let referenced = referenced.hash();
@@ -553,7 +553,7 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
     // The toplevel the Deploy roots: no path info for it ever lands, so the
     // walk stops at it and never reaches the path below.
     let toplevel = path(&"a".repeat(32));
-    log.publish(&deploy(2, &toplevel, Hash::new(b"a sequence nobody holds")))
+    log.publish_all([&deploy(2, &toplevel, Hash::new(b"a sequence nobody holds"))])
         .await
         .unwrap();
 

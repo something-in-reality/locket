@@ -4,7 +4,7 @@
 //! remote, never on what a previous pass remembered, so a torn-down round
 //! re-derives rather than resuming.
 
-use belmont_log::{Log, Published, Record, Trigger};
+use belmont_log::{Log, Position, Published};
 use identity::{EndpointId, Name};
 use protocol::{
     Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Stream, Topology,
@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use crate::edge::{Realised, Resolved};
 use crate::error::{Error, Result};
-use crate::state::State;
+use crate::state::Shared;
 use crate::{BACKLOG, Builder};
 
 /// The host one pass is building: the revision it resolved, the host itself,
@@ -23,7 +23,7 @@ use crate::{BACKLOG, Builder};
 /// digest of its build input.
 struct Subject<'a> {
     /// The revision this pass resolved, and the declaration it holds.
-    at: &'a Resolved,
+    resolved: &'a Resolved,
     /// The host being built.
     host: &'a Name,
     /// Its endpoint, from the card the lock carries.
@@ -34,25 +34,27 @@ struct Subject<'a> {
 
 impl Builder {
     /// Runs one pass over the cluster's declaration.
-    pub(crate) async fn pass(
-        &self,
-        state: &mut State,
-        trigger: Trigger,
-        publisher: &Log,
-    ) -> Result<()> {
+    ///
+    /// The pass reads the fold and never writes it: every record it publishes
+    /// comes back through the fold beside it, which is what `at` waits for.
+    pub(crate) async fn pass(&self, state: &Shared, at: &Position, publisher: &Log) -> Result<()> {
         let now = Published::now()?;
-        self.watch(state, publisher).await;
+        self.watch(state, at, publisher).await;
 
-        let Some(rev) = state.head_rev().copied() else {
-            return Ok(());
+        let (rev, refused) = {
+            let state = state.read().expect("the builder's state");
+            let Some(rev) = state.head_rev().copied() else {
+                return Ok(());
+            };
+            (rev, state.refused(&rev))
         };
         // A refused revision heals when the repo does: the fold knows the
         // refusal is already published, and nothing retries until main moves.
-        if state.refused(&rev) {
+        if refused {
             return Ok(());
         }
-        let at = match self.edge.resolve(&rev).await {
-            Ok(at) => at,
+        let resolved = match self.edge.resolve(&rev).await {
+            Ok(resolved) => resolved,
             // A fetch reaches the network, nix and a store write, so a failure
             // there is a blip and no record: the next tick fetches again, at the
             // revision main is still sitting on. A refusal is permanent until
@@ -66,19 +68,19 @@ impl Builder {
                 );
                 return Ok(());
             }
-            Err(e) => return self.refuse(state, &rev, &e, publisher).await,
+            Err(e) => return self.refuse(at, &rev, &e, publisher).await,
         };
         // The roots of hosts this revision no longer declares, released. A
         // roots directory that cannot be read costs a release, never a pass.
-        if let Err(e) = self.edge.release(&at.lock) {
+        if let Err(e) = self.edge.release(&resolved.lock) {
             warn!(
                 error = &e as &dyn std::error::Error,
                 "releasing the build roots"
             );
         }
 
-        for (host, declared) in at.lock.hosts() {
-            let digest = match at.lock.digest(host) {
+        for (host, declared) in resolved.lock.hosts() {
+            let digest = match resolved.lock.digest(host) {
                 Ok(digest) => digest,
                 Err(e) => {
                     warn!(%host, error = &e as &dyn std::error::Error, "the host has no build input");
@@ -86,18 +88,22 @@ impl Builder {
                 }
             };
             let subject = Subject {
-                at: &at,
+                resolved: &resolved,
                 host,
                 endpoint: declared.identity,
                 digest,
             };
-            if state.instructed(&subject.endpoint, &digest) || !state.due(&digest, trigger, now) {
+            let done = {
+                let state = state.read().expect("the builder's state");
+                state.instructed(&subject.endpoint, &digest) || !state.due(&digest, now)
+            };
+            if done {
                 continue;
             }
             // One host's failure is one host's: the record is on the log, the
             // retry is derived from it, and the cluster is never frozen by one
             // broken subject.
-            if let Err(e) = self.generation(state, &subject, publisher).await {
+            if let Err(e) = self.generation(at, &subject, publisher).await {
                 warn!(%host, error = &e as &dyn std::error::Error, "the host did not deploy");
             }
         }
@@ -109,7 +115,7 @@ impl Builder {
     /// A head that differs from what the log records is published as a `Head`,
     /// so a restarted builder learns what main was from the log and never from
     /// a checkout.
-    async fn watch(&self, state: &mut State, publisher: &Log) {
+    async fn watch(&self, state: &Shared, at: &Position, publisher: &Log) {
         let head = match self.edge.head().await {
             Ok(head) => head,
             Err(e) => {
@@ -120,41 +126,26 @@ impl Builder {
                 return;
             }
         };
-        if state.head_rev() == Some(&head) {
+        if state.read().expect("the builder's state").head_rev() == Some(&head) {
             return;
         }
-        let event = Event::from(Head { rev: head });
-        let at = match publisher.publish(&event).await {
-            Ok(at) => at,
-            Err(e) => {
-                warn!(error = &e as &dyn std::error::Error, "publishing the head");
-                return;
-            }
-        };
-        info!(rev = %head, "main moved");
-        state.fold(Record::from_parts(at, event));
+        match record(at, publisher, &Event::from(Head { rev: head })).await {
+            Ok(()) => info!(rev = %head, "main moved"),
+            Err(e) => warn!(error = &e as &dyn std::error::Error, "publishing the head"),
+        }
     }
 
     /// Records a revision that does not resolve, once.
     ///
     /// A broken lock heals when the repo does, so nothing here retries.
-    async fn refuse(
-        &self,
-        state: &mut State,
-        rev: &Rev,
-        error: &Error,
-        publisher: &Log,
-    ) -> Result<()> {
+    async fn refuse(&self, at: &Position, rev: &Rev, error: &Error, publisher: &Log) -> Result<()> {
         let detail = Report::from(error).to_string();
         warn!(
             %rev,
             error = error as &dyn std::error::Error,
             "the revision does not resolve"
         );
-        let event = Event::from(Refusal { rev: *rev, detail });
-        let at = publisher.publish(&event).await?;
-        state.fold(Record::from_parts(at, event));
-        Ok(())
+        record(at, publisher, &Event::from(Refusal { rev: *rev, detail })).await
     }
 
     /// Builds one host's generation with its words on the log, records the
@@ -162,18 +153,21 @@ impl Builder {
     /// host.
     async fn generation(
         &self,
-        state: &mut State,
+        at: &Position,
         subject: &Subject<'_>,
         publisher: &Log,
     ) -> Result<()> {
         let Subject {
-            at, host, digest, ..
+            resolved,
+            host,
+            digest,
+            ..
         } = subject;
-        let rev = &at.rev;
+        let rev = &resolved.rev;
         info!(%host, %rev, "building");
         let (items, backlog) = channel(BACKLOG);
         let (built, ()) = tokio::join!(
-            self.edge.build(at, host, items),
+            self.edge.build(resolved, host, items),
             words(publisher, digest, backlog)
         );
         // The builder's own refusal words, on the stream the digest keys: a
@@ -185,16 +179,16 @@ impl Builder {
             }
         }
         // The verdict is the build's, and it is recorded before the stream is
-        // closed: a digest with no record is work on every trigger and the
+        // closed: a digest with no record is work on every pass and the
         // backoff is keyed on the record, so a terminator that failed to
-        // publish would leave this host rebuilding on every trigger with
+        // publish would leave this host rebuilding on every pass with
         // nothing pacing it.
         let outcome = if built.is_ok() {
             Outcome::Built
         } else {
             Outcome::Failed
         };
-        self.attempt(state, subject, outcome, publisher).await?;
+        self.attempt(at, subject, outcome, publisher).await?;
         // The stream is closed however the attempt ended: nix exited, nix
         // failed, or nix never ran. The batch verb, as every append to this
         // topic is: nothing reads an output record's position, and the one a
@@ -220,11 +214,9 @@ impl Builder {
         // published as one, so the newest record is a failure and the
         // backoff paces the next attempt. `Built` with no `Deploy` behind it
         // then means the process died mid-chain, which is work at once.
-        if let Err(e) = self.instruct(state, subject, realised, publisher).await {
+        if let Err(e) = self.instruct(at, subject, realised, publisher).await {
             warn!(%host, error = &e as &dyn std::error::Error, "the generation did not reach the cluster");
-            return self
-                .attempt(state, subject, Outcome::Failed, publisher)
-                .await;
+            return self.attempt(at, subject, Outcome::Failed, publisher).await;
         }
         info!(%host, "deployed");
         Ok(())
@@ -238,13 +230,13 @@ impl Builder {
     /// store paths.
     async fn instruct(
         &self,
-        state: &mut State,
+        at: &Position,
         subject: &Subject<'_>,
         realised: Realised,
         publisher: &Log,
     ) -> Result<()> {
         let Subject {
-            at,
+            resolved,
             host: _,
             endpoint,
             digest,
@@ -260,22 +252,25 @@ impl Builder {
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
 
-        let topology = at.lock.to_topology();
-        let event = Event::from(Deploy {
-            endpoint: *endpoint,
-            rev: at.rev,
-            digest: *digest,
-            store_path: path,
-            // Empty until the app cycle builds components.
-            apps: Vec::new(),
-            topology: Some(Topology {
-                log: topology.log,
-                object: topology.object,
+        let topology = resolved.lock.to_topology();
+        record(
+            at,
+            publisher,
+            &Event::from(Deploy {
+                endpoint: *endpoint,
+                rev: resolved.rev,
+                digest: *digest,
+                store_path: path,
+                // Empty until the app cycle builds components.
+                apps: Vec::new(),
+                topology: Some(Topology {
+                    log: topology.log,
+                    object: topology.object,
+                }),
+                closure: Hash::from(*closure.blob.as_bytes()),
             }),
-            closure: Hash::from(*closure.blob.as_bytes()),
-        });
-        let at = publisher.publish(&event).await?;
-        state.fold(Record::from_parts(at, event));
+        )
+        .await?;
         // The record naming the closure is on the log, so every host's mark
         // re-derives it from here on and the pin has nothing left to hold.
         drop(closure);
@@ -286,21 +281,34 @@ impl Builder {
     /// visible as a success and out-of-date stays derivable.
     async fn attempt(
         &self,
-        state: &mut State,
+        at: &Position,
         subject: &Subject<'_>,
         outcome: Outcome,
         publisher: &Log,
     ) -> Result<()> {
-        let event = Event::from(protocol::Build {
-            endpoint: subject.endpoint,
-            rev: subject.at.rev,
-            digest: subject.digest,
-            outcome,
-        });
-        let at = publisher.publish(&event).await?;
-        state.fold(Record::from_parts(at, event));
-        Ok(())
+        record(
+            at,
+            publisher,
+            &Event::from(protocol::Build {
+                endpoint: subject.endpoint,
+                rev: subject.resolved.rev,
+                digest: subject.digest,
+                outcome,
+            }),
+        )
+        .await
     }
+}
+
+/// Publishes one event and waits for this builder's own fold to read it back.
+///
+/// A pass acts on the fold and on nothing it remembers, so a pass that returned
+/// before its record arrived would act on the same level again: publish the
+/// head a second time, refuse a revision twice, run a whole build for a host it
+/// has already instructed. One partition totally orders the topic, so a fold
+/// that has read through the watermark has read this append.
+async fn record(at: &Position, publisher: &Log, event: &Event) -> Result<()> {
+    Ok(at.reach(publisher.publish(event).await?).await?)
 }
 
 /// Publishes every item a build produced, keyed by its digest.
@@ -367,6 +375,7 @@ mod tests {
 
     use super::*;
     use crate::edge::{Edge, GcRoot, Realised, Resolved};
+    use crate::state::Shared;
 
     // The revisions the fixture remote answers with, in the order a test
     // moves main through them.
@@ -700,6 +709,19 @@ mod tests {
             .collect()
     }
 
+    // Returns the fold `Builder::follow` runs, as a task of its own, with the
+    // position and the publisher a pass takes. The tests that drive passes one
+    // at a time compose exactly what the loop does.
+    async fn folding(broker: &Broker) -> (Shared, Position, Log) {
+        let state = Shared::default();
+        let fold = crate::state::reduce(state.clone());
+        let at = fold.position();
+        let log = scratch(broker).await;
+        tokio::spawn(async move { fold.follow(&log, crate::CONSUMER).await });
+        at.replayed().await.expect("the fold's replay");
+        (state, at, scratch(broker).await)
+    }
+
     // Runs the loop until `ready` holds over the records the log carries, and
     // returns them.
     //
@@ -729,37 +751,52 @@ mod tests {
         }
     }
 
-    // One connection serialises every exchange on it, so a fold handed its
-    // publisher's own handle would stall its tail behind every publish. The
-    // obligation is a refusal at the boundary rather than prose.
-    #[tokio::test]
-    async fn follow_on_one_connection_is_refused() {
-        let broker = Broker::start();
-        let dir = tempfile::tempdir().unwrap();
-        let builder = service(&broker, dir.path(), Fake::new()).await;
-        let log = scratch(&broker).await;
-        let err = builder.follow(&log, log.clone()).await.unwrap_err();
-        assert_eq!(err.to_string(), "expected two connections, found one");
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn moving_head_is_published_as_a_head_event() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
         let edge = Fake::new();
         let builder = service(&broker, dir.path(), edge.clone()).await;
-        let seen = until(&builder, &broker, "the head", |seen| !seen.heads.is_empty()).await;
-        assert_eq!(seen.heads[0].rev, rev(0));
+        let (state, at, publisher) = folding(&broker).await;
+        let reader = scratch(&broker).await;
+
+        builder.pass(&state, &at, &publisher).await.unwrap();
+        assert_eq!(Seen::new(&reader).await.heads[0].rev, rev(0));
 
         edge.moves(REVS[1]);
-        let seen = until(&builder, &broker, "the moved head", |seen| {
-            seen.heads.len() > 1
-        })
-        .await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
         assert_eq!(
-            seen.heads.iter().map(|head| head.rev).collect::<Vec<_>>(),
+            Seen::new(&reader)
+                .await
+                .heads
+                .iter()
+                .map(|head| head.rev)
+                .collect::<Vec<_>>(),
             [rev(0), rev(1)]
         );
+    }
+
+    // Every decision a pass takes is read from the fold, so a pass that
+    // returned before its own records arrived would take the same decisions
+    // again: publish the head a second time, and rebuild every host it just
+    // instructed. The wait for the fold is what makes the level derived.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_publisher_does_not_act_twice_on_its_own_write() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let edge = Fake::new();
+        let builder = service(&broker, dir.path(), edge.clone()).await;
+        let (state, at, publisher) = folding(&broker).await;
+
+        for _ in 0..3 {
+            builder.pass(&state, &at, &publisher).await.unwrap();
+        }
+
+        let seen = Seen::new(&scratch(&broker).await).await;
+        assert_eq!(seen.heads.len(), 1);
+        assert_eq!(seen.outcomes(), [Outcome::Built, Outcome::Built]);
+        assert_eq!(seen.deploys.len(), 2);
+        assert_eq!(edge.built(), ["dev-3", "local-server"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -832,12 +869,12 @@ mod tests {
         for name in ["dev-3", "local-server"] {
             let (digest, endpoint) = declared(&lock, name);
             publisher
-                .publish(&Event::from(protocol::Build {
+                .publish_all([&Event::from(protocol::Build {
                     endpoint,
                     rev: rev(0),
                     digest,
                     outcome: Outcome::Built,
-                }))
+                })])
                 .await
                 .unwrap();
         }
@@ -862,12 +899,12 @@ mod tests {
         for name in ["dev-3", "local-server"] {
             let (digest, endpoint) = declared(&lock, name);
             publisher
-                .publish(&Event::from(protocol::Build {
+                .publish_all([&Event::from(protocol::Build {
                     endpoint,
                     rev: rev(0),
                     digest,
                     outcome: Outcome::Failed,
-                }))
+                })])
                 .await
                 .unwrap();
         }
@@ -883,7 +920,7 @@ mod tests {
     // The generation is the bytes, so a closure that never reached the store
     // did not succeed. The record is a failure, the backoff holds the next
     // attempt, and one persistently broken ingest costs one attempt per host
-    // rather than a rebuild per trigger.
+    // rather than a rebuild per pass.
     #[tokio::test(flavor = "multi_thread")]
     async fn failing_post_build_step_is_paced_by_its_own_record() {
         let broker = Broker::start();
@@ -927,30 +964,28 @@ mod tests {
     async fn revision_that_does_not_resolve_is_refused_once() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
-        let fake = Fake::new();
-        fake.resolves(false);
-        let builder = service(&broker, dir.path(), fake.clone()).await;
-        let edge = fake;
-        let seen = until(&builder, &broker, "the refusal", |seen| {
-            !seen.refusals.is_empty()
-        })
-        .await;
+        let edge = Fake::new();
+        edge.resolves(false);
+        let builder = service(&broker, dir.path(), edge.clone()).await;
+        let (state, at, publisher) = folding(&broker).await;
+        let reader = scratch(&broker).await;
+
+        for _ in 0..3 {
+            builder.pass(&state, &at, &publisher).await.unwrap();
+        }
+        let seen = Seen::new(&reader).await;
+        assert_eq!(seen.refusals.len(), 1);
         assert_eq!(seen.refusals[0].rev, rev(0));
         assert!(seen.refusals[0].detail.contains("does not verify"));
-
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let seen = Seen::new(&scratch(&broker).await).await;
-        assert_eq!(seen.refusals.len(), 1);
         assert!(seen.builds.is_empty());
         assert!(edge.built().is_empty());
 
         // The repo moves: the new revision is resolved on its own terms.
         edge.resolves(true);
         edge.moves(REVS[1]);
-        let seen = until(&builder, &broker, "the healed revision", |seen| {
-            seen.deploys.len() == 2
-        })
-        .await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
+        let seen = Seen::new(&reader).await;
+        assert_eq!(seen.deploys.len(), 2);
         assert!(seen.deploys.iter().all(|deploy| deploy.rev == rev(1)));
     }
 
@@ -964,11 +999,15 @@ mod tests {
         let edge = Fake::new();
         edge.fetches(false);
         let builder = service(&broker, dir.path(), edge.clone()).await;
-        let seen = until(&builder, &broker, "the head", |seen| !seen.heads.is_empty()).await;
-        assert_eq!(seen.heads[0].rev, rev(0));
+        let (state, at, publisher) = folding(&broker).await;
+        let reader = scratch(&broker).await;
 
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let seen = Seen::new(&scratch(&broker).await).await;
+        for _ in 0..3 {
+            builder.pass(&state, &at, &publisher).await.unwrap();
+        }
+        let seen = Seen::new(&reader).await;
+        assert_eq!(seen.heads.len(), 1);
+        assert_eq!(seen.heads[0].rev, rev(0));
         assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
         assert!(seen.builds.is_empty());
         assert!(edge.built().is_empty(), "{:?}", edge.built());
@@ -976,32 +1015,30 @@ mod tests {
         // The fetch answers again. Main has not moved, so the revision it is
         // still sitting on is the one that builds.
         edge.fetches(true);
-        let seen = until(&builder, &broker, "the refetched revision", |seen| {
-            seen.deploys.len() == 2
-        })
-        .await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
+        let seen = Seen::new(&reader).await;
+        assert_eq!(seen.deploys.len(), 2);
         assert!(seen.deploys.iter().all(|deploy| deploy.rev == rev(0)));
         assert!(seen.refusals.is_empty(), "{:?}", seen.refusals);
     }
 
-    // A digest with no `Build` record is work on every trigger and the backoff
+    // A digest with no `Build` record is work on every pass and the backoff
     // is keyed on that record, so an attempt published behind the terminator is
     // an attempt a failed terminator erases, leaving the host rebuilding on
-    // every trigger with nothing pacing it. The pass publishes the record
+    // every pass with nothing pacing it. The pass publishes the record
     // first, so a terminator implies a record: the digests carrying an `End`
     // are a subset of those carrying a `Build`.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_stream_implies_a_recorded_attempt() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
-        let fake = Fake::new();
-        fake.ends("dev-3", Ending::Failed);
-        fake.ends("local-server", Ending::Unstarted);
-        let builder = service(&broker, dir.path(), fake).await;
-        let seen = until(&builder, &broker, "both attempts", |seen| {
-            seen.builds.len() == 2
-        })
-        .await;
+        let edge = Fake::new();
+        edge.ends("dev-3", Ending::Failed);
+        edge.ends("local-server", Ending::Unstarted);
+        let builder = service(&broker, dir.path(), edge).await;
+        let (state, at, publisher) = folding(&broker).await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
+        let seen = Seen::new(&scratch(&broker).await).await;
 
         let recorded: HashSet<Hash> = seen.builds.into_iter().map(|build| build.digest).collect();
         let closed: HashSet<Hash> = output(&scratch(&broker).await)
@@ -1017,26 +1054,89 @@ mod tests {
         );
     }
 
+    // The failure set is keyed by log offset, so one failure counted twice
+    // doubles the wait before the next attempt. The count is a record's, not a
+    // pass's: with another writer on the topic, the position a publish answers
+    // with is frequently another record's, and a pass that folded its own
+    // record there counts its failure at two offsets. The state a pass leaves
+    // is the state its own log replays to.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_failure_is_counted_once() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let edge = Fake::new();
+        for name in ["dev-3", "local-server"] {
+            edge.ends(name, Ending::Failed);
+        }
+        let builder = service(&broker, dir.path(), edge).await;
+
+        // The topic, created once: writers racing its creation read it back
+        // mid-creation.
+        let seeded = scratch(&broker).await;
+        seeded.publish_all([&noise(9)]).await.unwrap();
+
+        // Other writers on the event topic, as every host of a cluster is.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut writers = Vec::new();
+        for n in 0..4u8 {
+            let writer = scratch(&broker).await;
+            let stop = stop.clone();
+            writers.push(tokio::spawn(async move {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    writer.publish_all([&noise(n)]).await.expect("the writer");
+                }
+            }));
+        }
+
+        let (state, at, publisher) = folding(&broker).await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for writer in writers {
+            writer.await.unwrap();
+        }
+
+        let replayed = crate::state::reduce(Shared::default())
+            .replay(&scratch(&broker).await)
+            .await
+            .unwrap();
+        assert_eq!(
+            *state.read().expect("the builder's state"),
+            *replayed.read().expect("the replayed state")
+        );
+    }
+
+    // Returns a Status from the host `n` names: a record this builder folds to
+    // nothing, and another writer's position on its topic.
+    fn noise(n: u8) -> Event {
+        protocol::Status {
+            endpoint: identity::SecretKey::from_bytes(&[n; 32]).public(),
+            digest: Hash::from([n; 32]),
+            outcome: protocol::status::Outcome::Switched,
+            detail: String::new(),
+        }
+        .into()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn every_attempt_closes_its_output_stream() {
         let broker = Broker::start();
         let dir = tempfile::tempdir().unwrap();
-        let fake = Fake::new();
-        fake.ends("dev-3", Ending::Failed);
-        fake.ends("local-server", Ending::Unstarted);
-        let builder = service(&broker, dir.path(), fake).await;
-        let seen = until(&builder, &broker, "both attempts", |seen| {
-            seen.builds.len() == 2
-        })
-        .await;
+        let edge = Fake::new();
+        edge.ends("dev-3", Ending::Failed);
+        edge.ends("local-server", Ending::Unstarted);
+        let builder = service(&broker, dir.path(), edge).await;
+        let (state, at, publisher) = folding(&broker).await;
+        builder.pass(&state, &at, &publisher).await.unwrap();
+        let seen = Seen::new(&scratch(&broker).await).await;
         assert_eq!(seen.outcomes(), [Outcome::Failed, Outcome::Failed]);
         assert!(seen.deploys.is_empty());
 
         let lock = locked();
-        let published = output(&scratch(&broker).await).await;
-        for (name, words) in [("dev-3", "error: builder"), ("local-server", "embedded")] {
+        let words = output(&scratch(&broker).await).await;
+        for (name, expected) in [("dev-3", "error: builder"), ("local-server", "embedded")] {
             let (digest, _) = declared(&lock, name);
-            let stream: Vec<&Output> = published
+            let stream: Vec<&Output> = words
                 .iter()
                 .filter(|output| output.digest == digest)
                 .collect();
@@ -1057,7 +1157,7 @@ mod tests {
                 })
                 .collect();
             assert!(
-                lines.iter().any(|line| line.contains(words)),
+                lines.iter().any(|line| line.contains(expected)),
                 "{name}: {lines:?}"
             );
         }
