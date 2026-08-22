@@ -17,8 +17,9 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 identity.workspace = true
+# The endpoint the provider half is served on and the downloader pulls from.
+iroh.workspace = true
 iroh-blobs.workspace = true
-mesh = { path = "../../mesh" }
 protocol.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -36,5 +37,4 @@ fixture = []
 # fixture-enabled log, endpoints bound without a relay, and the handler table
 # the object wire is routed on, as the daemon routes it.
 belmont-log = { path = "../log", features = ["fixture"] }
-iroh.workspace = true
 tempfile.workspace = true

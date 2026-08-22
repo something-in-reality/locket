@@ -128,11 +128,17 @@ enum Stream {
   STREAM_STDERR      = 2;
 }
 
-// Where the cluster's services are: the values every host's config is
-// rendered with. Endpoints are 32-byte ed25519 endpoint ids.
+// Where the cluster's services are, and who the cluster is: the values every
+// host's config is rendered with, plus the endpoint of every host the lock
+// holds. Endpoints are 32-byte ed25519 endpoint ids.
 message Topology {
   repeated bytes log = 1;
   repeated bytes object = 2;
+  // Every host the lock names. The builder publishes a Deploy for each of
+  // them, so this is the cluster's membership at the revision the carrying
+  // Deploy names, and a host's mesh endpoint admits an accepted connection
+  // exactly when this list names its peer.
+  repeated bytes member = 4;
 
   // 3 is retired with the relay: the mesh uses the n0 default. The name is
   // reserved beside the number, so a later field takes a fresh number and

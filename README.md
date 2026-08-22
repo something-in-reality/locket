@@ -11,13 +11,13 @@ identity/          the seed hierarchy: a root mints clusters, a cluster mints ho
 lock/              cluster.lock: the grammar, the tree walk, build and verify, the spec render
 secrets/           the symmetric envelope over the seed hierarchy: seal, open, rewrap
 protocol/          the wire (package belmont.v1): log messages, credential, disk layout, machine
-mesh/              the portable mesh: bind, dial, route
 proc/              the subprocess edge: nix, as build realises with it and lock fetches with it
 build/             what a declaration produces: NixOS closures and the disk a machine boots from
 services/log/      the log service (belmont-log): the broker client and the fold every reader is
 services/object/   the object service: the blob store, the nar cache, GC, replication
 services/builder/  the builder service: watch main, build what is due, ingest, publish
-belmont-nixos/     the NixOS host daemon: credential boot, mesh runtime, converge, its unit module
+belmont-nixos/     the NixOS host daemon: credential boot, the mesh endpoint and who reaches it,
+                   converge, its unit module
 flake.nix          the aggregator: every crate's nix/ contributes its own module
 ```
 

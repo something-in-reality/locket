@@ -6,7 +6,6 @@ members = [
   "lock",
   "secrets",
   "protocol",
-  "mesh",
   "proc",
   "build",
   "services/log",

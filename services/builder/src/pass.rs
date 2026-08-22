@@ -266,6 +266,7 @@ impl Builder {
                 topology: Some(Topology {
                     log: topology.log,
                     object: topology.object,
+                    member: resolved.lock.members(),
                 }),
                 closure: Hash::from(*closure.blob.as_bytes()),
             }),

@@ -32,9 +32,15 @@ pub enum Error {
     /// The broker's socket did not answer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The log host did not answer on the mesh.
-    #[error(transparent)]
-    Mesh(#[from] mesh::Error),
+    /// A stream accepted on the mesh opened and said nothing.
+    ///
+    /// Reading the client's opening command is what spends a broker session,
+    /// so a stream that never sends one is dropped holding none.
+    #[error("expected a command on an accepted stream within {after:?}, found none")]
+    Silent {
+        /// How long the stream was held open in silence.
+        after: std::time::Duration,
+    },
     /// The environment does not name the broker's account.
     #[error("expected ${name} in the environment, found none")]
     Env {

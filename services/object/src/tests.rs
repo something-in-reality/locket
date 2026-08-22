@@ -16,9 +16,11 @@ use belmont_log::fixture::Broker;
 use belmont_log::{At, Log};
 use futures_util::future::BoxFuture;
 use iroh::address_lookup::MemoryLookup;
+use iroh::endpoint::Connection;
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, endpoint::presets};
+use iroh_blobs::protocol::{GetRequest, PushRequest};
 use iroh_blobs::{BlobsProtocol, Hash};
-use mesh::{AcceptError, Connection, Handlers, ProtocolHandler};
 use protocol::{Deploy, Event, PathInfo, Rev, StorePath, Topology};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -103,6 +105,7 @@ fn hosts(object: Vec<identity::EndpointId>, endpoint: identity::EndpointId) -> W
     let (_, watching) = tokio::sync::watch::channel(Some(Topology {
         log: Vec::new(),
         object,
+        member: Vec::new(),
     }));
     Watch::new(watching, endpoint)
 }
@@ -242,10 +245,9 @@ async fn cache_serves_a_path_info_and_reads_the_nar_through_the_mesh() {
     let tag = store_a.blobs.add_bytes(nar.clone()).await.unwrap();
     let (ep_a, _lookup_a) = endpoint().await;
     let host = addr(&ep_a);
-    let _router_a = Handlers::new()
-        .route(crate::ALPN, store_a.protocol())
-        .serve(ep_a)
-        .unwrap();
+    let _router_a = Router::builder(ep_a)
+        .accept(crate::ALPN, store_a.protocol())
+        .spawn();
 
     // The path info travels the log, never naming a location.
     let log = open(&broker).await;
@@ -335,16 +337,15 @@ async fn a_joining_host_fetches_a_closure_over_one_connection_per_peer() {
     let (ep_a, _lookup_a) = endpoint().await;
     let host_a = addr(&ep_a);
     let accepted = Arc::new(AtomicUsize::new(0));
-    let _router_a = Handlers::new()
-        .route(
+    let _router_a = Router::builder(ep_a)
+        .accept(
             crate::ALPN,
             Counted {
                 inner: store_a.protocol(),
                 accepted: accepted.clone(),
             },
         )
-        .serve(ep_a)
-        .unwrap();
+        .spawn();
 
     // The records: the path infos, then the Deploy naming the sequence.
     let log = open(&broker).await;
@@ -637,4 +638,71 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
     for named in [toplevel.to_string().as_str(), "commit a revision to main"] {
         assert!(refusal.contains(named), "{refusal}");
     }
+}
+
+// A host's store is written by its own ingest and its own pull. The object
+// wire is iroh-blobs' own, and that protocol carries a push request whose
+// handler writes into the store it is served from, so a peer that dials the
+// ALPN would otherwise write arbitrary blobs into any host.
+//
+// The pushing side stops its receive stream before it writes and answers with
+// empty stats either way, so what the refusal is read off is the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_onto_the_object_wire_is_refused_and_writes_nothing() {
+    let broker = Broker::start();
+
+    // The host under test, serving the object wire as the daemon routes it.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Policy::new(dial(&broker), Retention::Rooted))
+        .await
+        .unwrap();
+    let mine = store
+        .blobs
+        .add_bytes(b"bytes this host holds".to_vec())
+        .await
+        .unwrap();
+    let (host, _lookup) = endpoint().await;
+    let to = addr(&host);
+    let router = Router::builder(host)
+        .accept(crate::ALPN, store.protocol())
+        .spawn();
+
+    // The peer, holding bytes of its own and dialing the wire.
+    let dir_peer = tempfile::tempdir().unwrap();
+    let peer = Store::open(
+        dir_peer.path(),
+        Policy::new(dial(&broker), Retention::Rooted),
+    )
+    .await
+    .unwrap();
+    let theirs = peer
+        .blobs
+        .add_bytes(b"bytes nobody asked for".to_vec())
+        .await
+        .unwrap();
+    let (ep_peer, _lookup_peer) = endpoint().await;
+
+    let connection = ep_peer.connect(to.clone(), crate::ALPN).await.unwrap();
+    peer.blobs
+        .remote()
+        .execute_push(connection, PushRequest::from(GetRequest::blob(theirs.hash)))
+        .await
+        .ok();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !store.blobs.blobs().has(theirs.hash).await.unwrap(),
+        "a push wrote into the host's store"
+    );
+
+    // And the same wire still serves what the host is asked for, so what the
+    // refusal narrowed is writes alone.
+    let connection = ep_peer.connect(to, crate::ALPN).await.unwrap();
+    peer.blobs
+        .remote()
+        .fetch(connection, mine.hash)
+        .await
+        .expect("a read is served");
+    assert!(peer.blobs.blobs().has(mine.hash).await.unwrap());
+
+    router.shutdown().await.unwrap();
 }

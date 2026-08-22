@@ -450,14 +450,13 @@ impl Log {
     ///
     /// On loopback the broker's unit-local account is presented; across the
     /// mesh nothing is, because the connection is the credential: possession
-    /// of an endpoint key the lock lists is what the log host's front admits,
-    /// and the front logs in behind it.
+    /// of an endpoint key the lock lists is what the log host's endpoint
+    /// admits, and the front behind it logs the carried stream in.
     ///
     /// # Errors
     ///
     /// [`Error::Broker`](crate::Error::Broker) when the broker does not
-    /// answer, and [`Error::Mesh`](crate::Error::Mesh) when the log host does
-    /// not.
+    /// answer, or the log host does not.
     pub async fn open(at: At) -> Result<Self> {
         let client: Arc<dyn Client> = match at {
             At::Local(addr, account) => {

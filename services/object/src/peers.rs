@@ -109,6 +109,7 @@ mod tests {
         let topology = Topology {
             log: vec![endpoint(1)],
             object: vec![endpoint(2), endpoint(3)],
+            ..Topology::default()
         };
         let peers = Peers::read(Some(&topology), endpoint(3));
         assert!(peers.hosting());

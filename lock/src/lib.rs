@@ -286,6 +286,17 @@ impl Lock {
         }
     }
 
+    /// Returns the cluster's membership: every host's endpoint id, from the
+    /// cards.
+    ///
+    /// The lock is the declaration, so the hosts it holds are the whole
+    /// cluster. A host's mesh endpoint admits an accepted connection exactly
+    /// when this list names its peer.
+    #[must_use]
+    pub fn members(&self) -> Vec<EndpointId> {
+        self.hosts.values().map(|host| host.identity).collect()
+    }
+
     /// Returns where the cluster's services are, from the cards: the endpoint
     /// a host dials for the log.
     #[must_use]

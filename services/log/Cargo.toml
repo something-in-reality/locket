@@ -23,7 +23,6 @@ iggy_binary_protocol.workspace = true
 # sdk crate consumes but does not re-export.
 iggy_common.workspace = true
 iroh.workspace = true
-mesh = { path = "../../mesh" }
 prost.workspace = true
 protocol.workspace = true
 tempfile = { workspace = true, optional = true }

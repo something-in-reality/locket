@@ -6,6 +6,7 @@
 
 mod config;
 mod converge;
+mod endpoint;
 mod genesis;
 mod log;
 mod secrets;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
-use mesh::Handlers;
+use iroh::protocol::Router;
 use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
@@ -62,8 +63,6 @@ fn noted(error: &anyhow::Error, remedy: &str) -> anyhow::Error {
 
 /// The daemon's QUIC socket, fixed so the firewall can name it, from the one
 /// copy the module in `nix/` opens (`protocol/machine.json`).
-///
-/// The port is the daemon's; mesh binds wherever it is told.
 const PORT: u16 = protocol::Machine::declared().mesh_port;
 
 /// One supervised task and the name a failure is reported under.
@@ -192,9 +191,18 @@ fn daemon(config: Config) -> Result<()> {
 /// A log outage degrades convergence only; a rebooting host still serves
 /// every blob it holds.
 async fn serve(config: Config, credential: Credential) -> Result<()> {
+    // The cluster's topology, empty until the converge fold writes the first
+    // Deploy through it: who carries the log, who serves the objects, and who
+    // the cluster's members are. Every consumer derives its own answer from it
+    // at its moment of use, the endpoint's own membership rule included, so
+    // the watch is opened before anything that reads it.
+    let (topology, watching) = tokio::sync::watch::channel(None);
+
     // One identity: the endpoint the mesh dials is derived from the
-    // credential's seed, and the lock records it as this host's card.
-    let endpoint = mesh::bind(credential.seed.endpoint_key(), PORT).await?;
+    // credential's seed, and the lock records it as this host's card. The lock
+    // is also membership, so binding is where this host is told whom it
+    // answers.
+    let endpoint = endpoint::bind(credential.seed.endpoint_key(), PORT, watching.clone()).await?;
     info!(host = %credential.host, id = %endpoint.id(), "joined the mesh");
 
     // Roles are presence in lists, never a flag: this host serves the log
@@ -202,11 +210,6 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     // list comes from the config the closure carries, because the broker
     // beside this daemon is the closure's doing.
     let hosts_log = config.log_hosts(&credential).contains(&endpoint.id());
-
-    // The cluster's topology, empty until the converge fold writes the first
-    // Deploy through it: who carries the log, and who serves the objects.
-    // Every consumer derives its own answer from it at its moment of use.
-    let (topology, watching) = tokio::sync::watch::channel(None);
 
     // The broker's account, where a broker sits beside this daemon: generated
     // by its credential unit at start and shared through the environment file
@@ -239,16 +242,17 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
 
     // The handler table: each cluster service only on the host that runs it,
     // the foreign protocol adapted where it lives. Everyone else uses the service's
-    // wire across the mesh; no loopback carry remains anywhere.
-    let mut handlers = Handlers::new().route(object::ALPN, store.protocol());
+    // wire across the mesh; no loopback carry remains anywhere. A connection
+    // reaching any of them is one the membership rule on the endpoint admitted.
+    let mut router = Router::builder(endpoint.clone()).accept(object::ALPN, store.protocol());
     if let Some(account) = account {
-        handlers = handlers.route(
+        router = router.accept(
             belmont_log::ALPN,
             belmont_log::Bridge::new(belmont_log::LOCAL.parse()?, account),
         );
         info!(service = "log", addr = %belmont_log::LOCAL, "serving");
     }
-    let router = handlers.serve(endpoint.clone())?;
+    let router = router.spawn();
 
     // Every task is spawned and supervised: a task that ends is a subsystem
     // gone, and this process must die for the unit to restart it.

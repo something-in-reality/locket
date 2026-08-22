@@ -460,7 +460,6 @@ dependencies = [
  "iggy_binary_protocol",
  "iggy_common",
  "iroh",
- "mesh",
  "prost",
  "protocol",
  "tempfile",
@@ -500,8 +499,8 @@ dependencies = [
  "futures-util",
  "identity",
  "iroh",
+ "iroh-mdns-address-lookup",
  "lock",
- "mesh",
  "object",
  "protocol",
  "secrets",
@@ -4483,18 +4482,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mesh"
-version = "0.25.0"
-dependencies = [
- "identity",
- "iroh",
- "iroh-mdns-address-lookup",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "miette"
 version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5052,7 +5039,6 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
- "mesh",
  "protocol",
  "tempfile",
  "thiserror 2.0.18",
