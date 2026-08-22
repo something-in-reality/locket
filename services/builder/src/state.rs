@@ -238,7 +238,6 @@ mod tests {
                     .parse()
                     .expect("a store path"),
                 apps: Vec::new(),
-                secrets: Vec::new(),
                 topology: None,
             },
             at(100),

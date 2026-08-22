@@ -5,8 +5,9 @@
 //! holding one lock's options builds one boot contract.
 
 use identity::Name;
-use lock::{Cluster, Input, Lock, Nixpkgs, spec::Fetch};
+use lock::{Cluster, Lock, Nixpkgs, spec::Fetch};
 use serde::Serialize;
+use serde_json::value::RawValue;
 
 use crate::error::Result;
 use crate::nix::{self, Expressions, Options};
@@ -33,11 +34,16 @@ impl Build for Nixos {
         options: &Options,
     ) -> Result<Artifact> {
         let expressions = Expressions::open()?;
+        let input = RawValue::from_string(lock.to_input(host)?)?;
         let expr = compose(
             &expressions,
-            options,
-            &lock.input(host)?,
-            cluster.repo().to_string_lossy().as_ref(),
+            &input,
+            &Source {
+                belmont: options.flake()?,
+                unpinned: nix::source(),
+                tree: cluster.repo().to_string_lossy().into_owned(),
+                blobs: cluster.secrets().to_string_lossy().into_owned(),
+            },
         )?;
         nix::realise(options, &expr).await
     }
@@ -124,36 +130,41 @@ struct Generic<'a> {
 /// The arguments `compose.nix` reads: what the host builds from, and where
 /// this builder read it from.
 ///
-/// Every field sits in one half or the other, which is the whole of the digest
-/// audit. [`Input`] is the declaration, whose rendering [`Lock::digest`] hashes
-/// and this document nests verbatim, so a field added there enters every host's
-/// build identity. [`Source`] is where this builder found what the input names,
-/// which a build identity must not carry.
+/// The document is two nested objects and nothing else, which is the whole of
+/// the digest audit. `input` is the declaration, rendered once by
+/// [`Lock::to_input`] and nested here as those exact bytes, so what nix
+/// evaluates is what [`Lock::digest`] hashed. [`Source`] is where this builder
+/// found what the input names, which a build identity must not carry.
 #[derive(Debug, Serialize)]
 struct Composition<'a> {
     /// The host's build input, nested whole: the bytes the digest hashes.
-    input: &'a Input<'a>,
+    input: &'a RawValue,
     /// Where this builder reads the input's sources from.
-    #[serde(flatten)]
-    source: Source<'a>,
+    source: &'a Source,
 }
 
 /// Where a builder reads a composition's sources from.
 ///
-/// Paths of the builder host, never of the declaration. The digest holds what
-/// they point at, belmont's own content by the revision it hashes and the data
-/// repo's by the selection hashes, and never the paths, so two builders with
-/// different checkouts derive one digest for one host.
+/// Paths of the builder host, never of the declaration. The composition reads
+/// each thing the input names below one of them and holds nothing else, so the
+/// digest covers everything that enters the closure: belmont's own content by
+/// the revision it hashes, the data repo's by the selection hashes, and a
+/// sealed blob's by its address in the input. The paths themselves are not
+/// hashed, so two builders with different checkouts derive one digest for one
+/// host.
 #[derive(Debug, Serialize)]
-struct Source<'a> {
+struct Source {
     /// The flake reference this composition evaluates belmont from, held to
     /// the revision the lock declares.
     belmont: String,
     /// That reference with no revision held, which a builder host is handed so
     /// the generations it builds pin their own lock's belmont.
     unpinned: String,
-    /// The data repo the spec's paths are relative to.
-    tree: &'a str,
+    /// The data repo the spec's `src` and `modules` paths are relative to.
+    tree: String,
+    /// The cluster's committed blobs, which the spec's addresses name below
+    /// (`lock::Cluster::secrets`).
+    blobs: String,
 }
 
 /// Renders the generic system's `attr` as one nix expression.
@@ -186,24 +197,10 @@ fn generic(
 /// Renders one host's toplevel as one nix expression.
 ///
 /// The arguments travel in `args.json` and the expression interpolates the
-/// two paths alone.
-fn compose(
-    expressions: &Expressions,
-    options: &Options,
-    input: &Input<'_>,
-    tree: &str,
-) -> Result<String> {
-    let args = expressions.document(
-        "args.json",
-        &Composition {
-            input,
-            source: Source {
-                belmont: options.flake()?,
-                unpinned: nix::source(),
-                tree,
-            },
-        },
-    )?;
+/// two paths alone. `input` is [`Lock::to_input`]'s rendering, carried through
+/// rather than re-rendered.
+fn compose(expressions: &Expressions, input: &RawValue, source: &Source) -> Result<String> {
+    let args = expressions.document("args.json", &Composition { input, source })?;
     Ok(format!(
         "(import {compose} (builtins.fromJSON (builtins.readFile {args})))\
          .config.system.build.{TOPLEVEL}",
@@ -216,10 +213,26 @@ fn compose(
 mod tests {
     use std::collections::BTreeSet;
 
-    use lock::{Spec, Topology};
+    use lock::{Input, Spec, Topology};
     use serde_json::Value;
 
     use super::*;
+
+    // The source a local build supplies: two paths of this machine and the
+    // flake reference it evaluates belmont from.
+    fn source(tree: &str) -> Source {
+        Source {
+            belmont: Options::default().flake().unwrap(),
+            unpinned: nix::source(),
+            tree: tree.into(),
+            blobs: format!("{tree}/clusters/dev/secrets"),
+        }
+    }
+
+    // Returns a build input rendered, which is what the composition nests.
+    fn rendered(input: &Input<'_>) -> Box<RawValue> {
+        RawValue::from_string(serde_json::to_string(input).unwrap()).unwrap()
+    }
 
     fn nixpkgs() -> Nixpkgs {
         Nixpkgs {
@@ -255,7 +268,7 @@ mod tests {
         assert_eq!(args["system"], "aarch64-linux");
         assert_eq!(args["nixpkgs"]["rev"], nixpkgs().rev.to_string());
         assert_eq!(args["input"], Value::Null, "{args}");
-        assert_eq!(args["tree"], Value::Null, "{args}");
+        assert_eq!(args["source"], Value::Null, "{args}");
     }
 
     // Returns a build input carrying one placed file and `topology`, for the
@@ -280,7 +293,7 @@ mod tests {
                 owner: "root",
                 group: "root",
                 dirs: Vec::new(),
-                secret: false,
+                sealed: None,
             }],
             persist: Vec::new(),
             services: lock::spec::Services {
@@ -310,16 +323,15 @@ mod tests {
         let (pin, src) = (nixpkgs(), "${weird}/''");
         let expr = compose(
             &expressions,
-            &Options::default(),
-            &input(&host, &location, &pin, src, nowhere()),
-            "/repo/${weird}",
+            &rendered(&input(&host, &location, &pin, src, nowhere())),
+            &source("/repo/${weird}"),
         )
         .unwrap();
         assert!(!expr.contains("weird"), "{expr}");
         let composed = args(&expressions);
         assert_eq!(composed["input"]["spec"]["host"], "dev-3");
         assert_eq!(composed["input"]["spec"]["files"][0]["src"], src);
-        assert_eq!(composed["tree"], "/repo/${weird}");
+        assert_eq!(composed["source"]["tree"], "/repo/${weird}");
 
         let expressions = Expressions::open().unwrap();
         let expr = generic(
@@ -365,13 +377,13 @@ mod tests {
         assert!(expr.contains("generic.nix"), "{expr}");
     }
 
-    // The document nix evaluates is two halves and nothing else: the build
-    // input, nested verbatim so the bytes `Lock::digest` hashes are the bytes
-    // nix evaluates, and the paths this builder found the input's sources at.
-    // A field added to the composition lands in one half or the other, and
-    // fails here until it does.
+    // The document nix evaluates is two nested values and nothing else: the
+    // build input, carried as the bytes `Lock::digest` hashed, and the roots
+    // this builder found what the input names below. The assertion is on the
+    // values, not on the key names, so a field that lands in the wrong half
+    // fails here rather than passing.
     #[test]
-    fn every_argument_is_the_hashed_input_or_a_path_this_builder_supplies() {
+    fn every_argument_is_the_hashed_input_or_a_root_this_builder_supplies() {
         let expressions = Expressions::open().unwrap();
         let (host, location) = ("dev-3".parse().unwrap(), lock::Location::Metal);
         let pin = nixpkgs();
@@ -382,20 +394,19 @@ mod tests {
             "features/shell/zsh/home/.zshrc",
             nowhere(),
         );
-        compose(&expressions, &Options::default(), &input, "/repo").unwrap();
+        let source = source("/repo");
+        compose(&expressions, &rendered(&input), &source).unwrap();
 
-        let document = fs_err::read_to_string(expressions.at("args.json")).unwrap();
-        let hashed = serde_json::to_string(&input).unwrap();
-        assert!(document.contains(&hashed), "{document}");
-
-        let read: Value = serde_json::from_str(&document).unwrap();
-        let keys: Vec<&str> = read
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(keys, ["belmont", "input", "tree", "unpinned"], "{document}");
+        let read: Value =
+            serde_json::from_str(&fs_err::read_to_string(expressions.at("args.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            read,
+            serde_json::json!({
+                "input": serde_json::to_value(&input).unwrap(),
+                "source": serde_json::to_value(&source).unwrap(),
+            })
+        );
     }
 
     // The composition's arguments are one document with one type, so a
@@ -409,8 +420,7 @@ mod tests {
         let pin = nixpkgs();
         compose(
             &expressions,
-            &Options::default(),
-            &input(
+            &rendered(&input(
                 &host,
                 &location,
                 &pin,
@@ -419,8 +429,8 @@ mod tests {
                     log: vec![id],
                     object: Vec::new(),
                 },
-            ),
-            "/repo",
+            )),
+            &source("/repo"),
         )
         .unwrap();
 

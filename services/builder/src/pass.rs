@@ -8,7 +8,7 @@ use belmont_log::{Log, Published, Record, Trigger};
 use identity::{EndpointId, Name};
 use object::ingest::Pins;
 use protocol::{
-    Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Secret, Stream, Topology,
+    Deploy, Event, Hash, Head, Line, Output, Refusal, Report, Rev, Stream, Topology,
     build::Outcome, output,
 };
 use tokio::sync::mpsc::{Receiver, channel};
@@ -233,8 +233,9 @@ impl Builder {
 
     /// Makes the generation reachable and tells the host to converge on it.
     ///
-    /// The closure's path info and the blobs it names, this host's sealed
-    /// blobs, and the `Deploy` that names both.
+    /// The closure's path info and the blobs it names, then the `Deploy` that
+    /// names the generation. A sealed blob is inside that closure, so it is
+    /// ingested, rooted and fetched as one of its store paths.
     async fn instruct(
         &self,
         state: &mut State,
@@ -244,7 +245,7 @@ impl Builder {
     ) -> Result<()> {
         let Subject {
             at,
-            host,
+            host: _,
             endpoint,
             digest,
         } = subject;
@@ -259,9 +260,6 @@ impl Builder {
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
 
-        let mut sealed = Pins::default();
-        let secrets = self.secrets(at, host, &mut sealed).await?;
-
         let topology = at.lock.to_topology();
         let event = Event::from(Deploy {
             endpoint: *endpoint,
@@ -270,7 +268,6 @@ impl Builder {
             store_path: path,
             // Empty until the app cycle builds components.
             apps: Vec::new(),
-            secrets,
             topology: Some(Topology {
                 log: topology.log,
                 object: topology.object,
@@ -278,11 +275,6 @@ impl Builder {
         });
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
-        // One rule for both handoffs, the one [`Pins`] documents: a blob is
-        // rooted once the record naming it is on the log. The `Deploy` is the
-        // sealed blobs' only record, so it lands first and they root behind
-        // it.
-        sealed.persist(&self.store).await?;
         Ok(())
     }
 
@@ -304,23 +296,6 @@ impl Builder {
         let at = publisher.publish(&event).await?;
         state.fold(Record::from_parts(at, event));
         Ok(())
-    }
-
-    /// Ingests every sealed blob this host carries: the blob a `Deploy`
-    /// names and where it lands.
-    ///
-    /// The lock answers which blobs those are; this maps them into the
-    /// `Deploy`.
-    async fn secrets(&self, at: &Resolved, host: &Name, pins: &mut Pins) -> Result<Vec<Secret>> {
-        let mut secrets = Vec::new();
-        for (path, bytes) in at.cluster.sealed_for(&at.lock, host)? {
-            let blob = object::ingest::sealed(&self.store, pins, bytes).await?;
-            secrets.push(Secret {
-                path,
-                blob: Hash::from(*blob.as_bytes()),
-            });
-        }
-        Ok(secrets)
     }
 }
 
@@ -792,23 +767,6 @@ mod tests {
         let topology = deploy.topology.as_ref().expect("the topology");
         assert_eq!(topology.log.len(), 1);
         assert_eq!(topology.object.len(), 1);
-
-        // Placement is permission: dev-3 carries the root-owned secret and
-        // its own user's, local-server carries the root-owned one alone.
-        let places: Vec<&str> = deploy.secrets.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(
-            places,
-            [
-                "/var/lib/secrets/token",
-                "/home/dyl/.config/git/credentials"
-            ]
-        );
-        let other = seen
-            .deploys
-            .iter()
-            .find(|deploy| deploy.endpoint != endpoint)
-            .expect("local-server's instruction");
-        assert_eq!(other.secrets.len(), 1);
 
         // One PathInfo per store path of each closure.
         let path_infos = scratch(&broker).await;

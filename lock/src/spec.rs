@@ -2,8 +2,9 @@
 //! are, which is the whole of what nix reads of the declaration and the whole
 //! of what its digest hashes. Every derivation the lock leaves to composition
 //! happens here: a `~` expanded for the users that carry it, ownership and
-//! mode from tree position, the home each user persists, and the services this
-//! host holds. compose renders and walks nothing.
+//! ancestors from tree position, the blob and mode of each sealed placement,
+//! the home each user persists, and the services this host holds. compose
+//! renders and walks nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +24,13 @@ use protocol::{Hash, Rev};
 /// way to an absolute path is the system's.
 const OWNED: &str = "0700";
 const SYSTEM: &str = "0755";
+
+/// The mode a sealed file's plaintext lands at: its owner's, and nobody
+/// else's.
+///
+/// A placed file is a link into the store and takes the store's mode; a sealed
+/// one is written by the daemon, so this is the whole of what decides it.
+const SEALED: &str = "0600";
 
 /// The group a user's files belong to: NixOS' own for ordinary users.
 const USERS: &str = "users";
@@ -96,11 +104,13 @@ pub struct Fetch<'a> {
 /// One placed file, resolved: the bytes, the destination, the owner of both,
 /// and the ancestors created on the way.
 ///
-/// Mode follows what the file is. A placed file is a link into the store, and
-/// the daemon sets the mode as it opens a sealed one into tmpfs.
+/// A plain placement links into the store. A sealed one carries its blob and
+/// its mode, and the composition writes those beside the store path of the
+/// ciphertext, which is what the switch opens.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct File<'a> {
-    /// The file's path in the data repo.
+    /// The file's path in the data repo, which is also the associated data its
+    /// envelope authenticates.
     pub src: &'a str,
     /// Where the file lands on the host: [`Placement::destination`] with its
     /// `~` expanded, absolute.
@@ -112,9 +122,27 @@ pub struct File<'a> {
     /// The ancestors created on the way to the destination.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<Directory>,
-    /// A sealed file: activation opens its bytes into tmpfs.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub secret: bool,
+    /// The sealed half, for a `.secret` and nothing else.
+    ///
+    /// Flattened, so a sealed placement is one record with two more keys
+    /// rather than a nested object the composition and the daemon would each
+    /// have to reach through.
+    #[serde(flatten)]
+    pub sealed: Option<Sealed>,
+}
+
+/// A placement's sealed half: the blob its ciphertext is committed under, and
+/// the mode its plaintext lands at.
+///
+/// The blob is the address `Cluster::secret_path` names, so it rides the
+/// digest: a rotation re-seals, the address moves, and every host that carries
+/// the file builds a new closure.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct Sealed {
+    /// The rewrapped blob's content address.
+    pub blob: Hash,
+    /// The mode the opened plaintext lands at.
+    pub mode: &'static str,
 }
 
 /// A directory a placement creates on the way to its destination.
@@ -272,17 +300,17 @@ impl Lock {
     /// The pin carries the evaluator, the input carries everything nix reads
     /// of the declaration, the hashes carry the bytes below them, so two
     /// revisions whose digests agree for a host build that host identically.
-    /// The builder compares digests and walks no trees. Two resolutions the
-    /// lock records are deliberate non-inputs: an identity card, because a card
-    /// is dialled and never enters the closure, and a sealed blob's address,
-    /// because opening a secret is the daemon's and resealing rebuilds
-    /// nothing.
+    /// The builder compares digests and walks no trees. One resolution the
+    /// lock records is a deliberate non-input: an identity card, because a
+    /// card is dialled and never enters the closure. A sealed blob's address
+    /// is an input, because the composition reads the ciphertext at it.
     ///
     /// The argument document nix reads carries [`Input`] and, beside it, the
-    /// paths this builder found belmont and the data repo at. Those paths are
-    /// excluded here: the revision below holds belmont's own content and the
-    /// selection hashes hold the data repo's, so two builders with different
-    /// checkouts derive one digest for one host.
+    /// roots this builder found belmont, the data repo and the committed blobs
+    /// at. Those roots are excluded here: the revision below holds belmont's
+    /// own content, the selection hashes hold the data repo's and a blob's
+    /// address holds its own, so two builders with different checkouts derive
+    /// one digest for one host.
     ///
     /// # Errors
     ///
@@ -317,12 +345,13 @@ impl Lock {
         let mut files = Vec::new();
         for selected in declared.selected() {
             let selection = self.selection(host, selected.root, selected.name)?;
-            files.extend(
-                selection
-                    .files
-                    .iter()
-                    .flat_map(|placed| place(placed, selected.carriers)),
-            );
+            for placed in &selection.files {
+                let sealed = placed
+                    .secret
+                    .then(|| self.sealed(host, &placed.src))
+                    .transpose()?;
+                files.extend(place(placed, selected.carriers, sealed));
+            }
         }
 
         let mut taken = BTreeMap::new();
@@ -335,6 +364,26 @@ impl Lock {
             }
         }
         Ok(files)
+    }
+
+    /// Returns the sealed half of `src` as `host` carries it: the blob the
+    /// rewrap committed for this host, and the mode its plaintext lands at.
+    ///
+    /// The one join between a placement and the lock's `[[secrets]]`. A lock
+    /// whose seals cover their audiences answers for every sealed placement
+    /// it holds, and validation checks that first, so what survives here is a
+    /// document naming no `[[secrets]]` block for a file the tree seals.
+    fn sealed(&self, host: &Name, src: &str) -> Result<Sealed> {
+        let secret = self
+            .secrets()
+            .iter()
+            .find(|secret| secret.src == src)
+            .ok_or_else(|| Error::declared(format!("the lock seals no `{src}`")))?;
+        let blob = *secret
+            .sealed
+            .get(host)
+            .ok_or_else(|| Error::declared(format!("`{src}` is not sealed for `{host}`")))?;
+        Ok(Sealed { blob, mode: SEALED })
     }
 
     /// Returns one of a host's selections, as the walk found it.
@@ -356,8 +405,13 @@ fn home(user: &UserName) -> String {
 /// an absolute one once.
 ///
 /// Ownership follows the tree: a home file belongs to its user and a root file
-/// to root. Mode follows what the file is.
-fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
+/// to root. One blob reaches every carrier, each under its own owner, which is
+/// what a `home/` `.secret` under a shared leaf is.
+fn place<'a>(
+    placed: &'a Placement,
+    carriers: &'a [UserName],
+    sealed: Option<Sealed>,
+) -> Vec<File<'a>> {
     match &placed.destination {
         Destination::Home(sub) => carriers
             .iter()
@@ -374,7 +428,7 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
                             mode: OWNED,
                         })
                         .collect(),
-                    secret: placed.secret,
+                    sealed,
                 }
             })
             .collect(),
@@ -391,7 +445,7 @@ fn place<'a>(placed: &'a Placement, carriers: &'a [UserName]) -> Vec<File<'a>> {
                     mode: SYSTEM,
                 })
                 .collect(),
-            secret: placed.secret,
+            sealed,
         }],
     }
 }

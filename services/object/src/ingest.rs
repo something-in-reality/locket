@@ -1,7 +1,6 @@
-//! Ingest: after a build, every store path of a closure enters the blob
-//! store as its NAR and becomes one `PathInfo`, and the sealed blobs the
-//! host's `Deploy` names enter beside them. The metadata channel is the log,
-//! and no registration protocol exists.
+//! Ingest: after a build, every store path of a closure enters the blob store
+//! as its NAR and becomes one `PathInfo`. The metadata channel is the log, and
+//! no registration protocol exists.
 
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
@@ -9,7 +8,6 @@ use std::process::{Command, Stdio};
 use iroh_blobs::api::Error as BlobsError;
 
 use crate::error::{Error, Result};
-use iroh_blobs::Hash;
 use iroh_blobs::api::TempTag;
 use protocol::{PathInfo, StorePath};
 use serde::Deserialize;
@@ -58,23 +56,6 @@ impl Pins {
         }
         Ok(())
     }
-}
-
-/// Ingests one sealed blob, pinned in `pins`, and returns its hash.
-///
-/// A sealed blob carries no narinfo and publishes no `PathInfo` of its own:
-/// the `Deploy` naming its destination is the record, so the pin is what holds
-/// the bytes until that Deploy is on the log.
-///
-/// # Errors
-///
-/// [`Error::Blobs`] when the store does not take the
-/// bytes.
-pub async fn sealed(store: &Store, pins: &mut Pins, bytes: Vec<u8>) -> Result<Hash> {
-    let held = store.blobs.add_bytes(bytes).temp_tag().await?;
-    let blob = held.hash();
-    pins.held.push(held);
-    Ok(blob)
 }
 
 /// Ingests `toplevel`'s closure, pinned in `pins`, and returns the whole

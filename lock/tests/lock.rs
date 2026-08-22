@@ -291,6 +291,33 @@ fn moved_byte_moves_the_digest_of_the_hosts_that_name_it() {
     assert!(before.digest(&name("ghost")).is_err());
 }
 
+// A rotation re-seals, and a re-seal moves the blob's address. The address is
+// how the composition reaches the ciphertext, so a rotated secret is a
+// different closure for every host that carries it and an unchanged one for
+// every host that does not.
+#[test]
+fn rotated_seal_moves_the_digest_of_its_audience() {
+    const SRC: &str = "users/dyl/home/.config/git/credentials.secret";
+
+    let cluster = fixture();
+    let before = author(&cluster);
+    let mut rotated = resolutions(&cluster);
+    rotated
+        .sealed
+        .get_mut(SRC)
+        .expect("the fixture seals it")
+        .insert(name("dev-3"), Hash::new(b"the re-sealed bytes"));
+    let after = Lock::build(&cluster, rotated).expect("build");
+
+    let digest = |lock: &Lock, host: &str| lock.digest(&name(host)).expect("the digest");
+    assert_ne!(digest(&before, "dev-3"), digest(&after, "dev-3"));
+    assert_eq!(
+        digest(&before, "local-server"),
+        digest(&after, "local-server"),
+        "a host that does not carry the secret builds the same closure"
+    );
+}
+
 // compose evaluates from the belmont pin's revision, so a bump moves the whole
 // cluster's digests and the builder rebuilds under the new evaluator.
 #[test]
@@ -372,11 +399,11 @@ fn fixture_states_the_build_input_of_each_host() {
     for (host, digest) in [
         (
             "dev-3",
-            "blake3-813f489708b2c818102590e2b75e1fa819191f173654f07d152846adc0470c0a",
+            "blake3-096ce1985aef09e342442aee03de3a7cd6bcadfa1dbd3d524613c1444329cb2a",
         ),
         (
             "local-server",
-            "blake3-4f965f2c9d65c0858436034a525a2070f41e6835c9bdae375a399ed0feb4cfe4",
+            "blake3-9dc1cedf4b598cdb02c681a031fcdeb9c1bc1f63ab53eb4f23aff2a939528ca0",
         ),
     ] {
         assert_eq!(
@@ -532,6 +559,7 @@ fn spec_is_the_composition() {
     assert_eq!(zshrc["path"], "/home/dyl/.zshrc");
     assert_eq!(zshrc["owner"], "dyl");
     assert_eq!(zshrc["group"], "users");
+    assert_eq!(zshrc.get("blob"), None, "a placed file carries no seal");
 
     let credentials = spec["files"]
         .as_array()
@@ -539,7 +567,12 @@ fn spec_is_the_composition() {
         .iter()
         .find(|f| f["path"] == "/home/dyl/.config/git/credentials")
         .expect("the placed credentials");
-    assert_eq!(credentials["secret"], true);
+    assert_eq!(credentials["mode"], "0600");
+    assert_eq!(
+        credentials["blob"],
+        "blake3-68d423dc5aad8b231d177f22df5677c182a344bd30502266bcc2a063c9ca0b25",
+        "the blob the composition reads the ciphertext at rides the input"
+    );
     assert_eq!(
         credentials["dirs"],
         serde_json::json!([
@@ -585,11 +618,50 @@ fn spec_is_a_value_the_consumer_reads() {
     assert!(spec.packages.contains("zsh"));
     assert_eq!(spec.persist, ["/home/dyl"]);
     assert_eq!(
-        spec.files.iter().filter(|file| file.secret).count(),
+        spec.files
+            .iter()
+            .filter(|file| file.sealed.is_some())
+            .count(),
         2,
         "the host carries both sealed files"
     );
     assert!(lock.spec(&name("ghost")).is_err());
+}
+
+// The composition writes one record per sealed placement: the lock's own
+// rendering with the two keys nix adds, where the plaintext lands and where
+// the ciphertext sits. `protocol::Sealed` is what the daemon reads it back as,
+// so the placement grammar is stated once and a field renamed on either side
+// fails here rather than on a host that cannot open a secret.
+#[test]
+fn sealed_placement_reads_back_as_the_daemon_reads_it() {
+    let lock = author(&fixture());
+    let host = name("dev-3");
+    let spec = lock.spec(&host).expect("the host's spec");
+    let placed = spec
+        .files
+        .iter()
+        .find(|file| file.path == "/var/lib/secrets/token")
+        .expect("the sealed placement");
+
+    let mut record = serde_json::to_value(placed).expect("the lock's rendering");
+    let composed = record.as_object_mut().expect("a record");
+    composed.insert(
+        "opened".into(),
+        format!("/run/belmont-secrets{}", placed.path).into(),
+    );
+    composed.insert("envelope".into(), "/nix/store/aaaa-source".into());
+
+    let sealed: protocol::Sealed = serde_json::from_value(record).expect("the daemon reads it");
+    assert_eq!(sealed.src, placed.src);
+    assert_eq!(sealed.owner, placed.owner);
+    assert_eq!(sealed.group, placed.group);
+    assert_eq!(sealed.mode, 0o600);
+    assert_eq!(
+        sealed.opened,
+        Path::new("/run/belmont-secrets/var/lib/secrets/token")
+    );
+    assert_eq!(sealed.envelope, Path::new("/nix/store/aaaa-source"));
 }
 
 #[test]

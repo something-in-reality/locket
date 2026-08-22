@@ -374,8 +374,6 @@ pub struct Deploy {
     pub store_path: StorePath,
     /// The components this host runs.
     pub apps: Vec<App>,
-    /// The sealed blobs this host opens, and where each one lands.
-    pub secrets: Vec<Secret>,
     /// Where the cluster's services are, when this Deploy names them.
     pub topology: Option<Topology>,
 }
@@ -390,11 +388,6 @@ impl TryFrom<wire::Deploy> for Deploy {
             digest: Hash::try_from(deploy.digest.as_slice())?,
             store_path: deploy.store_path.parse()?,
             apps: deploy.apps.into_iter().map(App::from).collect(),
-            secrets: deploy
-                .secrets
-                .into_iter()
-                .map(Secret::try_from)
-                .collect::<Result<_>>()?,
             topology: deploy.topology.map(Topology::try_from).transpose()?,
         })
     }
@@ -408,7 +401,6 @@ impl From<&Deploy> for wire::Deploy {
             digest: deploy.digest.as_bytes().to_vec(),
             store_path: deploy.store_path.to_string(),
             apps: deploy.apps.iter().map(wire::App::from).collect(),
-            secrets: deploy.secrets.iter().map(wire::Secret::from).collect(),
             topology: deploy.topology.as_ref().map(wire::Topology::from),
         }
     }
@@ -437,35 +429,6 @@ impl From<&App> for wire::App {
         wire::App {
             name: app.name.clone(),
             path: app.path.clone(),
-        }
-    }
-}
-
-/// One sealed blob a host opens, and where the plaintext lands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Secret {
-    /// Where the opened bytes land on the host.
-    pub path: String,
-    /// The blob the sealed bytes live in.
-    pub blob: Hash,
-}
-
-impl TryFrom<wire::Secret> for Secret {
-    type Error = Error;
-
-    fn try_from(secret: wire::Secret) -> Result<Self> {
-        Ok(Secret {
-            path: secret.path,
-            blob: Hash::try_from(secret.blob.as_slice())?,
-        })
-    }
-}
-
-impl From<&Secret> for wire::Secret {
-    fn from(secret: &Secret) -> Self {
-        wire::Secret {
-            path: secret.path.clone(),
-            blob: secret.blob.as_bytes().to_vec(),
         }
     }
 }
@@ -855,10 +818,6 @@ mod tests {
                 name: "hello".into(),
                 path: "/nix/store/0-hello".into(),
             }],
-            secrets: vec![Secret {
-                path: "/etc/token".into(),
-                blob: Hash::from([0xbb; 32]),
-            }],
             topology: Some(Topology {
                 log: vec![endpoint(1)],
                 object: vec![endpoint(2), endpoint(3)],
@@ -1089,7 +1048,6 @@ mod tests {
             digest: vec![0xcd; 2],
             store_path: "/nix/store/0-toplevel".into(),
             apps: vec![],
-            secrets: vec![],
             topology: Some(wire::Topology {
                 log: vec![vec![0xab; 32]],
                 object: vec![],
@@ -1181,7 +1139,6 @@ mod tests {
             digest: Hash::from([0xaa; 32]),
             store_path: store_path("toplevel"),
             apps: Vec::new(),
-            secrets: Vec::new(),
             topology: None,
         };
         let mut expected = Vec::new();

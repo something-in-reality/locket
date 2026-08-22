@@ -1,8 +1,9 @@
 //! What a host's units spell: the agreement between the nix that renders a
 //! host (`belmont-nixos/nix`, `services/log/nix`) and the programs those units
 //! start: the loopback sockets one program binds and another dials, the name
-//! systemd hands the boot credential under ([`crate::CREDENTIAL`]), and the
-//! environment the broker's account travels in.
+//! systemd hands the boot credential under ([`crate::CREDENTIAL`]), the
+//! environment the broker's account travels in, and the document a generation
+//! carries its sealed placements in ([`crate::Sealed`]).
 //! [`Machine::declared`] is the one declaration, `protocol/machine.json` is
 //! what it renders, and each module reads that document.
 
@@ -41,6 +42,17 @@ pub struct Machine {
     /// firewall can name it.
     #[serde(rename = "mesh-port")]
     pub mesh_port: u16,
+    /// Where a generation carries its sealed placements, relative to its
+    /// toplevel.
+    ///
+    /// The composition writes it into the closure and the daemon reads it out
+    /// of the generation the host is running, so a rotation reaches a host as
+    /// an ordinary deploy and nothing asks the log for a secret. The daemon's
+    /// unit names the document as a restart trigger, so a generation whose
+    /// sealed placements moved reopens them and one whose did not does
+    /// nothing. Every closure belmont composes carries the document; a generic
+    /// system's is empty.
+    pub sealed: &'static str,
 }
 
 impl Machine {
@@ -62,6 +74,7 @@ impl Machine {
             credential: CREDENTIAL,
             log: "127.0.0.1:8012",
             mesh_port: 8012,
+            sealed: "belmont-sealed.json",
         }
     }
 }
