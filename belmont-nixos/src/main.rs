@@ -9,6 +9,7 @@ mod converge;
 mod genesis;
 mod log;
 mod retry;
+mod secrets;
 mod switch;
 
 use std::io::IsTerminal;
@@ -22,7 +23,8 @@ use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel>";
+const USAGE: &str =
+    "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel> | belmont-nixos open";
 
 /// What an operator does about a boot credential that did not read, printed
 /// by [`noted`] below the failure.
@@ -122,10 +124,23 @@ fn main() -> Result<()> {
             (Some(toplevel), None) => switch::apply(&StorePath::try_from(Path::new(&toplevel))?),
             _ => bail!(USAGE),
         },
+        // The daemon unit's own `ExecStartPre=`: the running generation's
+        // sealed placements, opened before anything this host serves starts.
+        Some(verb) if verb == "open" && args.next().is_none() => secrets::open(&credential()?.seed),
         Some(path) if args.next().is_none() => daemon(Config::load(Path::new(&path))?),
         None => daemon(Config::default()),
         Some(_) => bail!(USAGE),
     }
+}
+
+/// Reads this host's boot credential, with the remedy an operator acts on.
+///
+/// Two entries take it: the daemon derives its endpoint from the seed, and the
+/// open derives the key the generation's secrets were sealed under.
+fn credential() -> Result<Credential> {
+    Credential::from_boot()
+        .context("reading this host's boot credential")
+        .map_err(|error| noted(&error, CREDENTIAL_REMEDY))
 }
 
 /// Runs the daemon: credential, genesis, then the runtime.
@@ -136,10 +151,8 @@ fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once and the keys minted from its seed,
     // this startup and every other. The seed derives both halves of what this
     // host is: the endpoint key the mesh dials, and the symmetric key the
-    // blobs rewrapped to this host were sealed under.
-    let credential = Credential::from_boot()
-        .context("reading this host's boot credential")
-        .map_err(|error| noted(&error, CREDENTIAL_REMEDY))?;
+    // blobs sealed to this host open under.
+    let credential = credential()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
     // before anything asks for the log. On a log host the broker is inside

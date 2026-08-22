@@ -340,7 +340,6 @@ mod tests {
             digest: digest(n),
             store_path: toplevel(n),
             apps: vec![],
-            secrets: vec![],
             topology: None,
         }
     }

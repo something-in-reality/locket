@@ -52,7 +52,10 @@ proc = { path = "proc" }
 protocol = { path = "protocol" }
 secrets = { path = "secrets" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `raw_value` carries a rendered document through a second serialization
+# without re-serializing it, which is how the composition nests exactly the
+# bytes `lock::Lock::digest` hashed.
+serde_json = { version = "1", features = ["raw_value"] }
 toml = "1.1.4"
 anyhow = "1"
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
@@ -85,6 +88,10 @@ tempfile = "3"
 # Two things std cannot express: the effective uid, and a signal other than
 # the SIGKILL behind `Child::kill`.
 libc = "0.2"
+# The passwd and group lookups std has none of: a placement states its owner by
+# name and `std::os::unix::fs::chown` takes ids. Default features off drops the
+# caching, logging and mock layers this uses none of.
+uzers = { version = "0.12", default-features = false }
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
 iroh-blobs = "0.103"

@@ -1,7 +1,8 @@
 //! The wire: every format two belmont programs must agree on, and the domain
 //! values those formats carry. The log's three messages, the credential a host
-//! boots with, the disk layout, and the names and addresses a host's units
-//! spell. One crate owns them all, so a second copy has nowhere to live.
+//! boots with, the disk layout, the names and addresses a host's units spell,
+//! and the sealed placements a generation carries. One crate owns them all, so
+//! a second copy has nowhere to live.
 //!
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
 //! build time. Field numbers are never reused; the schema files state the
@@ -43,6 +44,7 @@ mod machine;
 mod message;
 mod pool;
 mod rev;
+mod sealed;
 mod store;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
@@ -67,9 +69,10 @@ pub use hash::Hash;
 pub use layout::{Format, Label, Layout, Partition};
 pub use machine::Machine;
 pub use message::{
-    App, Build, Deploy, Event, Head, Line, Output, PathInfo, Payload, Refusal, Secret, Status,
-    Stream, Topic, Topology, build, content_type, message_name, output, status,
+    App, Build, Deploy, Event, Head, Line, Output, PathInfo, Payload, Refusal, Status, Stream,
+    Topic, Topology, build, content_type, message_name, output, status,
 };
 pub use pool::Pool;
 pub use rev::Rev;
+pub use sealed::Sealed;
 pub use store::{Digest, STORE_DIR, StorePath};

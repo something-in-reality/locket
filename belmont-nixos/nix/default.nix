@@ -36,7 +36,8 @@
 let
   # The names and addresses this host's units spell: protocol/machine.json is
   # what protocol::Machine renders, and a pinning test holds the two together,
-  # so a unit here and the program it starts cannot drift apart.
+  # so a unit here and the program it starts cannot drift apart. It also names
+  # the document a generation carries its sealed placements in.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob reaches the daemon's config exactly
   # where the composer selected the object module (services/object/nix), and
@@ -67,9 +68,19 @@ let
     };
   };
   configFile = (pkgs.formats.toml { }).generate "belmont-nixos.toml" settings;
+
+  # The sealed placements this generation carries, laid in the toplevel under
+  # the name protocol::Machine declares. The daemon reads them out of the
+  # running generation rather than out of its own config, so a rotation is an
+  # ordinary deploy; the blobs are in the closure because the document names
+  # them. Every closure carries the document, empty where a system has no
+  # placements, so the read has one case.
+  sealed = pkgs.writeText machine.sealed (builtins.toJSON config.belmont.sealed);
 in
 {
   config = {
+    system.systemBuilderCommands = "ln -s ${sealed} $out/${machine.sealed}";
+
     # The mesh's two UDP ports: the daemon's fixed QUIC socket, and mDNS
     # discovery on the number IANA gives it. Every protocol uses these;
     # everything else stays closed.
@@ -105,7 +116,17 @@ in
         config.nix.package
         config.systemd.package
       ];
+      # The sealed placements the running generation carries, so the daemon
+      # restarts — and the plaintext is rewritten — exactly when they move.
+      # This is what makes a rotation reach the disk: a generation whose only
+      # change is a re-sealed blob leaves every other unit alone.
+      restartTriggers = [ sealed ];
       serviceConfig = {
+        # tmpfs is empty at every boot and a rotation moves the bytes, so the
+        # secrets are opened before the daemon serves anything. `ExecStartPre=`
+        # completes before the unit counts as started, so a unit that consumes
+        # a secret needs only `After=belmont-nixos.service`.
+        ExecStartPre = "${pkgs.belmont-nixos}/bin/belmont-nixos open";
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos ${configFile}";
         # The builder task's out-links live here (`builder::STATE`), each a
         # gc root holding a just-built closure through the window between the

@@ -14,6 +14,7 @@
         "src": "settings/tuning/root/etc/issue"
       },
       {
+        "blob": "blake3-05c4f7f7853a115779c452290af7447ab34ba5f4cb6846fc9061070b33a862af",
         "dirs": [
           {
             "mode": "0755",
@@ -25,9 +26,9 @@
           }
         ],
         "group": "root",
+        "mode": "0600",
         "owner": "root",
         "path": "/var/lib/secrets/token",
-        "secret": true,
         "src": "settings/tuning/root/var/lib/secrets/token.secret"
       },
       {
@@ -47,6 +48,7 @@
         "src": "users/dyl/home/.config/git/config"
       },
       {
+        "blob": "blake3-68d423dc5aad8b231d177f22df5677c182a344bd30502266bcc2a063c9ca0b25",
         "dirs": [
           {
             "mode": "0700",
@@ -58,9 +60,9 @@
           }
         ],
         "group": "users",
+        "mode": "0600",
         "owner": "dyl",
         "path": "/home/dyl/.config/git/credentials",
-        "secret": true,
         "src": "users/dyl/home/.config/git/credentials.secret"
       }
     ],

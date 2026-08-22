@@ -364,7 +364,6 @@ mod tests {
             digest: Hash::from([host; 32]),
             store_path: path(rev, "toplevel"),
             apps: vec![],
-            secrets: vec![],
             topology: None,
         }
         .into()

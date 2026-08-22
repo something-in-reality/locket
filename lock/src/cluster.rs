@@ -119,13 +119,22 @@ impl Cluster {
         self.dir.join(LOCK)
     }
 
-    /// Returns where the cluster commits a sealed blob: `<dir>/secrets/<hash>`.
+    /// Returns where the cluster commits its sealed blobs: `<dir>/secrets`.
     ///
-    /// The one spelling of the layout the lock's hashes address: a verb that
-    /// seals writes here, and [`Cluster::sealed`] reads.
+    /// The one spelling of the layout the lock's hashes address. A verb that
+    /// seals writes below it, [`Cluster::sealed`] reads below it, and the
+    /// composition is handed it so nix reads each blob at the address the
+    /// build input names.
+    #[must_use]
+    pub fn secrets(&self) -> PathBuf {
+        self.dir.join(SECRETS)
+    }
+
+    /// Returns where the cluster commits one sealed blob:
+    /// `<dir>/secrets/<hash>`.
     #[must_use]
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
-        self.dir.join(SECRETS).join(hash.to_string())
+        self.secrets().join(hash.to_string())
     }
 
     /// Returns the cluster's committed lock, verified.
@@ -188,39 +197,6 @@ impl Cluster {
             });
         }
         Ok(bytes)
-    }
-
-    /// Returns every sealed blob `host` carries: where each lands, and the
-    /// bytes committed for it.
-    ///
-    /// The one join between a host's spec, the lock's `[[secrets]]` and the
-    /// blobs on disk. Placement decides the audience, so a host's own spec is
-    /// the whole of what it is sealed. Against a lock [`Cluster::lock`]
-    /// verified, neither refusal below can fire: the walk derives
-    /// `[[secrets]]` from the same placements the spec renders, and validation
-    /// holds every seal to its audience exactly.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Declared`] when the lock seals no such file, or seals it for
-    /// other hosts, and whatever [`Cluster::sealed`] refuses with.
-    pub fn sealed_for(&self, lock: &Lock, host: &Name) -> Result<Vec<(String, Vec<u8>)>> {
-        let spec = lock.spec(host)?;
-        spec.files
-            .iter()
-            .filter(|file| file.secret)
-            .map(|file| {
-                let sealed = lock
-                    .secrets()
-                    .iter()
-                    .find(|secret| secret.src == file.src)
-                    .ok_or_else(|| Error::declared(format!("the lock seals no `{}`", file.src)))?;
-                let hash = *sealed.sealed.get(host).ok_or_else(|| {
-                    Error::declared(format!("`{}` is not sealed for `{host}`", file.src))
-                })?;
-                Ok((file.path.clone(), self.sealed(hash)?))
-            })
-            .collect()
     }
 
     /// Returns the hosts a tree-relative `src` is placed on.

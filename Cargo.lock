@@ -496,6 +496,7 @@ dependencies = [
  "anyhow",
  "belmont-log",
  "builder",
+ "fs-err",
  "identity",
  "iroh",
  "libc",
@@ -503,6 +504,7 @@ dependencies = [
  "mesh",
  "object",
  "protocol",
+ "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -510,6 +512,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uzers",
  "zeroize",
 ]
 
@@ -6316,7 +6319,6 @@ version = "0.25.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
- "fs-err",
  "identity",
  "lock",
  "protocol",
@@ -7425,6 +7427,15 @@ dependencies = [
  "sha1_smol",
  "wasm-bindgen",
  "zerocopy",
+]
+
+[[package]]
+name = "uzers"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b8275fb1afee25b4111d2dc8b5c505dbbc4afd0b990cb96deb2d88bff8be18d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

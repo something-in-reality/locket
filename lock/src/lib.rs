@@ -306,15 +306,30 @@ impl Lock {
 
     /// Holds the relations the grammar cannot state.
     ///
-    /// A service names a host the lock holds, a selection a host names is
-    /// walked, `sealed` covers a secret's audience exactly, and every host
+    /// A service names a host the lock holds, `sealed` covers a secret's
+    /// audience exactly, a selection a host names is walked, and every host
     /// composes.
+    ///
+    /// The seals are held before the compositions, because a composition
+    /// reads a placement's seal: a lock whose seals cover their audiences
+    /// answers for every sealed placement it holds, so that refusal is the one
+    /// an operator sees.
     fn validate(&self) -> Result<()> {
         if self.version != VERSION {
             return Err(Error::declared(format!(
                 "expected cluster.lock version {VERSION}, found version {}",
                 self.version
             )));
+        }
+        for secret in &self.secrets {
+            if !secret.sealed.keys().eq(&secret.audience) {
+                return Err(Error::declared(format!(
+                    "expected `{}` sealed for [{}], found [{}]",
+                    secret.src,
+                    names(&secret.audience),
+                    names(secret.sealed.keys())
+                )));
+            }
         }
         for (service, hosts) in self.services.declared() {
             for host in hosts {
@@ -336,18 +351,9 @@ impl Lock {
                 }
             }
             // A lock that cannot be composed is not one: the placements every
-            // host resolves are what hold a destination to one source.
+            // host resolves are what hold a destination to one source, and a
+            // sealed one to the blob its ciphertext is committed under.
             self.placed(name, host)?;
-        }
-        for secret in &self.secrets {
-            if !secret.sealed.keys().eq(&secret.audience) {
-                return Err(Error::declared(format!(
-                    "expected `{}` sealed for [{}], found [{}]",
-                    secret.src,
-                    names(secret.sealed.keys()),
-                    names(&secret.audience)
-                )));
-            }
         }
         Ok(())
     }

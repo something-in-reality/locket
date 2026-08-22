@@ -1,5 +1,4 @@
-//! The crate's one refusal: a blob this key and source do not open, and a
-//! cache that does not read or write.
+//! The crate's one refusal: a blob this key and source do not open.
 
 /// The result of a `secrets` verb.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -14,7 +13,4 @@ pub enum Error {
     /// truncated blob and a tampered blob are one refusal.
     #[error("expected a blob sealed to this seed and source, found one that does not open")]
     Open,
-    /// The cache did not read or write.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
 }

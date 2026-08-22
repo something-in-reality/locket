@@ -79,7 +79,6 @@ fn deploy(host: u8, store_path: &StorePath) -> Event {
         digest: protocol::Hash::from([host; 32]),
         store_path: store_path.clone(),
         apps: vec![],
-        secrets: vec![],
         topology: None,
     }
     .into()

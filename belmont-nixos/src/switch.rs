@@ -53,6 +53,11 @@ const NOT_FOUND: &str = "not-found";
 ///
 /// The argument is a parsed store path, so the binary this runs is one nix's
 /// own grammar names and the path it comes from cannot be anything else.
+///
+/// The generation's secrets are not opened here. Activation restarts this
+/// host's daemon whenever the sealed placements move, and the daemon opens
+/// them as it starts, which is also what a boot into an unchanged generation
+/// needs ([`crate::secrets`]).
 pub(crate) fn apply(toplevel: &StorePath) -> Result<()> {
     let toplevel = PathBuf::from(toplevel);
     realise(&toplevel)?;
