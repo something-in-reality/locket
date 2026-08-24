@@ -33,6 +33,7 @@ use crate::error::Result;
 /// two are values a caller publishes. The pin is the invariant, so it is
 /// private and released by dropping the whole.
 #[derive(Debug)]
+#[must_use = "a dropped pin releases the closure's blobs to the next sweep"]
 pub struct Closure {
     /// The hash sequence over the closure's member blobs, in the order
     /// `nix path-info --recursive` answers: the whole closure's address.
@@ -79,6 +80,7 @@ impl Closure {
 /// The address is a public field and the pin is not: the address is a value a
 /// caller publishes, the pin is the invariant.
 #[derive(Debug)]
+#[must_use = "a dropped pin releases the bytes to the next sweep"]
 pub struct Blob {
     /// Where the bytes sit, content-addressed.
     pub hash: Hash,

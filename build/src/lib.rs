@@ -25,7 +25,6 @@
 //! # }
 //! ```
 
-mod embedded;
 mod error;
 mod image;
 mod nix;
@@ -40,7 +39,6 @@ use protocol::StorePath;
 /// How a build runs: the boundary's own knobs, since a build is one
 /// `nix build`.
 pub use belmont_nix::Options;
-pub use embedded::Embedded;
 pub use error::{Error, Result};
 pub use image::{Image, Parts, Uki};
 pub use nixos::{Closure, Nixos};
@@ -64,23 +62,21 @@ pub trait Build {
 /// declaration.
 ///
 /// Every host a lock declares is a `[nixos.hosts]` entry, so every host of a
-/// pass composes a closure and [`Category::Embedded`] is the reserved arm a
-/// lock reaches once its grammar declares embedded hosts. A subject reaches its
-/// category by construction rather than by a caller choosing one.
+/// pass composes a closure. A subject reaches its category by construction
+/// rather than by a caller choosing one, and a category enters this set when
+/// the lock's grammar declares hosts that reach it.
 #[derive(Debug, Clone, Copy)]
 pub enum Category {
     /// A host declared under `[nixos.hosts]`, built into a closure.
     Nixos,
-    /// A host declared under `[embedded]`, which composes no closure.
-    Embedded,
 }
 
 impl Category {
     /// Returns the category `lock` declares `host` under.
     ///
-    /// A name the lock does not declare is refused as one: the grammar has no
-    /// embedded category yet, so a typo'd or retired host would otherwise be
-    /// refused as a kind of host the declaration cannot express.
+    /// A name the lock does not declare is refused by that name, because every
+    /// host a lock holds is a `[nixos.hosts]` entry and an unknown name is a
+    /// typo or a retired host.
     ///
     /// # Errors
     ///
@@ -105,7 +101,6 @@ impl Build for Category {
     ) -> Result<StorePath> {
         match self {
             Category::Nixos => Nixos.build(lock, cluster, host, options).await,
-            Category::Embedded => Embedded.build(lock, cluster, host, options).await,
         }
     }
 }
@@ -114,9 +109,8 @@ impl Build for Category {
 mod tests {
     use super::*;
 
-    // The category is the lock's declaration read back. A name it does not
-    // declare is refused by that name, never as a category the grammar has no
-    // table for.
+    // The category is the lock's declaration read back, and a name it does not
+    // declare is refused by that name.
     #[test]
     fn host_the_lock_does_not_declare_is_refused_by_name() {
         let cluster = fixture::cluster();

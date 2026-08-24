@@ -165,7 +165,7 @@ fn committed_seals_are_the_pipelines() {
     for (src, blobs) in rewrapped(&cluster) {
         for (host, blob) in blobs {
             let bytes = cluster
-                .sealed(blob.hash())
+                .read_sealed(blob.hash())
                 .unwrap_or_else(|e| panic!("{src} for {host}: {e}"));
             assert_eq!(bytes, blob.as_bytes(), "{src} for {host}");
         }

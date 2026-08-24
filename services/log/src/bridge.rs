@@ -3,16 +3,19 @@
 //! as the broker's unit-local [`Account`]. The only place the broker's wire
 //! touches loopback; everywhere else it crosses the mesh.
 //!
-//! The front reads no member set of its own. A connection reaching it is one
-//! the host's mesh endpoint already admitted against the cluster's membership,
-//! which is a rule on the endpoint rather than on any one ALPN. What this
-//! front bounds is what a connection costs the broker: the carries run inside
-//! the future iroh drives, so the router's shutdown reaches them; a connection
-//! runs at most [`STREAMS`] of them at once; and a stream that says nothing
-//! inside [`OPENING`] is dropped before it ever reaches the broker. The pipe
-//! carries bytes it does not read, so no client's rights are narrowed by
-//! topic; topic-level rights arrive when the log front is re-cut to speak
-//! belmont's own wire.
+//! The front reads no member set of its own. The host's mesh endpoint decides
+//! admission, as a rule on the endpoint rather than on any one ALPN: it holds a
+//! connection to the cluster's membership once a fold has produced a topology,
+//! and admits every peer until one has, so the bootstrap window reaches this
+//! front too. Admission is the whole of the boundary. The pipe carries bytes it
+//! does not read and logs them in under the broker's root [`Account`], so an
+//! admitted peer holds the broker's administrative surface, creating users and
+//! deleting streams included; per-topic rights arrive when the log front is
+//! re-cut to speak belmont's own wire. What this front bounds is what a
+//! connection costs the broker: the carries run inside the future iroh drives,
+//! so the router's shutdown reaches them; a connection runs at most
+//! [`STREAMS`] of them at once; and a stream that says nothing inside
+//! [`OPENING`] is dropped before it ever reaches the broker.
 
 use std::net::SocketAddr;
 use std::time::Duration;

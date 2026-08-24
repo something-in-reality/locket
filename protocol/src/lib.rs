@@ -75,4 +75,4 @@ pub use message::{
 pub use pool::Pool;
 pub use rev::Rev;
 pub use sealed::Sealed;
-pub use store::{Digest, STORE_DIR, StorePath};
+pub use store::{BaseName, Digest, STORE_DIR, StorePath};

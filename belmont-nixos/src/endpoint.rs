@@ -57,8 +57,9 @@ impl Membership {
 
 impl EndpointHooks for Membership {
     async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
-        // The lock governs who reaches this host. Whom this host dials is its
-        // own decision, derived from the same fold one file over.
+        // The rule is inbound. A connection this host opened is one it dialled
+        // at an address the newest `Deploy` carried, and any publisher writes
+        // that record.
         if connection.side() == Side::Client {
             return AfterHandshakeOutcome::Accept;
         }

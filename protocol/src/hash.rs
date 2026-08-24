@@ -13,8 +13,11 @@ use crate::error::{Error, Result};
 /// that carries it.
 const PREFIX: &str = "blake3-";
 
-/// A content hash: the algorithm and its digest. `blake3-` and 64 hex
-/// characters as the lock writes it, the 32 bytes themselves once parsed.
+/// A content hash: the algorithm and its digest. `blake3-` and 64 lowercase
+/// hex characters as the lock writes it, the 32 bytes themselves once parsed.
+///
+/// One text per value: an uppercase digest is refused where it is written
+/// rather than parsed into a value that renders as another text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hash([u8; 32]);
@@ -77,13 +80,15 @@ impl FromStr for Hash {
 
     /// # Errors
     ///
-    /// [`Error::Value`] when the text is not `blake3-` and 64 hex characters.
+    /// [`Error::Value`] when the text is not `blake3-` and 64 lowercase hex
+    /// characters.
     fn from_str(text: &str) -> Result<Self> {
         let mut bytes = [0u8; 32];
         let digest = text.strip_prefix(PREFIX).unwrap_or_default();
-        if hex::decode_to_slice(digest, &mut bytes).is_err() {
+        let lowercase = !digest.bytes().any(|b| b.is_ascii_uppercase());
+        if !lowercase || hex::decode_to_slice(digest, &mut bytes).is_err() {
             return Err(Error::Value {
-                expected: "`blake3-` and 64 hex characters",
+                expected: "`blake3-` and 64 lowercase hex characters",
                 found: text.to_owned(),
             });
         }
@@ -96,7 +101,8 @@ impl TryFrom<String> for Hash {
 
     /// # Errors
     ///
-    /// [`Error::Value`] when the text is not `blake3-` and 64 hex characters.
+    /// [`Error::Value`] when the text is not `blake3-` and 64 lowercase hex
+    /// characters.
     fn try_from(text: String) -> Result<Self> {
         text.parse()
     }
@@ -155,5 +161,16 @@ mod tests {
         for bad in ["blake3-ab", &format!("sha256-{digest}"), "", &digest] {
             assert!(bad.parse::<Hash>().is_err(), "{bad}");
         }
+    }
+
+    // One text per value: the uppercase spelling of a digest names the same
+    // bytes and is not the spelling this crate writes, so it never parses.
+    #[test]
+    fn hash_is_written_in_lowercase_hex_alone() {
+        let digest = "ab".repeat(32);
+        let uppercase = format!("{PREFIX}{}", digest.to_uppercase());
+        let err = uppercase.parse::<Hash>().expect_err(&uppercase).to_string();
+        assert!(err.contains("64 lowercase hex characters"), "{err}");
+        assert!(format!("BLAKE3-{digest}").parse::<Hash>().is_err());
     }
 }

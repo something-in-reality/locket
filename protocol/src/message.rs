@@ -565,7 +565,11 @@ impl From<&PathInfo> for wire::PathInfo {
             store_hash: info.store_hash().to_string(),
             nar_hash: info.nar_hash.clone(),
             nar_size: info.nar_size,
-            references: info.references.iter().map(StorePath::base_name).collect(),
+            references: info
+                .references
+                .iter()
+                .map(|path| path.base_name().to_string())
+                .collect(),
             signatures: info.signatures.clone(),
             ca: info.ca.clone(),
             blob: info.blob.as_bytes().to_vec(),

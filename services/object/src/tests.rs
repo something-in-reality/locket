@@ -868,10 +868,16 @@ async fn a_push_onto_the_object_wire_is_refused_and_writes_nothing() {
         .unwrap();
     let (ep_peer, _lookup_peer) = endpoint().await;
 
+    // The push runs on a clone, so this scope holds the connection open past
+    // the call: what ends the import is the provider refusing it, not the last
+    // handle dropping and closing the connection under a transfer still going.
     let connection = ep_peer.connect(to.clone(), crate::ALPN).await.unwrap();
     peer.blobs
         .remote()
-        .execute_push(connection, PushRequest::from(GetRequest::blob(theirs.hash)))
+        .execute_push(
+            connection.clone(),
+            PushRequest::from(GetRequest::blob(theirs.hash)),
+        )
         .await
         .ok();
     tokio::time::sleep(Duration::from_secs(1)).await;
