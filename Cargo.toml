@@ -64,6 +64,10 @@ thiserror = "2"
 # `std::fs` drops the path from `io::Error`; this folds it back in at the
 # source, which is what a refusal has to name.
 fs-err = "3"
+# The daemon's report to systemd: `WATCHDOG=1` on the manager's own socket,
+# which is the whole of what `WatchdogSec=` needs and the whole of what this
+# does. No libsystemd.
+sd-notify = "0.5"
 sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"

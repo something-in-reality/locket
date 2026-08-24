@@ -262,6 +262,34 @@ mod tests {
         host.router.shutdown().await.expect("the router shuts down");
     }
 
+    // Removal is the only revocation the design has, so the refusal direction
+    // is read at the moment of use exactly as the admission direction is: a
+    // host the lock no longer names stops reaching this one on the Deploy that
+    // carries the smaller member set, without a reboot and without a rebuild.
+    #[tokio::test]
+    async fn a_newer_topology_refuses_a_host_the_older_one_admitted() {
+        let leaving = peer().await;
+        let staying = peer().await;
+        let host = host(Some(vec![leaving.id(), staying.id()])).await;
+        assert_eq!(reaches(&leaving, &host.endpoint).await, Ok(b"!".to_vec()));
+
+        host.topology
+            .send(Some(Topology {
+                member: vec![staying.id()],
+                ..Topology::default()
+            }))
+            .expect("the endpoint holds the watch");
+        let refused = reaches(&leaving, &host.endpoint)
+            .await
+            .expect_err("the lock no longer names this peer");
+        assert!(
+            refused.contains("does not name this endpoint"),
+            "a refusal names itself: {refused}"
+        );
+        assert_eq!(reaches(&staying, &host.endpoint).await, Ok(b"!".to_vec()));
+        host.router.shutdown().await.expect("the router shuts down");
+    }
+
     // The rule is on connections this host accepts. A dial it makes is its own
     // decision, derived from the same fold, and a membership that has not
     // caught up must not stop it reaching the log.

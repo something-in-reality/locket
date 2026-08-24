@@ -29,13 +29,6 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// again shortly after.
 const LISTING: Duration = Duration::from_secs(20);
 
-/// How long a prefetch waits for nix.
-///
-/// The fetcher clones the repository and content-addresses the tree, so the
-/// bound is generous; what it refuses is a git server that accepted and stopped
-/// answering, which would otherwise hold the caller forever.
-const PREFETCH: Duration = Duration::from_mins(10);
-
 /// The agent belmont identifies itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
 
@@ -129,17 +122,15 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// [`Error::Remote`] when the fetcher does not answer inside its
-    /// deadline, [`Error::Nix`] when it does not run or refuses the revision,
-    /// and whatever [`Cluster::all`] refuses with over the fetched tree.
+    /// [`Error::Nix`] when the fetcher does not run, refuses the revision or
+    /// is still fetching at the deadline the verb states, and whatever
+    /// [`Cluster::all`] refuses with over the fetched tree.
     pub async fn fetch(&self, rev: &Rev) -> Result<Vec<Cluster>> {
         let flake = FlakeRef::git(&self.url).pinned(rev)?;
-        let tree = tokio::time::timeout(PREFETCH, belmont_nix::prefetch(&flake))
-            .await
-            .map_err(|_| Error::Remote {
-                url: self.url.clone(),
-                source: format!("the fetcher did not finish within {PREFETCH:?}").into(),
-            })??;
+        // The bound is the prefetch verb's own, at the subprocess edge that
+        // owns the child: a second one here would be the same deadline spelled
+        // twice.
+        let tree = belmont_nix::prefetch(&flake).await?;
         Cluster::all(&PathBuf::from(&tree))
     }
 }

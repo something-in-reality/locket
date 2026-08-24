@@ -5,5 +5,6 @@
   "credential": "belmont",
   "log": "127.0.0.1:8012",
   "mesh-port": 8012,
-  "sealed": "belmont-sealed.json"
+  "sealed": "belmont-sealed.json",
+  "watchdog-seconds": 900
 }

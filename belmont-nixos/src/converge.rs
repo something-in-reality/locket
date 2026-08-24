@@ -11,13 +11,13 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use belmont_log::{Fold, Latest, Log, Position, Record};
+use belmont_log::{Dial, Fold, Latest, Log, Position, Record};
 use identity::EndpointId;
 use protocol::{Deploy, Event, Hash, Status, Topology, status::Outcome};
 use tracing::{info, warn};
 
-use crate::log::LogDialer;
 use crate::switch::{Switch, SwitchStatus};
+use crate::watchdog;
 
 /// The pace: how often a pass runs with nothing landing.
 ///
@@ -27,15 +27,45 @@ use crate::switch::{Switch, SwitchStatus};
 /// leaves.
 const TICK: Duration = Duration::from_mins(5);
 
-/// The wait before a failed switch is attempted again, measured from the
-/// moment this host's fold first read the failure record.
-///
-/// The pace's own value: a failed switch is attempted again no sooner than a
-/// paced wake reaches it, rather than on whichever wake ran the pass.
-const RETRY: Duration = TICK;
+/// The unit's `WatchdogSec=` bounds how long this daemon may go without
+/// reporting itself alive, and every step of this loop reports
+/// ([`crate::watchdog`]). The bound has to outlast the pace with room for a
+/// round the log did not answer, which is the backoff between two dials.
+const _: () = assert!(
+    TICK.as_secs() * 3 <= protocol::Machine::declared().watchdog_seconds,
+    "the daemon unit's watchdog is shorter than three converge ticks"
+);
 
 /// The state the fold writes and the passes beside it read.
 type Shared = Arc<RwLock<State>>;
+
+/// What woke a pass.
+///
+/// A failed switch is attempted again on a paced wake alone, which is the pace
+/// itself holding the retry off: nothing reconstructs from a clock which wake
+/// this was, and a busy log cannot drive an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// This host's fold read a record.
+    Record,
+    /// [`TICK`] passed with none.
+    Paced,
+}
+
+/// What ended a pass.
+///
+/// The machine is re-observed on every pass and the log is not: a systemctl
+/// that refuses costs this pass, because the next one reads the disk and the
+/// units again, and a log that refuses costs the round, which re-derives from
+/// a fresh replay. It is the line the builder draws between a fetch that
+/// blipped and a record the log would not take.
+#[derive(Debug)]
+enum Failure {
+    /// The machine did not answer.
+    Machine(anyhow::Error),
+    /// The log did not take a record.
+    Log(anyhow::Error),
+}
 
 /// This reader's name at the broker.
 ///
@@ -146,15 +176,6 @@ impl State {
             .get()
             .is_some_and(|said| said.digest == *digest && said.outcome == outcome)
     }
-
-    /// Returns whether a failed switch is due another attempt.
-    ///
-    /// Measured on this host's own monotonic clock from the moment its fold
-    /// first read the newest Status, which in the branch that reads it is the
-    /// failure itself.
-    fn retry(&self) -> bool {
-        self.status.elapsed().is_none_or(|since| since >= RETRY)
-    }
 }
 
 /// Returns the daemon's one read of the log: this host's own Deploys, its own
@@ -169,12 +190,12 @@ fn reduce(state: Shared) -> Fold<Shared> {
 
 /// Converges forever: dial, fold, and a pass per wake beside it.
 pub(crate) async fn run<S: Switch>(
-    dialer: Arc<LogDialer>,
+    dialer: Arc<dyn Dial>,
     switch: S,
     addresses: TopologyWatch,
 ) -> Infallible {
     belmont_log::rounds(&*dialer, "converge", |deploys| {
-        round(&dialer, &switch, &addresses, deploys)
+        round(&*dialer, &switch, &addresses, deploys)
     })
     .await
 }
@@ -186,12 +207,12 @@ pub(crate) async fn run<S: Switch>(
 /// connection and is never shared, so `deploys` and the publisher this dials
 /// beside it are two opens and never one handle twice.
 async fn round<S: Switch>(
-    dialer: &LogDialer,
+    dialer: &dyn Dial,
     switch: &S,
     addresses: &TopologyWatch,
     deploys: Log,
 ) -> Result<()> {
-    let publisher = dialer.dial().await?;
+    let publisher = dialer.dial().await.map_err(anyhow::Error::from_boxed)?;
     let state: Shared = Arc::new(RwLock::new(State::new(addresses.endpoint)));
     let fold = reduce(state.clone());
     let mut at = fold.position();
@@ -204,9 +225,13 @@ async fn round<S: Switch>(
 
 /// Runs a pass per wake, forever, over the state the fold beside it writes.
 ///
-/// A wake is a record this host's fold read or [`TICK`] with none. The first
+/// A wake is a record this host's fold read or [`TICK`] with none, and the
+/// pass is told which, because the pace is what holds a retry off. The first
 /// pass waits for the replay, so nothing reads an empty fold as a host with no
 /// instruction.
+///
+/// A machine that refuses is warned and re-observed on the next pass; only the
+/// log ends the round. Each pass reports this daemon alive to its supervisor.
 async fn passes<S: Switch>(
     state: &Shared,
     at: &mut Position,
@@ -218,12 +243,30 @@ async fn passes<S: Switch>(
     let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
     // A long pass must not be followed by a burst of catch-up ticks.
     pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The replay is what the first pass acts on, so it is a record wake: a
+    // failed switch a fresh round inherits waits for the pace, however often
+    // the round re-derives.
+    let mut wake = Wake::Record;
     loop {
-        pass(state, switch, publisher, addresses).await?;
-        tokio::select! {
-            _ = pace.tick() => {}
-            result = at.changed() => result?,
+        match pass(state, switch, publisher, addresses, wake).await {
+            Ok(()) => {}
+            Err(Failure::Machine(e)) => {
+                let refused: &dyn std::error::Error = e.as_ref();
+                warn!(
+                    error = refused,
+                    "the machine did not answer; the next pass observes again"
+                );
+            }
+            Err(Failure::Log(e)) => return Err(e),
         }
+        watchdog::alive();
+        wake = tokio::select! {
+            _ = pace.tick() => Wake::Paced,
+            result = at.changed() => {
+                result?;
+                Wake::Record
+            }
+        };
     }
 }
 
@@ -233,7 +276,8 @@ async fn pass<S: Switch>(
     switch: &S,
     publisher: &Log,
     addresses: &TopologyWatch,
-) -> Result<()> {
+    wake: Wake,
+) -> Result<(), Failure> {
     // The topology is carried in each Deploy and written through before any
     // switch work, so the addresses are current even while a deploy is
     // mid-flight.
@@ -251,7 +295,7 @@ async fn pass<S: Switch>(
         return Ok(());
     };
     let closure = &deploy.store_path;
-    let status = switch.status(closure).await?;
+    let status = switch.status(closure).await.map_err(Failure::Machine)?;
 
     if status == SwitchStatus::Running {
         // Mid-mutation, and the running unit outranks the disk:
@@ -280,7 +324,7 @@ async fn pass<S: Switch>(
         // A dead attempt still loaded turns every later activation's exit
         // code to 4; nothing is running here, so clear what is loaded.
         if status != SwitchStatus::Clear {
-            switch.clear().await?;
+            switch.clear().await.map_err(Failure::Machine)?;
         }
         return Ok(());
     }
@@ -290,17 +334,12 @@ async fn pass<S: Switch>(
         // destroys them and published once per (digest, outcome). Retries that
         // fail the same way add journal, not records.
         publish_status(state, &deploy, Outcome::Failed, detail, publisher).await?;
-        // The wait runs from the failure's own record, so a retry is due once
-        // this host's fold holds that record and it has aged out: a pass that
-        // published the failure and has not read it back has nothing to pace
-        // from, and the fold's read is the wake that brings it here again.
-        let due = {
-            let state = state.read().expect("this host's state");
-            state.already_published(&deploy.digest, Outcome::Failed) && state.retry()
-        };
-        if due {
+        // The pace carries the retry: an attempt is due on a paced wake and on
+        // no other, so the record reporting the failure cannot drive one and
+        // neither can a round that re-derived a moment ago.
+        if wake == Wake::Paced {
             info!(store_path = %deploy.store_path, "retrying the failed switch");
-            switch.start(closure).await?;
+            switch.start(closure).await.map_err(Failure::Machine)?;
         }
         return Ok(());
     }
@@ -309,7 +348,7 @@ async fn pass<S: Switch>(
     // an operator cleared. Launch now, on any wake; only re-tries are
     // paced.
     info!(store_path = %deploy.store_path, "switching");
-    switch.start(closure).await?;
+    switch.start(closure).await.map_err(Failure::Machine)?;
     Ok(())
 }
 
@@ -323,7 +362,7 @@ async fn publish_status(
     outcome: Outcome,
     detail: &str,
     publisher: &Log,
-) -> Result<()> {
+) -> Result<(), Failure> {
     let event = {
         let state = state.read().expect("this host's state");
         if state.already_published(&deploy.digest, outcome) {
@@ -342,7 +381,8 @@ async fn publish_status(
     publisher
         .publish(&event)
         .await
-        .context("publishing status")?;
+        .context("publishing status")
+        .map_err(Failure::Log)?;
     match outcome {
         Outcome::Switched => info!(store_path = %deploy.store_path, "converged"),
         Outcome::Failed => {
@@ -407,11 +447,13 @@ mod tests {
     }
 
     // Scripted observations, recording what the pass asked of it. The whole
-    // systemd surface sits behind four fields.
+    // systemd surface sits behind five fields.
     #[derive(Default)]
     struct FakeSwitch {
         current: Option<StorePath>,
         status: SwitchStatus,
+        // What the machine refuses every read with, where it refuses at all.
+        refuses: Option<&'static str>,
         started: Mutex<Vec<StorePath>>,
         cleared: Mutex<u32>,
     }
@@ -422,7 +464,10 @@ mod tests {
         }
 
         async fn status(&self, _closure: &StorePath) -> Result<SwitchStatus> {
-            Ok(self.status.clone())
+            match self.refuses {
+                Some(words) => Err(anyhow::anyhow!("{words}")),
+                None => Ok(self.status.clone()),
+            }
         }
 
         async fn clear(&self) -> Result<()> {
@@ -596,7 +641,9 @@ mod tests {
             envelope(0),
         );
 
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
     }
@@ -618,7 +665,9 @@ mod tests {
         deployed(&state, deploy(b'a', 1), envelope(0));
 
         for _ in 0..3 {
-            pass(&state, &switch, &publisher, &addresses).await.unwrap();
+            pass(&state, &switch, &publisher, &addresses, Wake::Record)
+                .await
+                .unwrap();
         }
         let seen = statuses(&publisher).await;
         assert!(!seen.is_empty(), "the pass published no outcome at all");
@@ -635,7 +684,9 @@ mod tests {
         .await;
         let recorded = statuses(&publisher).await.len();
         for _ in 0..3 {
-            pass(&state, &switch, &publisher, &addresses).await.unwrap();
+            pass(&state, &switch, &publisher, &addresses, Wake::Record)
+                .await
+                .unwrap();
         }
         assert_eq!(statuses(&publisher).await.len(), recorded);
     }
@@ -665,7 +716,9 @@ mod tests {
             ..FakeSwitch::default()
         };
         let (addresses, _watching) = addresses();
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
 
         let seen = statuses(&publisher).await;
         assert_eq!(seen.len(), 2);
@@ -673,32 +726,13 @@ mod tests {
         assert_eq!(seen[1].outcome, Outcome::Switched);
     }
 
-    // The wait runs on this host's own monotonic clock from the moment its
-    // fold read the failure, so a reading of any wall clock — a suspended VM,
-    // an NTP step, a dead RTC — moves neither direction of it.
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_switch_waits_out_the_status_it_read() {
-        let mut state = State::new(endpoint(b'a'));
-
-        // No status at all: nothing has been attempted, so nothing is paced.
-        assert!(state.retry());
-
-        state.status(status(b'a', 2, Outcome::Failed), envelope(1));
-        assert!(!state.retry());
-
-        tokio::time::advance(RETRY / 2).await;
-        assert!(!state.retry());
-        tokio::time::advance(RETRY / 2).await;
-        assert!(state.retry());
-    }
-
-    // The retry keys on the failure's own record: until this host's fold holds
-    // that record there is nothing to pace from, and once it does the wait
-    // runs from it. Passes that publish the failure again before the fold
-    // reads it carry the one failure, so they fold to one state and none of
-    // them starts a switch.
+    // The pace carries the retry: an attempt is due on a paced wake and on no
+    // other. A record wake, which is this host's fold reading the very failure
+    // the pass published, publishes and starts nothing; the paced wake behind it
+    // is the attempt. The failure is published once per (digest, outcome)
+    // whichever wake reaches it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_failure_is_not_retried_before_its_own_record_paces_the_wait() {
+    async fn a_failed_switch_is_retried_on_a_paced_wake_and_on_no_other() {
         let broker = fixture::Broker::start();
         let (addresses, _watching) = addresses();
         let switch = FakeSwitch {
@@ -711,10 +745,11 @@ mod tests {
         let (state, mut at, publisher) = folding(&broker).await;
         deployed(&state, deploy(b'a', 2), envelope(1));
 
-        // The failure is published, and nothing is retried on a record this
-        // host has not read back.
+        // The record wakes publish the failure and start nothing.
         for _ in 0..2 {
-            pass(&state, &switch, &publisher, &addresses).await.unwrap();
+            pass(&state, &switch, &publisher, &addresses, Wake::Record)
+                .await
+                .unwrap();
         }
         let seen = statuses(&publisher).await;
         assert!(!seen.is_empty(), "the pass published no failure at all");
@@ -729,29 +764,53 @@ mod tests {
         }
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
 
-        // The one state those records fold to paces the wait, and the pass
-        // that reads it publishes nothing more.
+        // The paced wake is the attempt.
+        pass(&state, &switch, &publisher, &addresses, Wake::Paced)
+            .await
+            .unwrap();
+        assert_eq!(*switch.started.lock().unwrap(), [toplevel(2)]);
+
+        // The duplicates those record wakes published fold to the one state
+        // the host observed, and no further wake of either kind publishes
+        // another.
         folded(&state, &mut at, |state| {
             state.already_published(&digest(2), Outcome::Failed)
         })
         .await;
         let recorded = statuses(&publisher).await.len();
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        for wake in [Wake::Record, Wake::Paced] {
+            pass(&state, &switch, &publisher, &addresses, wake)
+                .await
+                .unwrap();
+        }
         assert_eq!(statuses(&publisher).await.len(), recorded);
-        assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
+        assert_eq!(switch.started.lock().unwrap().len(), 2);
+    }
 
-        // A redelivery of the same failure is the record already held, so it
-        // neither republishes nor restarts the wait.
-        observed(
-            &state,
-            Status {
-                detail: "belmont-switch-2.service: result=exit-code status=1".into(),
-                ..status(b'a', 2, Outcome::Failed)
-            },
-            envelope(1),
-        );
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
-        assert_eq!(statuses(&publisher).await.len(), recorded);
+    // The machine is re-observed on every pass and the log is not, so a
+    // systemctl that refuses ends this pass and the loop above it warns and
+    // derives again, where a log that refuses tears the round down and replays
+    // the whole topic.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machine_that_refuses_ends_the_pass_and_not_the_round() {
+        let broker = fixture::Broker::start();
+        let (addresses, _watching) = addresses();
+        let switch = FakeSwitch {
+            current: Some(toplevel(1)),
+            refuses: Some("Failed to list units: Connection timed out"),
+            ..FakeSwitch::default()
+        };
+        let (state, _at, publisher) = folding(&broker).await;
+        deployed(&state, deploy(b'a', 2), envelope(1));
+
+        let refused = pass(&state, &switch, &publisher, &addresses, Wake::Paced)
+            .await
+            .expect_err("the machine refused");
+        let Failure::Machine(e) = &refused else {
+            panic!("expected a machine refusal, got {refused:?}");
+        };
+        assert!(e.to_string().contains("Connection timed out"), "{e}");
+        assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
     }
 
@@ -768,7 +827,9 @@ mod tests {
         let (state, _at, publisher) = folding(&broker).await;
         deployed(&state, deploy(b'a', 2), envelope(1));
 
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), [toplevel(2)]);
     }
@@ -787,7 +848,9 @@ mod tests {
         let (state, _at, publisher) = folding(&broker).await;
         deployed(&state, deploy(b'a', 2), envelope(1));
 
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.started.lock().unwrap(), Vec::<StorePath>::new());
     }
@@ -809,7 +872,7 @@ mod tests {
             status: SwitchStatus::Running,
             ..FakeSwitch::default()
         };
-        pass(&state, &activating, &publisher, &addresses)
+        pass(&state, &activating, &publisher, &addresses, Wake::Record)
             .await
             .unwrap();
         assert_eq!(statuses(&publisher).await, []);
@@ -824,7 +887,7 @@ mod tests {
             ),
             ..FakeSwitch::default()
         };
-        pass(&state, &partial, &publisher, &addresses)
+        pass(&state, &partial, &publisher, &addresses, Wake::Record)
             .await
             .unwrap();
         let seen = statuses(&publisher).await;
@@ -848,7 +911,9 @@ mod tests {
         deployed(&state, deploy(b'a', 2), envelope(1));
         observed(&state, status(b'a', 2, Outcome::Switched), envelope(0));
 
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(statuses(&publisher).await, []);
         assert_eq!(*switch.cleared.lock().unwrap(), 1);
     }
@@ -860,7 +925,9 @@ mod tests {
         let switch = FakeSwitch::default();
         let (state, _at, publisher) = folding(&broker).await;
 
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert!(watching.borrow().is_none());
 
         deployed(
@@ -875,7 +942,9 @@ mod tests {
             },
             envelope(0),
         );
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(
             *watching.borrow(),
             Some(Topology {
@@ -888,7 +957,9 @@ mod tests {
         // A newer instruction that says nothing about topology supersedes
         // the switch without demoting the addresses.
         deployed(&state, deploy(b'a', 2), envelope(5));
-        pass(&state, &switch, &publisher, &addresses).await.unwrap();
+        pass(&state, &switch, &publisher, &addresses, Wake::Record)
+            .await
+            .unwrap();
         assert_eq!(
             watching.borrow().as_ref().map(|t| t.log.clone()),
             Some(vec![endpoint(1)])

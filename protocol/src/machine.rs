@@ -2,8 +2,9 @@
 //! host (`belmont-nixos/nix`, `services/log/nix`) and the programs those units
 //! start: the loopback sockets one program binds and another dials, the name
 //! systemd hands the boot credential under ([`crate::CREDENTIAL`]), the
-//! environment the broker's account travels in, and the document a generation
-//! carries its sealed placements in ([`crate::Sealed`]).
+//! environment the broker's account travels in, the document a generation
+//! carries its sealed placements in ([`crate::Sealed`]), and the watchdog
+//! bound the daemon reports inside.
 //! [`Machine::declared`] is the one declaration, `protocol/machine.json` is
 //! what it renders, and each module reads that document.
 
@@ -11,7 +12,7 @@ use serde::Serialize;
 
 use crate::CREDENTIAL;
 
-/// The names and addresses a host's units spell.
+/// The names, addresses and bounds a host's units spell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Machine {
     /// The environment variable the broker's password is passed in.
@@ -53,6 +54,15 @@ pub struct Machine {
     /// nothing. Every closure belmont composes carries the document; a generic
     /// system's is empty.
     pub sealed: &'static str,
+    /// The daemon unit's `WatchdogSec=`, in seconds.
+    ///
+    /// How long the daemon may go without reporting itself alive before
+    /// systemd restarts it. The converge loop reports on every step it takes,
+    /// so this outlasts that loop's pace with room for a round the log did not
+    /// answer; `belmont-nixos`' converge holds the two together at compile
+    /// time.
+    #[serde(rename = "watchdog-seconds")]
+    pub watchdog_seconds: u64,
 }
 
 impl Machine {
@@ -75,6 +85,7 @@ impl Machine {
             log: "127.0.0.1:8012",
             mesh_port: 8012,
             sealed: "belmont-sealed.json",
+            watchdog_seconds: 900,
         }
     }
 }

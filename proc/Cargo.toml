@@ -12,8 +12,8 @@ workspace = true
 bytes.workspace = true
 thiserror.workspace = true
 # On top of the workspace spelling: `process` for the child, `io-util` for the
-# line readers behind `stream`.
-tokio = { workspace = true, features = ["io-util", "process"] }
+# line readers behind `stream`, `time` for the deadline every run carries.
+tokio = { workspace = true, features = ["io-util", "process", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true
