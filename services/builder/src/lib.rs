@@ -61,11 +61,12 @@ const ROOTS: &str = "roots";
 /// to be its own.
 const CONSUMER: &str = "builder";
 
-/// The pace: how often a pass runs.
+/// The pace: how often a pass runs with no record to wake it.
 ///
-/// It carries the poll of remote main and the retry of a failed digest. Every
-/// record the builder folds is one it published itself, so nothing another host
-/// writes is work for it and the pace is the whole of its wake.
+/// It carries the poll of remote main and the retry of a failed digest. The
+/// other wake is this builder's own fold reading a record: every level a pass
+/// acts on is one the log records, so a pass publishes the level and the pass
+/// the fold's read wakes acts on it.
 const POLL: Duration = Duration::from_secs(30);
 
 /// How many of a build's items may be waiting to enter its transcript.
@@ -168,9 +169,9 @@ impl Builder {
     /// pace, forever.
     ///
     /// The fold and the passes are two tasks: the fold reads, the passes act,
-    /// and neither waits on the other. A pass that publishes waits for the fold
-    /// to read its own record back before it returns, so the next pass acts on
-    /// the log rather than on the record again.
+    /// and neither waits on the other. Every guard a pass takes is derived
+    /// from the fold, so a record this builder published and has not read back
+    /// is published again and the fold reduces the duplicates to one state.
     ///
     /// `log` is the fold's own connection and `publisher` is the one every
     /// record goes out on: one connection serialises every exchange on it, so
@@ -183,26 +184,34 @@ impl Builder {
     async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
         let state = Shared::default();
         let fold = state::reduce(state.clone());
-        let at = fold.position();
+        let mut at = fold.position();
         tokio::select! {
             result = fold.follow(log, CONSUMER) => Ok(result?),
-            result = self.passes(&state, &at, &publisher) => result,
+            result = self.passes(&state, &mut at, &publisher) => result,
         }
     }
 
-    /// Runs a pass on [`POLL`], forever, over the state the fold beside it
+    /// Runs a pass per wake, forever, over the state the fold beside it
     /// writes.
+    ///
+    /// A wake is a record this builder's fold read or [`POLL`] with none. Each
+    /// level a pass acts on is read from the fold, so the pass that publishes
+    /// a level and the pass that acts on it are two, and the fold's read is
+    /// what carries the builder from one to the other.
     ///
     /// The first pass waits for the replay, so no pass ever reads an empty
     /// fold as a cluster with nothing built.
-    async fn passes(&self, state: &Shared, at: &Position, publisher: &Log) -> Result<()> {
+    async fn passes(&self, state: &Shared, at: &mut Position, publisher: &Log) -> Result<()> {
         at.replayed().await?;
-        let mut pace = tokio::time::interval(POLL);
+        let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
         // A long pass must not be followed by a burst of catch-up ticks.
         pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            pace.tick().await;
-            self.pass(state, at, publisher).await?;
+            self.pass(state, publisher).await?;
+            tokio::select! {
+                _ = pace.tick() => {}
+                result = at.changed() => result?,
+            }
         }
     }
 }
