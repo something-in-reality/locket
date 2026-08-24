@@ -178,7 +178,20 @@ pub(crate) async fn mark(log: &Log, grace: Duration) -> Result<HashSet<Hash>> {
 /// A superseded closure the walk could not finish is warned about instead: no
 /// running generation names it, so its cost is the grace window on the store
 /// paths the walk never reached.
+///
+/// A mark that read no deploy at all is the same refusal: the deploys are what
+/// root everything this host holds, so a replay that saw none would sweep the
+/// whole store. Whether the log knows nothing or says nothing must live is the
+/// object cycle's to tell apart.
 fn read(index: &index::Index, grace: Duration) -> Result<HashSet<Hash>> {
+    if !index.deployed() {
+        return Err(Error::record(
+            "expected the log to name at least one deploy, found none; a log that holds no \
+             deploy reads the same here as one that lost the deploys it held, so nothing is \
+             swept; commit a revision to main and let the builder instruct this cluster's \
+             hosts",
+        ));
+    }
     let live = index.liveness(grace).map_err(|rooting| {
         Error::record(format!(
             "expected a path info for every store path a rooting deploy reaches, found {}; \

@@ -676,6 +676,102 @@ async fn sweep_keeps_the_closure_under_a_toplevel_the_log_does_not_describe() {
     }
 }
 
+// A mark that read no deploy cannot tell a log with nothing to root from a
+// log that lost the records that rooted everything, and the second is what an
+// ungraceful stop or an operator's wipe leaves. The deploys root the whole
+// store, so a sweep on that mark deletes every blob this host holds: it
+// refuses instead, and the sweep never begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_that_read_no_deploy_refuses_and_the_sweep_keeps_every_blob() {
+    let broker = Broker::start();
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        dir.path(),
+        Policy::new(dial(&broker), Retention::Rooted).sweeping(Duration::from_millis(200)),
+    )
+    .await
+    .unwrap();
+
+    // Two blobs no tag pins and no record names: the refusal is the whole of
+    // what stands between them and the sweep.
+    let mut blobs = Vec::new();
+    for bytes in [b"one".to_vec(), b"two".to_vec()] {
+        let pin = store.blobs.add_bytes(bytes).temp_tag().await.unwrap();
+        blobs.push(pin.hash());
+    }
+
+    let refusal = mark(&broker, Retention::Rooted)
+        .await
+        .expect_err("a mark that read no deploy")
+        .to_string();
+    assert!(refusal.contains("at least one deploy"), "{refusal}");
+    assert!(refusal.contains("commit a revision to main"), "{refusal}");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        for blob in &blobs {
+            assert!(
+                store.blobs.blobs().has(*blob).await.unwrap(),
+                "a sweep ran on a log that named no deploy"
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// The index is the one fold shared between rounds, and a round replays from
+// offset zero. Offsets are the broker's own, so a wiped log restarts them: a
+// state carried across the round would keep the record at the higher offset
+// and answer with it forever, while the sweep's own fresh replay answered
+// otherwise. The round empties what it replays into.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_after_a_wipe_answers_from_the_log_that_is_there() {
+    let mut broker = Broker::start();
+    let store_hash = "a".repeat(32);
+    let digest = store_hash.parse().expect("a store path digest");
+    let wiped = Hash::new(b"the blob the wiped log named");
+    let fresh = Hash::new(b"the blob the fresh log names");
+
+    let log = open(&broker).await;
+    // Three records, so the newest stands above every offset a fresh log
+    // assigns.
+    for _ in 0..3 {
+        log.publish_all([&path_info(&store_hash, wiped, 1)])
+            .await
+            .unwrap();
+    }
+
+    let index = index::Index::default();
+    let round = tokio::spawn({
+        let index = index.clone();
+        async move { index::follow(&log, index).await }
+    });
+    until("the first round folded the log", async || {
+        index.blob(&digest) == Some(wiped)
+    })
+    .await;
+
+    broker.wipe();
+    open(&broker)
+        .await
+        .publish_all([&path_info(&store_hash, fresh, 1)])
+        .await
+        .unwrap();
+    // The round dies on the rewind, as every reader's does.
+    round.await.unwrap().expect_err("a round on a wiped log");
+
+    let log = open(&broker).await;
+    let _second = tokio::spawn({
+        let index = index.clone();
+        async move { index::follow(&log, index).await }
+    });
+    until("the second round answers from the fresh log", async || {
+        index.blob(&digest) == Some(fresh)
+    })
+    .await;
+}
+
 // A host's store is written by its own ingest and its own pull. The object
 // wire is iroh-blobs' own, and that protocol carries a push request whose
 // handler writes into the store it is served from, so a peer that dials the

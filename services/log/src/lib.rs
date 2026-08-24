@@ -35,7 +35,7 @@ mod fold;
 mod mesh;
 
 pub use bridge::Bridge;
-pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM, Watermark};
+pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM};
 pub use dial::{Dial, rounds};
 pub use error::{Error, Result};
 pub use fold::{Fold, Latest, Position};

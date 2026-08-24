@@ -219,8 +219,9 @@ impl Store {
 
     /// Folds the path-info and event topics into the index, forever.
     ///
-    /// Each round is a connection of its own replayed from offset zero: no
-    /// position is committed anywhere, so a round that dies re-derives.
+    /// Each round is a connection of its own replayed from offset zero into an
+    /// index emptied at the replay: no position is committed anywhere, so a
+    /// round that dies re-derives.
     async fn follow(&self) -> Infallible {
         belmont_log::rounds(&*self.dial, "index fold", |log: Log| {
             let index = self.index.clone();

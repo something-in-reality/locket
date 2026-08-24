@@ -4,7 +4,7 @@
 //! [`Fold`](crate::Fold) is built from: the bounded drain and the tail that
 //! continues it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Add;
 use std::str::FromStr;
@@ -17,7 +17,6 @@ use futures_util::Stream;
 use iggy::prelude::*;
 use prost::{Message as _, Name as _};
 use protocol::{Payload, Topic, content_type, message_name};
-use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::mesh;
@@ -97,12 +96,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTENT_TYPE: &str = "content-type";
 
-/// The consumer name the head poll behind a publish presents.
-///
-/// Nothing on the log commits a position, so a reader's name only has to be
-/// its own.
-const HEAD: &str = "head";
-
 /// A dead loopback broker costs this much at open, not a hang.
 ///
 /// The socket beside this process carries no deadline of its own, so the open
@@ -129,6 +122,16 @@ const RECONNECT_MARGIN: Duration = Duration::from_secs(30);
 const EXCHANGE: Duration =
     Duration::from_secs(mesh::RECONNECT.as_secs() + RECONNECT_MARGIN.as_secs());
 
+/// How long a poll may go unanswered before the tail says so.
+///
+/// Far enough below [`EXCHANGE`] that a reader hears about an outage while it
+/// is happening rather than when the whole bound is spent.
+const SLOW: Duration = Duration::from_secs(5);
+
+/// What is left of [`EXCHANGE`] once [`SLOW`] has been spent: reporting an
+/// outage costs the poll waiting it out nothing.
+const REMAINING: Duration = Duration::from_secs(EXCHANGE.as_secs() - SLOW.as_secs());
+
 /// Bounds one exchange by [`EXCHANGE`], keeping the broker's error type so a
 /// caller can still read the benign statuses.
 ///
@@ -139,6 +142,25 @@ async fn deadline<T>(exchange: impl Future<Output = Result<T, IggyError>>) -> Re
         return Err(IggyError::Disconnected);
     };
     answer
+}
+
+/// Awaits one of a tail's polls, reporting a log that has stopped answering at
+/// [`SLOW`] and giving up at [`EXCHANGE`].
+///
+/// The transport reconnects underneath a poll rather than answering it, so a
+/// poll still outstanding is the whole of what belmont observes of an outage:
+/// without a report here a log that went away is a hundred silent seconds.
+async fn answered<T>(topic: Topic, poll: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(poll);
+    if let Ok(answer) = tokio::time::timeout(SLOW, &mut poll).await {
+        return Some(answer);
+    }
+    tracing::warn!(topic = %topic, "the log has not answered a poll within {SLOW:?}");
+    if let Ok(answer) = tokio::time::timeout(REMAINING, poll).await {
+        return Some(answer);
+    }
+    tracing::warn!(topic = %topic, "the log stopped answering within {EXCHANGE:?}, ending the tail");
+    None
 }
 
 /// Publication time: when the broker took a record, μs since the epoch.
@@ -178,26 +200,6 @@ impl Add<Duration> for Published {
                 .saturating_add(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX)),
         )
     }
-}
-
-/// How far a topic stood when an append landed on it.
-///
-/// The broker assigns a record's offset and iggy's append answers with none,
-/// so what a publish reads back is the topic's newest position. Another
-/// writer's append between the two carries that position past this one, so a
-/// watermark is never below the append it answers and often belongs to another
-/// record: a bound on where the append sits, never the position of it.
-///
-/// That is what a reader waits for its own fold to pass
-/// ([`Position::reach`](crate::Position::reach)). It names no record, which is
-/// what keeps every [`Record`] a value the broker assigned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use = "a publisher that must not act twice on its own write waits for its fold to reach this"]
-pub struct Watermark {
-    /// The topic the append landed on.
-    pub(crate) topic: Topic,
-    /// The newest offset that topic held behind it.
-    pub(crate) offset: u64,
 }
 
 /// An appended record: the broker's envelope, generic over its payload.
@@ -324,13 +326,11 @@ pub(crate) fn names<M: prost::Name>(name: &str) -> bool {
 /// of scope must still release its socket and task.
 pub struct Log {
     client: Arc<dyn Client>,
-    /// Topics known to exist. Existence is checked once per topic per handle.
-    topics: Mutex<HashSet<Topic>>,
     /// Held for its drop alone.
     _shutdown: Shutdown,
 }
 
-/// Prints the type alone: the connection and the topic cache are interior.
+/// Prints the type alone: the connection is interior.
 impl fmt::Debug for Log {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Log").finish_non_exhaustive()
@@ -475,58 +475,26 @@ impl Log {
     fn with(client: Arc<dyn Client>) -> Self {
         Self {
             client: client.clone(),
-            topics: Mutex::new(HashSet::new()),
             _shutdown: Shutdown { client },
         }
     }
 
-    /// Appends a message to the topic its type binds, and returns how far that
-    /// topic stands: the write path.
+    /// Appends a message to the topic its type binds: the write path.
     ///
-    /// The topic is created on first use.
+    /// The topic is created on first use, and the append is one exchange that
+    /// answers with nothing.
     ///
-    /// One append costs two exchanges, because iggy's append answers with no
-    /// position and the poll behind it is what reads one the broker assigned.
-    /// A reader that must not act twice on its own write waits for its own fold
-    /// to pass the [`Watermark`]; a writer with nothing to wait for appends
-    /// through [`publish_all`](Log::publish_all) for one exchange.
+    /// A publisher's guard against acting twice on its own write is its own
+    /// fold reading the record back: a record published and not yet folded is
+    /// published again, and the fold reduces the duplicates to the one state
+    /// they carry. Read-your-writes is the log pass's to design.
     ///
     /// # Errors
     ///
-    /// [`Error::Broker`](crate::Error::Broker) when the append or the poll
-    /// behind it does not answer, and [`Error::Record`](crate::Error::Record)
-    /// when the topic holds no record behind the append.
-    pub async fn publish<M: Payload>(&self, message: &M) -> Result<Watermark> {
-        self.publish_all([message]).await?;
-        self.head::<M>().await
-    }
-
-    /// Returns how far `M`'s topic stands right now.
-    ///
-    /// The watermark a publish answers with. One partition totally orders a
-    /// topic, so this reads a position the broker assigned rather than one the
-    /// client reconstructed.
-    async fn head<M: Payload>(&self) -> Result<Watermark> {
-        let polled = deadline(self.client.poll_messages(
-            &Identifier::named(STREAM)?,
-            &Identifier::named(M::TOPIC.as_str())?,
-            Some(PARTITION_ID),
-            &Consumer::new(Identifier::named(HEAD)?),
-            &PollingStrategy::last(),
-            1,
-            false,
-        ))
-        .await?;
-        let Some(newest) = polled.messages.last() else {
-            return Err(Error::record(format!(
-                "expected a record on `{}` behind the append, found none",
-                M::TOPIC
-            )));
-        };
-        Ok(Watermark {
-            topic: M::TOPIC,
-            offset: newest.header.offset,
-        })
+    /// [`Error::Broker`](crate::Error::Broker) when the append does not
+    /// answer.
+    pub async fn publish<M: Payload>(&self, message: &M) -> Result<()> {
+        self.publish_all([message]).await
     }
 
     /// Appends every message to the topic their type binds, as one exchange.
@@ -586,15 +554,14 @@ impl Log {
     /// Losing the creation race to another writer is success: the topic
     /// exists.
     ///
+    /// Existence is the broker's, asked at every publish: a handle that
+    /// remembered it would answer for a topic the broker no longer holds.
+    ///
     /// # Errors
     ///
     /// [`Error::Topic`] when the broker holds `topic` under another
     /// configuration.
     async fn ensure(&self, topic: Topic) -> Result<()> {
-        let mut topics = self.topics.lock().await;
-        if topics.contains(&topic) {
-            return Ok(());
-        }
         self.stream().await?;
         let stream_id = Identifier::named(STREAM)?;
         match deadline(
@@ -628,7 +595,6 @@ impl Log {
                 Err(e) => return Err(e.into()),
             },
         }
-        topics.insert(topic);
         Ok(())
     }
 
@@ -641,8 +607,11 @@ impl Log {
     ///
     /// Resilient by design, which the item type states: a topic with no
     /// producer yet, or a transient poll error, reads as "nothing yet". A
-    /// reader may start before its producer, and nothing but a drop ends the
-    /// stream.
+    /// reader may start before its producer.
+    ///
+    /// The stream ends on the two states a poll cannot continue through: a log
+    /// that stopped answering, and a log whose head is below this reader.
+    /// Either is a follower's cue to tear its round down and replay.
     pub(crate) fn tail(
         &self,
         consumer: &str,
@@ -662,12 +631,12 @@ impl Log {
         // unreachable from here.
         Ok(stream! {
             let mut next = from;
+            // Whether the log is answering this tail. One line per transition,
+            // so an outage is a line an operator greps for and a poll that
+            // keeps failing is not a flood.
+            let mut answering = true;
             loop {
-                // The poll itself uses the transport's deadlines; the outer
-                // bound catches an unresponsive broker, and ends the tail
-                // rather than retrying it. A stream that ends is a follower's
-                // cue to tear its round down and dial afresh.
-                match tokio::time::timeout(EXCHANGE, client
+                let Some(polled) = answered(topic, client
                     .poll_messages(
                         &stream_id,
                         &topic_id,
@@ -678,21 +647,48 @@ impl Log {
                         false,
                     ))
                     .await
-                {
-                    Ok(Ok(polled)) if !polled.messages.is_empty() => {
-                        for m in polled.messages {
-                            next = m.header.offset + 1;
-                            yield record(&m);
+                else {
+                    return;
+                };
+                match polled {
+                    Ok(polled) => {
+                        if !answering {
+                            answering = true;
+                            tracing::info!(topic = %topic, "the log is answering this reader again");
+                        }
+                        if polled.messages.is_empty() {
+                            // Every poll carries the topic's head whether or
+                            // not it carries records, so a head below this
+                            // reader is a log that rewound: a broker restarted
+                            // on records it never wrote down, or a topic
+                            // wiped and produced to afresh. The offsets this
+                            // reader holds name records the log does not, so
+                            // the tail ends and the round replays from zero
+                            // against what the log now holds. An empty topic
+                            // reports head zero, which is why a reader that
+                            // has read nothing waits rather than ending.
+                            if next > 0 && polled.current_offset + 1 < next {
+                                tracing::warn!(topic = %topic, head = polled.current_offset, at = next,
+                                    "the log rewound below this reader; ending the tail");
+                                return;
+                            }
+                            tokio::time::sleep(POLL_INTERVAL).await;
+                        } else {
+                            for m in polled.messages {
+                                next = m.header.offset + 1;
+                                yield record(&m);
+                            }
                         }
                     }
-                    Ok(Ok(_)) => tokio::time::sleep(POLL_INTERVAL).await,
-                    Ok(Err(e)) => {
-                        tracing::debug!(topic = %topic, error = &e as &dyn std::error::Error, "log not ready");
+                    Err(e) => {
+                        if answering {
+                            answering = false;
+                            tracing::warn!(topic = %topic, error = &e as &dyn std::error::Error,
+                                "the log did not answer a poll; the tail keeps polling");
+                        } else {
+                            tracing::debug!(topic = %topic, error = &e as &dyn std::error::Error, "log not ready");
+                        }
                         tokio::time::sleep(POLL_INTERVAL).await;
-                    }
-                    Err(_) => {
-                        tracing::warn!(topic = %topic, "the log stopped answering within {EXCHANGE:?}, ending the tail");
-                        return;
                     }
                 }
             }
@@ -829,6 +825,7 @@ mod tests {
     use std::sync::Mutex as SyncMutex;
 
     use bytes::{BufMut, Bytes, BytesMut};
+    use futures_util::StreamExt as _;
     use iggy_common::{
         BinaryClient, BinaryTransport, Client, ClientState, DiagnosticEvent, IggyDuration,
         IggyError, IggyMessage, IggyMessageHeader,
@@ -1136,36 +1133,114 @@ mod tests {
         );
     }
 
-    // The watermark a publish answers with is the broker's own reading of the
-    // topic, and with one writer it is that append's own offset.
+    // One publish is one record at one offset, in the order the appends were
+    // made: the position is the broker's to assign and nothing reads one back.
     #[tokio::test]
-    async fn publish_answers_with_the_topics_newest_position() {
+    async fn each_publish_appends_one_record_at_the_next_offset() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        let mut answered = Vec::new();
         for endpoint in [1, 2, 3] {
-            answered.push(log.publish(&switched(endpoint)).await.unwrap());
+            log.publish(&switched(endpoint)).await.unwrap();
         }
 
-        let offsets: Vec<u64> = log
-            .drain(Event::TOPIC)
+        let records = log.drain(Event::TOPIC).await.unwrap().0;
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.offset)
+                .collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(
+            records
+                .into_iter()
+                .map(|record| record.parse::<Event>().unwrap().payload)
+                .collect::<Vec<_>>(),
+            [switched(1), switched(2), switched(3)]
+        );
+    }
+
+    // A poll carries the topic's head whether or not it carries records, so a
+    // reader above that head is one whose offsets name records the log does
+    // not hold: a broker restarted on what it never wrote down, or a topic
+    // wiped and produced to afresh. The tail ends there, which is what makes
+    // the round replay against what the log now holds; a tail that kept
+    // polling would wait on an offset that never arrives, forever and
+    // silently.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tail_above_the_logs_head_ends_rather_than_polling_forever() {
+        let mut broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        log.publish_all(&[switched(1), switched(2), switched(3)])
+            .await
+            .unwrap();
+        let (records, next) = log.drain(Event::TOPIC).await.unwrap();
+        assert_eq!((records.len(), next), (3, 3));
+
+        // The operator's wipe: the same address, and the offsets from zero.
+        broker.wipe();
+        scratch(&broker)
+            .await
+            .publish_all([&switched(4)])
+            .await
+            .unwrap();
+
+        // The handle from before the wipe, as a live fold holds one.
+        let tail = log.tail("rewound", Event::TOPIC, next).unwrap();
+        tokio::pin!(tail);
+        let ended = tokio::time::timeout(Duration::from_secs(30), tail.next())
+            .await
+            .expect("the tail never ended");
+        assert!(
+            ended.is_none(),
+            "the tail yielded a record from a log that rewound below it"
+        );
+    }
+
+    // A reader that has read nothing is not above any head: an empty topic
+    // reports head zero, which is the same reading a topic holding one record
+    // gives, so the tail waits rather than ending.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tail_on_a_topic_with_no_records_waits() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let tail = log.tail("waiting", Event::TOPIC, 0).unwrap();
+        tokio::pin!(tail);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), tail.next())
+                .await
+                .is_err(),
+            "the tail ended on a topic nobody has produced to"
+        );
+    }
+
+    // What an acknowledged append means is the broker's durability
+    // configuration, which the fixture takes from the cluster's own module
+    // (`services/log/nix/default.nix`). Under the shipped defaults a
+    // partition is held in memory to a 1024-record, 1.05 MB or 30-second
+    // bound, so this kill would lose every record and every reader that had
+    // folded them would come back to a log below them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn acknowledged_records_survive_an_ungraceful_stop() {
+        let mut broker = fixture::Broker::start();
+        let published = [switched(1), switched(2), switched(3)];
+        scratch(&broker)
+            .await
+            .publish_all(&published)
+            .await
+            .unwrap();
+
+        broker.restart();
+
+        let read = scratch(&broker)
+            .await
+            .replay::<Event>()
             .await
             .unwrap()
-            .0
             .into_iter()
-            .map(|record| record.offset)
-            .collect();
-        assert_eq!(offsets, [0, 1, 2]);
-        assert_eq!(
-            answered,
-            offsets
-                .into_iter()
-                .map(|offset| Watermark {
-                    topic: Event::TOPIC,
-                    offset
-                })
-                .collect::<Vec<_>>()
-        );
+            .map(|record| record.payload)
+            .collect::<Vec<_>>();
+        assert_eq!(read, published);
     }
 
     // A header name is matched as a header name is: without regard to case.

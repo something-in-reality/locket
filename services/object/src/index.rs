@@ -69,6 +69,24 @@ impl Index {
     pub(crate) fn liveness(&self, grace: Duration) -> Result<Live, Vec<Held>> {
         self.ask(|state| state.liveness(grace, state.newest))
     }
+
+    /// Empties the folded state, for the round that is about to replay into
+    /// it.
+    ///
+    /// Offsets are the broker's own and a log that rewound restarts them, so a
+    /// state carried into a fresh replay keeps records at offsets the log no
+    /// longer holds and answers from them forever.
+    pub(crate) fn clear(&self) {
+        self.fold(|state| *state = State::default());
+    }
+
+    /// Returns whether the fold read any deploy at all.
+    ///
+    /// The deploys root everything a host holds, so this is what the sweep
+    /// asks before it marks.
+    pub(crate) fn deployed(&self) -> bool {
+        self.ask(|state| !state.deploys.is_empty())
+    }
 }
 
 /// This reader's name at the broker.
@@ -375,9 +393,12 @@ fn reduce(index: Index) -> Fold<Index> {
 
 /// Replays both topics into `index`, then keeps folding, forever.
 ///
-/// No position is committed anywhere: a restarted fold replays and
-/// re-derives.
+/// No position is committed anywhere: the round replays from offset zero into
+/// an empty state, so what the index answers is a function of the log this
+/// round reached. The state the last round left stands until this one has a
+/// connection, which is the whole of what the index retains across an outage.
 pub(crate) async fn follow(log: &Log, index: Index) -> Result<()> {
+    index.clear();
     Ok(reduce(index).follow(log, CONSUMER).await?)
 }
 

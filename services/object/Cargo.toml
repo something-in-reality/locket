@@ -24,7 +24,8 @@ iroh.workspace = true
 iroh-blobs.workspace = true
 protocol.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# The binary cache and the provider each bind a loopback listener.
+tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tracing.workspace = true
 
@@ -40,3 +41,5 @@ fixture = []
 # the object wire is routed on, as the daemon routes it.
 belmont-log = { path = "../log", features = ["fixture"] }
 tempfile.workspace = true
+# The tests speak HTTP to the cache and the object wire by hand.
+tokio = { workspace = true, features = ["io-util"] }
