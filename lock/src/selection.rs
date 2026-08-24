@@ -7,9 +7,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Hash;
 use crate::error::{Error, Result};
 use crate::tree::{Root, RootName, Tree};
+use protocol::Hash;
 
 /// Every selection a build walks, by the root that names it: what a lock
 /// splits into its three tables.

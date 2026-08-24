@@ -8,6 +8,7 @@
         "src": "settings/tuning/root/etc/issue"
       },
       {
+        "blob": "blake3-bccb5a6b3ee00ed6cacb5d74885e30729ee57a8526fb1d75dd41dccae6e63907",
         "dirs": [
           {
             "mode": "0755",
@@ -19,9 +20,9 @@
           }
         ],
         "group": "root",
+        "mode": "0600",
         "owner": "root",
         "path": "/var/lib/secrets/token",
-        "secret": true,
         "src": "settings/tuning/root/var/lib/secrets/token.secret"
       }
     ],

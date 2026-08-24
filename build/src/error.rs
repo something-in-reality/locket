@@ -6,8 +6,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `build` refuses.
 ///
-/// The two of its own are the axis a caller paces on: a declaration is broken
-/// until the repo moves, and what a run produced may differ on the next one.
+/// The three of its own are the axis a caller paces on: a declaration is
+/// broken until the repo moves, what a run produced may differ on the next
+/// one, and a step of assembly names the write a filesystem refused.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -39,7 +40,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
     /// nix did not run, or ran and refused.
     #[error(transparent)]
-    Nix(#[from] proc::Error),
+    Nix(#[from] belmont_nix::Error),
     /// The lock does not answer for what is being built.
     #[error(transparent)]
     Lock(#[from] lock::Error),

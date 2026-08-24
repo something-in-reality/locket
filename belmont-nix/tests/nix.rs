@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use belmont_nix::{NarInfo, PathInfo, StorePath};
+use belmont_nix::{FlakeRef, NarInfo, PathInfo};
 use futures_util::{Stream, StreamExt as _};
+use protocol::StorePath;
 
 /// A narinfo belmont's binary cache serves, held byte for byte.
 const NARINFO: &str = include_str!("fixture/hello.narinfo");
@@ -116,6 +117,37 @@ fn a_path_info_answer_carries_every_field_a_narinfo_needs() {
             .expect("nix's own answer");
     assert_eq!(empty.len(), 1);
     assert!(empty.values().all(Option::is_none));
+}
+
+// Every value a `PathInfo` carries renders back exactly as nix wrote it, so a
+// record published from a parsed answer says what the unparsed answer said.
+#[test]
+fn every_value_renders_back_as_nix_wrote_it() {
+    let raw: serde_json::Value = serde_json::from_str(PATH_INFO).expect("nix's own answer");
+    let answers = answered(PATH_INFO);
+    assert_eq!(answers.len(), raw.as_object().expect("an object").len());
+    for (path, info) in &answers {
+        let wrote = &raw[path.to_string()];
+        assert_eq!(info.nar_hash.to_string(), wrote["narHash"], "{path}");
+        assert_eq!(
+            info.ca.map(|ca| ca.to_string()),
+            wrote["ca"].as_str().map(str::to_owned),
+            "{path}"
+        );
+        let signatures: Vec<String> = info.signatures.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            serde_json::to_value(&signatures).expect("a list"),
+            wrote["signatures"],
+            "{path}"
+        );
+        let references: Vec<String> = info.references.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            serde_json::to_value(&references).expect("a list"),
+            wrote["references"],
+            "{path}"
+        );
+        assert_eq!(info.nar_size, wrote["narSize"].as_u64().expect("a size"));
+    }
 }
 
 // A NAR is never whole in memory, and the stream is what a blob store takes.
@@ -231,6 +263,22 @@ async fn nix_substitutes_a_path_from_a_cache_belmont_wrote() {
         .expect("the substituted path"),
         "belmont round trip\n"
     );
+}
+
+// The fetcher is nix's own, so a reference it cannot resolve rides out
+// carrying the command line and nix's words.
+#[tokio::test]
+async fn a_reference_nix_cannot_fetch_is_refused_in_nixs_own_words() {
+    if !has_nix() {
+        return skipped();
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let absent = FlakeRef::git(&format!("file://{}/absent.git", dir.path().display()));
+    let err = belmont_nix::prefetch(&absent)
+        .await
+        .expect_err("no repository")
+        .to_string();
+    assert!(err.contains("\"flake\" \"prefetch\""), "{err}");
 }
 
 // A closure nix cannot walk is nix's own refusal, carrying nix's words: under

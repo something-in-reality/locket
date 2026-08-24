@@ -1,5 +1,5 @@
 //! The nix boundary: what `nix`, `nix-store` and `nix-env` answer for, in
-//! nix's own vocabulary. Seven verbs run the three programs, each spelling the
+//! nix's own vocabulary. Eight verbs run the three programs, each spelling the
 //! flags it runs under, taking parsed types and returning parsed types, so no
 //! caller writes a nix flag and no caller reads a nix string. Proc is the
 //! boundary, so an embedded nix later replaces the verbs and nothing above
@@ -7,22 +7,23 @@
 //!
 //! The crate owns no expression, no cache and no NixOS: `build` composes the
 //! expressions, `object` serves the cache, and `belmont-nixos` activates a
-//! generation. This owns the formats and the runs between them.
+//! generation. This owns the formats and the runs between them. The store path
+//! grammar is `protocol`'s, because the log carries store paths.
 
 mod error;
+mod flake;
 mod hash;
 mod info;
 mod run;
 mod signature;
-mod store;
 mod system;
 
 pub use error::{Error, Result};
+pub use flake::FlakeRef;
 pub use hash::{CAHash, NixHash};
 pub use info::{NarInfo, PathInfo};
-pub use run::{Options, build, dump, dump_db, load_db, path_info, realise, set_profile};
+pub use run::{Options, build, dump, dump_db, load_db, path_info, prefetch, realise, set_profile};
 pub use signature::Signature;
-pub use store::{Digest, STORE_DIR, StorePath};
 pub use system::System;
 
 use std::fmt::Display;

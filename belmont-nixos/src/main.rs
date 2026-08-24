@@ -9,6 +9,7 @@ mod converge;
 mod genesis;
 mod log;
 mod retry;
+mod secrets;
 mod switch;
 
 use std::io::IsTerminal;
@@ -18,11 +19,12 @@ use anyhow::{Context, Result, bail};
 use config::Config;
 use identity::EndpointId;
 use mesh::Handlers;
-use protocol::Credential;
+use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 
-const USAGE: &str = "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel>";
+const USAGE: &str =
+    "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel> | belmont-nixos open";
 
 /// What an operator does about a boot credential that did not read, printed
 /// by [`noted`] below the failure.
@@ -66,6 +68,17 @@ const PORT: u16 = protocol::Machine::declared().mesh_port;
 
 /// One supervised task and the name a failure is reported under.
 type Task = (&'static str, tokio::task::JoinHandle<()>);
+
+/// Returns the runtime both entries run on.
+///
+/// Every step either entry takes reaches nix or the mesh, and both are
+/// asynchronous, so the runtime is built first and everything runs inside it.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building the runtime")
+}
 
 /// Waits for the first of `tasks` to end, and returns the error it means.
 ///
@@ -113,47 +126,57 @@ fn main() -> Result<()> {
 
     let mut args = std::env::args_os().skip(1);
     match args.next() {
-        // The transient unit's entry: the whole blocking chain of realise,
-        // profile and activate, in a process PID 1 owns, so the daemon that
-        // asked for it is free to die under the activation.
+        // The transient unit's entry: the whole chain of realise, profile and
+        // activate, in a process PID 1 owns, so the daemon that asked for it
+        // is free to die under the activation.
         Some(verb) if verb == "switch" => match (args.next(), args.next()) {
-            (Some(toplevel), None) => switch::apply(Path::new(&toplevel)),
+            // Parsed here, so the closure this activates as root is one nix's
+            // own grammar names, whether the daemon or an operator asked.
+            (Some(toplevel), None) => {
+                let toplevel = StorePath::try_from(Path::new(&toplevel))?;
+                runtime()?.block_on(switch::apply(&toplevel))
+            }
             _ => bail!(USAGE),
         },
+        // The daemon unit's own `ExecStartPre=`: the running generation's
+        // sealed placements, opened before anything this host serves starts.
+        Some(verb) if verb == "open" && args.next().is_none() => secrets::open(&credential()?.seed),
         Some(path) if args.next().is_none() => daemon(Config::load(Path::new(&path))?),
         None => daemon(Config::default()),
         Some(_) => bail!(USAGE),
     }
 }
 
-/// Runs the daemon: credential, genesis, then the runtime.
+/// Reads this host's boot credential, with the remedy an operator acts on.
 ///
-/// Genesis runs before the runtime exists. It is process work by nature, and
-/// nothing async is alive to starve.
+/// Two entries take it: the daemon derives its endpoint from the seed, and the
+/// open derives the key the generation's secrets were sealed under.
+fn credential() -> Result<Credential> {
+    Credential::from_boot()
+        .context("reading this host's boot credential")
+        .map_err(|error| noted(&error, CREDENTIAL_REMEDY))
+}
+
+/// Runs the daemon: credential, genesis, then everything this host serves.
 fn daemon(config: Config) -> Result<()> {
     // Boot: the credential resolved once and the keys minted from its seed,
     // this startup and every other. The seed derives both halves of what this
     // host is: the endpoint key the mesh dials, and the symmetric key the
-    // blobs rewrapped to this host were sealed under.
-    let credential = Credential::from_boot()
-        .context("reading this host's boot credential")
-        .map_err(|error| noted(&error, CREDENTIAL_REMEDY))?;
+    // blobs sealed to this host open under.
+    let credential = credential()?;
+    let runtime = runtime()?;
 
     // Genesis: a pool carrying this host's first closure is converged from
     // before anything asks for the log. On a log host the broker is inside
     // that closure, so the opens below find it. The same look happens on
     // every boot; a machine that owns a generation finds nothing due.
     if let Some(genesis) = genesis::due() {
-        info!(closure = %genesis.toplevel.display(), "genesis: converging from the pool");
-        genesis::converge(&genesis)?;
+        info!(closure = %genesis.toplevel, "genesis: converging from the pool");
+        runtime.block_on(genesis::converge(&genesis))?;
         info!("genesis: the system owns its generation");
     }
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("building the runtime")?
-        .block_on(serve(config, credential))
+    runtime.block_on(serve(config, credential))
 }
 
 /// Serves everything the daemon is, from the endpoint out.

@@ -1,17 +1,16 @@
-//! The machine edge, in two halves. The blocking half realises a closure into
-//! /nix/store and switches the system to it, running in its own process,
-//! called by genesis before the runtime exists and by the `belmont-nixos
-//! switch` subcommand otherwise. The async half ([`Switch`]) launches that
-//! subcommand as a transient systemd unit and reads its outcome back by
-//! observation.
+//! The machine edge, in two halves. The activating half realises a closure
+//! into the store and switches the system to it, running in its own process,
+//! called by genesis at boot and by the `belmont-nixos switch` subcommand
+//! otherwise. The observing half ([`Switch`]) launches that subcommand as a
+//! transient systemd unit and reads its outcome back.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use protocol::StorePath;
+use tokio::process::Command;
 
 /// How long a switch may run before systemd fails it as `timeout`.
 ///
@@ -32,7 +31,7 @@ const UNIT_GLOB: &str = "belmont-switch-*.service";
 
 /// The system profile: the commit point of a converge.
 ///
-/// [`set_profile`] writes it and [`crate::genesis`] reads its absence as "this
+/// Every converge sets it and [`crate::genesis`] reads its absence as "this
 /// machine has never owned a generation", so the two must be the same path. A
 /// write and a read that disagree either make genesis due on every boot (a full
 /// `switch-to-configuration boot` before the mesh binds) or never due (store
@@ -49,52 +48,18 @@ const NOT_FOUND: &str = "not-found";
 ///
 /// This is the body of the `belmont-nixos switch` subcommand, so the daemon
 /// that launched the unit is free to die under the activation it asked for.
-pub(crate) fn apply(toplevel: &Path) -> Result<()> {
-    realise(toplevel)?;
-    set_profile(toplevel)?;
-    switch_to(toplevel, false)
-}
-
-/// Registers a shipped closure with nix: `nix-store --load-db`, fed the
-/// registration the pool carries.
 ///
-/// Additive: paths already registered stay registered, so replaying it costs
-/// nothing.
-pub(crate) fn register(registration: File) -> Result<()> {
-    run(
-        Command::new("nix-store")
-            .arg("--load-db")
-            .stdin(Stdio::from(registration)),
-        "nix-store --load-db",
-    )
-}
-
-/// Ensures `toplevel` is present in the local store, substituting when it is
-/// not.
+/// The argument is a parsed store path, so the binary this runs is one nix's
+/// own grammar names and the path it comes from cannot be anything else.
 ///
-/// nix queries its substituters for the fetch, and the first is this daemon's
-/// own loopback cache, which reads through the mesh.
-fn realise(toplevel: &Path) -> Result<()> {
-    if toplevel.exists() {
-        return Ok(());
-    }
-    run(
-        Command::new("nix-store").arg("--realise").arg(toplevel),
-        "realising the closure",
-    )
-}
-
-/// Records the generation.
-///
-/// The system profile is what makes a closure this machine's own: boot entries
-/// render from it, and its presence is the mark genesis reads.
-pub(crate) fn set_profile(toplevel: &Path) -> Result<()> {
-    run(
-        Command::new("nix-env")
-            .args(["--profile", PROFILE, "--set"])
-            .arg(toplevel),
-        "setting the system profile",
-    )
+/// The generation's secrets are not opened here. Activation restarts this
+/// host's daemon whenever the sealed placements move, and the daemon opens
+/// them as it starts, which is also what a boot into an unchanged generation
+/// needs ([`crate::secrets`]).
+pub(crate) async fn apply(toplevel: &StorePath) -> Result<()> {
+    belmont_nix::realise(toplevel).await?;
+    belmont_nix::set_profile(Path::new(PROFILE), toplevel).await?;
+    switch_to(&PathBuf::from(toplevel), false).await
 }
 
 /// Switches into the configuration.
@@ -103,48 +68,48 @@ pub(crate) fn set_profile(toplevel: &Path) -> Result<()> {
 /// has never held the loader; every later switch updates what genesis
 /// installed. Safe to run before any generation exists: systemd-boot's
 /// auto-entries still reach the removable-path UKI.
-pub(crate) fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
+///
+/// Both streams are inherited: the journal is where a switch logs, and it is
+/// where a Failed detail reads back from.
+pub(crate) async fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
     let mut cmd = Command::new(toplevel.join("bin/switch-to-configuration"));
     cmd.arg("switch");
     if install_bootloader {
         cmd.env("NIXOS_INSTALL_BOOTLOADER", "1");
     }
-    run(&mut cmd, "switch-to-configuration")
-}
-
-/// Runs to completion with output inherited, bailing on a nonzero exit. The
-/// journal is where a switch logs.
-fn run(cmd: &mut Command, what: &str) -> Result<()> {
     let status = cmd
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
         .status()
-        .with_context(|| format!("running {what}"))?;
+        .await
+        .context("running switch-to-configuration")?;
     if !status.success() {
-        bail!("{what} exited with {status}");
+        bail!("switch-to-configuration exited with {status}");
     }
     Ok(())
 }
 
 /// One read of the switch units: the observable state of the transient
 /// attempt, from which a pass derives what to publish and whether to act.
+///
+/// One `list-units` answer reads as exactly one of these, so the four states
+/// a pass branches on are the four the type spells.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SwitchStatus {
-    // The three observations a pass derives from, each read from the same
-    // `list-units` answer.
+pub(crate) enum SwitchStatus {
+    /// The manager holds no switch unit: nothing has been attempted, or an
+    /// operator cleared what was.
+    #[default]
+    Clear,
     /// A switch unit is running, so the system is mid-mutation.
     ///
     /// The pass returns without acting and the next pass reads the outcome.
-    pub running: bool,
-    /// The asked closure's attempt failed: the unit result and journal
-    /// tail, carried in a Failed.
-    pub failed: Option<String>,
-    /// Any switch unit is loaded at all, failed instances included, whoever
-    /// they belonged to.
+    Running,
+    /// The asked closure's attempt failed: the unit result and journal tail,
+    /// carried in a Failed.
+    Failed(String),
+    /// Dead switch units are loaded, none of them the asked closure's.
     ///
     /// A converged pass clears these, because a lingering failed unit turns
     /// every later activation's exit code to 4.
-    pub loaded: bool,
+    Dead,
 }
 
 /// The machine as a pass observes and drives it.
@@ -155,16 +120,19 @@ pub(crate) struct SwitchStatus {
 /// [`Systemd`] is the real one; a pass test substitutes its own.
 pub(crate) trait Switch: Send + Sync {
     /// Returns the generation the machine is running.
-    fn current(&self) -> Option<PathBuf>;
+    ///
+    /// `None` when the question cannot be answered, and when what it is
+    /// running is no store path.
+    fn current(&self) -> Option<StorePath>;
 
     /// Returns one read of the switch attempt for `closure`.
-    fn status(&self, closure: &Path) -> impl Future<Output = Result<SwitchStatus>> + Send;
+    fn status(&self, closure: &StorePath) -> impl Future<Output = Result<SwitchStatus>> + Send;
 
     /// Clears every dead switch attempt from the manager's memory.
     fn clear(&self) -> impl Future<Output = Result<()>> + Send;
 
     /// Starts the switch to `closure`.
-    fn start(&self, closure: &Path) -> impl Future<Output = Result<()>> + Send;
+    fn start(&self, closure: &StorePath) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// The real machine: the /run symlink, and systemctl, systemd-run and
@@ -194,8 +162,8 @@ pub(crate) struct Systemd;
 impl Switch for Systemd {
     /// Returns the generation the machine is running, by observation. `None`
     /// when the question cannot be answered.
-    fn current(&self) -> Option<PathBuf> {
-        std::fs::read_link("/run/current-system").ok()
+    fn current(&self) -> Option<StorePath> {
+        StorePath::try_from(std::fs::read_link("/run/current-system").ok()?.as_path()).ok()
     }
 
     /// Returns one read of the switch attempt for `closure`.
@@ -206,25 +174,22 @@ impl Switch for Systemd {
     /// has not failed reads as running: `--no-block` leaves the just-enqueued
     /// unit `inactive` with a pending job for a moment, and a pass landing in
     /// that window returns without acting.
-    async fn status(&self, closure: &Path) -> Result<SwitchStatus> {
+    async fn status(&self, closure: &StorePath) -> Result<SwitchStatus> {
         let listing = systemctl(&["list-units", UNIT_GLOB, "--all", "--plain", "--no-legend"])
             .await
             .context("listing the switch units")?;
         let units = parse_units(&listing);
-        let mine = unit_name(closure);
-        let mut status = SwitchStatus {
-            loaded: !units.is_empty(),
-            ..SwitchStatus::default()
-        };
-        for (unit, active) in &units {
-            if active != "failed" {
-                status.running = true;
-            }
-            if *unit == mine && active == "failed" {
-                status.failed = Some(failure_detail(unit).await);
-            }
+        if units.is_empty() {
+            return Ok(SwitchStatus::Clear);
         }
-        Ok(status)
+        if units.iter().any(|(_, active)| active != "failed") {
+            return Ok(SwitchStatus::Running);
+        }
+        let mine = unit_name(closure);
+        if units.iter().any(|(unit, _)| *unit == mine) {
+            return Ok(SwitchStatus::Failed(failure_detail(&mine).await));
+        }
+        Ok(SwitchStatus::Dead)
     }
 
     /// Clears every dead switch attempt from the manager's memory.
@@ -247,14 +212,14 @@ impl Switch for Systemd {
     ///
     /// A unit already loaded under that name is an attempt already in hand,
     /// and so a success: the pass and the enqueue can race by a moment.
-    async fn start(&self, closure: &Path) -> Result<()> {
+    async fn start(&self, closure: &StorePath) -> Result<()> {
         self.clear().await?;
         let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
-        let mut cmd = tokio::process::Command::new("systemd-run");
+        let mut cmd = Command::new("systemd-run");
         cmd.args([
             format!("--unit={unit}"),
-            format!("--description=belmont switch to {}", closure.display()),
+            format!("--description=belmont switch to {closure}"),
             "--no-block".into(),
             "--quiet".into(),
             "--property=Type=exec".into(),
@@ -274,7 +239,7 @@ impl Switch for Systemd {
             setenv.push(path);
             cmd.arg(setenv);
         }
-        cmd.arg(exe).arg("switch").arg(closure);
+        cmd.arg(exe).arg("switch").arg(closure.to_string());
         let output = cmd
             .output()
             .await
@@ -300,7 +265,7 @@ impl Switch for Systemd {
 
 /// Returns one systemctl invocation's stdout, nonzero exits refused by name.
 async fn systemctl(args: &[&str]) -> Result<String> {
-    let output = tokio::process::Command::new("systemctl")
+    let output = Command::new("systemctl")
         .args(args)
         .output()
         .await
@@ -332,7 +297,7 @@ async fn failure_detail(unit: &str) -> String {
     let properties = parse_show(&shown);
     let result = properties.get("Result").map_or("unknown", |s| s.as_str());
     let status = properties.get("ExecMainStatus").map_or("?", |s| s.as_str());
-    let journal = tokio::process::Command::new("journalctl")
+    let journal = Command::new("journalctl")
         .args([
             "-u",
             unit,
@@ -368,13 +333,8 @@ fn loaded(shown: &str) -> bool {
 /// Returns the unit a closure's switch runs as, named by the store hash, so
 /// a restarted daemon finds the attempt its predecessor left, and two
 /// closures' attempts can never be confused for one another.
-fn unit_name(closure: &Path) -> String {
-    let base = closure
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let hash = base.split('-').next().unwrap_or_default();
-    format!("belmont-switch-{hash}.service")
+fn unit_name(closure: &StorePath) -> String {
+    format!("belmont-switch-{}.service", closure.digest())
 }
 
 /// Returns `list-units --plain --no-legend` rows as (unit, active).
@@ -423,21 +383,18 @@ mod tests {
     use super::*;
 
     // The store hash is stable across the daemon's death, distinct across
-    // closures, and valid as a unit name.
+    // closures, and valid as a unit name. A closure is a parsed store path, so
+    // the digest is thirty-two nixbase32 characters and the name is total.
     #[test]
     fn unit_is_named_by_the_store_hash() {
+        let closure: StorePath =
+            "/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-nixos-system-dev-3-25.11"
+                .parse()
+                .expect("a store path");
         assert_eq!(
-            unit_name(Path::new(
-                "/nix/store/pp8rjcdv7d9mm9nwlnyxayi8r250i5iy-nixos-system-dev-3-25.11"
-            )),
+            unit_name(&closure),
             "belmont-switch-pp8rjcdv7d9mm9nwlnyxayi8r250i5iy.service"
         );
-        // Off-wire strings still name something rather than panic.
-        assert_eq!(
-            unit_name(Path::new("plain")),
-            "belmont-switch-plain.service"
-        );
-        assert_eq!(unit_name(Path::new("/")), "belmont-switch-.service");
     }
 
     // The parse reads the first three columns and survives the job column

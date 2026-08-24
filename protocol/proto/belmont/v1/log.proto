@@ -7,8 +7,10 @@
 // Field-number discipline: a field number is never reused. A retired field
 // keeps its number as a `reserved` line and the next field takes the next
 // number, so any decoder can skip what it predates and no number ever means
-// two things. `belmont.v1` is a wire generation, not a release version: it
-// stays `v1` while the schema evolves compatibly.
+// two things. A retired message name is never reused either; protobuf has no
+// `reserved` for one, so the retirement is stated where the message stood.
+// `belmont.v1` is a wire generation, not a release version: it stays `v1`
+// while the schema evolves compatibly.
 //
 // Enum discipline: a field whose values an `enum` names is declared `int32`.
 // proto3 encodes the two identically, so the wire is the same either way,
@@ -64,12 +66,27 @@ message Deploy {
   // nix's own narinfo spelling.
   string   store_path = 4;
   repeated App    apps    = 5;
-  repeated Secret secrets = 6;
   Topology topology       = 7;
+
+  // 6 is retired with `secrets`, which carried a destination and a bare blob
+  // for the host to fetch. A sealed blob rides the closure now: the lock
+  // renders its address into the build input, the composition reads the
+  // ciphertext at that address and lays it in the generation, and the host
+  // opens it locally with the key its credential derives. The number and the
+  // name are retired together, so no later field means what this one did and
+  // no reader of generated code meets two `secrets`.
+  reserved 6;
+  reserved "secrets";
 }
 
 message App    { string name = 1; string path = 2; }
-message Secret { string path = 1; bytes blob = 2; }
+
+// `message Secret { string path = 1; bytes blob = 2; }` is retired with
+// `Deploy.secrets` above and its name is never reused. protobuf reserves
+// numbers and field names, not message names, so the discipline is stated
+// here: a sealed blob is not a fact the log carries, and a later message
+// taking this name would make a record written before the change decode into
+// something that means otherwise.
 
 // What a host reports it is actually running: the observed half of the
 // desired/observed pair.

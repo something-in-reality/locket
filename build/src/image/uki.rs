@@ -7,11 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use lock::Hash;
+use belmont_nix::Options;
+use protocol::Hash;
 
+use crate::Closure;
 use crate::error::{Error, Result};
-
-use crate::{Closure, Options};
 
 /// The attribute the UKI is realised from.
 const UKI: &str = "uki";
@@ -34,7 +34,8 @@ impl Uki {
     /// [`Error::Realised`](crate::Error::Realised) when the attribute holds
     /// no single `.efi`, and whatever realising it refuses with.
     pub async fn build(closure: &Closure, options: &Options) -> Result<Self> {
-        Self::read(efi(closure.attribute(UKI, options).await?.path())?)
+        let attribute = closure.attribute(UKI, options).await?;
+        Self::read(efi(&PathBuf::from(&attribute))?)
     }
 
     /// Reads the UKI at `path`, addressed by its bytes.

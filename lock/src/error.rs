@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::Hash;
+use protocol::Hash;
 
 /// The result of a `lock` verb.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -79,9 +79,12 @@ pub enum Error {
     /// A name is no name.
     #[error(transparent)]
     Identity(#[from] identity::Error),
+    /// A content address or a revision is not the one spelling of it.
+    #[error(transparent)]
+    Protocol(#[from] protocol::Error),
     /// The fetcher is nix, and the run did not answer.
     #[error(transparent)]
-    Nix(#[from] proc::Error),
+    Nix(#[from] belmont_nix::Error),
 }
 
 impl Error {

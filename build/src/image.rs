@@ -5,8 +5,9 @@
 //! difference.
 //!
 //! The UKI is every host's and the credential is one host's: two disks of one
-//! system differ in the credential alone, which is why the name below
-//! carries the UKI's address rather than the whole disk's.
+//! system differ in the credential, and in the pool where one is carried,
+//! which is why the name below carries the UKI's address rather than the
+//! whole disk's.
 
 mod disk;
 mod encrypted;
@@ -14,14 +15,14 @@ mod esp;
 mod pool;
 mod uki;
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use fs_err::OpenOptions;
 use fs_err::os::unix::fs::OpenOptionsExt;
-use lock::Hash;
-use protocol::{Credential, Label, Layout, Partition};
+use protocol::Hash;
+use protocol::{Credential, Label, Layout, Partition, StorePath};
 
-use crate::Artifact;
 use crate::error::{Error, Result};
 
 pub use uki::Uki;
@@ -50,14 +51,14 @@ pub struct Parts<'a> {
     /// This host's identity: the seed every key is minted from, and the log
     /// endpoints it bootstraps with.
     ///
-    /// The one part of a disk that is this host's.
+    /// Every disk carries one, and no two hosts carry the same.
     pub credential: &'a Credential,
     /// The host's own closure, laid into the pool so the machine converges
     /// before its cluster can serve it.
     ///
     /// Absent, the disk is the boot files alone and first boot instantiates the
     /// pool from the layout.
-    pub closure: Option<&'a Artifact>,
+    pub closure: Option<&'a StorePath>,
 }
 
 /// An assembled disk: the artifact, and the name it is stored under.
@@ -128,7 +129,8 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
     let (placed, total) = disk::place(&sized);
 
     // The disk holds the host's seed: it is the operator's file and no one
-    // else's, from the moment it exists.
+    // else's, from the moment it exists. `mode` applies only where `open`
+    // creates the file, so a path that already exists is narrowed after.
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -136,6 +138,7 @@ fn write(layout: &Layout, parts: &Parts<'_>, pool: Option<&Path>, out: &Path) ->
         .truncate(true)
         .mode(0o600)
         .open(out)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.set_len(total)?;
 
     for part in &placed {
@@ -490,6 +493,31 @@ mod tests {
     // The disk carries the host's seed, so it is the operator's file from the
     // moment it exists.
     #[tokio::test]
+    async fn image_is_the_operators_alone_over_a_file_that_already_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("disk.raw");
+        // `mode` reaches only a file `open` creates, so the path an operator
+        // already made is the one that carries a seed at whatever it was.
+        fs::write(&out, b"").unwrap();
+        fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Image::assemble(
+            &Layout::declared(),
+            &Parts {
+                uki: &uki(dir.path(), 0x8664),
+                credential: &credential("dev-3"),
+                closure: None,
+            },
+            &out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[tokio::test]
     async fn image_is_the_operators_alone() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("disk.raw");
@@ -572,7 +600,9 @@ mod tests {
         layout
             .partitions
             .retain(|_, section| section.label == Label::Esp);
-        let closure = Artifact::new(PathBuf::from("/nix/store/aaa-nixos-system"));
+        let closure: StorePath = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system"
+            .parse()
+            .unwrap();
         let err = Image::assemble(
             &layout,
             &Parts {

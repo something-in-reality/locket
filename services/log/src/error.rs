@@ -22,7 +22,11 @@ pub enum Error {
     /// A record's payload is not the message its content type names.
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
-    /// A fold no read can run, or a topic name the broker reads as an id.
+    /// A record's payload decoded, and carries a field this belmont does not
+    /// read.
+    #[error(transparent)]
+    Protocol(#[from] protocol::Error),
+    /// A fold no read can run.
     #[error("{0}")]
     Fold(String),
     /// The broker's socket did not answer.
@@ -42,6 +46,21 @@ pub enum Error {
     Clock {
         /// What the clock read.
         found: std::time::SystemTime,
+    },
+    /// The broker holds a topic under a configuration other than the one
+    /// this belmont creates.
+    ///
+    /// Retention is the one that breaks the cluster: expiring `path-info` and
+    /// not `event` turns the object sweep permanently off, and expiring
+    /// `event` and not `path-info` collects every blob past its grace window.
+    #[error("expected `{topic}` with {expected}, found {found}")]
+    Topic {
+        /// The topic the broker answered for.
+        topic: protocol::Topic,
+        /// The configuration a topic is created with.
+        expected: String,
+        /// The configuration the broker holds this one under.
+        found: String,
     },
     /// The broker refused the front's login.
     #[error("expected the broker to accept the login, found status {status}")]

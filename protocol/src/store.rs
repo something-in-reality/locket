@@ -1,12 +1,12 @@
-//! The store: the directory every path sits in, the digest that names one, and
-//! the path itself.
+//! The nix store: the directory every path sits in, the digest that names one,
+//! and the path itself. The log carries store paths, so the crate that owns
+//! the wire owns their grammar.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::error::{Error, Result};
-use crate::hash;
 
 /// The directory the store is mounted at.
 ///
@@ -55,8 +55,9 @@ impl FromStr for Digest {
         // Only nixbase32 spells a digest: every other encoding of twenty bytes
         // is a different length, and a store path is written one way.
         (text.len() == Digest::TEXT_LEN)
-            .then(|| hash::bytes(text))
+            .then(|| nix_base32::from_nix_base32(text))
             .flatten()
+            .and_then(|bytes| <[u8; Digest::LEN]>::try_from(bytes).ok())
             .map(Digest)
             .ok_or_else(|| Error::value("a store path digest, as 32 nixbase32 characters", text))
     }
@@ -64,7 +65,7 @@ impl FromStr for Digest {
 
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hash::base32(&self.0))
+        f.write_str(&nix_base32::to_nix_base32(&self.0))
     }
 }
 
@@ -179,7 +180,8 @@ fn spells_a_name(name: &str) -> bool {
 
 impl<'de> serde::Deserialize<'de> for StorePath {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::from_text(deserializer)
+        let text = <std::borrow::Cow<'_, str>>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -187,14 +189,14 @@ impl<'de> serde::Deserialize<'de> for StorePath {
 mod tests {
     use super::*;
 
-    const BASE: &str = "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-belmont-nix-fixture";
+    const BASE: &str = "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-belmont-fixture";
 
     #[test]
     fn a_store_path_round_trips_through_its_absolute_spelling() {
         let path: StorePath = format!("{STORE_DIR}/{BASE}").parse().expect("a store path");
         assert_eq!(path.to_string(), format!("{STORE_DIR}/{BASE}"));
         assert_eq!(path.base_name(), BASE);
-        assert_eq!(path.name(), "belmont-nix-fixture");
+        assert_eq!(path.name(), "belmont-fixture");
         assert_eq!(
             path.digest().to_string(),
             "7dcp118s2w5k5h55n3a8w8vyxyj1yyli"

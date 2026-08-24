@@ -2,7 +2,7 @@
 //! transient or permanent.
 
 use identity::Name;
-use lock::Rev;
+use protocol::Rev;
 
 /// The result of a `builder` verb.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

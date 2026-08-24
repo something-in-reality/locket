@@ -2,12 +2,13 @@
 //! nothing. It implements [`Build`] so the category set is complete at the
 //! type level, and reaching it refuses by name.
 
+use belmont_nix::Options;
 use identity::Name;
 use lock::{Cluster, Lock};
+use protocol::StorePath;
 
+use crate::Build;
 use crate::error::{Error, Result};
-use crate::nix::Options;
-use crate::{Artifact, Build};
 
 /// A host declared under `[embedded]`. The grammar validates the table and
 /// composes no closure for it.
@@ -21,7 +22,7 @@ impl Build for Embedded {
         _cluster: &Cluster,
         host: &Name,
         _options: &Options,
-    ) -> Result<Artifact> {
+    ) -> Result<StorePath> {
         Err(Error::declared(format!(
             "the embedded category is not implemented for host `{host}`"
         )))

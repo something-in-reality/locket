@@ -447,7 +447,7 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
 name = "belmont-log"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-broadcast",
  "async-stream",
@@ -455,7 +455,6 @@ dependencies = [
  "belmont-log",
  "bytes",
  "futures-util",
- "hex",
  "identity",
  "iggy",
  "iggy_binary_protocol",
@@ -473,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nix"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "base64",
  "bytes",
@@ -481,6 +480,7 @@ dependencies = [
  "hex",
  "nix-base32",
  "proc",
+ "protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -490,18 +490,20 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "belmont-log",
+ "belmont-nix",
  "builder",
+ "fs-err",
  "identity",
  "iroh",
- "libc",
  "lock",
  "mesh",
  "object",
  "protocol",
+ "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -509,7 +511,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "zeroize",
+ "uzers",
 ]
 
 [[package]]
@@ -678,10 +680,11 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "aes-gcm",
  "base64",
+ "belmont-nix",
  "fatfs",
  "fs-err",
  "gpt",
@@ -702,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "builder"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "belmont-log",
  "build",
@@ -2024,7 +2027,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b91aa448ca50d7e79433bdf3ee8d99215430d2ec02ade5aefab2a073a1822e8a"
 dependencies = [
  "autocfg",
- "tokio",
 ]
 
 [[package]]
@@ -3523,7 +3525,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "blake3",
  "fs-err",
@@ -4299,18 +4301,20 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "lock"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
+ "belmont-nix",
  "blake3",
  "fs-err",
  "gix",
  "hex",
  "identity",
- "proc",
+ "protocol",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "toml",
  "walkdir",
 ]
@@ -4479,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "mesh"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "identity",
  "iroh",
@@ -5035,9 +5039,10 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "belmont-log",
+ "belmont-nix",
  "futures-util",
  "hex",
  "http-body-util",
@@ -5048,8 +5053,6 @@ dependencies = [
  "iroh-blobs",
  "mesh",
  "protocol",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -5428,7 +5431,7 @@ dependencies = [
 
 [[package]]
 name = "proc"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bytes",
  "tempfile",
@@ -5560,11 +5563,14 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
+ "blake3",
  "fs-err",
+ "hex",
  "identity",
  "iroh-base",
+ "nix-base32",
  "prost",
  "prost-build",
  "protox",
@@ -6307,13 +6313,13 @@ dependencies = [
 
 [[package]]
 name = "secrets"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
- "fs-err",
  "identity",
  "lock",
+ "protocol",
  "tempfile",
  "thiserror 2.0.18",
  "walkdir",
@@ -7419,6 +7425,15 @@ dependencies = [
  "sha1_smol",
  "wasm-bindgen",
  "zerocopy",
+]
+
+[[package]]
+name = "uzers"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b8275fb1afee25b4111d2dc8b5c505dbbc4afd0b990cb96deb2d88bff8be18d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

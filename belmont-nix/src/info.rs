@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::hash::{CAHash, NixHash};
 use crate::signature::Signature;
-use crate::store::StorePath;
+use protocol::StorePath;
 
 /// What `nix path-info` answers for one store path.
 ///

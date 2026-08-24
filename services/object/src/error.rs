@@ -28,16 +28,14 @@ pub enum Error {
     /// The topology names no other object host to reach.
     #[error("expected another object host in the topology, found none")]
     Peers,
-    /// The log carries a record this host cannot serve from.
-    ///
-    /// A path info whose store hash is not its store path's, a reference that
-    /// names no store path, a mark the rooting deploys leave short of its
-    /// fixpoint.
+    /// The log describes a state this host cannot sweep on: a mark the rooting
+    /// deploys leave short of its fixpoint.
     #[error("{0}")]
     Record(String),
-    /// nix ran and refused, or printed something this host does not read.
-    #[error("{0}")]
-    Nix(String),
+    /// nix did not run, ran and refused, or printed something this host does
+    /// not read.
+    #[error(transparent)]
+    Nix(#[from] belmont_nix::Error),
     /// A file or a socket did not read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -50,12 +48,6 @@ pub enum Error {
     /// did not answer behind it is whatever that binary reaches.
     #[error("the store found no log to fold")]
     Dial(#[source] Box<dyn std::error::Error + Send + Sync>),
-    /// A record off the wire does not read.
-    #[error(transparent)]
-    Protocol(#[from] protocol::Error),
-    /// A document did not parse as JSON.
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
 }
 
 /// A request the store refused carries the store's own refusal.
@@ -69,11 +61,6 @@ impl Error {
     /// Returns the refusal `statement` is, in [`Error::Record`].
     pub(crate) fn record(statement: impl Into<String>) -> Self {
         Error::Record(statement.into())
-    }
-
-    /// Returns the refusal `statement` is, in [`Error::Nix`].
-    pub(crate) fn nix(statement: impl Into<String>) -> Self {
-        Error::Nix(statement.into())
     }
 
     /// Returns the refusal an exchange with `id` is.

@@ -53,5 +53,10 @@
       default = null;
       description = "Where the cluster's services are: endpoint ids, minted from the cluster seed by whoever publishes the build and rendered into the closure, never learned at runtime. The one option composition writes and the daemon's module (belmont-nixos/nix) reads into the daemon's config file.";
     };
+    sealed = lib.mkOption {
+      type = with lib.types; listOf (attrsOf anything);
+      default = [ ];
+      description = "The sealed placements this generation carries: lock::spec::File's own records, each with the store path of its ciphertext and where its plaintext lands. The records are untyped here because the lock states their shape once (protocol::Sealed reads them back); composition writes them and the daemon's module lays them in the toplevel, where the daemon opens them as it starts. A generic system carries none.";
+    };
   };
 }

@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use futures_util::Stream;
 use proc::{Item, Stream as Output};
+use serde::Deserialize;
 use tokio::sync::mpsc::Sender;
 
 use crate::error::{Error, Result};
+use crate::flake::FlakeRef;
 use crate::info::PathInfo;
-use crate::store::StorePath;
+use protocol::StorePath;
 
 /// The `path-info` document belmont reads.
 ///
@@ -138,12 +140,40 @@ pub async fn build(expr: &str, options: &Options) -> Result<StorePath> {
         }
     }
     match printed.as_slice() {
-        [path] => path.parse(),
+        [path] => Ok(path.parse()?),
         paths => Err(Error::answered(format!(
             "expected one store path from `nix build`, found {}",
             paths.len()
         ))),
     }
+}
+
+/// Fetches what `flake` names into the store and returns the path it landed
+/// at.
+///
+/// The fetcher clones the repository and content-addresses the tree, so a
+/// caller reads the result over bytes that cannot move under it.
+///
+/// # Errors
+///
+/// [`Error::Nix`] when nix does not run or cannot fetch the reference,
+/// [`Error::Json`] when it printed something else, and [`Error::Value`] when
+/// what it fetched is at no store path.
+pub async fn prefetch(flake: &FlakeRef) -> Result<StorePath> {
+    /// What `nix flake prefetch --json` prints of the tree it fetched.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Prefetched {
+        store_path: StorePath,
+    }
+
+    let printed = proc::Command::new("nix")
+        .args(["flake", "prefetch", "--json"])
+        .arg(flake.to_string())
+        .output()
+        .await?;
+    let prefetched: Prefetched = serde_json::from_slice(&printed)?;
+    Ok(prefetched.store_path)
 }
 
 /// Ensures `path` is in the local store, substituting when it is not.

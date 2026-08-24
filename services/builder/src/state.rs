@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use belmont_log::{Fold, Latest, Published, Record, Trigger};
 use identity::EndpointId;
-use lock::{Hash, Rev};
-use protocol::{Deploy, Event, Head, Refusal, build::Outcome, event};
-use tracing::{trace, warn};
+use protocol::{Deploy, Event, Hash, Rev, build::Outcome};
 
 /// The first wait before a digest whose newest record is a failure is
 /// attempted again, measured from that record's own publication time.
@@ -68,80 +66,31 @@ impl State {
     /// to itself.
     pub(crate) fn fold(&mut self, record: Record<Event>) {
         let (envelope, event) = record.into_parts();
-        match event.kind {
-            Some(event::Kind::Head(head)) => self.head(&head, envelope),
-            Some(event::Kind::Build(build)) => self.build(&build, envelope),
-            Some(event::Kind::Deploy(deploy)) => self.deploy(&deploy, envelope),
-            Some(event::Kind::Refusal(refusal)) => self.refusal(&refusal),
-            Some(event::Kind::Status(_)) => {}
-            None => trace!(offset = envelope.offset, "an event this belmont predates"),
+        match event {
+            Event::Head(head) => self.head.observe(Record::from_parts(envelope, head.rev)),
+            Event::Build(build) => self.build(build, envelope),
+            Event::Deploy(deploy) => self.deploy(&deploy, envelope),
+            Event::Refusal(refusal) => {
+                self.refused.insert(refusal.rev);
+            }
+            Event::Status(_) => {}
         }
     }
 
-    /// Folds one `Head` in.
-    fn head(&mut self, head: &Head, envelope: Record<()>) {
-        let Ok(rev) = head.rev.parse::<Rev>() else {
-            warn!(offset = envelope.offset, rev = %head.rev, "a Head names no revision");
-            return;
-        };
-        self.head.observe(Record::from_parts(envelope, rev));
-    }
-
     /// Folds one `Build` in, keyed by the digest it attempted.
-    fn build(&mut self, build: &protocol::Build, envelope: Record<()>) {
-        let digest = match Hash::try_from(build.digest.as_slice()) {
-            Ok(digest) => digest,
-            Err(e) => {
-                warn!(
-                    offset = envelope.offset,
-                    error = &e as &dyn std::error::Error,
-                    "a Build names no digest"
-                );
-                return;
-            }
-        };
-        let Ok(outcome) = Outcome::try_from(build.outcome) else {
-            warn!(
-                offset = envelope.offset,
-                outcome = build.outcome,
-                "a Build names no outcome"
-            );
-            return;
-        };
+    fn build(&mut self, build: protocol::Build, envelope: Record<()>) {
         self.builds
-            .entry(digest)
+            .entry(build.digest)
             .or_default()
-            .record(Record::from_parts(envelope, outcome));
+            .record(Record::from_parts(envelope, build.outcome));
     }
 
     /// Folds one `Deploy` in, keyed by the host it instructs.
     fn deploy(&mut self, deploy: &Deploy, envelope: Record<()>) {
-        let Ok(endpoint) = deploy.endpoint() else {
-            warn!(offset = envelope.offset, "a Deploy names no endpoint");
-            return;
-        };
-        let digest = match Hash::try_from(deploy.digest.as_slice()) {
-            Ok(digest) => digest,
-            Err(e) => {
-                warn!(
-                    offset = envelope.offset,
-                    error = &e as &dyn std::error::Error,
-                    "a Deploy names no digest"
-                );
-                return;
-            }
-        };
         self.instructed
-            .entry(endpoint)
+            .entry(deploy.endpoint)
             .or_default()
-            .observe(Record::from_parts(envelope, digest));
-    }
-
-    /// Folds one `Refusal` in.
-    fn refusal(&mut self, refusal: &Refusal) {
-        if let Ok(rev) = refusal.rev.parse::<Rev>() {
-            self.refused.insert(rev);
-        }
+            .observe(Record::from_parts(envelope, deploy.digest));
     }
 
     /// Returns what main is at, as the log records it.
@@ -225,6 +174,16 @@ mod tests {
         Hash::new(&[n])
     }
 
+    // Returns the endpoint id derived from the one-byte key `n`.
+    fn endpoint(n: u8) -> EndpointId {
+        identity::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    // Returns the revision `n` names.
+    fn revision(n: u8) -> Rev {
+        format!("{n:02x}").repeat(20).parse().expect("a revision")
+    }
+
     fn folded() -> State {
         State::default()
     }
@@ -245,53 +204,12 @@ mod tests {
         state.fold(Record::from_parts(
             at(ts),
             Event::from(protocol::Build {
-                endpoint: Vec::new(),
-                rev: String::new(),
-                digest: digest.as_bytes().to_vec(),
-                outcome: outcome.into(),
+                endpoint: endpoint(1),
+                rev: revision(1),
+                digest: *digest,
+                outcome,
             }),
         ));
-    }
-
-    // An outcome this builder does not know is dropped rather than folded as
-    // one it does: the failure before it stays the newest record and keeps
-    // pacing the retry.
-    #[test]
-    fn build_naming_no_outcome_records_no_attempt() {
-        let mut state = folded();
-        record(&mut state, &digest(1), Outcome::Failed, 1_000);
-        state.build(
-            &protocol::Build {
-                endpoint: Vec::new(),
-                rev: String::new(),
-                digest: digest(1).as_bytes().to_vec(),
-                outcome: 7,
-            },
-            at(2_000),
-        );
-        assert!(!state.due(&digest(1), Trigger::Tick, Published::micros(999) + wait(1)));
-        assert!(state.due(
-            &digest(1),
-            Trigger::Tick,
-            Published::micros(1_000) + wait(1)
-        ));
-    }
-
-    // A digest that is not 32 bytes reaches no entry a lookup can find, so it
-    // is dropped at the fold rather than growing the map with the log.
-    #[test]
-    fn build_naming_no_digest_records_no_attempt() {
-        let mut state = folded();
-        state.build(
-            &protocol::Build {
-                endpoint: Vec::new(),
-                rev: String::new(),
-                digest: vec![7; 31],
-                outcome: Outcome::Failed.into(),
-            },
-            at(1_000),
-        );
-        assert!(state.builds.is_empty());
     }
 
     #[test]
@@ -310,15 +228,16 @@ mod tests {
         record(&mut state, &digest(1), Outcome::Built, 100);
         assert!(state.due(&digest(1), Trigger::Batch, Published::micros(100)));
 
-        let endpoint = identity::SecretKey::from_bytes(&[7; 32]).public();
+        let endpoint = endpoint(7);
         state.deploy(
             &Deploy {
-                endpoint: endpoint.as_bytes().to_vec(),
-                rev: String::new(),
-                digest: digest(1).as_bytes().to_vec(),
-                store_path: String::new(),
+                endpoint,
+                rev: revision(1),
+                digest: digest(1),
+                store_path: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-toplevel"
+                    .parse()
+                    .expect("a store path"),
                 apps: Vec::new(),
-                secrets: Vec::new(),
                 topology: None,
             },
             at(100),
@@ -385,36 +304,31 @@ mod tests {
 
     #[test]
     fn refused_revision_is_known_from_the_log() {
-        let rev: Rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap();
+        let rev = revision(3);
         let mut state = folded();
         assert!(!state.refused(&rev));
-        state.refusal(&Refusal {
-            rev: rev.to_string(),
-            detail: "unresolved".into(),
-        });
+        state.fold(Record::from_parts(
+            at(0),
+            Event::from(protocol::Refusal {
+                rev,
+                detail: "unresolved".into(),
+            }),
+        ));
         assert!(state.refused(&rev));
     }
 
     #[test]
     fn head_is_the_newest_revision_the_log_records() {
-        let revs: [Rev; 2] = [
-            "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse().unwrap(),
-            "0".repeat(40).parse().unwrap(),
-        ];
+        let revs = [revision(1), revision(2)];
         let mut state = folded();
-        state.head(
-            &Head {
-                rev: revs[0].to_string(),
-            },
+        state.fold(Record::from_parts(
             at(1),
-        );
-        state.head(
-            &Head {
-                rev: revs[1].to_string(),
-            },
+            Event::from(protocol::Head { rev: revs[0] }),
+        ));
+        state.fold(Record::from_parts(
             at(0),
-        );
-        state.head(&Head { rev: "nope".into() }, at(2));
+            Event::from(protocol::Head { rev: revs[1] }),
+        ));
         assert_eq!(state.head_rev(), Some(&revs[0]));
     }
 }
