@@ -25,7 +25,7 @@
 //! let cluster = Cluster::open(Path::new("/repo/clusters/dev"))?;
 //! let lock = cluster.lock()?;
 //! for (name, _) in lock.hosts() {
-//!     let input = lock.to_input(name)?;
+//!     let input = lock.render_input(name)?;
 //!     println!("{name}: {} bytes of build input", input.len());
 //! }
 //! # Ok::<(), lock::Error>(())

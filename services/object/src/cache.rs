@@ -153,17 +153,19 @@ fn narinfo(info: &PathInfo) -> String {
     use std::fmt::Write as _;
 
     let mut out = format!(
-        "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
+        "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: ",
         info.store_path,
         Hash::from(*info.blob.as_bytes()).to_hex(),
         info.nar_hash,
         info.nar_size,
-        info.references
-            .iter()
-            .map(protocol::StorePath::base_name)
-            .collect::<Vec<_>>()
-            .join(" "),
     );
+    for (index, path) in info.references.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        write!(out, "{}", path.base_name()).expect("a String never fails to grow");
+    }
+    out.push('\n');
     for sig in &info.signatures {
         writeln!(out, "Sig: {sig}").expect("a String never fails to grow");
     }

@@ -85,7 +85,10 @@ async fn stage(closure: &StorePath, section: &Partition, root: &Path) -> Result<
     let requisites: Vec<StorePath> = belmont_nix::path_info(closure).await?.into_keys().collect();
     let mut bytes = 0;
     for path in &requisites {
-        bytes += copy(&PathBuf::from(path), &store.join(path.base_name()))?;
+        bytes += copy(
+            &PathBuf::from(path),
+            &store.join(path.base_name().to_string()),
+        )?;
     }
 
     let registration = belmont_nix::dump_db(&requisites).await?;

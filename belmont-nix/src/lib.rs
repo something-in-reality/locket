@@ -16,14 +16,18 @@ mod hash;
 mod info;
 mod run;
 mod signature;
+#[cfg(feature = "fixture")]
 mod system;
 
 pub use error::{Error, Result};
 pub use flake::FlakeRef;
-pub use hash::{CAHash, NixHash};
-pub use info::{NarInfo, PathInfo};
+pub use hash::{CaHash, NixHash};
+#[cfg(feature = "fixture")]
+pub use info::NarInfo;
+pub use info::PathInfo;
 pub use run::{Options, build, dump, dump_db, load_db, path_info, prefetch, realise, set_profile};
 pub use signature::Signature;
+#[cfg(feature = "fixture")]
 pub use system::System;
 
 use std::fmt::Display;

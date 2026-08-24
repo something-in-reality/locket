@@ -99,9 +99,12 @@ impl StorePath {
     }
 
     /// Returns `<digest>-<name>`, the path's name inside the store.
+    ///
+    /// A borrow that writes itself, so a caller rendering many of them into
+    /// one text allocates for none of them.
     #[must_use]
-    pub fn base_name(&self) -> String {
-        format!("{}-{}", self.digest, self.name)
+    pub fn base_name(&self) -> BaseName<'_> {
+        BaseName(self)
     }
 
     /// Returns the path `text` names, as `<digest>-<name>`.
@@ -156,13 +159,26 @@ impl TryFrom<&Path> for StorePath {
 
 impl From<&StorePath> for PathBuf {
     fn from(path: &StorePath) -> Self {
-        Path::new(STORE_DIR).join(path.base_name())
+        PathBuf::from(path.to_string())
     }
 }
 
 impl fmt::Display for StorePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{STORE_DIR}/{}-{}", self.digest, self.name)
+        write!(f, "{STORE_DIR}/{}", self.base_name())
+    }
+}
+
+/// A store path's `<digest>-<name>`, borrowed from the path it names.
+///
+/// [`Display`](fmt::Display) writes it into whatever text is being built;
+/// `to_string` takes the owned copy where a caller needs one.
+#[derive(Debug, Clone, Copy)]
+pub struct BaseName<'a>(&'a StorePath);
+
+impl fmt::Display for BaseName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.0.digest, self.0.name)
     }
 }
 
@@ -195,7 +211,7 @@ mod tests {
     fn a_store_path_round_trips_through_its_absolute_spelling() {
         let path: StorePath = format!("{STORE_DIR}/{BASE}").parse().expect("a store path");
         assert_eq!(path.to_string(), format!("{STORE_DIR}/{BASE}"));
-        assert_eq!(path.base_name(), BASE);
+        assert_eq!(path.base_name().to_string(), BASE);
         assert_eq!(path.name(), "belmont-fixture");
         assert_eq!(
             path.digest().to_string(),
@@ -256,7 +272,10 @@ mod tests {
         for name in ["a", "hello-1.0", "x+y_z?w=v", &"n".repeat(MAX_NAME)] {
             let text = format!("{digest}-{name}");
             assert_eq!(
-                StorePath::from_base_name(&text).expect(&text).base_name(),
+                StorePath::from_base_name(&text)
+                    .expect(&text)
+                    .base_name()
+                    .to_string(),
                 text
             );
         }

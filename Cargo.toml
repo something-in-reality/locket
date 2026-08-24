@@ -75,7 +75,7 @@ walkdir = "2"
 # The remote's refs: `ls-refs` over a blocking transport, against a url and no
 # local repository. Default features off keeps the async stack and the CLI
 # conveniences out; narrowing to gix-protocol and gix-transport is a later pass.
-gix = { version = "0.86", default-features = false, features = [
+gix = { version = "0.87", default-features = false, features = [
   "blocking-network-client",
   "blocking-http-transport-reqwest-rust-tls",
   "sha1",

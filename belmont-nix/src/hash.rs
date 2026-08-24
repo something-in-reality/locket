@@ -101,7 +101,7 @@ impl fmt::Display for NixHash {
 /// ingested. Nothing here derives a store path from one; it is carried through
 /// from the substituter that supplied it, in nix's own spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CAHash {
+pub enum CaHash {
     /// `text:` — the bytes of one file, hashed flat, referring to store paths.
     Text(NixHash),
     /// `fixed:` — one file, hashed flat.
@@ -110,12 +110,12 @@ pub enum CAHash {
     Recursive(NixHash),
 }
 
-impl CAHash {
+impl CaHash {
     /// Returns the hash of what was ingested.
     #[must_use]
     pub fn hash(&self) -> &NixHash {
         match self {
-            CAHash::Text(hash) | CAHash::Flat(hash) | CAHash::Recursive(hash) => hash,
+            CaHash::Text(hash) | CaHash::Flat(hash) | CaHash::Recursive(hash) => hash,
         }
     }
 
@@ -123,14 +123,14 @@ impl CAHash {
     /// included.
     fn prefix(&self) -> &'static str {
         match self {
-            CAHash::Text(_) => "text:",
-            CAHash::Flat(_) => "fixed:",
-            CAHash::Recursive(_) => "fixed:r:",
+            CaHash::Text(_) => "text:",
+            CaHash::Flat(_) => "fixed:",
+            CaHash::Recursive(_) => "fixed:r:",
         }
     }
 }
 
-impl FromStr for CAHash {
+impl FromStr for CaHash {
     type Err = Error;
 
     /// `fixed:r:` is read before `fixed:`, so the recursive prefix is never
@@ -138,9 +138,9 @@ impl FromStr for CAHash {
     fn from_str(text: &str) -> Result<Self> {
         let expected = "a content address, as `text:`, `fixed:` or `fixed:r:` and a hash";
         for method in [
-            CAHash::Recursive as fn(NixHash) -> CAHash,
-            CAHash::Flat,
-            CAHash::Text,
+            CaHash::Recursive as fn(NixHash) -> CaHash,
+            CaHash::Flat,
+            CaHash::Text,
         ] {
             // The variant is its own prefix, so the prefix a parse strips and
             // the prefix a render writes cannot drift apart.
@@ -153,7 +153,7 @@ impl FromStr for CAHash {
     }
 }
 
-impl fmt::Display for CAHash {
+impl fmt::Display for CaHash {
     /// Writes nix's own rendering: the method prefix and the hash in base32.
     /// nix reads the algorithm on this line up to a colon, so SRI does not
     /// belong here.
@@ -190,7 +190,7 @@ impl<'de> serde::Deserialize<'de> for NixHash {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for CAHash {
+impl<'de> serde::Deserialize<'de> for CaHash {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::from_text(deserializer)
     }
@@ -265,8 +265,8 @@ mod tests {
     #[test]
     fn a_content_address_renders_as_nix_writes_one() {
         let text = "fixed:r:sha256:0j0zrmrckfh788caq35dxiz1j16w0gmm6nm8sgrzz0izj9qaivxr";
-        let ca: CAHash = text.parse().expect("a content address");
-        assert!(matches!(ca, CAHash::Recursive(_)));
+        let ca: CaHash = text.parse().expect("a content address");
+        assert!(matches!(ca, CaHash::Recursive(_)));
         assert_eq!(ca.to_string(), text);
         assert_eq!(
             ca.hash().to_string(),
@@ -284,16 +284,16 @@ mod tests {
                 "text:sha256:0j0zrmrckfh788caq35dxiz1j16w0gmm6nm8sgrzz0izj9qaivxr",
             ),
         ] {
-            let ca: CAHash = spelling.parse().expect(spelling);
+            let ca: CaHash = spelling.parse().expect(spelling);
             assert_eq!(ca.to_string(), rendered);
-            assert_eq!(rendered.parse::<CAHash>().expect(rendered), ca);
+            assert_eq!(rendered.parse::<CaHash>().expect(rendered), ca);
         }
         for wrong in [
             "",
             "sha256:0j0zrmrckfh788caq35dxiz1j16w0gmm6nm8sgrzz0izj9qaivxr",
             "fixed:",
         ] {
-            assert!(wrong.parse::<CAHash>().is_err(), "{wrong}");
+            assert!(wrong.parse::<CaHash>().is_err(), "{wrong}");
         }
     }
 }

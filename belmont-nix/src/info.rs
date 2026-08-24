@@ -1,11 +1,12 @@
 //! What nix answers for a store path, and the document a binary cache serves
 //! it as.
 
+#[cfg(feature = "fixture")]
 use std::fmt;
 
 use serde::Deserialize;
 
-use crate::hash::{CAHash, NixHash};
+use crate::hash::{CaHash, NixHash};
 use crate::signature::Signature;
 use protocol::StorePath;
 
@@ -28,7 +29,7 @@ pub struct PathInfo {
     pub signatures: Vec<Signature>,
     /// The content address, where the path has one.
     #[serde(default)]
-    pub ca: Option<CAHash>,
+    pub ca: Option<CaHash>,
 }
 
 /// One store path as a binary cache publishes it: `<digest>.narinfo`.
@@ -36,6 +37,7 @@ pub struct PathInfo {
 /// [`Display`](fmt::Display) is the exact text nix parses. belmont's cache
 /// serves NARs verbatim, so `Compression` is `none` and there is no `FileHash`
 /// or `FileSize`: nix reads the NAR's own hash and size for both.
+#[cfg(feature = "fixture")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NarInfo {
     /// The store path this describes.
@@ -46,6 +48,7 @@ pub struct NarInfo {
     pub info: PathInfo,
 }
 
+#[cfg(feature = "fixture")]
 impl fmt::Display for NarInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let info = &self.info;
@@ -54,15 +57,14 @@ impl fmt::Display for NarInfo {
         writeln!(f, "Compression: none")?;
         writeln!(f, "NarHash: {}", info.nar_hash)?;
         writeln!(f, "NarSize: {}", info.nar_size)?;
-        writeln!(
-            f,
-            "References: {}",
-            info.references
-                .iter()
-                .map(StorePath::base_name)
-                .collect::<Vec<_>>()
-                .join(" ")
-        )?;
+        write!(f, "References: ")?;
+        for (index, path) in info.references.iter().enumerate() {
+            if index > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{}", path.base_name())?;
+        }
+        writeln!(f)?;
         for signature in &info.signatures {
             writeln!(f, "Sig: {signature}")?;
         }
