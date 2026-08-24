@@ -38,7 +38,7 @@ impl Build for Nixos {
         options: &Options,
     ) -> Result<StorePath> {
         let expressions = Expressions::open()?;
-        let input = RawValue::from_string(lock.to_input(host)?)?;
+        let input = RawValue::from_string(lock.render_input(host)?)?;
         let expr = compose(&expressions, &input, &Source::new(lock, cluster)?)?;
         Ok(belmont_nix::build(&expr, options).await?)
     }
@@ -137,7 +137,7 @@ struct Generic<'a> {
 ///
 /// The document is two nested objects and nothing else, which is the whole of
 /// the digest audit. `input` is the declaration, rendered once by
-/// [`Lock::to_input`] and nested here as those exact bytes, so what nix
+/// [`Lock::render_input`] and nested here as those exact bytes, so what nix
 /// evaluates is what [`Lock::digest`] hashed. [`Source`] is where this builder
 /// found what the input names, which a build identity must not carry.
 #[derive(Debug, Serialize)]
@@ -168,7 +168,7 @@ struct Source {
     /// The data repo the spec's `src` and `modules` paths are relative to.
     tree: String,
     /// The cluster's committed blobs, which the spec's addresses name below
-    /// (`lock::Cluster::secrets`).
+    /// (`lock::Cluster::secrets_dir`).
     blobs: String,
 }
 
@@ -184,7 +184,7 @@ impl Source {
             belmont: unpinned.pinned(&lock.belmont().rev)?.to_string(),
             unpinned: unpinned.to_string(),
             tree: cluster.repo().to_string_lossy().into_owned(),
-            blobs: cluster.secrets().to_string_lossy().into_owned(),
+            blobs: cluster.secrets_dir().to_string_lossy().into_owned(),
         })
     }
 }
@@ -219,8 +219,8 @@ fn generic(
 /// Renders one host's toplevel as one nix expression.
 ///
 /// The arguments travel in `args.json` and the expression interpolates the
-/// two paths alone. `input` is [`Lock::to_input`]'s rendering, carried through
-/// rather than re-rendered.
+/// two paths alone. `input` is [`Lock::render_input`]'s rendering, carried
+/// through rather than re-rendered.
 fn compose(expressions: &Expressions, input: &RawValue, source: &Source) -> Result<String> {
     let args = expressions.document("args.json", &Composition { input, source })?;
     Ok(format!(

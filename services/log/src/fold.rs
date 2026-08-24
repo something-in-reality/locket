@@ -1,6 +1,12 @@
 //! The fold: a set of topics reduced into a state, replayed from offset zero
 //! and optionally carried on live. Every reader of the log is one of these;
 //! `publish` is the other verb.
+//!
+//! A live fold is a task that only reads. What acts on the state it writes runs
+//! beside it on a pace of its own, and asks it one thing: whether it has read
+//! ([`Position`]). A reader acts on the state its fold built and never on a
+//! record of its own invention, so a record it published and has not folded
+//! yet is a record it publishes again.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -11,27 +17,71 @@ use futures_util::StreamExt;
 use futures_util::future::poll_immediate;
 use futures_util::stream::select_all;
 use protocol::{Payload, Topic};
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::client::Encoded;
 use crate::{Log, Published, Record};
 
-/// Why a derivation ran: the replay reaching the head, a live batch folded in,
-/// or [`Fold::follow`]'s pace firing with nothing new.
+/// How often [`Fold::follow`] reads its tail set while no record arrives.
 ///
-/// A handler keys retry work on the trigger, so a busy log never drives retries
-/// without delay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trigger {
-    /// The replay reached the head the read began on.
-    ReplayComplete,
-    /// A batch of live records folded in.
-    Batch,
-    /// [`Fold::follow`]'s pace fired with nothing new.
-    Tick,
-}
+/// A tail that ends leaves the set during a poll and yields nothing, so the
+/// fold reads the set on this pace and learns of one whatever the surviving
+/// tails are carrying.
+const CHECK: Duration = Duration::from_secs(1);
 
 type Handler<S> = Box<dyn FnMut(&mut S, Record<Encoded>) + Send>;
+
+/// Where the fold beside a task has got to.
+///
+/// A fold runs as a task of its own and every reader of its state runs beside
+/// it on a pace of its own; this is the one thing those tasks ask of the fold.
+/// [`Fold::position`] hands it out before [`Fold::follow`] takes the fold over,
+/// and the fold ending is what every wait here refuses with.
+#[derive(Clone, Debug)]
+pub struct Position {
+    /// False until the replay reaches the head it began on, and rewritten at
+    /// every batch folded whole since.
+    read: watch::Receiver<bool>,
+}
+
+impl Position {
+    /// Waits for the replay to reach the head it began on.
+    ///
+    /// The first pass beside a fold reads the state the log holds rather than
+    /// an empty one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Record`] when the fold ended.
+    pub async fn replayed(&self) -> Result<()> {
+        self.read
+            .clone()
+            .wait_for(|replayed| *replayed)
+            .await
+            .map_err(|_| ended_fold())?;
+        Ok(())
+    }
+
+    /// Waits for the fold to read something it had not.
+    ///
+    /// The wake a task beside the fold takes besides its own pace, so an
+    /// instruction another host published is acted on as it lands, and a
+    /// record this task published is acted on once its own fold holds it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Record`] when the fold ended.
+    pub async fn changed(&mut self) -> Result<()> {
+        self.read.changed().await.map_err(|_| ended_fold())
+    }
+}
+
+/// Returns the error a fold that ended is to the tasks beside it.
+fn ended_fold() -> Error {
+    Error::record("expected the fold beside this reader to be running, found it ended")
+}
 
 struct Registration<S> {
     topic: Topic,
@@ -58,6 +108,8 @@ struct Registration<S> {
 pub struct Fold<S> {
     state: S,
     registrations: Vec<Registration<S>>,
+    /// What [`Fold::position`] hands the tasks beside this fold.
+    read: watch::Sender<bool>,
 }
 
 /// Prints the registered topics: a handler is a closure, which carries no
@@ -76,6 +128,17 @@ impl<S> Fold<S> {
         Self {
             state,
             registrations: Vec::new(),
+            read: watch::channel(false).0,
+        }
+    }
+
+    /// Returns where this fold has got to, for the tasks that run beside it.
+    ///
+    /// Taken from the built fold, because [`Fold::follow`] takes the fold over.
+    #[must_use]
+    pub fn position(&self) -> Position {
+        Position {
+            read: self.read.subscribe(),
         }
     }
 
@@ -130,29 +193,21 @@ impl<S> Fold<S> {
 
     /// Replays, then keeps folding as records land, forever.
     ///
-    /// `derive` runs once when the replay reaches the head, once after every
-    /// batch, and, when `pace` is given, once per tick while nothing lands. A
-    /// batch folds whole, so a record superseded inside one never derives. Each
-    /// run is told its [`Trigger`]: retry work keys on [`Trigger::Tick`] (and
-    /// [`Trigger::ReplayComplete`], the fresh start), never on the batches
-    /// other hosts' records drive, so a busy log cannot retry without delay.
+    /// The whole of the loop: nothing acts inside it, so it never stops
+    /// advancing. What acts is a task beside it, reading the state this folds
+    /// into and waiting on [`Fold::position`] for the places it needs.
+    ///
     /// `consumer` names this reader at the broker; the fold commits no
     /// position, because its recovery is the replay.
     ///
-    /// The refusal is the caller's: a fold carries whatever `derive` refuses
-    /// with, and the log's own refusals convert into it.
+    /// A batch folds whole before the position moves, so a record superseded
+    /// inside one is never a state anything beside the fold reads.
     ///
     /// # Errors
     ///
-    /// [`Error::Fold`] when the fold takes no read, [`Error::Record`] when a
-    /// tail stops arriving, and whatever `derive` refuses with.
-    pub async fn follow<E: From<Error>>(
-        mut self,
-        log: &Log,
-        consumer: &str,
-        pace: Option<Duration>,
-        mut derive: impl AsyncFnMut(&mut S, Trigger) -> Result<(), E>,
-    ) -> Result<(), E> {
+    /// [`Error::Fold`] when the fold takes no read, and [`Error::Record`] when
+    /// a tail stops arriving.
+    pub async fn follow(mut self, log: &Log, consumer: &str) -> Result<()> {
         self.ready()?;
         let mut live = Vec::new();
         for (registration, topic) in self.topics().into_iter().enumerate() {
@@ -170,50 +225,42 @@ impl<S> Fold<S> {
         }
         let mut live = select_all(live);
         let tails = live.len();
-        let mut pace = pace.map(|tick| {
-            let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
-            // A long derive must not be followed by a burst of catch-up ticks.
-            pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            pace
-        });
-        let mut trigger = Trigger::ReplayComplete;
+        self.note();
         loop {
             // Every tail this fold reads must still be there on every pass:
             // `select_all` drops an exhausted stream and carries on with the
             // rest, so a tail that ended because the log stopped answering it
             // would leave the fold running on a log that stopped arriving.
-            // The check stands above `derive` so every pass clears it,
-            // whether a batch or a tick woke the loop. Tearing the follow down
-            // is what makes the caller's retry replay the whole of it afresh.
+            // Tearing the follow down is what makes the caller's retry replay
+            // the whole of it afresh.
+            //
+            // The set is read on a pace of its own because the drop happens
+            // inside a poll: a tail that ends while the surviving tails carry
+            // nothing is observable between awaits and at no other moment.
             if live.len() < tails {
-                return Err(ended(tails, live.len()).into());
+                return Err(ended(tails, live.len()));
             }
-            derive(&mut self.state, trigger).await?;
-            let landed = match pace.as_mut() {
-                // Biased, the pace first: a bias polls in order, so the
-                // low-volume branch is the one it must carry, and the pace is
-                // what drives a retry and the re-derivation a crash left
-                // undone. A record losing the race is folded on the next
-                // pass, which drains the batch whole.
-                Some(pace) => tokio::select! {
-                    biased;
-                    _ = pace.tick() => {
-                        trigger = Trigger::Tick;
-                        continue;
-                    }
-                    record = live.next() => record,
-                },
-                None => live.next().await,
+            let Ok(next) = tokio::time::timeout(CHECK, live.next()).await else {
+                continue;
             };
-            let Some((registration, record)) = landed else {
-                return Err(ended(tails, 0).into());
+            let Some((registration, record)) = next else {
+                return Err(ended(tails, 0));
             };
             self.apply(registration, record);
             while let Some(Some((registration, record))) = poll_immediate(live.next()).await {
                 self.apply(registration, record);
             }
-            trigger = Trigger::Batch;
+            self.note();
         }
+    }
+
+    /// Publishes that the fold has read to the tasks beside it.
+    ///
+    /// Run once the replay reaches the head and once per batch folded whole,
+    /// so every batch wakes a task waiting on
+    /// [`Position::changed`](crate::Position::changed).
+    fn note(&self) {
+        self.read.send_replace(true);
     }
 
     /// Refuses a fold no read can run: it takes at least one topic, and one
@@ -260,6 +307,7 @@ impl<S> Fold<S> {
         let Self {
             state,
             registrations,
+            ..
         } = self;
         if let Some(registration) = registrations.get_mut(registration) {
             (registration.handler)(state, record);
@@ -274,14 +322,47 @@ impl<S> Fold<S> {
 /// store path. One partition totally orders a topic, so the offset decides and any
 /// delivery order folds to one value.
 ///
-/// The record is kept whole, so a state that reads publication time reads
-/// [`Record::published`] rather than a copy of it carried in the payload.
+/// The record is kept whole, so a state that compares publication time reads
+/// [`Record::published`] rather than a copy of it carried in the payload, and
+/// beside it the moment this reader first observed the record, which is what
+/// every wait is measured from.
 ///
-/// Every record it holds is the broker's. A reader folding a record it just
-/// published folds the position [`Log::publish`] answered with, so there is
-/// one kind of record here and one rule over it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Latest<T>(Option<Record<T>>);
+/// Every record it holds is one the log handed over, at the offset the broker
+/// assigned it, so there is one kind of record here and one rule over it.
+#[derive(Clone, Debug)]
+pub struct Latest<T>(Option<Newest<T>>);
+
+/// The newest record for a value, and when this reader first read it.
+#[derive(Clone, Debug)]
+struct Newest<T> {
+    /// The record the log handed over.
+    record: Record<T>,
+    /// The runtime's monotonic clock at the moment this reader first read the
+    /// record: the origin every wait over this value runs from, and the same
+    /// clock every pace in the workspace is measured on.
+    observed: Instant,
+}
+
+impl<T> Newest<T> {
+    /// Returns `record` as the newest, observed now.
+    fn read(record: Record<T>) -> Self {
+        Newest {
+            record,
+            observed: Instant::now(),
+        }
+    }
+}
+
+/// Equal when the log decided them equal: the observation origin is this
+/// reader's own and is no part of what the log says.
+impl<T: PartialEq> PartialEq for Latest<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_ref().map(|newest| &newest.record)
+            == other.0.as_ref().map(|newest| &newest.record)
+    }
+}
+
+impl<T: Eq> Eq for Latest<T> {}
 
 impl<T> Default for Latest<T> {
     fn default() -> Self {
@@ -293,27 +374,38 @@ impl<T> Latest<T> {
     /// Folds one record in.
     ///
     /// The record at the highest offset wins, and one redelivered at the
-    /// offset it already stands at folds to itself.
+    /// offset it already stands at folds to itself, origin included: a
+    /// redelivery is the record already held, so it cannot restart a wait.
     pub fn observe(&mut self, record: Record<T>) {
-        if self
-            .0
-            .as_ref()
-            .is_none_or(|have| record.offset >= have.offset)
-        {
-            self.0 = Some(record);
+        match &mut self.0 {
+            Some(newest) if record.offset > newest.record.offset => {
+                *newest = Newest::read(record);
+            }
+            Some(_) => {}
+            None => self.0 = Some(Newest::read(record)),
         }
     }
 
     /// Returns the newest value, absent while the log holds no record for
     /// it.
     pub fn get(&self) -> Option<&T> {
-        Some(&self.0.as_ref()?.payload)
+        Some(&self.0.as_ref()?.record.payload)
     }
 
-    /// Returns the newest record's publication time, which a state measures a
-    /// wait from.
+    /// Returns the newest record's publication time, which a state compares
+    /// against another record's.
     pub fn published(&self) -> Option<Published> {
-        Some(self.0.as_ref()?.published)
+        Some(self.0.as_ref()?.record.published)
+    }
+
+    /// Returns how long since this reader first observed the newest record.
+    ///
+    /// The one quantity a wait is measured against: a monotonic duration this
+    /// reader owns, never a broker instant subtracted from a host one. A
+    /// reader that restarts observes afresh, which lengthens every wait it
+    /// holds.
+    pub fn elapsed(&self) -> Option<Duration> {
+        Some(self.0.as_ref()?.observed.elapsed())
     }
 }
 
@@ -329,10 +421,11 @@ fn ended(tails: usize, alive: usize) -> Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use identity::EndpointId;
     use prost::Message;
-    use protocol::{Deploy, Event, Hash, PathInfo, Rev, StorePath, content_type, output};
+    use protocol::{Deploy, Event, Hash, PathInfo, Rev, StorePath, content_type};
 
     use super::*;
     use crate::fixture;
@@ -368,6 +461,7 @@ mod tests {
             store_path: path(rev, "toplevel"),
             apps: vec![],
             topology: None,
+            closure: Hash::from([rev; 32]),
         }
         .into()
     }
@@ -545,18 +639,10 @@ mod tests {
     async fn replay_folds_every_registered_topic() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&path_info(1)).await.unwrap();
-        for host in [1, 2] {
-            log.publish(&deploy(host, 1)).await.unwrap();
-        }
-        // A topic the fold does not read, so replaying it would be a bug.
-        log.publish(&protocol::Output {
-            digest: Hash::from([1; 32]),
-            kind: output::Kind::End,
-        })
-        .await
-        .unwrap();
-
+        log.publish_all([&path_info(1)]).await.unwrap();
+        log.publish_all(&[deploy(1, 1), deploy(2, 1)])
+            .await
+            .unwrap();
         let (paths, deployed) = Fold::new((Vec::new(), Vec::new()))
             .on::<PathInfo>(|(paths, _): &mut (Vec<String>, Vec<EndpointId>), record| {
                 paths.push(record.payload.store_hash().to_string());
@@ -583,7 +669,7 @@ mod tests {
     async fn replay_drains_topics_in_registration_order() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&deploy(1, 1)).await.unwrap();
+        log.publish_all([&deploy(1, 1)]).await.unwrap();
 
         // Published from inside the first topic's handler, which is to say
         // between the two drains.
@@ -593,7 +679,8 @@ mod tests {
                 move |(_, deployed): &mut (Vec<String>, Vec<EndpointId>), record| {
                     deployed_endpoints(deployed, record);
                     tokio::task::block_in_place(|| {
-                        tokio::runtime::Handle::current().block_on(publisher.publish(&path_info(1)))
+                        tokio::runtime::Handle::current()
+                            .block_on(publisher.publish_all([&path_info(1)]))
                     })
                     .unwrap();
                 },
@@ -613,57 +700,142 @@ mod tests {
         );
     }
 
+    // The state a fold writes, read by the task beside it. Every reader of a
+    // live fold holds this shape.
+    type Shared<S> = std::sync::Arc<std::sync::Mutex<S>>;
+
+    // Returns what the shared state holds right now.
+    fn read<S: Clone>(state: &Shared<S>) -> S {
+        state.lock().expect("the shared state").clone()
+    }
+
     // The live half neither repeats what the replay folded nor skips what
-    // landed between the two.
+    // landed between the two, and the position says which of the two a reader
+    // is looking at.
     #[tokio::test]
-    async fn follow_derives_at_the_head_and_after_every_batch() {
+    async fn follow_folds_the_replays_head_and_then_every_batch() {
         let broker = fixture::Broker::start();
         let log = scratch(&broker).await;
-        log.publish(&deploy(1, 1)).await.unwrap();
+        log.publish_all([&deploy(1, 1)]).await.unwrap();
 
         let publisher = scratch(&broker).await;
         let feed = tokio::spawn(async move {
             for host in [2, 3] {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                publisher.publish(&deploy(host, 1)).await?;
+                publisher.publish_all([&deploy(host, 1)]).await?;
             }
             Ok::<(), Error>(())
         });
 
-        // Every derivation records the state it saw; the fold stops once the
-        // state is whole, which only happens if nothing was skipped.
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let follow = Fold::new(Vec::new())
-            .on::<Event>(deployed_endpoints)
-            .follow(
-                &log,
-                "follower",
-                None,
-                async |seen: &mut Vec<EndpointId>, _| {
-                    tx.send(seen.clone()).expect("the receiver");
-                    Ok::<(), Error>(())
-                },
-            );
+        let seen: Shared<Vec<EndpointId>> = Shared::default();
+        let fold =
+            Fold::new(seen.clone()).on::<Event>(|seen: &mut Shared<Vec<EndpointId>>, record| {
+                deployed_endpoints(&mut seen.lock().expect("the shared state"), record);
+            });
+        let mut at = fold.position();
         tokio::select! {
-            result = follow => result.unwrap(),
+            result = fold.follow(&log, "follower") => result.unwrap(),
             () = async {
-                let mut derivations = Vec::new();
-                while let Some(seen) = rx.recv().await {
-                    derivations.push(seen);
-                    if derivations.last().is_some_and(|seen| seen.len() == 3) {
-                        break;
-                    }
+                // The replay's head: exactly the record that existed before the
+                // follow began.
+                at.replayed().await.unwrap();
+                assert_eq!(read(&seen), [endpoint(1)]);
+                while read(&seen).len() < 3 {
+                    at.changed().await.unwrap();
                 }
-                // The first derivation is the replay's head: exactly the record
-                // that existed before the follow began.
-                assert_eq!(derivations.first().unwrap(), &[endpoint(1)]);
-                assert_eq!(
-                    derivations.last().unwrap(),
-                    &[endpoint(1), endpoint(2), endpoint(3)]
-                );
+                assert_eq!(read(&seen), [endpoint(1), endpoint(2), endpoint(3)]);
             } => {}
         }
         feed.await.unwrap().unwrap();
+    }
+
+    // A publisher's guard is its own fold: a record it published and has not
+    // read back is a record it may publish again, and one it has read back is
+    // one it acts on rather than writes again. The fold's read is the wake
+    // that carries a publisher from the first state to the second.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_publisher_acts_on_the_record_its_own_fold_read_back() {
+        let broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        let publisher = scratch(&broker).await;
+
+        let seen: Shared<Vec<EndpointId>> = Shared::default();
+        let fold =
+            Fold::new(seen.clone()).on::<Event>(|seen: &mut Shared<Vec<EndpointId>>, record| {
+                deployed_endpoints(&mut seen.lock().expect("the shared state"), record);
+            });
+        let mut at = fold.position();
+        tokio::select! {
+            result = fold.follow(&log, "waiter") => result.unwrap(),
+            () = async {
+                at.replayed().await.unwrap();
+                assert!(read(&seen).is_empty());
+                publisher.publish(&deploy(4, 1)).await.unwrap();
+                while read(&seen).is_empty() {
+                    at.changed().await.unwrap();
+                }
+                assert_eq!(read(&seen), [endpoint(4)]);
+            } => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => {
+                panic!("the fold never read the record the publisher wrote")
+            }
+        }
+    }
+
+    // `select_all` drops an exhausted stream inside a poll and keeps polling
+    // the rest, so a fold whose busy tail ended learns of it between awaits
+    // and at no other moment: with the surviving topic carrying nothing, a
+    // fold that only looked when a record arrived would never look again.
+    // Tearing down is what makes the round replay against the log that is
+    // there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ended_tail_tears_the_fold_down_while_its_other_topic_is_silent() {
+        let mut broker = fixture::Broker::start();
+        let log = scratch(&broker).await;
+        log.publish_all(&[deploy(1, 1), deploy(2, 1)])
+            .await
+            .unwrap();
+
+        // Two topics, and nothing produces to `path-info`: only the event
+        // tail ends.
+        let seen: Shared<Vec<EndpointId>> = Shared::default();
+        let fold = Fold::new(seen.clone())
+            .on::<Event>(|seen: &mut Shared<Vec<EndpointId>>, record| {
+                deployed_endpoints(&mut seen.lock().expect("the shared state"), record);
+            })
+            .on::<PathInfo>(|_: &mut Shared<Vec<EndpointId>>, _| {});
+        let at = fold.position();
+        tokio::select! {
+            result = fold.follow(&log, "two topics") => {
+                let err = result.expect_err("the fold ran on with a tail that ended").to_string();
+                assert_eq!(err, "expected 2 log tails, found 1; 1 stopped arriving");
+            }
+            () = async {
+                at.replayed().await.unwrap();
+                assert_eq!(read(&seen), [endpoint(1), endpoint(2)]);
+                broker.wipe();
+                scratch(&broker).await.publish_all([&deploy(3, 1)]).await.unwrap();
+                tokio::time::sleep(Duration::from_mins(1)).await;
+            } => panic!("the fold never observed its ended tail"),
+        }
+    }
+
+    // A fold that ended is what every task beside it is waiting on, so the
+    // wait refuses rather than hanging on a state nothing writes.
+    #[tokio::test]
+    async fn a_wait_on_a_fold_that_ended_is_refused() {
+        let fold = Fold::new(Vec::new()).on::<Event>(deployed_endpoints);
+        let mut at = fold.position();
+        drop(fold);
+        for err in [
+            at.replayed().await.unwrap_err(),
+            at.changed().await.unwrap_err(),
+        ] {
+            assert_eq!(
+                err.to_string(),
+                "expected the fold beside this reader to be running, found it ended"
+            );
+        }
     }
 
     // Folds every Deploy's endpoint in, in log order: the handler the
@@ -692,85 +864,44 @@ mod tests {
         let feed = tokio::spawn(async move {
             for n in [1u8, 2] {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                events.publish(&deploy(n, 1)).await?;
-                path_infos.publish(&path_info(n)).await?;
+                events.publish_all([&deploy(n, 1)]).await?;
+                path_infos.publish_all([&path_info(n)]).await?;
             }
             Ok::<(), Error>(())
         });
 
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let follow = Fold::new(Seen::default())
-            .on::<Event>(|(deployed, _): &mut Seen, record| {
-                deployed_endpoints(deployed, record);
+        let seen: Shared<Seen> = Shared::default();
+        let fold = Fold::new(seen.clone())
+            .on::<Event>(|seen: &mut Shared<Seen>, record| {
+                deployed_endpoints(&mut seen.lock().expect("the shared state").0, record);
             })
-            .on::<PathInfo>(|(_, paths): &mut Seen, record| {
-                paths.push(record.payload.store_hash().to_string());
-            })
-            .follow(&log, "interleaved", None, async |seen: &mut Seen, _| {
-                tx.send(seen.clone()).expect("the receiver");
-                Ok::<(), Error>(())
+            .on::<PathInfo>(|seen: &mut Shared<Seen>, record| {
+                seen.lock()
+                    .expect("the shared state")
+                    .1
+                    .push(record.payload.store_hash().to_string());
             });
-        let read = async {
-            while let Some((deployed, paths)) = rx.recv().await {
+        let mut at = fold.position();
+        let both = async {
+            at.replayed().await.unwrap();
+            loop {
+                let (deployed, paths) = read(&seen);
                 if deployed.len() == 2 && paths.len() == 2 {
                     assert_eq!(deployed, [endpoint(1), endpoint(2)]);
                     assert_eq!(paths, [digest(1), digest(2)]);
                     return;
                 }
+                at.changed().await.unwrap();
             }
-            panic!("the follow ended before both topics folded");
         };
         tokio::select! {
-            result = follow => result.unwrap(),
-            () = read => {}
+            result = fold.follow(&log, "interleaved") => result.unwrap(),
+            () = both => {}
             () = tokio::time::sleep(Duration::from_secs(30)) => {
                 panic!("a live record never reached its own handler")
             }
         }
         feed.await.unwrap().unwrap();
-    }
-
-    // A follower with nothing landing still derives, and is told so. Every
-    // follow retry loop hangs off this.
-    #[tokio::test]
-    async fn tick_derives_while_nothing_arrives() {
-        let broker = fixture::Broker::start();
-        let log = scratch(&broker).await;
-        log.publish(&deploy(1, 1)).await.unwrap();
-
-        let publisher = scratch(&broker).await;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let follow = Fold::new(Vec::new())
-            .on::<Event>(deployed_endpoints)
-            .follow(
-                &log,
-                "ticker",
-                Some(Duration::from_millis(100)),
-                async |seen: &mut Vec<EndpointId>, trigger| {
-                    tx.send((trigger, seen.len())).expect("the receiver");
-                    Ok::<(), Error>(())
-                },
-            );
-        tokio::select! {
-            result = follow => result.unwrap(),
-            () = async {
-                let (trigger, seen) = rx.recv().await.unwrap();
-                assert_eq!((trigger, seen), (Trigger::ReplayComplete, 1));
-                // Nothing lands; the pace fires anyway.
-                let (trigger, seen) = rx.recv().await.unwrap();
-                assert_eq!((trigger, seen), (Trigger::Tick, 1));
-                // A record lands; the next derive is its batch.
-                publisher.publish(&deploy(2, 2)).await.unwrap();
-                loop {
-                    let (trigger, seen) = rx.recv().await.unwrap();
-                    if trigger == Trigger::Batch {
-                        assert_eq!(seen, 2);
-                        break;
-                    }
-                    assert_eq!((trigger, seen), (Trigger::Tick, 1));
-                }
-            } => {}
-        }
     }
 
     #[test]
@@ -806,10 +937,7 @@ mod tests {
         };
         for err in [
             twice().replay(&log).await.unwrap_err(),
-            twice()
-                .follow(&log, "doubled", None, async |_: &mut usize, _| Ok(()))
-                .await
-                .unwrap_err(),
+            twice().follow(&log, "doubled").await.unwrap_err(),
         ] {
             assert_eq!(
                 err.to_string(),
@@ -826,10 +954,7 @@ mod tests {
         let log = scratch(&broker).await;
         for err in [
             Fold::new(()).replay(&log).await.unwrap_err(),
-            Fold::new(())
-                .follow(&log, "nobody", None, async |(), _| Ok(()))
-                .await
-                .unwrap_err(),
+            Fold::new(()).follow(&log, "nobody").await.unwrap_err(),
         ] {
             assert_eq!(
                 err.to_string(),

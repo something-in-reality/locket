@@ -14,14 +14,16 @@
 //! # Examples
 //!
 //! ```no_run
-//! use belmont_log::Log;
+//! use std::convert::Infallible;
+//! use std::sync::Arc;
+//!
+//! use belmont_log::Dial;
 //! use builder::{Builder, Config};
 //! use identity::Name;
 //!
-//! # async fn watch(cluster: Name, store: object::Store, events: &Log, publisher: Log)
-//! # -> builder::Result<()> {
-//! let builder = Builder::new(cluster, Config::new("https://example.invalid/infra", 4, 0), store);
-//! builder.follow(events, publisher).await
+//! # async fn watch(cluster: Name, store: object::Store, dial: Arc<dyn Dial>) -> Infallible {
+//! let config = Config::new("https://example.invalid/infra", 4, 0);
+//! Builder::new(cluster, config, store, dial).run().await
 //! # }
 //! ```
 
@@ -30,18 +32,18 @@ mod error;
 mod pass;
 mod state;
 
+use std::convert::Infallible;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use belmont_log::{Log, Trigger};
+use belmont_log::{Dial, Log, Position};
 use identity::Name;
 use lock::Remote;
 
 use edge::{Edge, Nix};
 pub use error::{Error, Result};
-use state::State;
+use state::Shared;
 
 /// The builder's home: where a built path is rooted until the blobs that carry
 /// it are.
@@ -59,17 +61,18 @@ const ROOTS: &str = "roots";
 /// to be its own.
 const CONSUMER: &str = "builder";
 
-/// The pace: how often a pass runs with nothing landing.
+/// The pace: how often a pass runs with no record to wake it.
 ///
-/// It carries the poll of remote main and the retry of a failed digest, so a
-/// busy log, with other hosts' records arriving as batches, cannot drive
-/// either without delay.
+/// It carries the poll of remote main and the retry of a failed digest. The
+/// other wake is this builder's own fold reading a record: every level a pass
+/// acts on is one the log records, so a pass publishes the level and the pass
+/// the fold's read wakes acts on it.
 const POLL: Duration = Duration::from_secs(30);
 
-/// How many of a build's items may be waiting to be published.
+/// How many of a build's items may be waiting to enter its transcript.
 ///
-/// The channel is what holds the build to the log's pace: full, the run's own
-/// pipe applies the backpressure, and nothing is dropped.
+/// The channel is what holds the build to the store's pace: full, the run's
+/// own pipe applies the backpressure, and nothing is dropped.
 const BACKLOG: usize = 256;
 
 /// What the daemon's builder section states, and where this host keeps what
@@ -112,98 +115,103 @@ impl Config {
     }
 }
 
-/// The builder: the store its builds land in, and the edge it reaches nix and
-/// the data repo through.
+/// The builder: the edge it reaches nix, the data repo and the blob store
+/// through, and the way it reaches the log.
 ///
 /// Cloning shares both.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Builder {
-    store: object::Store,
     edge: Arc<dyn Edge>,
-}
-
-/// Prints the store: the edge is a boxed trait object, which carries no
-/// `Debug`.
-impl std::fmt::Debug for Builder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Builder")
-            .field("store", &self.store)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Spells the lending shape rustc's higher-ranked `Send` inference needs.
-///
-/// An async closure borrowing the builder trips that inference, and the
-/// daemon spawns [`Builder::follow`] as a task; the future this constrains
-/// owns everything but the state it folds.
-fn constrain<F>(f: F) -> F
-where
-    F: for<'a> FnMut(
-        &'a mut State,
-        Trigger,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>,
-{
-    f
+    dial: Arc<dyn Dial>,
 }
 
 impl Builder {
-    /// Returns the builder for `cluster`, watching the repo `config` names
-    /// and building into `store`.
+    /// Returns the builder for `cluster`, watching the repo `config` names,
+    /// building into `store` and reaching the log through `dial`.
     #[must_use]
-    pub fn new(cluster: Name, config: Config, store: object::Store) -> Self {
+    pub fn new(cluster: Name, config: Config, store: object::Store, dial: Arc<dyn Dial>) -> Self {
         let edge = Nix::new(
             cluster,
             Remote::new(config.repo),
-            store.clone(),
+            store,
             config.state.join(ROOTS),
             config.jobs,
             config.cores,
         );
         Builder {
-            store,
             edge: Arc::new(edge),
+            dial,
         }
     }
 
     /// Returns the builder with `edge` in nix's place. The crate's tests
     /// stand the loop against a scripted one.
     #[cfg(test)]
-    pub(crate) fn with(store: object::Store, edge: Arc<dyn Edge>) -> Self {
-        Builder { store, edge }
+    pub(crate) fn with(edge: Arc<dyn Edge>, dial: Arc<dyn Dial>) -> Self {
+        Builder { edge, dial }
     }
 
-    /// Folds the event topic from offset zero and runs a pass per trigger,
-    /// forever.
+    /// Watches remote main, forever.
     ///
-    /// `log` is this fold's own connection and `publisher` is the one every
-    /// record goes out on, taken by value: one connection serialises every
-    /// exchange on it, so a shared handle would stall the fold's tail behind
-    /// every publish. Two handles of one connection are refused here.
+    /// Each round takes two connections of its own — the fold's, and the one
+    /// every record goes out on — and holds them until one dies. A round that
+    /// dies re-derives from a fresh replay, so recovery and steady state are
+    /// the same code.
+    pub async fn run(&self) -> Infallible {
+        belmont_log::rounds(&*self.dial, "builder", |events: Log| async move {
+            let publisher = self.dial.dial().await.map_err(Error::Dial)?;
+            self.follow(&events, publisher).await
+        })
+        .await
+    }
+
+    /// Folds the event topic from offset zero and runs a pass on the builder's
+    /// pace, forever.
+    ///
+    /// The fold and the passes are two tasks: the fold reads, the passes act,
+    /// and neither waits on the other. Every guard a pass takes is derived
+    /// from the fold, so a record this builder published and has not read back
+    /// is published again and the fold reduces the duplicates to one state.
+    ///
+    /// `log` is the fold's own connection and `publisher` is the one every
+    /// record goes out on: one connection serialises every exchange on it, so
+    /// the two are two opens and never one handle twice.
     ///
     /// # Errors
     ///
-    /// [`Error::Connection`] when the two handles share a connection, and
-    /// whatever a pass refuses with.
-    pub async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
-        if log.shares(&publisher) {
-            return Err(Error::Connection);
+    /// [`Error::Log`] when the fold's read stops, and whatever a pass refuses
+    /// with.
+    async fn follow(&self, log: &Log, publisher: Log) -> Result<()> {
+        let state = Shared::default();
+        let fold = state::reduce(state.clone());
+        let mut at = fold.position();
+        tokio::select! {
+            result = fold.follow(log, CONSUMER) => Ok(result?),
+            result = self.passes(&state, &mut at, &publisher) => result,
         }
-        // The derive is a plain closure returning a boxed future over its own
-        // handles: a builder clone shares the store and the edge, and a
-        // publisher clone shares the one connection the caller handed over,
-        // which the pass alone uses.
-        let builder = self.clone();
-        state::reduce()
-            .follow(
-                log,
-                CONSUMER,
-                Some(POLL),
-                constrain(move |state, trigger| {
-                    let (builder, publisher) = (builder.clone(), publisher.clone());
-                    Box::pin(async move { builder.pass(state, trigger, &publisher).await })
-                }),
-            )
-            .await
+    }
+
+    /// Runs a pass per wake, forever, over the state the fold beside it
+    /// writes.
+    ///
+    /// A wake is a record this builder's fold read or [`POLL`] with none. Each
+    /// level a pass acts on is read from the fold, so the pass that publishes
+    /// a level and the pass that acts on it are two, and the fold's read is
+    /// what carries the builder from one to the other.
+    ///
+    /// The first pass waits for the replay, so no pass ever reads an empty
+    /// fold as a cluster with nothing built.
+    async fn passes(&self, state: &Shared, at: &mut Position, publisher: &Log) -> Result<()> {
+        at.replayed().await?;
+        let mut pace = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
+        // A long pass must not be followed by a burst of catch-up ticks.
+        pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            self.pass(state, publisher).await?;
+            tokio::select! {
+                _ = pace.tick() => {}
+                result = at.changed() => result?,
+            }
+        }
     }
 }

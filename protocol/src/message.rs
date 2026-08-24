@@ -111,60 +111,6 @@ pub mod status {
     }
 }
 
-/// `Output`'s domain: one build's words, or the record that ends them.
-pub mod output {
-    /// What one output record carries.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Kind {
-        /// One line of the build's words.
-        Line(super::Line),
-        /// There are no more.
-        End,
-    }
-}
-
-/// The stream one line of a build's words came from.
-///
-/// The wire carries proto3's mandatory zero and whatever a later belmont adds;
-/// this is what the workspace reads, and a record carrying anything else is a
-/// refusal. `Line.stream` is declared `int32`, and this is the one reading of
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stream {
-    /// The build's standard output.
-    Stdout,
-    /// The build's standard error.
-    Stderr,
-}
-
-impl TryFrom<i32> for Stream {
-    type Error = Error;
-
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the record carries any other stream.
-    fn try_from(value: i32) -> Result<Self> {
-        match wire::Stream::try_from(value) {
-            Ok(wire::Stream::Stdout) => Ok(Stream::Stdout),
-            Ok(wire::Stream::Stderr) => Ok(Stream::Stderr),
-            Ok(wire::Stream::Unspecified) | Err(_) => Err(Error::Value {
-                expected: "the stream `stdout` or `stderr`",
-                found: value.to_string(),
-            }),
-        }
-    }
-}
-
-impl From<Stream> for i32 {
-    fn from(stream: Stream) -> i32 {
-        match stream {
-            Stream::Stdout => wire::Stream::Stdout,
-            Stream::Stderr => wire::Stream::Stderr,
-        }
-        .into()
-    }
-}
-
 /// A topic of the log: one ordered sequence, carrying one message type.
 ///
 /// Closed, because the message types are: a topic belmont cannot spell is a
@@ -175,8 +121,6 @@ pub enum Topic {
     Event,
     /// One store path of a built closure.
     PathInfo,
-    /// One build's words.
-    Output,
 }
 
 impl Topic {
@@ -186,7 +130,6 @@ impl Topic {
         match self {
             Topic::Event => "event",
             Topic::PathInfo => "path-info",
-            Topic::Output => "output",
         }
     }
 }
@@ -242,7 +185,6 @@ mod sealed {
     pub trait Sealed {}
     impl Sealed for super::Event {}
     impl Sealed for super::PathInfo {}
-    impl Sealed for super::Output {}
 }
 
 /// The cluster's own facts in one order.
@@ -335,6 +277,9 @@ pub struct Build {
     pub digest: Hash,
     /// What the attempt came to.
     pub outcome: build::Outcome,
+    /// The blob holding this attempt's transcript, absent when the store did
+    /// not take the words.
+    pub transcript: Option<Hash>,
 }
 
 impl TryFrom<wire::Build> for Build {
@@ -346,6 +291,11 @@ impl TryFrom<wire::Build> for Build {
             rev: build.rev.parse()?,
             digest: Hash::try_from(build.digest.as_slice())?,
             outcome: build.outcome.try_into()?,
+            transcript: build
+                .transcript
+                .as_deref()
+                .map(Hash::try_from)
+                .transpose()?,
         })
     }
 }
@@ -357,6 +307,7 @@ impl From<&Build> for wire::Build {
             rev: build.rev.to_string(),
             digest: build.digest.as_bytes().to_vec(),
             outcome: build.outcome.into(),
+            transcript: build.transcript.map(|blob| blob.as_bytes().to_vec()),
         }
     }
 }
@@ -376,6 +327,9 @@ pub struct Deploy {
     pub apps: Vec<App>,
     /// Where the cluster's services are, when this Deploy names them.
     pub topology: Option<Topology>,
+    /// The closure's hash sequence: the one address that names every blob the
+    /// generation is made of.
+    pub closure: Hash,
 }
 
 impl TryFrom<wire::Deploy> for Deploy {
@@ -389,6 +343,7 @@ impl TryFrom<wire::Deploy> for Deploy {
             store_path: deploy.store_path.parse()?,
             apps: deploy.apps.into_iter().map(App::from).collect(),
             topology: deploy.topology.map(Topology::try_from).transpose()?,
+            closure: Hash::try_from(deploy.closure.as_slice())?,
         })
     }
 }
@@ -402,6 +357,7 @@ impl From<&Deploy> for wire::Deploy {
             store_path: deploy.store_path.to_string(),
             apps: deploy.apps.iter().map(wire::App::from).collect(),
             topology: deploy.topology.as_ref().map(wire::Topology::from),
+            closure: deploy.closure.as_bytes().to_vec(),
         }
     }
 }
@@ -501,14 +457,17 @@ impl From<&Refusal> for wire::Refusal {
     }
 }
 
-/// Where the cluster's services are: the values every host's config is
-/// rendered with.
+/// Where the cluster's services are, and who the cluster is: the values every
+/// host's config is rendered with, plus the endpoint of every host the lock
+/// holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Topology {
     /// The log hosts.
     pub log: Vec<EndpointId>,
     /// The object replicas.
     pub object: Vec<EndpointId>,
+    /// Every host the lock names: the cluster's membership at this revision.
+    pub member: Vec<EndpointId>,
 }
 
 impl TryFrom<wire::Topology> for Topology {
@@ -518,6 +477,7 @@ impl TryFrom<wire::Topology> for Topology {
         Ok(Topology {
             log: endpoints("log", &topology.log)?,
             object: endpoints("object", &topology.object)?,
+            member: endpoints("member", &topology.member)?,
         })
     }
 }
@@ -528,6 +488,7 @@ impl From<&Topology> for wire::Topology {
         wire::Topology {
             log: bytes(&topology.log),
             object: bytes(&topology.object),
+            member: bytes(&topology.member),
         }
     }
 }
@@ -604,82 +565,14 @@ impl From<&PathInfo> for wire::PathInfo {
             store_hash: info.store_hash().to_string(),
             nar_hash: info.nar_hash.clone(),
             nar_size: info.nar_size,
-            references: info.references.iter().map(StorePath::base_name).collect(),
+            references: info
+                .references
+                .iter()
+                .map(|path| path.base_name().to_string())
+                .collect(),
             signatures: info.signatures.clone(),
             ca: info.ca.clone(),
             blob: info.blob.as_bytes().to_vec(),
-        }
-    }
-}
-
-/// One build's words, and the record that says there are no more.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Output {
-    /// The build these words belong to.
-    pub digest: Hash,
-    /// What this record carries.
-    pub kind: output::Kind,
-}
-
-/// One build's words, and the record that ends them.
-impl Payload for Output {
-    const TOPIC: Topic = Topic::Output;
-    type Wire = wire::Output;
-
-    fn parse(wire: wire::Output) -> Result<Self> {
-        Ok(Output {
-            digest: Hash::try_from(wire.digest.as_slice())?,
-            kind: match wire.kind {
-                Some(wire::output::Kind::Line(line)) => output::Kind::Line(line.try_into()?),
-                Some(wire::output::Kind::End(wire::End {})) => output::Kind::End,
-                None => {
-                    return Err(Error::value(
-                        "an output record this belmont reads",
-                        "one it predates",
-                    ));
-                }
-            },
-        })
-    }
-}
-
-impl From<&Output> for wire::Output {
-    fn from(output: &Output) -> Self {
-        wire::Output {
-            digest: output.digest.as_bytes().to_vec(),
-            kind: Some(match &output.kind {
-                output::Kind::Line(line) => wire::output::Kind::Line(line.into()),
-                output::Kind::End => wire::output::Kind::End(wire::End {}),
-            }),
-        }
-    }
-}
-
-/// One line of a build's words.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
-    /// The stream it came from.
-    pub stream: Stream,
-    /// The words themselves.
-    pub text: String,
-}
-
-impl TryFrom<wire::Line> for Line {
-    type Error = Error;
-
-    fn try_from(line: wire::Line) -> Result<Self> {
-        Ok(Line {
-            stream: line.stream.try_into()?,
-            text: line.text,
-        })
-    }
-}
-
-impl From<&Line> for wire::Line {
-    fn from(line: &Line) -> Self {
-        wire::Line {
-            stream: line.stream.into(),
-            text: line.text.clone(),
         }
     }
 }
@@ -821,7 +714,9 @@ mod tests {
             topology: Some(Topology {
                 log: vec![endpoint(1)],
                 object: vec![endpoint(2), endpoint(3)],
+                member: vec![endpoint(1), endpoint(2), endpoint(3)],
             }),
+            closure: Hash::from([0xcc; 32]),
         }
     }
 
@@ -836,6 +731,14 @@ mod tests {
                 rev: rev(),
                 digest: Hash::from([0xaa; 32]),
                 outcome: build::Outcome::Built,
+                transcript: Some(Hash::from([0xba; 32])),
+            }),
+            Event::Build(Build {
+                endpoint: endpoint(1),
+                rev: rev(),
+                digest: Hash::from([0xaa; 32]),
+                outcome: build::Outcome::Failed,
+                transcript: None,
             }),
             Event::Deploy(deploy()),
             Event::Status(Status {
@@ -852,17 +755,6 @@ mod tests {
             round_trip(&event);
         }
         round_trip(&path_info());
-        round_trip(&Output {
-            digest: Hash::from([0xcd; 32]),
-            kind: output::Kind::Line(Line {
-                stream: Stream::Stderr,
-                text: "error: no".into(),
-            }),
-        });
-        round_trip(&Output {
-            digest: Hash::from([0xcd; 32]),
-            kind: output::Kind::End,
-        });
     }
 
     // The store hash is the store path's own digest, so it is never a second
@@ -911,10 +803,19 @@ mod tests {
         let topology = wire::Topology {
             log: vec![vec![7; 31]],
             object: vec![],
+            member: vec![],
         };
         let err = crate::Report::from(&Topology::try_from(topology).unwrap_err()).to_string();
         assert!(err.contains("`log`"), "{err}");
         assert!(err.contains("not a valid public key"), "{err}");
+
+        let topology = wire::Topology {
+            log: vec![],
+            object: vec![],
+            member: vec![vec![7; 31]],
+        };
+        let err = crate::Report::from(&Topology::try_from(topology).unwrap_err()).to_string();
+        assert!(err.contains("`member`"), "{err}");
 
         let deploy = wire::Deploy {
             endpoint: vec![7; 31],
@@ -963,9 +864,27 @@ mod tests {
                 rev: String::new(),
                 digest: vec![0xaa],
                 outcome: build::Outcome::Built.into(),
+                transcript: None,
             })),
         };
         assert_eq!(build.encode_to_vec(), [0x12, 5, 0x1a, 1, 0xaa, 0x20, 1]);
+
+        // The transcript is field 5 and absent is no bytes at all, so an
+        // attempt whose words the store did not take renders as the record
+        // above.
+        let recorded = wire::Event {
+            kind: Some(wire::event::Kind::Build(wire::Build {
+                transcript: Some(vec![0xbb]),
+                ..match build.kind.clone() {
+                    Some(wire::event::Kind::Build(build)) => build,
+                    _ => unreachable!("the build above"),
+                }
+            })),
+        };
+        assert_eq!(
+            recorded.encode_to_vec(),
+            [0x12, 8, 0x1a, 1, 0xaa, 0x20, 1, 0x2a, 1, 0xbb]
+        );
 
         let refusal = wire::Event {
             kind: Some(wire::event::Kind::Refusal(wire::Refusal {
@@ -1027,6 +946,7 @@ mod tests {
         let topology = wire::Topology {
             log: vec![vec![0xab; 32]],
             object: vec![vec![0xcd; 32], vec![0xef; 32]],
+            member: vec![vec![0x01; 32]],
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: log
@@ -1035,6 +955,8 @@ mod tests {
         expected.extend_from_slice(&[0xcd; 32]);
         expected.extend_from_slice(&[0x12, 32]);
         expected.extend_from_slice(&[0xef; 32]);
+        expected.extend_from_slice(&[0x22, 32]); // 4: member, past the retired 3
+        expected.extend_from_slice(&[0x01; 32]);
         assert_eq!(topology.encode_to_vec(), expected);
     }
 
@@ -1051,7 +973,9 @@ mod tests {
             topology: Some(wire::Topology {
                 log: vec![vec![0xab; 32]],
                 object: vec![],
+                member: vec![],
             }),
+            closure: vec![0xef; 32],
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
@@ -1065,34 +989,9 @@ mod tests {
         expected.extend_from_slice(&[0x3a, 34]); // 7: topology
         expected.extend_from_slice(&[0x0a, 32]);
         expected.extend_from_slice(&[0xab; 32]);
+        expected.extend_from_slice(&[0x42, 32]); // 8: closure
+        expected.extend_from_slice(&[0xef; 32]);
         assert_eq!(deploy.encode_to_vec(), expected);
-    }
-
-    // The digest keys every record, and the terminal record is a kind of its
-    // own rather than a line.
-    #[test]
-    fn output_pins_its_field_numbers() {
-        let line = wire::Output {
-            digest: vec![0xcd; 2],
-            kind: Some(wire::output::Kind::Line(wire::Line {
-                stream: Stream::Stderr.into(),
-                text: "error: no".into(),
-            })),
-        };
-        let mut expected = Vec::new();
-        expected.extend_from_slice(&[0x0a, 2]); // 1: digest
-        expected.extend_from_slice(&[0xcd, 0xcd]);
-        expected.extend_from_slice(&[0x12, 13]); // 2: line
-        expected.extend_from_slice(&[0x08, 2]); // 1: stream
-        expected.extend_from_slice(&[0x12, 9]); // 2: text
-        expected.extend_from_slice(b"error: no");
-        assert_eq!(line.encode_to_vec(), expected);
-
-        let end = wire::Output {
-            digest: vec![0xcd; 2],
-            kind: Some(wire::output::Kind::End(wire::End {})),
-        };
-        assert_eq!(end.encode_to_vec(), [0x0a, 2, 0xcd, 0xcd, 0x1a, 0]);
     }
 
     // Every field of the message a host's narinfo is rendered from, so a
@@ -1140,6 +1039,7 @@ mod tests {
             store_path: store_path("toplevel"),
             apps: Vec::new(),
             topology: None,
+            closure: Hash::from([0xcc; 32]),
         };
         let mut expected = Vec::new();
         expected.extend_from_slice(&[0x0a, 32]); // 1: endpoint
@@ -1150,6 +1050,8 @@ mod tests {
         expected.extend_from_slice(&[0xaa; 32]);
         expected.extend_from_slice(&[0x22, 52]); // 4: store_path
         expected.extend_from_slice(b"/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-toplevel");
+        expected.extend_from_slice(&[0x42, 32]); // 8: closure
+        expected.extend_from_slice(&[0xcc; 32]);
         assert_eq!(wire::Deploy::from(&deploy).encode_to_vec(), expected);
     }
 
@@ -1177,7 +1079,6 @@ mod tests {
 
         assert!(status::Outcome::try_from(0).is_err());
         assert!(build::Outcome::try_from(0).is_err());
-        assert!(Stream::try_from(0).is_err());
         assert!(build::Outcome::try_from(3).is_err());
     }
 
@@ -1197,9 +1098,6 @@ mod tests {
                 outcome
             );
         }
-        for stream in [Stream::Stdout, Stream::Stderr] {
-            assert_eq!(Stream::try_from(i32::from(stream)).unwrap(), stream);
-        }
     }
 
     // Sealing closes the implementor set but says nothing about the map from
@@ -1213,9 +1111,8 @@ mod tests {
         let payload_of = |topic: Topic| match topic {
             Topic::Event => Event::TOPIC,
             Topic::PathInfo => PathInfo::TOPIC,
-            Topic::Output => Output::TOPIC,
         };
-        let bound = [Event::TOPIC, PathInfo::TOPIC, Output::TOPIC];
+        let bound = [Event::TOPIC, PathInfo::TOPIC];
         for topic in bound {
             assert_eq!(payload_of(topic), topic);
         }
@@ -1228,7 +1125,6 @@ mod tests {
     fn topic_carries_one_message_type() {
         assert_eq!(Event::TOPIC.as_str(), "event");
         assert_eq!(PathInfo::TOPIC.as_str(), "path-info");
-        assert_eq!(Output::TOPIC.as_str(), "output");
 
         let ct = content_type::<Event>();
         assert_eq!(ct, "application/x-protobuf; type=belmont.v1.Event");
@@ -1236,10 +1132,6 @@ mod tests {
         assert_eq!(
             content_type::<PathInfo>(),
             "application/x-protobuf; type=belmont.v1.PathInfo"
-        );
-        assert_eq!(
-            content_type::<Output>(),
-            "application/x-protobuf; type=belmont.v1.Output"
         );
         assert_eq!(
             message_name("application/x-protobuf; type=belmont.v1.Event; charset=utf-8"),

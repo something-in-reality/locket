@@ -14,11 +14,22 @@ belmont-log = { path = "../services/log" }
 belmont-nix.workspace = true
 builder = { path = "../services/builder" }
 fs-err.workspace = true
+# The way to the log is a trait whose one method answers with a boxed future.
+futures-util.workspace = true
 identity.workspace = true
+# The mesh socket this host binds, the router its handlers sit behind, and the
+# endpoint hook the membership rule rides.
+iroh.workspace = true
+# Local peers resolve over mDNS where multicast exists.
+iroh-mdns-address-lookup.workspace = true
 lock.workspace = true
-mesh = { path = "../mesh" }
 object = { path = "../services/object" }
+# The machine edge: systemctl, systemd-run, journalctl and the generation's own
+# switch-to-configuration, each behind the workspace's one subprocess edge.
+proc.workspace = true
 protocol.workspace = true
+# The unit's `WatchdogSec=`, fed from the converge loop.
+sd-notify.workspace = true
 secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,7 +44,6 @@ uzers.workspace = true
 # The tests stand the daemon's pieces against a scratch broker and relayless
 # loopback endpoints.
 belmont-log = { path = "../services/log", features = ["fixture"] }
-iroh.workspace = true
 tempfile.workspace = true
 
 [[bin]]

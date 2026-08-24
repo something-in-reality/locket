@@ -29,7 +29,8 @@ pub enum Error {
     /// path, a run that delivered no exit status.
     #[error("{0}")]
     Answered(String),
-    /// nix did not run, or ran and refused.
+    /// nix did not run, ran and refused, or was still running at the deadline
+    /// its verb states.
     #[error(transparent)]
     Nix(#[from] proc::Error),
     /// nix printed something that is not the document it prints.

@@ -6,6 +6,7 @@
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iroh_blobs::api::Error as BlobsError;
 
@@ -19,18 +20,23 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use iroh_blobs::Hash;
-use mesh::{Endpoint, EndpointAddr};
 use tokio::net::TcpListener;
 use tokio_util::io::ReaderStream;
 use tracing::{debug, warn};
 
 use protocol::{Digest, PathInfo};
 
-use crate::{ALPN, Peers, Store};
+use crate::Store;
+use crate::peers::Watch;
+use iroh_blobs::api::downloader::Downloader;
 
 /// Where the cache binds: every host's own substituter, from the one copy
 /// the host's nix settings are rendered from (`protocol/machine.json`).
-pub const ADDR: &str = protocol::Machine::declared().cache;
+pub(crate) const ADDR: &str = protocol::Machine::declared().cache;
+
+/// The pause after an accept that refused, so an exhausted file table costs a
+/// slow retry rather than a hot loop.
+const ACCEPT: Duration = Duration::from_secs(1);
 
 /// Nix asks substituters in ascending priority and cache.nixos.org is 40.
 ///
@@ -43,44 +49,49 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// The binary cache over one host's store.
 #[derive(Debug)]
-pub struct Cache {
+pub(crate) struct Cache {
     store: Store,
-    endpoint: Endpoint,
-    /// Where a nar miss reads through to.
-    ///
-    /// The object hosts, tried in order, read at each miss from the watch the
-    /// deploy fold writes, which is the newest Deploy's list and not the
-    /// boot's.
+    /// The pooled fetch a miss reads through with: one connection per peer,
+    /// however many nars this host asks for.
+    downloader: Downloader,
+    /// Where a nar miss reads through to: the object hosts, tried in order,
+    /// read at each miss rather than at the boot.
     ///
     /// With none, a miss is a real miss.
-    peers: tokio::sync::watch::Receiver<Peers>,
+    hosts: Watch,
 }
 
 impl Cache {
-    /// Returns the cache over `store`, reading misses through from `peers`.
-    #[must_use]
-    pub fn new(
-        store: Store,
-        endpoint: Endpoint,
-        peers: tokio::sync::watch::Receiver<Peers>,
-    ) -> Self {
+    /// Returns the cache over `store`, reading misses through from `hosts`
+    /// with `downloader`.
+    pub(crate) fn new(store: Store, downloader: Downloader, hosts: Watch) -> Self {
         Self {
             store,
-            endpoint,
-            peers,
+            downloader,
+            hosts,
         }
     }
 }
 
 /// Serves the cache on `listener`, forever.
 ///
-/// # Errors
-///
-/// [`Error::Io`] when the listener stops accepting.
-pub async fn serve(listener: TcpListener, cache: Cache) -> Result<()> {
+/// An accept that refuses is this host's own file table, not the request's:
+/// it is reported and the next one is taken, because every deploy's realise
+/// reads through here.
+pub(crate) async fn serve(listener: TcpListener, cache: Cache) -> Infallible {
     let cache = Arc::new(cache);
     loop {
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                warn!(
+                    error = &e as &dyn std::error::Error,
+                    "the binary cache did not accept"
+                );
+                tokio::time::sleep(ACCEPT).await;
+                continue;
+            }
+        };
         let cache = cache.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
@@ -125,13 +136,7 @@ async fn respond(cache: &Cache, path: &str) -> Response<Body> {
         .and_then(|p| p.strip_suffix(".narinfo"))
         .and_then(|hash| hash.parse::<Digest>().ok())
     {
-        let held = cache
-            .store
-            .index
-            .read()
-            .expect("index lock")
-            .path_info(&store_hash)
-            .cloned();
+        let held = cache.store.index.path_info(&store_hash);
         return match held {
             Some(held) => text(narinfo(&held)),
             None => not_found(),
@@ -148,17 +153,19 @@ fn narinfo(info: &PathInfo) -> String {
     use std::fmt::Write as _;
 
     let mut out = format!(
-        "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: {}\n",
+        "StorePath: {}\nURL: nar/{}.nar\nCompression: none\nNarHash: {}\nNarSize: {}\nReferences: ",
         info.store_path,
         Hash::from(*info.blob.as_bytes()).to_hex(),
         info.nar_hash,
         info.nar_size,
-        info.references
-            .iter()
-            .map(protocol::StorePath::base_name)
-            .collect::<Vec<_>>()
-            .join(" "),
     );
+    for (index, path) in info.references.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        write!(out, "{}", path.base_name()).expect("a String never fails to grow");
+    }
+    out.push('\n');
     for sig in &info.signatures {
         writeln!(out, "Sig: {sig}").expect("a String never fails to grow");
     }
@@ -180,9 +187,9 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
     else {
         return Ok(not_found());
     };
-    // A sweep runs on its own schedule, and only what is tagged survives one.
-    // The pin spans the read-through and the response after it, whose last
-    // frame can be minutes behind its first. A stalled download writes
+    // A sweep runs on its own schedule and takes whatever the mark does not
+    // name. The pin spans the read-through and the response after it, whose
+    // last frame can be minutes behind its first. A stalled download writes
     // nothing, so nothing else shields its partial data.
     let pinned = cache
         .store
@@ -199,15 +206,7 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .await
         .map_err(BlobsError::from)?
     {
-        let peers = cache.peers.borrow().clone();
-        let mut outcome = Err(Error::Peers);
-        for peer in peers.others() {
-            outcome = read_through(cache, peer, hash).await;
-            if outcome.is_ok() {
-                break;
-            }
-        }
-        outcome?;
+        read_through(cache, hash).await?;
     }
     let stream = ReaderStream::new(cache.store.blobs.reader(hash))
         .map_ok(Frame::data)
@@ -218,30 +217,24 @@ async fn nar(cache: &Cache, hex: &str) -> Result<Response<Body>> {
         .expect("static response"))
 }
 
-/// Reads one blob through from `peer`: the blob is the whole request, so a
-/// peer that cannot serve it leaves the next one to try.
+/// Reads one blob through from the object hosts.
+///
+/// The blob is the whole request and the downloader tries the peers in turn,
+/// over the connections its pool already holds, so a host realising a closure
+/// nar by nar opens one connection per peer rather than one per nar.
 ///
 /// Bounded by [`crate::FETCH`] whole, so a stalled peer costs the deadline
 /// and never hangs the request.
-async fn read_through(cache: &Cache, peer: &EndpointAddr, hash: Hash) -> Result<()> {
-    let attempt = async {
-        let connection = cache
-            .endpoint
-            .connect(peer.clone(), ALPN)
-            .await
-            .map_err(Error::peer(peer.id))?;
-        cache
-            .store
-            .blobs
-            .remote()
-            .fetch(connection, hash)
-            .await
-            .map_err(Error::peer(peer.id))?;
-        Ok(())
-    };
-    tokio::time::timeout(crate::FETCH, attempt)
+async fn read_through(cache: &Cache, hash: Hash) -> Result<()> {
+    let peers = cache.hosts.peers();
+    if peers.others().is_empty() {
+        return Err(Error::Peers);
+    }
+    let fetch = cache.downloader.download(hash, peers);
+    tokio::time::timeout(crate::FETCH, fetch)
         .await
-        .map_err(Error::peer(peer.id))?
+        .map_err(Error::download(hash))?
+        .map_err(Error::download(hash))
 }
 
 /// Returns `body` as a plain-text response.

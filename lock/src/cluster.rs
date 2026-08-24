@@ -122,11 +122,11 @@ impl Cluster {
     /// Returns where the cluster commits its sealed blobs: `<dir>/secrets`.
     ///
     /// The one spelling of the layout the lock's hashes address. A verb that
-    /// seals writes below it, [`Cluster::sealed`] reads below it, and the
+    /// seals writes below it, [`Cluster::read_sealed`] reads below it, and the
     /// composition is handed it so nix reads each blob at the address the
     /// build input names.
     #[must_use]
-    pub fn secrets(&self) -> PathBuf {
+    pub fn secrets_dir(&self) -> PathBuf {
         self.dir.join(SECRETS)
     }
 
@@ -134,7 +134,7 @@ impl Cluster {
     /// `<dir>/secrets/<hash>`.
     #[must_use]
     pub fn secret_path(&self, hash: Hash) -> PathBuf {
-        self.secrets().join(hash.to_string())
+        self.secrets_dir().join(hash.to_string())
     }
 
     /// Returns the cluster's committed lock, verified.
@@ -169,7 +169,7 @@ impl Cluster {
         // verification has none by design, so the address is the whole check.
         for secret in lock.secrets() {
             for hash in secret.sealed.values() {
-                self.sealed(*hash)?;
+                self.read_sealed(*hash)?;
             }
         }
         Ok(lock)
@@ -185,7 +185,7 @@ impl Cluster {
     ///
     /// [`Error::Io`] when no blob is committed at the address, and
     /// [`Error::Blob`] when the bytes there hash to another.
-    pub fn sealed(&self, hash: Hash) -> Result<Vec<u8>> {
+    pub fn read_sealed(&self, hash: Hash) -> Result<Vec<u8>> {
         let path = self.secret_path(hash);
         let bytes = fs_err::read(&path)?;
         let found = Hash::new(&bytes);

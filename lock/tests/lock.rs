@@ -1,9 +1,9 @@
 //! The crate against a real tree: `tests/fixture/` is a data repo, and the
 //! lock and build inputs authoring writes from it are committed beside it.
 //! Every test here goes through the public surface: `Cluster`, build,
-//! `Cluster::lock`, `Cluster::sealed`, `render`, `Eq`, `spec`/`input`/
-//! `to_input`, `digest`, `to_topology` and `audience`, which is the whole of
-//! what a consumer sees. `BLESS=1` re-authors the committed build inputs;
+//! `Cluster::lock`, `Cluster::read_sealed`, `render`, `Eq`,
+//! `spec`/`input`/`render_input`, `digest`, `to_topology` and `audience`, which
+//! is the whole of what a consumer sees. `BLESS=1` re-authors the build inputs;
 //! `cluster.lock` and the blobs beside it are the secrets suite's to write,
 //! because the sealed table is derived from the tree with a seed.
 
@@ -143,7 +143,7 @@ fn reread(text: &str) -> Result<Lock, Error> {
 // Verification re-builds the committed lock through the same authoring call
 // with the seed left out.
 //
-// The committed document is `Lock::to_input` indented for review: the bytes
+// The committed document is `Lock::render_input` indented for review: the bytes
 // the digest hashes and nix evaluates, read back and laid out, so the fixture
 // is a function of the document that carries identity rather than a second
 // rendering of the same value.
@@ -154,7 +154,7 @@ fn committed_documents_are_what_authoring_writes() {
 
     for host in lock.hosts().keys() {
         let path = tests().join("input").join(format!("{host}.json"));
-        let hashed = lock.to_input(host).expect("the host's build input");
+        let hashed = lock.render_input(host).expect("the host's build input");
         let authored = serde_json::to_string_pretty(
             &serde_json::from_str::<serde_json::Value>(&hashed).expect("the rendering reads back"),
         )
@@ -380,10 +380,10 @@ fn moved_service_placement_moves_every_hosts_digest() {
 fn build_input_renders_one_way() {
     let lock = author(&fixture());
     for host in lock.hosts().keys() {
-        let once = lock.to_input(host).expect("the build input");
+        let once = lock.render_input(host).expect("the build input");
         for _ in 0..64 {
             assert_eq!(
-                lock.to_input(host).expect("the build input"),
+                lock.render_input(host).expect("the build input"),
                 once,
                 "{host}"
             );
@@ -473,11 +473,11 @@ fn blob_reads_back_by_its_address() {
         .secrets()
     {
         for hash in secret.sealed.values() {
-            let bytes = cluster.sealed(*hash).expect("the committed blob");
+            let bytes = cluster.read_sealed(*hash).expect("the committed blob");
             assert_eq!(Hash::new(&bytes), *hash, "{}", secret.src);
         }
     }
-    let err = chain(&cluster.sealed(Hash::new(b"nothing")).unwrap_err());
+    let err = chain(&cluster.read_sealed(Hash::new(b"nothing")).unwrap_err());
     assert!(err.contains("No such file or directory"), "{err}");
     assert!(err.contains("/secrets/blake3-"), "{err}");
 }
@@ -525,7 +525,7 @@ fn host_without_a_card_names_the_seed_that_mints_one() {
 fn spec_is_the_composition() {
     let lock = author(&fixture());
     let input: serde_json::Value =
-        serde_json::from_str(&lock.to_input(&name("dev-3")).unwrap()).unwrap();
+        serde_json::from_str(&lock.render_input(&name("dev-3")).unwrap()).unwrap();
     let spec = &input["spec"];
 
     assert_eq!(spec["system"], "aarch64-linux");
@@ -584,7 +584,7 @@ fn spec_is_the_composition() {
     // The other host: the cloud location as the provider wrote it, no users
     // and so no home placements, and the services it alone runs.
     let other: serde_json::Value =
-        serde_json::from_str(&lock.to_input(&name("local-server")).unwrap()).unwrap();
+        serde_json::from_str(&lock.render_input(&name("local-server")).unwrap()).unwrap();
     let other = &other["spec"];
     assert_eq!(other["location"]["cloud"], "gcp");
     assert_eq!(other["location"]["disk-gb"], "40");

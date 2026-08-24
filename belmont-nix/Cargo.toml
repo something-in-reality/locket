@@ -29,7 +29,17 @@ thiserror.workspace = true
 # The sink a build's words travel to while it is still going.
 tokio = { workspace = true, features = ["sync"] }
 
+# The two types this crate publishes for its tests alone: the system double a
+# lock carries as a string, and the narinfo renderer `object` writes a second
+# time from wire strings. The protocol pass's value-type audit rules whether
+# their consumers adopt them. Off for the platform's binaries, on for anyone's
+# tests.
+[features]
+fixture = []
+
 [dev-dependencies]
+# This crate's own tests need the fixture the crate gates behind a feature.
+belmont-nix = { path = ".", features = ["fixture"] }
 bytes.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true

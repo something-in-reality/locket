@@ -23,12 +23,13 @@ iggy_binary_protocol.workspace = true
 # sdk crate consumes but does not re-export.
 iggy_common.workspace = true
 iroh.workspace = true
-mesh = { path = "../../mesh" }
 prost.workspace = true
 protocol.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio.workspace = true
+# The bridge carries an accepted mesh stream to the broker's loopback socket:
+# `tokio::net` for the socket, `tokio::io` for the copy between the two.
+tokio = { workspace = true, features = ["io-util", "net"] }
 tracing.workspace = true
 zeroize.workspace = true
 

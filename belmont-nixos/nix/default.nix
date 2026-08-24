@@ -34,10 +34,11 @@
   ...
 }:
 let
-  # The names and addresses this host's units spell: protocol/machine.json is
-  # what protocol::Machine renders, and a pinning test holds the two together,
-  # so a unit here and the program it starts cannot drift apart. It also names
-  # the document a generation carries its sealed placements in.
+  # The names, addresses and bounds this host's units spell:
+  # protocol/machine.json is what protocol::Machine renders, and a pinning test
+  # holds the two together, so a unit here and the program it starts cannot
+  # drift apart. It also names the document a generation carries its sealed
+  # placements in, and the watchdog bound the daemon reports inside.
   machine = builtins.fromJSON (builtins.readFile ../../protocol/machine.json);
   # The object service's one knob reaches the daemon's config exactly
   # where the composer selected the object module (services/object/nix), and
@@ -142,6 +143,17 @@ in
         PrivateTmp = true;
         Restart = "on-failure";
         RestartSec = 5;
+        # The daemon reports itself alive on every step its converge loop
+        # takes: a pass completed, and a round attempted whether or not a log
+        # answered. A process that stops stepping stops reporting, and systemd
+        # restarts it rather than leaving the unit green with a wedged process
+        # behind it. `NotifyAccess=` is `none` for a service that is not
+        # `Type=notify`, and the report is the daemon's own main process, so
+        # the unit grants exactly that. The bound is the same document the
+        # daemon reads it from, and `belmont-nixos`' converge holds it against
+        # its own pace at compile time.
+        NotifyAccess = "main";
+        WatchdogSec = machine.watchdog-seconds;
       };
     };
   };

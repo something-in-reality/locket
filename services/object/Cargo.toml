@@ -11,23 +11,35 @@ belmont-log = { path = "../log" }
 # The ingest's two runs: the closure's path info, and each path's NAR as the
 # stream the blob store takes.
 belmont-nix.workspace = true
+# The chunk a stream the blob store takes delivers.
+bytes.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 identity.workspace = true
+# The endpoint the provider half is served on and the downloader pulls from.
+iroh.workspace = true
 iroh-blobs.workspace = true
-mesh = { path = "../../mesh" }
 protocol.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# The binary cache and the provider each bind a loopback listener.
+tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 tracing.workspace = true
 
+# The seam a consumer's tests stand a scripted ingest across: a closure built
+# from path infos, with no nix in the way. Off for the platform's binaries, on
+# for anyone's tests.
+[features]
+fixture = []
+
 [dev-dependencies]
 # The tests stand two hosts up against a scratch broker: this crate's
-# fixture-enabled log, and endpoints bound without a relay.
+# fixture-enabled log, endpoints bound without a relay, and the handler table
+# the object wire is routed on, as the daemon routes it.
 belmont-log = { path = "../log", features = ["fixture"] }
-iroh.workspace = true
 tempfile.workspace = true
+# The tests speak HTTP to the cache and the object wire by hand.
+tokio = { workspace = true, features = ["io-util"] }

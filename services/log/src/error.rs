@@ -32,20 +32,20 @@ pub enum Error {
     /// The broker's socket did not answer.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The log host did not answer on the mesh.
-    #[error(transparent)]
-    Mesh(#[from] mesh::Error),
+    /// A stream accepted on the mesh opened and said nothing.
+    ///
+    /// Reading the client's opening command is what spends a broker session,
+    /// so a stream that never sends one is dropped holding none.
+    #[error("expected a command on an accepted stream within {after:?}, found none")]
+    Silent {
+        /// How long the stream was held open in silence.
+        after: std::time::Duration,
+    },
     /// The environment does not name the broker's account.
     #[error("expected ${name} in the environment, found none")]
     Env {
         /// The variable the broker's unit writes.
         name: &'static str,
-    },
-    /// This host's clock does not read as microseconds since the epoch.
-    #[error("expected a clock reading inside the microsecond epoch, found {found:?}")]
-    Clock {
-        /// What the clock read.
-        found: std::time::SystemTime,
     },
     /// The broker holds a topic under a configuration other than the one
     /// this belmont creates.

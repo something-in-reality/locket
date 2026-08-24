@@ -48,6 +48,10 @@ in
   # re-derives what it lost and the builder republishes on its next poll.
   # `PathInfo.blob` moving from field 8 to field 9 is such a break: the log
   # this belmont reads must have been wiped since the belmont before it.
+  #
+  # The `output` topic is retired. Nothing creates it and nothing reads it, so
+  # a broker that predates this belmont holds it with its records and its disk
+  # until the same wipe reclaims them.
   belmont.persist = [ "/var/lib/private/belmont-log" ];
 
   # The broker's account, generated at start. Its own unit, because systemd
@@ -87,6 +91,15 @@ in
       # uses it here.
       IGGY_WEBSOCKET_ENABLED = "false";
       IGGY_SYSTEM_PATH = "/var/lib/belmont-log";
+      # Durability: an acknowledged append is on disk before the broker
+      # answers. The shipped defaults hold a partition in memory until 1024
+      # records, 1.05 MB or the 30s message saver reaches it, so an ungraceful
+      # stop loses every record inside that window and the readers that had
+      # folded them come back to a log that rewound below them. belmont's
+      # write pattern is a handful of records per deploy plus one batched
+      # append per closure, which is one fsync each.
+      IGGY_SYSTEM_PARTITION_ENFORCE_FSYNC = "true";
+      IGGY_SYSTEM_PARTITION_MESSAGES_REQUIRED_TO_SAVE = "1";
       # The root account is passed in the env file below as a username+password
       # pair; iggy refuses one without the other, so the unit itself names
       # neither.

@@ -33,12 +33,6 @@ pub enum Error {
         /// The revision that was fetched.
         rev: Rev,
     },
-    /// The fold and its publisher are one connection.
-    ///
-    /// One connection serialises every exchange on it, so a shared handle
-    /// would stall the fold's tail behind every publish.
-    #[error("expected two connections, found one")]
-    Connection,
     /// The lock does not answer for a host of the pass.
     #[error(transparent)]
     Lock(#[from] lock::Error),
@@ -54,4 +48,10 @@ pub enum Error {
     /// A build root did not read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The way to the log did not reach one.
+    ///
+    /// [`Dial`](belmont_log::Dial) is a seam the composing binary supplies, so
+    /// what did not answer behind it is whatever that binary reaches.
+    #[error("the builder found no log to publish on")]
+    Dial(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

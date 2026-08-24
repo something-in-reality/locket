@@ -11,6 +11,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fs_err::File;
 use fs_err::os::unix::fs::FileExt;
@@ -28,6 +29,12 @@ const MAGIC: (u64, [u8; 2]) = (0x438, [0x53, 0xef]);
 /// Metadata, the journal, and the slack a first boot writes into before repart
 /// grows the partition into the machine's disk.
 const SLACK: u64 = 512 << 20;
+
+/// How long the format may run.
+///
+/// mke2fs writes the whole pool tree into the image, so the bound is a
+/// closure's worth of bytes onto the assembling host's disk.
+const MKFS: Duration = Duration::from_mins(30);
 
 /// Prepares a filesystem carrying `closure`, shaped by the layout's
 /// `section`.
@@ -78,7 +85,10 @@ async fn stage(closure: &StorePath, section: &Partition, root: &Path) -> Result<
     let requisites: Vec<StorePath> = belmont_nix::path_info(closure).await?.into_keys().collect();
     let mut bytes = 0;
     for path in &requisites {
-        bytes += copy(&PathBuf::from(path), &store.join(path.base_name()))?;
+        bytes += copy(
+            &PathBuf::from(path),
+            &store.join(path.base_name().to_string()),
+        )?;
     }
 
     let registration = belmont_nix::dump_db(&requisites).await?;
@@ -95,7 +105,7 @@ async fn stage(closure: &StorePath, section: &Partition, root: &Path) -> Result<
 /// mke2fs writes the tree in without a loop device and without mounting
 /// anything.
 async fn mkfs(label: Label, root: &Path, file: &Path) -> Result<()> {
-    proc::Command::new("mkfs.ext4")
+    proc::Command::new("mkfs.ext4", MKFS)
         .args(["-F", "-L", label.as_str(), "-d"])
         .arg(root)
         .arg(file)

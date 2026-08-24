@@ -287,7 +287,7 @@ impl Lock {
     ///
     /// [`Error::Json`] when the input does not render, and whatever
     /// [`Lock::spec`] refuses with.
-    pub fn to_input(&self, host: &Name) -> Result<String> {
+    pub fn render_input(&self, host: &Name) -> Result<String> {
         Ok(serde_json::to_string(&self.input(host)?)?)
     }
 
@@ -314,12 +314,12 @@ impl Lock {
     ///
     /// # Errors
     ///
-    /// Whatever [`Lock::to_input`] refuses with.
+    /// Whatever [`Lock::render_input`] refuses with.
     pub fn digest(&self, host: &Name) -> Result<Hash> {
         let declared = self.declared(host)?;
         let mut hasher = blake3::Hasher::new_derive_key(DIGEST);
         field(&mut hasher, self.belmont().rev.to_string().as_bytes());
-        field(&mut hasher, self.to_input(host)?.as_bytes());
+        field(&mut hasher, self.render_input(host)?.as_bytes());
         for selected in declared.selected() {
             let selection = self.selection(host, selected.root, selected.name)?;
             field(&mut hasher, selection.hash.as_bytes());

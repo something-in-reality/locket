@@ -1,26 +1,32 @@
 //! The subprocess edge: nix as `belmont-nix` runs it, and mke2fs as image
-//! assembly does. A command is a program and its arguments, with no shell, and
-//! what a child writes passes through verbatim, never parsed for control flow.
-//! A child is killed when its handle drops, so no subprocess outlives its
-//! caller.
+//! assembly does. A command is a program, its arguments and the deadline it
+//! runs under, with no shell, and what a child writes passes through verbatim,
+//! never parsed for control flow. A child is killed when its handle drops and
+//! when its deadline fires, so no subprocess outlives its caller and none runs
+//! unbounded.
 //!
-//! A run is read in one of three shapes: [`Command::output`] returns the whole
+//! A run is read in one of four shapes: [`Command::output`] returns the whole
 //! of stdout at the end, [`Command::stream`] delivers both streams line by line
-//! as they arrive, and [`Command::pipe`] delivers stdout as bytes. Only
-//! [`Command::stdin`] writes into a child beyond its arguments.
+//! as they arrive, [`Command::pipe`] delivers stdout as bytes, and
+//! [`Command::run`] reads neither stream and leaves both where this process's
+//! own go. Only [`Command::stdin`] writes into a child beyond its arguments.
 //!
 //! # Examples
 //!
 //! Running a program to completion, and reading one as it writes:
 //!
 //! ```
+//! use std::time::Duration;
+//!
 //! use proc::{Command, Item, Stream};
 //!
+//! const ECHO: Duration = Duration::from_secs(10);
+//!
 //! # tokio_test_block(async {
-//! let out = Command::new("echo").arg("hi").output().await?;
+//! let out = Command::new("echo", ECHO).arg("hi").output().await?;
 //! assert_eq!(out, b"hi\n");
 //!
-//! let mut run = Command::new("echo").arg("hi").stream()?;
+//! let mut run = Command::new("echo", ECHO).arg("hi").stream()?;
 //! while let Some(item) = run.next().await {
 //!     match item? {
 //!         Item::Line { stream, text } => assert_eq!((stream, &*text), (Stream::Stdout, "hi")),
@@ -45,10 +51,12 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader, Split};
 use tokio::process::{Child, ChildStderr, ChildStdout};
+use tokio::time::Instant;
 
 /// The most a single [`Pipe`] read takes from a child.
 const CHUNK: usize = 64 << 10;
@@ -56,45 +64,56 @@ const CHUNK: usize = 64 << 10;
 /// The result of running a program.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// A program and its arguments.
+/// A program, its arguments and the deadline it runs under.
 ///
 /// Mirrors `std::process::Command` over the tokio runtime, with no shell: a
 /// program runs from the arguments it was given, and from a file only where
 /// [`stdin`](Command::stdin) hands it one.
+///
+/// The deadline is the constructor's, so every verb in this workspace states
+/// what its own run may take: a bound the caller chose from what the program
+/// does, rather than one a call site remembered to wrap around it.
 #[derive(Debug)]
-pub struct Command(tokio::process::Command);
+pub struct Command {
+    inner: tokio::process::Command,
+    deadline: Duration,
+}
 
 impl Command {
-    /// Returns a command running `program`, whose child is killed if its
-    /// handle drops.
+    /// Returns a command running `program` for at most `deadline`, whose child
+    /// is killed if its handle drops or the deadline fires.
+    ///
+    /// The deadline covers the whole run, spawn to exit, the streaming shapes
+    /// included: a consumer reading a [`Run`] or a [`Pipe`] holds the same
+    /// bound as one waiting on [`Command::output`].
     #[must_use]
-    pub fn new(program: impl AsRef<OsStr>) -> Self {
+    pub fn new(program: impl AsRef<OsStr>, deadline: Duration) -> Self {
         let mut inner = tokio::process::Command::new(program);
         inner.stdin(Stdio::null()).kill_on_drop(true);
-        Self(inner)
+        Self { inner, deadline }
     }
 
     /// Appends one argument, passed to the child exactly as given.
     pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
-        self.0.arg(arg);
+        self.inner.arg(arg);
         self
     }
 
     /// Appends several arguments, in order.
     pub fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Self {
-        self.0.args(args);
+        self.inner.args(args);
         self
     }
 
     /// Sets an environment variable for the child.
     pub fn env(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
-        self.0.env(key, value);
+        self.inner.env(key, value);
         self
     }
 
     /// Sets the child's working directory.
     pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
-        self.0.current_dir(dir);
+        self.inner.current_dir(dir);
         self
     }
 
@@ -104,7 +123,7 @@ impl Command {
     /// on stdin is handed the open file rather than its bytes: the child reads
     /// the descriptor directly and nothing is buffered here.
     pub fn stdin(&mut self, file: File) -> &mut Self {
-        self.0.stdin(Stdio::from(file));
+        self.inner.stdin(Stdio::from(file));
         self
     }
 
@@ -113,12 +132,13 @@ impl Command {
     /// # Errors
     ///
     /// [`Error::Spawn`] when the program does not start, [`Error::Exit`] when
-    /// it exits nonzero (carrying the program's own stderr), and
-    /// [`Error::Io`] when its output cannot be read.
+    /// it exits nonzero (carrying the program's own stderr), [`Error::Deadline`]
+    /// when it is still running at its deadline, and [`Error::Io`] when its
+    /// output cannot be read.
     pub async fn output(&mut self) -> Result<Vec<u8>> {
         let command = self.describe();
         let child = self
-            .0
+            .inner
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -126,10 +146,15 @@ impl Command {
                 command: command.clone(),
                 source,
             })?;
-        let out = child.wait_with_output().await.map_err(|source| Error::Io {
-            command: command.clone(),
-            source,
-        })?;
+        // The child moves into the wait, so a fired deadline drops it and the
+        // kill rides that drop.
+        let out = match tokio::time::timeout(self.deadline, child.wait_with_output()).await {
+            Ok(out) => out.map_err(|source| Error::Io {
+                command: command.clone(),
+                source,
+            })?,
+            Err(_) => return Err(self.expired(command)),
+        };
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -137,6 +162,47 @@ impl Command {
                 command,
                 status: out.status,
                 stderr: out.stderr,
+            })
+        }
+    }
+
+    /// Runs to completion with both streams left where this process's own go,
+    /// reading neither.
+    ///
+    /// What the child writes reaches the caller's own stdout and stderr, which
+    /// under a systemd unit is the journal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Spawn`] when the program does not start, [`Error::Exit`] when
+    /// it exits nonzero, carrying no words because the child wrote them out of
+    /// this crate's reach, [`Error::Deadline`] when it is still running at its
+    /// deadline, and [`Error::Io`] when its status cannot be read.
+    pub async fn run(&mut self) -> Result<()> {
+        let command = self.describe();
+        let mut child = self
+            .inner
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|source| Error::Spawn {
+                command: command.clone(),
+                source,
+            })?;
+        let status = match tokio::time::timeout(self.deadline, child.wait()).await {
+            Ok(status) => status.map_err(|source| Error::Io {
+                command: command.clone(),
+                source,
+            })?,
+            Err(_) => return Err(self.expired(command)),
+        };
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::Exit {
+                command,
+                status,
+                stderr: Vec::new(),
             })
         }
     }
@@ -149,7 +215,7 @@ impl Command {
     pub fn stream(&mut self) -> Result<Run> {
         let command = self.describe();
         let mut child = self
-            .0
+            .inner
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -167,6 +233,8 @@ impl Command {
             .map(|err| BufReader::new(err).split(b'\n'));
         Ok(Run {
             command,
+            deadline: self.deadline,
+            at: Instant::now() + self.deadline,
             child: Some(child),
             stdout,
             stderr,
@@ -182,7 +250,7 @@ impl Command {
     pub fn pipe(&mut self) -> Result<Pipe> {
         let command = self.describe();
         let mut child = self
-            .0
+            .inner
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -192,11 +260,21 @@ impl Command {
             })?;
         Ok(Pipe {
             command,
+            deadline: self.deadline,
+            at: Instant::now() + self.deadline,
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
             child: Some(child),
             words: Vec::new(),
         })
+    }
+
+    /// Returns the refusal a run still going at its deadline is.
+    fn expired(&self, command: String) -> Error {
+        Error::Deadline {
+            command,
+            deadline: self.deadline,
+        }
     }
 
     /// Returns the program and its arguments as one line, for an error to
@@ -205,7 +283,7 @@ impl Command {
     /// Each part is quoted, so an argument holding spaces or a semicolon reads
     /// as one argument.
     fn describe(&self) -> String {
-        let cmd = self.0.as_std();
+        let cmd = self.inner.as_std();
         std::iter::once(cmd.get_program())
             .chain(cmd.get_args())
             .map(|part| format!("{:?}", part.to_string_lossy()))
@@ -217,10 +295,14 @@ impl Command {
 /// A running child, read item by item.
 ///
 /// Every [`Item::Line`] is delivered before the [`Item::Exit`], which arrives
-/// exactly once and last; dropping the run kills the child.
+/// exactly once and last; dropping the run kills the child, and so does its
+/// deadline, which then ends the run on [`Error::Deadline`].
 #[derive(Debug)]
 pub struct Run {
     command: String,
+    deadline: Duration,
+    /// When the whole run, spawn to exit, is over its bound.
+    at: Instant,
     child: Option<Child>,
     stdout: Option<Split<BufReader<ChildStdout>>>,
     stderr: Option<Split<BufReader<ChildStderr>>>,
@@ -255,8 +337,31 @@ impl Run {
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when a stream or the child's status cannot be read.
+    /// [`Error::Io`] when a stream or the child's status cannot be read, and
+    /// [`Error::Deadline`] when the run is still going at its deadline, which
+    /// is the last item it delivers.
     pub async fn next(&mut self) -> Option<Result<Item>> {
+        let at = self.at;
+        match tokio::time::timeout_at(at, self.item()).await {
+            Ok(item) => item,
+            Err(_) => Some(Err(self.expired())),
+        }
+    }
+
+    /// Kills the child and returns the deadline refusal, after which the run
+    /// delivers nothing.
+    fn expired(&mut self) -> Error {
+        self.child = None;
+        self.stdout = None;
+        self.stderr = None;
+        Error::Deadline {
+            command: self.command.clone(),
+            deadline: self.deadline,
+        }
+    }
+
+    /// Returns the next item, held to nothing but the streams themselves.
+    async fn item(&mut self) -> Option<Result<Item>> {
         loop {
             if self.stdout.is_none() && self.stderr.is_none() {
                 let mut child = self.child.take()?;
@@ -294,10 +399,14 @@ impl Run {
 /// Every chunk is delivered before the run ends, and a run that exited nonzero
 /// ends on [`Error::Exit`], carrying what the child wrote to stderr: a
 /// consumer that stops at the first error never reads a truncated run as a
-/// whole one. Dropping the pipe kills the child.
+/// whole one. Dropping the pipe kills the child, and so does its deadline,
+/// which then ends the pipe on [`Error::Deadline`].
 #[derive(Debug)]
 pub struct Pipe {
     command: String,
+    deadline: Duration,
+    /// When the whole run, spawn to exit, is over its bound.
+    at: Instant,
     child: Option<Child>,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
@@ -318,9 +427,31 @@ impl Pipe {
     /// # Errors
     ///
     /// [`Error::Exit`] when the child exited nonzero, which is the pipe's last
-    /// item, and [`Error::Io`] when a stream or the child's status cannot be
-    /// read.
+    /// item, [`Error::Deadline`] when the run is still going at its deadline,
+    /// which is likewise its last item, and [`Error::Io`] when a stream or the
+    /// child's status cannot be read.
     pub async fn next(&mut self) -> Option<Result<Bytes>> {
+        let at = self.at;
+        match tokio::time::timeout_at(at, self.chunk()).await {
+            Ok(chunk) => chunk,
+            Err(_) => Some(Err(self.expired())),
+        }
+    }
+
+    /// Kills the child and returns the deadline refusal, after which the pipe
+    /// delivers nothing.
+    fn expired(&mut self) -> Error {
+        self.child = None;
+        self.stdout = None;
+        self.stderr = None;
+        Error::Deadline {
+            command: self.command.clone(),
+            deadline: self.deadline,
+        }
+    }
+
+    /// Returns the next chunk, held to nothing but the streams themselves.
+    async fn chunk(&mut self) -> Option<Result<Bytes>> {
         loop {
             if self.stdout.is_none() && self.stderr.is_none() {
                 let mut child = self.child.take()?;
@@ -452,9 +583,10 @@ impl fmt::Display for Stream {
     }
 }
 
-/// What a run refuses with: the program did not start, it exited nonzero, or
-/// a read of its output or its status failed. The two streaming shapes raise
-/// these after whatever they have already delivered.
+/// What a run refuses with: the program did not start, it exited nonzero, it
+/// was still running at its deadline, or a read of its output or its status
+/// failed. The two streaming shapes raise these after whatever they have
+/// already delivered.
 ///
 /// Names the command and the failure, then hands over the program's own
 /// words: a foreign tool's stderr is its message to give, not ours to
@@ -484,6 +616,17 @@ pub enum Error {
         status: ExitStatus,
         /// The bytes the child wrote to stderr.
         stderr: Vec<u8>,
+    },
+    /// The program was still running at its deadline, and was killed.
+    ///
+    /// The bound is the one [`Command::new`] was given, so what it refuses is
+    /// a run that took longer than the verb it belongs to may take.
+    #[error("`{command}` was still running after {}s and was killed", deadline.as_secs())]
+    Deadline {
+        /// The command line, each part quoted.
+        command: String,
+        /// The bound the run was given.
+        deadline: Duration,
     },
     /// The child's output or its status could not be read: an I/O failure,
     /// never a decode.
