@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::Stream;
@@ -24,6 +25,41 @@ use protocol::StorePath;
 /// `info` key, keys them by base name and answers `ca` as an object, and a
 /// bare `--json` warns on every call that it will become an error.
 const JSON_FORMAT: &str = "1";
+
+/// How long a build may run.
+///
+/// A whole system from source, on an architecture the host emulates, is hours;
+/// what this refuses is a build parked on the store's big collection lock or on
+/// a substituter that accepted and stopped answering. A killed build is one
+/// `Build` record and the builder's own backoff paces the next attempt.
+const BUILD: Duration = Duration::from_hours(6);
+
+/// How long a query of the local store may run.
+///
+/// [`path_info`], [`dump_db`], [`load_db`] and [`set_profile`] each read or
+/// write nix's own database and answer at once; a wait past this is a nix
+/// holding a lock, never work in progress.
+const QUERY: Duration = Duration::from_mins(5);
+
+/// How long a realise may run.
+///
+/// It substitutes whatever the store lacks, so the bound is a whole closure
+/// over a slow wire.
+const REALISE: Duration = Duration::from_hours(1);
+
+/// How long a prefetch may run.
+///
+/// The fetcher clones the repository and content-addresses the tree, so the
+/// bound is generous; what it refuses is a git server that accepted and
+/// stopped answering.
+const PREFETCH: Duration = Duration::from_mins(10);
+
+/// How long a NAR dump may run.
+///
+/// The bytes of one store path off the local disk, held to the pace its
+/// consumer reads them at: an image is gigabytes, and a store that stopped
+/// answering ends the stream rather than the process.
+const DUMP: Duration = Duration::from_hours(1);
 
 /// How a build runs: the knobs nix takes, where it links what it realises, and
 /// where the words go.
@@ -84,11 +120,12 @@ impl Options {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or exits nonzero, [`Error::Answered`]
-/// when the run printed other than one store path or no exit status at all,
-/// and [`Error::Value`] when what it printed is no store path.
+/// [`Error::Nix`] when nix does not run, exits nonzero or is still building
+/// at [`BUILD`], [`Error::Answered`] when the run printed other than one store
+/// path or no exit status at all, and [`Error::Value`] when what it printed is
+/// no store path.
 pub async fn build(expr: &str, options: &Options) -> Result<StorePath> {
-    let mut command = proc::Command::new("nix");
+    let mut command = proc::Command::new("nix", BUILD);
     command.args(["build", "--print-out-paths", "--impure"]);
     match &options.out_link {
         Some(link) => command.arg("--out-link").arg(link),
@@ -156,9 +193,9 @@ pub async fn build(expr: &str, options: &Options) -> Result<StorePath> {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or cannot fetch the reference,
-/// [`Error::Json`] when it printed something else, and [`Error::Value`] when
-/// what it fetched is at no store path.
+/// [`Error::Nix`] when nix does not run, cannot fetch the reference or is
+/// still fetching at [`PREFETCH`], [`Error::Json`] when it printed something
+/// else, and [`Error::Value`] when what it fetched is at no store path.
 pub async fn prefetch(flake: &FlakeRef) -> Result<StorePath> {
     /// What `nix flake prefetch --json` prints of the tree it fetched.
     #[derive(Debug, Deserialize)]
@@ -167,7 +204,7 @@ pub async fn prefetch(flake: &FlakeRef) -> Result<StorePath> {
         store_path: StorePath,
     }
 
-    let printed = proc::Command::new("nix")
+    let printed = proc::Command::new("nix", PREFETCH)
         .args(["flake", "prefetch", "--json"])
         .arg(flake.to_string())
         .output()
@@ -183,9 +220,10 @@ pub async fn prefetch(flake: &FlakeRef) -> Result<StorePath> {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or cannot realise the path.
+/// [`Error::Nix`] when nix does not run, cannot realise the path or is still
+/// substituting at [`REALISE`].
 pub async fn realise(path: &StorePath) -> Result<()> {
-    proc::Command::new("nix-store")
+    proc::Command::new("nix-store", REALISE)
         .arg("--realise")
         .arg(path.to_string())
         .output()
@@ -201,12 +239,12 @@ pub async fn realise(path: &StorePath) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or cannot walk the closure, carrying
-/// nix's own words, [`Error::Json`] when it printed something else,
+/// [`Error::Nix`] when nix does not run, cannot walk the closure or is still
+/// answering at [`QUERY`], carrying nix's own words, [`Error::Json`] when it printed something else,
 /// [`Error::Value`] when a field is not nix's spelling of one, and
 /// [`Error::Answered`] naming a path nix answered nothing for.
 pub async fn path_info(path: &StorePath) -> Result<BTreeMap<StorePath, PathInfo>> {
-    let printed = proc::Command::new("nix")
+    let printed = proc::Command::new("nix", QUERY)
         .args(["path-info", "--recursive", "--json"])
         .args(["--json-format", JSON_FORMAT])
         .arg(path.to_string())
@@ -229,9 +267,10 @@ pub async fn path_info(path: &StorePath) -> Result<BTreeMap<StorePath, PathInfo>
 /// Returns `path`'s NAR, as nix writes it.
 ///
 /// The bytes are never whole in memory: the child writes them and the stream
-/// hands them on chunk by chunk. A child that exits nonzero ends the stream on
-/// an [`io::Error`] carrying [`proc::Error::Exit`], so a truncated NAR is not
-/// a complete one — a consumer that stops at the first error stores nothing.
+/// hands them on chunk by chunk. A child that exits nonzero, or is still
+/// dumping at [`DUMP`], ends the stream on an [`io::Error`] carrying the
+/// [`proc::Error`] it refused with, so a truncated NAR is not a complete one:
+/// a consumer that stops at the first error stores nothing.
 ///
 /// The child is spawned here rather than on the stream's first poll, so this
 /// is called from inside a tokio runtime.
@@ -242,7 +281,7 @@ pub async fn path_info(path: &StorePath) -> Result<BTreeMap<StorePath, PathInfo>
 pub fn dump(
     path: &StorePath,
 ) -> Result<impl Stream<Item = io::Result<Bytes>> + Send + Sync + 'static> {
-    let pipe = proc::Command::new("nix-store")
+    let pipe = proc::Command::new("nix-store", DUMP)
         .arg("--dump")
         .arg(path.to_string())
         .pipe()?;
@@ -256,9 +295,10 @@ pub fn dump(
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or exits nonzero.
+/// [`Error::Nix`] when nix does not run, exits nonzero or is still answering
+/// at [`QUERY`].
 pub async fn dump_db(paths: &[StorePath]) -> Result<Vec<u8>> {
-    Ok(proc::Command::new("nix-store")
+    Ok(proc::Command::new("nix-store", QUERY)
         .arg("--dump-db")
         .args(paths.iter().map(StorePath::to_string))
         .output()
@@ -273,9 +313,10 @@ pub async fn dump_db(paths: &[StorePath]) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or does not take the registration.
+/// [`Error::Nix`] when nix does not run, does not take the registration or is
+/// still loading it at [`QUERY`].
 pub async fn load_db(registration: File) -> Result<()> {
-    proc::Command::new("nix-store")
+    proc::Command::new("nix-store", QUERY)
         .arg("--load-db")
         .stdin(registration)
         .output()
@@ -287,9 +328,10 @@ pub async fn load_db(registration: File) -> Result<()> {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run or does not move the profile.
+/// [`Error::Nix`] when nix does not run, does not move the profile or is
+/// still moving it at [`QUERY`].
 pub async fn set_profile(profile: &Path, path: &StorePath) -> Result<()> {
-    proc::Command::new("nix-env")
+    proc::Command::new("nix-env", QUERY)
         .arg("--profile")
         .arg(profile)
         .arg("--set")

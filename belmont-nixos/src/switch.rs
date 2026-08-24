@@ -8,17 +8,28 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use proc::Command;
 use protocol::StorePath;
-use tokio::process::Command;
 
 /// How long a switch may run before systemd fails it as `timeout`.
 ///
 /// Generous for a whole system pulled over a slow wire, finite for a hung one,
 /// which the retry tick then re-derives.
 ///
-/// A switch is realise, profile, activate.
+/// A switch is realise, profile, activate. It is also the bound the activation
+/// itself runs under, so a `switch-to-configuration` genesis starts outside a
+/// transient unit is held to the same window PID 1 holds one inside it to.
 const SWITCH_DEADLINE: Duration = Duration::from_hours(1);
+
+/// How long one exchange with the service manager may take.
+///
+/// `list-units`, `show` and `reset-failed` are answered from the manager's own
+/// memory, `systemd-run --no-block` enqueues a job and returns, and a journal
+/// tail is a read of the newest invocation: each answers at once. What this
+/// refuses is a manager saturated or mid-transaction and a damaged journal,
+/// which would otherwise park a converge pass for the life of the process.
+const MANAGER: Duration = Duration::from_secs(30);
 
 /// How many journal lines are carried into a Failed detail.
 const JOURNAL_TAIL: u32 = 15;
@@ -72,19 +83,15 @@ pub(crate) async fn apply(toplevel: &StorePath) -> Result<()> {
 /// Both streams are inherited: the journal is where a switch logs, and it is
 /// where a Failed detail reads back from.
 pub(crate) async fn switch_to(toplevel: &Path, install_bootloader: bool) -> Result<()> {
-    let mut cmd = Command::new(toplevel.join("bin/switch-to-configuration"));
+    let mut cmd = Command::new(
+        toplevel.join("bin/switch-to-configuration"),
+        SWITCH_DEADLINE,
+    );
     cmd.arg("switch");
     if install_bootloader {
         cmd.env("NIXOS_INSTALL_BOOTLOADER", "1");
     }
-    let status = cmd
-        .status()
-        .await
-        .context("running switch-to-configuration")?;
-    if !status.success() {
-        bail!("switch-to-configuration exited with {status}");
-    }
-    Ok(())
+    Ok(cmd.run().await?)
 }
 
 /// One read of the switch units: the observable state of the transient
@@ -136,8 +143,8 @@ pub(crate) trait Switch: Send + Sync {
 }
 
 /// The real machine: the /run symlink, and systemctl, systemd-run and
-/// journalctl driven asynchronously so no pass blocks the runtime on a
-/// subprocess.
+/// journalctl behind the workspace's one subprocess edge, so every run here
+/// carries a deadline and dies with the pass that started it.
 ///
 /// PID 1 owns the transient unit, so switch-to-configuration stopping this
 /// daemon mid-activation, which is what deploying the daemon means, leaves the
@@ -216,7 +223,7 @@ impl Switch for Systemd {
         self.clear().await?;
         let unit = unit_name(closure);
         let exe = std::env::current_exe().context("resolving this daemon's own binary")?;
-        let mut cmd = Command::new("systemd-run");
+        let mut cmd = Command::new("systemd-run", MANAGER);
         cmd.args([
             format!("--unit={unit}"),
             format!("--description=belmont switch to {closure}"),
@@ -240,11 +247,7 @@ impl Switch for Systemd {
             cmd.arg(setenv);
         }
         cmd.arg(exe).arg("switch").arg(closure.to_string());
-        let output = cmd
-            .output()
-            .await
-            .context("running systemd-run for the switch")?;
-        if !output.status.success() {
+        if let Err(refused) = cmd.output().await {
             // A name already loaded is an attempt already in hand, because the
             // pass and the enqueue race by a moment. The manager's `LoadState`
             // for the name settles which refusal this is, where systemd-run
@@ -253,9 +256,8 @@ impl Switch for Systemd {
                 .await
                 .unwrap_or_default();
             if !loaded(&shown) {
-                bail!(
-                    "systemd-run refused the switch unit: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
+                return Err(
+                    anyhow::Error::new(refused).context("systemd-run refused the switch unit")
                 );
             }
         }
@@ -263,22 +265,17 @@ impl Switch for Systemd {
     }
 }
 
-/// Returns one systemctl invocation's stdout, nonzero exits refused by name.
+/// Returns one systemctl invocation's stdout.
+///
+/// A nonzero exit, a systemctl that does not start and one still running at
+/// [`MANAGER`] are each the subprocess edge's own refusal, naming the command
+/// line and carrying systemctl's words.
 async fn systemctl(args: &[&str]) -> Result<String> {
-    let output = Command::new("systemctl")
+    let out = Command::new("systemctl", MANAGER)
         .args(args)
         .output()
-        .await
-        .with_context(|| format!("running systemctl {}", args.join(" ")))?;
-    if !output.status.success() {
-        bail!(
-            "systemctl {} exited with {}: {}",
-            args.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        .await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Returns the failed unit's diagnostics: its result properties and the
@@ -297,7 +294,7 @@ async fn failure_detail(unit: &str) -> String {
     let properties = parse_show(&shown);
     let result = properties.get("Result").map_or("unknown", |s| s.as_str());
     let status = properties.get("ExecMainStatus").map_or("?", |s| s.as_str());
-    let journal = Command::new("journalctl")
+    let journal = Command::new("journalctl", MANAGER)
         .args([
             "-u",
             unit,
@@ -310,7 +307,7 @@ async fn failure_detail(unit: &str) -> String {
         ])
         .output()
         .await
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
         .unwrap_or_default();
     truncate_detail(&format!(
         "{unit}: result={result} status={status}; journal: {journal}"

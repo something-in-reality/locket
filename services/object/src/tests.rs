@@ -156,6 +156,60 @@ async fn a_stream_that_ends_on_a_refusal_is_refused_and_leaves_no_tag() {
     );
 }
 
+// The store's metadata is committed in batches: the meta actor accumulates
+// commands into one redb transaction and commits when the batch fills or its
+// timer fires, so a process that exits inside that window leaves bytes on disk
+// that the reopened index no longer names: blobs the log says this host holds
+// and it can no longer serve. Two runtimes, because the exit under test is a
+// daemon's: the first store's actor is dropped with the runtime it ran on, with
+// no window for a timer to save what the shutdown is there to commit.
+#[test]
+fn a_store_shut_down_comes_back_holding_what_it_took() {
+    // How long the reopened store gets: enough for a cold open, short enough
+    // that a store that never let go of its database is a failing test.
+    const REOPEN: Duration = Duration::from_secs(10);
+
+    let dir = tempfile::tempdir().unwrap();
+    // The sweep never fires inside this test, so the way to the log is never
+    // dialed.
+    let dial = || Arc::new(Scratch(SocketAddr::from((Ipv4Addr::LOCALHOST, 1))));
+    let words = bytes::Bytes::from_static(b"the bytes an ingest took");
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let taken = runtime.block_on(async {
+        let store = Store::open(dir.path(), Policy::new(dial(), Retention::Rooted))
+            .await
+            .unwrap();
+        let blob = store
+            .add_stream(futures_util::stream::iter([Ok(words)]))
+            .await
+            .unwrap();
+        store.shutdown().await.unwrap();
+        blob.hash
+    });
+    // A store with a collection interval never terminates by dropping, so the
+    // runtime is put down on a bound rather than waited on: what the assert
+    // below then reads is what the shutdown committed.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let held = runtime.block_on(async {
+        // Bounded, because the other half of a shutdown is the database
+        // released: a store still holding it is a reopen that never returns.
+        let store = tokio::time::timeout(
+            REOPEN,
+            Store::open(dir.path(), Policy::new(dial(), Retention::Rooted)),
+        )
+        .await
+        .expect("the shut-down store released its database")
+        .unwrap();
+        let held = store.blobs.blobs().has(taken).await.unwrap();
+        store.shutdown().await.unwrap();
+        held
+    });
+    assert!(held, "the store came back without the blob it took");
+}
+
 // Returns the store path the store hash `store_hash` names.
 fn path(store_hash: &str) -> StorePath {
     format!("/nix/store/{store_hash}-hello-1.0")

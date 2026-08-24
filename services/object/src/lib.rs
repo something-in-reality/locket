@@ -150,6 +150,27 @@ impl Store {
         })
     }
 
+    /// Shuts the store down: the last write batch is committed and the
+    /// database closed.
+    ///
+    /// The meta actor accumulates commands into one redb transaction and
+    /// commits when the batch fills or its timer fires, so a process that
+    /// exits without this leaves up to a batch window of blob metadata
+    /// uncommitted while the data files are already on disk: bytes the log
+    /// says this host holds and its own index no longer names. The shutdown
+    /// rides the same command queue, so the pending batch commits ahead of it.
+    ///
+    /// A store with a collection interval never terminates by dropping, since
+    /// the sweep holds a handle of its own, so this is the exit.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Blobs`] when the store does not answer.
+    pub async fn shutdown(&self) -> Result<()> {
+        self.blobs.shutdown().await.map_err(BlobsError::other)?;
+        Ok(())
+    }
+
     /// Returns the provider half, for the daemon's handler table: a host
     /// serves whatever blobs it holds and refuses every write into it.
     ///

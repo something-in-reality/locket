@@ -33,8 +33,12 @@ pub(crate) struct State {
     head: Latest<Rev>,
     /// Every digest the log has a `Build` record for.
     builds: BTreeMap<Hash, Attempts>,
-    /// The digest each host's newest `Deploy` names.
-    instructed: BTreeMap<EndpointId, Latest<Hash>>,
+    /// Each host's newest `Deploy`, whole.
+    ///
+    /// A projection down to the digest cannot notice that any other field of
+    /// the record has gone stale, and the topology a `Deploy` carries is
+    /// derived from a declaration that moves without moving any digest.
+    instructed: BTreeMap<EndpointId, Latest<Deploy>>,
     /// The revisions already refused. A refusal is published once for a
     /// revision, and heals when the repo moves.
     refused: BTreeSet<Rev>,
@@ -77,7 +81,7 @@ impl State {
         match event {
             Event::Head(head) => self.head.observe(Record::from_parts(envelope, head.rev)),
             Event::Build(build) => self.build(build, envelope),
-            Event::Deploy(deploy) => self.deploy(&deploy, envelope),
+            Event::Deploy(deploy) => self.deploy(deploy, envelope),
             Event::Refusal(refusal) => {
                 self.refused.insert(refusal.rev);
             }
@@ -94,11 +98,11 @@ impl State {
     }
 
     /// Folds one `Deploy` in, keyed by the host it instructs.
-    fn deploy(&mut self, deploy: &Deploy, envelope: Record<()>) {
+    fn deploy(&mut self, deploy: Deploy, envelope: Record<()>) {
         self.instructed
             .entry(deploy.endpoint)
             .or_default()
-            .observe(Record::from_parts(envelope, deploy.digest));
+            .observe(Record::from_parts(envelope, deploy));
     }
 
     /// Returns what main is at, as the log records it.
@@ -111,13 +115,14 @@ impl State {
         self.refused.contains(rev)
     }
 
-    /// Returns whether `endpoint`'s newest instruction names `digest`.
+    /// Returns `endpoint`'s newest instruction.
     ///
-    /// The instruction is what says a host is done. A build record with no
-    /// instruction behind it means the ingest or the publish did not finish,
-    /// and reading it as done would strand that host.
-    pub(crate) fn instructed(&self, endpoint: &EndpointId, digest: &Hash) -> bool {
-        self.instructed.get(endpoint).and_then(Latest::get) == Some(digest)
+    /// The instruction is what says a host is done, and it says so about every
+    /// field it carries. A build record with no instruction behind it means
+    /// the ingest or the publish did not finish, and reading it as done would
+    /// strand that host.
+    pub(crate) fn instructed(&self, endpoint: &EndpointId) -> Option<&Deploy> {
+        self.instructed.get(endpoint).and_then(Latest::get)
     }
 
     /// Returns whether `digest` is work now.
@@ -234,7 +239,7 @@ mod tests {
 
         let endpoint = endpoint(7);
         state.deploy(
-            &Deploy {
+            Deploy {
                 endpoint,
                 rev: revision(1),
                 digest: digest(1),
@@ -247,8 +252,10 @@ mod tests {
             },
             at(100),
         );
-        assert!(state.instructed(&endpoint, &digest(1)));
-        assert!(!state.instructed(&endpoint, &digest(2)));
+        assert_eq!(
+            state.instructed(&endpoint).map(|deploy| deploy.digest),
+            Some(digest(1))
+        );
     }
 
     // The wait runs on this builder's own monotonic clock from the moment its

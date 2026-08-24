@@ -11,7 +11,9 @@ mod genesis;
 mod log;
 mod secrets;
 mod switch;
+mod watchdog;
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -22,7 +24,8 @@ use config::Config;
 use iroh::protocol::Router;
 use protocol::{Credential, StorePath};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::info;
+use tokio::task::{Id, JoinSet};
+use tracing::{info, warn};
 
 const USAGE: &str =
     "usage: belmont-nixos [config.toml] | belmont-nixos switch <toplevel> | belmont-nixos open";
@@ -65,16 +68,55 @@ fn noted(error: &anyhow::Error, remedy: &str) -> anyhow::Error {
 /// copy the module in `nix/` opens (`protocol/machine.json`).
 const PORT: u16 = protocol::Machine::declared().mesh_port;
 
-/// One supervised task and the name a failure is reported under.
+/// Every task this daemon runs, owned by the set that supervises them.
 ///
-/// Every one of them runs forever by construction — the retry is inside the
-/// loop — which the output type states: a handle that completes at all is one
-/// that panicked.
-type Task = (&'static str, tokio::task::JoinHandle<Infallible>);
+/// Each runs forever by construction, the retry inside the loop, which the
+/// output type states: a task that completes at all is one that panicked.
+///
+/// The set owns the tasks rather than handles to them, so putting it down
+/// aborts what it holds: dropping a `JoinHandle` detaches its task, and a
+/// detached subsystem keeps running under the shutdown that is closing the
+/// endpoint and the store out from under it.
+#[derive(Debug, Default)]
+struct Tasks {
+    running: JoinSet<Infallible>,
+    /// What each task is, by the id the runtime gave it, because a panic
+    /// arrives as a `JoinError` carrying the id and nothing else.
+    named: HashMap<Id, &'static str>,
+}
 
-/// Spawns `task` under `what`, so a failure names the subsystem.
-fn spawn(what: &'static str, task: impl Future<Output = Infallible> + Send + 'static) -> Task {
-    (what, tokio::spawn(task))
+impl Tasks {
+    /// Spawns `task` under `what`, so a failure names the subsystem.
+    fn spawn(
+        &mut self,
+        what: &'static str,
+        task: impl Future<Output = Infallible> + Send + 'static,
+    ) {
+        let running = self.running.spawn(task);
+        self.named.insert(running.id(), what);
+    }
+
+    /// Waits for the first task to end, and returns the error it means.
+    ///
+    /// A task ends by panicking, and nothing else. Failing the process is what
+    /// makes `Restart=on-failure` mean anything: a task left running leaves the
+    /// unit green with the object service, the converge or the builder gone for
+    /// the process's whole life.
+    async fn supervise(&mut self) -> anyhow::Error {
+        match self.running.join_next().await {
+            Some(Ok(never)) => match never {},
+            Some(Err(e)) => {
+                let what = self.named[&e.id()];
+                anyhow::anyhow!("the {what} task died: {e}")
+            }
+            None => anyhow::anyhow!("the daemon supervises no tasks at all"),
+        }
+    }
+
+    /// Aborts every task and waits for each to stop.
+    async fn shutdown(&mut self) {
+        self.running.shutdown().await;
+    }
 }
 
 /// Returns the runtime both entries run on.
@@ -86,24 +128,6 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()
         .context("building the runtime")
-}
-
-/// Waits for the first of `tasks` to end, and returns the error it means.
-///
-/// A task ends by panicking, and nothing else. Failing the process is what
-/// makes `Restart=on-failure` mean anything: a dropped handle leaves the unit
-/// green with the object service, the converge or the builder gone for the
-/// process's whole life.
-async fn supervise(tasks: Vec<Task>) -> anyhow::Error {
-    let mut watching = tokio::task::JoinSet::new();
-    for (what, handle) in tasks {
-        watching.spawn(async move { (what, handle.await) });
-    }
-    match watching.join_next().await {
-        Some(Ok((what, Err(e)))) => anyhow::anyhow!("the {what} task died: {e}"),
-        Some(Err(e)) => anyhow::anyhow!("a task's own supervisor died: {e}"),
-        None => anyhow::anyhow!("the daemon supervises no tasks at all"),
-    }
 }
 
 fn main() -> Result<()> {
@@ -254,19 +278,19 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
     }
     let router = router.spawn();
 
-    // Every task is spawned and supervised: a task that ends is a subsystem
+    // Every task is owned and supervised: a task that ends is a subsystem
     // gone, and this process must die for the unit to restart it.
-    let mut tasks: Vec<Task> = Vec::new();
+    let mut tasks = Tasks::default();
 
     // The object service: the index fold, the replication pass and the binary
     // cache, bound here so a cache that cannot bind is a boot failure.
-    tasks.push(spawn(
+    tasks.spawn(
         "object",
         store
             .clone()
             .serve(endpoint.clone(), watching.clone())
             .await?,
-    ));
+    );
 
     // The builder task, enabled by its config section, which is rendered
     // exactly onto the lock's builder hosts.
@@ -275,30 +299,93 @@ async fn serve(config: Config, credential: Credential) -> Result<()> {
         let builder = builder::Builder::new(
             credential.cluster.clone(),
             builder::Config::new(section.repo.clone(), section.jobs, section.cores),
-            store,
+            store.clone(),
             dialer.clone(),
         );
-        tasks.push(spawn("builder", async move { builder.run().await }));
+        tasks.spawn("builder", async move { builder.run().await });
     }
 
     // Converge: this host's own Deploys, the switch they instruct, and the
-    // topology every other task reads.
+    // topology every other task reads. It reaches the log through the report
+    // that keeps the unit's watchdog fed.
     let addresses = converge::TopologyWatch {
         endpoint: endpoint.id(),
         topology,
     };
-    tasks.push(spawn("converge", {
-        let dialer = dialer.clone();
+    tasks.spawn("converge", {
+        let dialer = Arc::new(watchdog::Reporting(dialer.clone()));
         async move { converge::run(dialer, switch::Systemd, addresses).await }
-    }));
+    });
 
     let mut term = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
     let outcome = tokio::select! {
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = term.recv() => Ok(()),
-        e = supervise(tasks) => Err(e),
+        e = tasks.supervise() => Err(e),
     };
+    // Down in the order the pieces stand on each other: every task aborted and
+    // stopped first, so nothing is mid-ingest while the store commits its last
+    // write batch, and the endpoint closes with nothing left running on it.
+    tasks.shutdown().await;
+    if let Err(e) = store.shutdown().await {
+        warn!(
+            error = &e as &dyn std::error::Error,
+            "the blob store did not shut down"
+        );
+    }
     router.shutdown().await.ok();
     endpoint.close().await;
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    // Shutting the set down aborts what it holds. A supervisor holding handles
+    // instead drops them, and a dropped `JoinHandle` detaches its task rather
+    // than aborting it: the subsystem would keep running under the store and
+    // the endpoint being closed out from under it, on every deploy, because
+    // activation stops this daemon before it starts the new one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_aborts_every_task_it_holds() {
+        let ticks = Arc::new(AtomicU32::new(0));
+        let mut tasks = Tasks::default();
+        tasks.spawn("ticking", {
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        });
+        while ticks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        tasks.shutdown().await;
+        let stopped = ticks.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            stopped,
+            "the task outlived the shutdown"
+        );
+    }
+
+    // A task ends by panicking and nothing else, and the failure names the
+    // subsystem: a panic arrives as a `JoinError` carrying the runtime's id,
+    // which is what the set holds the name under.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_task_that_died_names_its_subsystem() {
+        let mut tasks = Tasks::default();
+        tasks.spawn("object", async { panic!("the store went away") });
+        let died = tasks.supervise().await.to_string();
+        assert!(died.contains("the object task died"), "{died}");
+    }
 }

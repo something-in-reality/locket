@@ -16,8 +16,9 @@ use crate::state::Shared;
 use crate::{BACKLOG, Builder};
 
 /// The host one pass is building: the revision it resolved, the host itself,
-/// and what the two derive: the endpoint every record about it names, and the
-/// digest of its build input.
+/// and what the two derive: the endpoint every record about it names, the
+/// digest of its build input, and the topology every instruction of this
+/// revision carries.
 struct Subject<'a> {
     /// The revision this pass resolved, and the declaration it holds.
     resolved: &'a Resolved,
@@ -27,6 +28,23 @@ struct Subject<'a> {
     endpoint: EndpointId,
     /// The digest of what it builds from.
     digest: Hash,
+    /// Where the cluster's services are and who the cluster is, at this
+    /// revision. The same value for every host of one pass.
+    topology: &'a Topology,
+}
+
+/// Returns the topology every instruction of `lock`'s revision carries.
+///
+/// The member list is the whole cluster, and it is the one part of the
+/// declaration that reaches no host's build digest: it travels on this record
+/// or on nothing.
+fn topology(declaration: &lock::Lock) -> Topology {
+    let services = declaration.to_topology();
+    Topology {
+        log: services.log,
+        object: services.object,
+        member: declaration.members(),
+    }
 }
 
 impl Builder {
@@ -76,6 +94,7 @@ impl Builder {
             );
         }
 
+        let topology = topology(&resolved.lock);
         for (host, declared) in resolved.lock.hosts() {
             let digest = match resolved.lock.digest(host) {
                 Ok(digest) => digest,
@@ -89,12 +108,26 @@ impl Builder {
                 host,
                 endpoint: declared.identity,
                 digest,
+                topology: &topology,
             };
-            let done = {
+            // Done is the instruction the log already carries: this digest,
+            // and the topology this declaration derives with it.
+            let instructed = {
                 let state = state.read().expect("the builder's state");
-                state.instructed(&subject.endpoint, &digest) || !state.due(&digest)
+                match state.instructed(&subject.endpoint) {
+                    Some(deploy) if deploy.digest == digest => Some(deploy.clone()),
+                    Some(_) | None => None,
+                }
             };
-            if done {
+            if let Some(deploy) = instructed {
+                if deploy.topology.as_ref() != Some(&topology)
+                    && let Err(e) = self.revise(&deploy, &topology, publisher).await
+                {
+                    warn!(%host, error = &e as &dyn std::error::Error, "the instruction was not refreshed");
+                }
+                continue;
+            }
+            if !state.read().expect("the builder's state").due(&digest) {
                 continue;
             }
             // One host's failure is one host's: the record is on the log, the
@@ -105,6 +138,27 @@ impl Builder {
             }
         }
         Ok(())
+    }
+
+    /// Republishes `deploy` carrying `topology`, the generation unchanged.
+    ///
+    /// The digest is current, so the closure is built and this record already
+    /// names its bytes: what the declaration moved is the topology, and it
+    /// reaches the fleet as the same instruction with the current one. No
+    /// rebuild, no ingest, one record, which is what makes a host removed from
+    /// the declaration lose its admission: the member list is the one part of a
+    /// declaration that moves no digest.
+    ///
+    /// Bridge: the protocol pass owns whether a `Deploy` carries topology at
+    /// all, and re-derives this with that ruling.
+    async fn revise(&self, deploy: &Deploy, topology: &Topology, publisher: &Log) -> Result<()> {
+        info!(endpoint = %deploy.endpoint, "the topology moved; refreshing the instruction");
+        Ok(publisher
+            .publish(&Event::from(Deploy {
+                topology: Some(topology.clone()),
+                ..deploy.clone()
+            }))
+            .await?)
     }
 
     /// Polls remote main: the sensor is git, the record is the log.
@@ -247,6 +301,7 @@ impl Builder {
             host: _,
             endpoint,
             digest,
+            topology,
         } = subject;
         let Realised { path, root } = realised;
         // The closure, pinned by the ingest until the records naming it land:
@@ -259,7 +314,6 @@ impl Builder {
         // The blobs hold the bytes now; nix may collect its own copy.
         drop(root);
 
-        let topology = resolved.lock.to_topology();
         publisher
             .publish(&Event::from(Deploy {
                 endpoint: *endpoint,
@@ -268,11 +322,7 @@ impl Builder {
                 store_path: path,
                 // Empty until the app cycle builds components.
                 apps: Vec::new(),
-                topology: Some(Topology {
-                    log: topology.log,
-                    object: topology.object,
-                    member: resolved.lock.members(),
-                }),
+                topology: Some((*topology).clone()),
                 closure: Hash::from(*closure.blob.as_bytes()),
             }))
             .await?;
@@ -365,6 +415,9 @@ mod tests {
         fetches: Mutex<bool>,
         // Whether the fetched revision resolves to a verified cluster.
         resolves: Mutex<bool>,
+        // The data repo a revision resolves from. The lock crate's committed
+        // fixture until a test hands over one of its own.
+        repo: Mutex<PathBuf>,
         // Whether the store takes a built closure.
         ingests: Mutex<bool>,
         // The store a scripted ingest writes into: the builder's own, handed
@@ -387,6 +440,7 @@ mod tests {
                 head: Mutex::new(REVS[0].parse().unwrap()),
                 fetches: Mutex::new(true),
                 resolves: Mutex::new(true),
+                repo: Mutex::new(fixture()),
                 ingests: Mutex::new(true),
                 store: std::sync::OnceLock::new(),
                 transcripts: Mutex::new(Vec::new()),
@@ -431,6 +485,12 @@ mod tests {
             *self.0.resolves.lock().expect("the resolution") = resolves;
         }
 
+        // Moves the data repo a revision resolves from, which is how a test
+        // moves the declaration under the cluster.
+        fn declares(&self, repo: PathBuf) {
+            *self.0.repo.lock().expect("the data repo") = repo;
+        }
+
         // Hands the scripted edge the store its ingest writes into.
         fn holds(&self, store: Store) {
             self.0.store.set(store).ok();
@@ -466,7 +526,7 @@ mod tests {
                         format!("the lock at {rev} does not verify").into(),
                     ));
                 }
-                let cluster = cluster();
+                let cluster = cluster(&self.0.repo.lock().expect("the data repo"));
                 let lock = cluster
                     .lock()
                     .map_err(|e| Error::Declaration(Box::new(e)))?;
@@ -600,20 +660,31 @@ mod tests {
     // authored ground truth.
     //
     // Nothing here writes to it.
-    fn cluster() -> Cluster {
-        let dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lock/tests/fixture/clusters/dev");
-        Cluster::open(&dir).expect("the fixture cluster opens")
+    fn fixture() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lock/tests/fixture")
     }
 
-    // Returns its committed lock, through the one verification.
+    // Returns the `dev` cluster of the data repo at `repo`.
+    fn cluster(repo: &Path) -> Cluster {
+        Cluster::open(&repo.join("clusters/dev")).expect("the cluster opens")
+    }
+
+    // Returns the committed lock, through the one verification.
     fn locked() -> Lock {
-        cluster().lock().expect("the fixture lock verifies")
+        cluster(&fixture())
+            .lock()
+            .expect("the fixture lock verifies")
     }
 
     // Returns `name` as a host name.
     fn host(name: &str) -> Name {
         name.parse().expect("a host name")
+    }
+
+    // Returns the endpoint id derived from the one-byte key `n`: a card no
+    // committed declaration holds.
+    fn endpoint(n: u8) -> EndpointId {
+        identity::SecretKey::from_bytes(&[n; 32]).public()
     }
 
     // Returns one host's digest and endpoint, as the fixture lock derives
@@ -798,9 +869,9 @@ mod tests {
         })
         .await;
         passed(&builder, &state, &mut at, &publisher, |state| {
-            hosts
-                .iter()
-                .all(|(digest, endpoint)| state.instructed(endpoint, digest))
+            hosts.iter().all(|(digest, endpoint)| {
+                state.instructed(endpoint).map(|deploy| deploy.digest) == Some(*digest)
+            })
         })
         .await;
 
@@ -848,6 +919,130 @@ mod tests {
         let path_infos = scratch(&broker).await;
         let published = path_infos.replay::<PathInfo>().await.unwrap();
         assert_eq!(published.len(), 2);
+    }
+
+    // Returns the fixture data repo copied into `dir`, with `cluster.toml`
+    // rewritten by `edit` and its lock re-authored over the committed cards
+    // plus `cards`.
+    //
+    // The declaration is what a revision is, so a test that moves the
+    // declaration writes one: the lock the builder then resolves is authored
+    // and verified through the crate's own public surface, exactly as the
+    // operator's would be.
+    fn declaring(
+        dir: &Path,
+        cards: &[(&str, EndpointId)],
+        edit: impl FnOnce(&str) -> String,
+    ) -> PathBuf {
+        let repo = dir.join("infra");
+        for entry in walkdir::WalkDir::new(fixture()) {
+            let entry = entry.expect("the fixture reads");
+            let to = repo.join(
+                entry
+                    .path()
+                    .strip_prefix(fixture())
+                    .expect("under the fixture"),
+            );
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&to).expect("the directory");
+            } else {
+                std::fs::copy(entry.path(), &to).expect("the file");
+            }
+        }
+        let manifest = repo.join("clusters/dev/cluster.toml");
+        let declared = edit(&std::fs::read_to_string(&manifest).expect("the manifest"));
+        std::fs::write(&manifest, declared).expect("the manifest");
+
+        let cluster = cluster(&repo);
+        let mut resolutions = locked().to_resolutions();
+        for (name, card) in cards {
+            resolutions.hosts.insert(host(name), *card);
+        }
+        let lock = Lock::build(&cluster, resolutions).expect("the declaration authors");
+        std::fs::write(cluster.lock_path(), lock.render().expect("the rendering"))
+            .expect("the lock");
+        repo
+    }
+
+    // The member list is the one part of a declaration that reaches no host's
+    // build digest, so removing a host moves nothing a rebuild would carry.
+    // The instruction carries it instead: the fold holds each host's whole
+    // `Deploy`, and a host done on the digest and stale on the topology is
+    // refreshed by republishing that instruction with the current one. What
+    // reaches the remaining hosts is a member set the removed host is not in,
+    // which is what their endpoints refuse it on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_removed_from_the_declaration_is_republished_out_of_the_membership() {
+        let broker = Broker::start();
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let leaving = endpoint(9);
+        // A third host, running no service and on an architecture the cluster
+        // already names, so its arrival and departure move nothing but the
+        // member list.
+        let three = declaring(scratch.path(), &[("dev-4", leaving)], |manifest| {
+            format!(
+                "{manifest}\ndev-4 = {{ location = \"metal\", architecture = \"aarch64\", \
+                 features = [\"base\"] }}\n"
+            )
+        });
+
+        let edge = Fake::new();
+        edge.declares(three);
+        let builder = service(&broker, dir.path(), edge.clone()).await;
+        let seen = until(&builder, &broker, "three hosts deployed", |seen| {
+            seen.deploys.len() == 3
+        })
+        .await;
+        assert_eq!(edge.built(), ["dev-3", "dev-4", "local-server"]);
+        for deploy in &seen.deploys {
+            let topology = deploy.topology.as_ref().expect("the topology");
+            assert_eq!(topology.member.len(), 3, "{:?}", topology.member);
+            assert!(topology.member.contains(&leaving));
+        }
+
+        // The declaration loses the host, at a revision of its own. No
+        // remaining host's digest moves, so nothing is built.
+        edge.declares(fixture());
+        edge.moves(REVS[1]);
+        let staying = ["dev-3", "local-server"].map(|name| declared(&locked(), name).1);
+        let seen = until(&builder, &broker, "the smaller member set", |seen| {
+            let newest = newest(seen);
+            staying.iter().all(|endpoint| {
+                newest[endpoint]
+                    .topology
+                    .as_ref()
+                    .is_some_and(|topology| topology.member.len() == 2)
+            })
+        })
+        .await;
+        assert_eq!(edge.built(), ["dev-3", "dev-4", "local-server"]);
+
+        let newest = newest(&seen);
+        let lock = locked();
+        for name in ["dev-3", "local-server"] {
+            let (digest, endpoint) = declared(&lock, name);
+            let deploy = &newest[&endpoint];
+            // The generation is the one the host is already running: the
+            // refresh is one record and no rebuild.
+            assert_eq!(deploy.digest, digest);
+            assert_eq!(deploy.store_path, toplevel(&host(name)));
+            let topology = deploy.topology.as_ref().expect("the topology");
+            assert_eq!(topology.member.len(), 2);
+            assert!(!topology.member.contains(&leaving));
+        }
+        // The removed host is instructed nothing further: its own newest
+        // instruction is the one it was already running.
+        assert_eq!(newest[&leaving].topology.as_ref().unwrap().member.len(), 3);
+    }
+
+    // Returns each host's newest instruction, which is what its own fold reads
+    // the log down to.
+    fn newest(seen: &Seen) -> BTreeMap<EndpointId, Deploy> {
+        seen.deploys
+            .iter()
+            .map(|deploy| (deploy.endpoint, deploy.clone()))
+            .collect()
     }
 
     // A restarted builder derives this from the log alone.
