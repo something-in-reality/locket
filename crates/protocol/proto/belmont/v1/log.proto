@@ -1,0 +1,175 @@
+// The log's two messages, one per topic. `Event` carries the cluster's own
+// Head, Build, Deploy, Status and Refusal as one sum: message types that need
+// one order share a topic by sharing a sum. `PathInfo` carries one store path,
+// its graph edges and its bytes.
+//
+// Field-number discipline: a field number is never reused. A retired field
+// keeps its number as a `reserved` line and the next field takes the next
+// number, so any decoder can skip what it predates and no number ever means
+// two things. A retired message name is never reused either; protobuf has no
+// `reserved` for one, so the retirement is stated where the message stood.
+// `belmont.v1` is a wire generation, not a release version: it stays `v1`
+// while the schema evolves compatibly.
+//
+// Enum discipline: a field whose values an `enum` names is declared `int32`.
+// proto3 encodes the two identically, so the wire is the same either way,
+// and an `enum`-typed field carries a generated accessor that reads every
+// value it predates, the mandatory zero included, as that zero. The enums
+// below name the values; `protocol`'s domain enums are the one reading of
+// them, and refuse what they do not name.
+
+syntax = "proto3";
+
+package belmont.v1;
+
+// A oneof cannot be top-level, so Event is the wrapper that lets five message
+// types share one partition and therefore one order.
+message Event {
+  oneof kind {
+    Head    head    = 1;
+    Build   build   = 2;
+    Deploy  deploy  = 3;
+    Status  status  = 4;
+    Refusal refusal = 5;
+  }
+}
+
+// Remote main moved. The builder's observation, published on movement.
+message Head { string rev = 1; }
+
+// One attempted build of one host's generation, failures included.
+message Build {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    OUTCOME_BUILT       = 1;   // nix built it
+    OUTCOME_FAILED      = 2;   // nix ran and said no, or never ran
+
+    // 3 is retired with OUTCOME_REFUSED: a build nix never started is a
+    // failure like any other, and the words explaining it are in the
+    // transcript this attempt's record names.
+    reserved 3;
+    reserved "OUTCOME_REFUSED";
+  }
+  bytes   endpoint = 1;   // the host this generation is for
+  string  rev      = 2;   // the revision that occasioned it
+  bytes   digest   = 3;   // Lock::digest(host): the build's identity
+  int32   outcome  = 4;   // a Build.Outcome
+  // The blob holding this attempt's transcript: everything the build wrote,
+  // in arrival order, as one value addressed by the attempt that produced it.
+  // A BLAKE3 hash's 32 bytes, the one encoding every address on this wire
+  // takes. Absent when the store did not take the words.
+  optional bytes transcript = 5;
+}
+
+// A host's whole desired state at one revision. Latest wins per host.
+message Deploy {
+  bytes    endpoint   = 1;
+  string   rev        = 2;
+  bytes    digest     = 3;
+  // The generation this host runs: the closure's `/nix/store` toplevel, in
+  // nix's own narinfo spelling.
+  string   store_path = 4;
+  repeated App    apps    = 5;
+  Topology topology       = 7;
+  // The closure's hash sequence: one blob listing every member blob, in the
+  // order `nix path-info --recursive` answers. It is the whole closure's
+  // address — the one a replica fetches, holds and keeps as a single object.
+  bytes    closure        = 8;
+
+  // 6 is retired with `secrets`, which carried a destination and a bare blob
+  // for the host to fetch. A sealed blob rides the closure now: the lock
+  // renders its address into the build input, the composition reads the
+  // ciphertext at that address and lays it in the generation, and the host
+  // opens it locally with the key its credential derives. The number and the
+  // name are retired together, so no later field means what this one did and
+  // no reader of generated code meets two `secrets`.
+  reserved 6;
+  reserved "secrets";
+}
+
+message App    { string name = 1; string path = 2; }
+
+// `message Secret { string path = 1; bytes blob = 2; }` is retired with
+// `Deploy.secrets` above and its name is never reused. protobuf reserves
+// numbers and field names, not message names, so the discipline is stated
+// here: a sealed blob is not a fact the log carries, and a later message
+// taking this name would make a record written before the change decode into
+// something that means otherwise.
+
+// What a host reports it is actually running: the observed half of the
+// desired/observed pair.
+message Status {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    OUTCOME_SWITCHED    = 1;
+    OUTCOME_FAILED      = 2;
+  }
+  bytes   endpoint = 1;
+  bytes   digest   = 2;   // the Deploy this reports on
+  int32   outcome  = 3;   // a Status.Outcome
+  string  detail   = 4;
+}
+
+// This cluster's lock refused at `rev`. The log is the cluster's own, so a
+// Refusal names no cluster.
+message Refusal { string rev = 1; string detail = 2; }
+
+// `message Output`, `message Line`, `message End` and `enum Stream` are
+// retired with the `output` topic they were the whole of, and their names are
+// never reused. protobuf reserves numbers and field names, not message or
+// enum names, so the discipline is stated here: a build's words are a value,
+// addressed by the attempt that produced them and carried in
+// `Build.transcript` above, and the log carries the address rather than the
+// bytes. The topic was the only stream whose volume a third party set, on the
+// single unreplicated broker whose data directory is the one state a cluster
+// cannot re-derive.
+
+// Where the cluster's services are, and who the cluster is: the values every
+// host's config is rendered with, plus the endpoint of every host the lock
+// holds. Endpoints are 32-byte ed25519 endpoint ids.
+message Topology {
+  repeated bytes log = 1;
+  repeated bytes object = 2;
+  // Every host the lock names. The builder publishes a Deploy for each of
+  // them, so this is the cluster's membership at the revision the carrying
+  // Deploy names, and a host's mesh endpoint admits an accepted connection
+  // exactly when this list names its peer.
+  repeated bytes member = 4;
+
+  // 3 is retired with the relay: the mesh uses the n0 default. The name is
+  // reserved beside the number, so a later field takes a fresh number and
+  // readers of generated code never meet two `relay`s.
+  reserved 3;
+  reserved "relay";
+}
+
+// One store path of a built closure: its narinfo fields plus the blob its NAR
+// bytes live in. Idempotent by `store_hash`: the hash determines the path's
+// content, so re-publication repeats the same record. A `PathInfo` names no
+// location; replicas come from topology.
+message PathInfo {
+  // The full `/nix/store/<hash>-<name>` path.
+  string store_path = 1;
+  // The path's 32-character store hash: the narinfo name and index key.
+  string store_hash = 2;
+  // SRI hash of the NAR (`sha256-…`).
+  string nar_hash = 3;
+  uint64 nar_size = 4;
+  // References as store-path base names.
+  repeated string references = 5;
+  repeated string signatures = 6;
+  // Content-address assertion, when the path is content-addressed.
+  optional string ca = 7;
+
+  // 8 is retired with `blob_hash`, which carried the same address as 64 hex
+  // characters. Both are wire type 2, so a record written before the change
+  // decodes under a `bytes` field as 64 raw bytes rather than 32: the number
+  // is retired so it cannot mean two things, and a log written before this
+  // belmont is wiped rather than read (`crates/log/nix/default.nix`).
+  reserved 8;
+  reserved "blob_hash";
+
+  // The blob holding the NAR bytes: a BLAKE3 hash's 32 bytes, the one
+  // encoding every address on this wire takes.
+  bytes blob = 9;
+}
