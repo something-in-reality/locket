@@ -80,7 +80,7 @@
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; the sets the build reads
           # must survive it: the `.proto` schemas protocol's build script
-          # compiles, belmont-nix/tests' narinfo and path-info documents its
+          # compiles, crates/nix/tests' narinfo and path-info documents its
           # format tests hold byte for byte, build/tests' credential fixtures
           # its assembly tests hold byte for byte, lock/tests' data repo and
           # the documents it holds authoring to, protocol/{pool,machine,
@@ -90,12 +90,12 @@
           filter =
             path: type:
             (lib.hasSuffix ".proto" path)
-            || (lib.hasInfix "/belmont-nix/tests/" path)
-            || (lib.hasInfix "/build/tests/" path)
-            || (lib.hasInfix "/lock/tests/" path)
-            || (lib.hasSuffix "/protocol/pool.json" path)
-            || (lib.hasSuffix "/protocol/machine.json" path)
-            || (lib.hasSuffix "/protocol/layout.json" path)
+            || (lib.hasInfix "/crates/nix/tests/" path)
+            || (lib.hasInfix "/crates/build/tests/" path)
+            || (lib.hasInfix "/crates/lock/tests/" path)
+            || (lib.hasSuffix "/crates/protocol/pool.json" path)
+            || (lib.hasSuffix "/crates/protocol/machine.json" path)
+            || (lib.hasSuffix "/crates/protocol/layout.json" path)
             || (lib.hasInfix "/nix/" path && lib.hasSuffix ".nix" path)
             || craneLib.filterCargoSources path type;
         };
@@ -194,7 +194,7 @@
         # that rewrote them would move every hash the fixture pins. Its
         # fragments are a declaration's, and one of them is deliberately empty:
         # under features/ an empty fragment is a package and nothing else.
-        settings.global.excludes = [ "lock/tests/fixture/**" ];
+        settings.global.excludes = [ "crates/lock/tests/fixture/**" ];
       };
     };
 }
