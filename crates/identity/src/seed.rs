@@ -145,7 +145,7 @@ impl<L: Level> Seed<L> {
     /// Panics when `namespace` is empty, which SSHSIG refuses.
     #[must_use]
     pub fn sign(&self, namespace: &str, message: &[u8]) -> SshSig {
-        PrivateKey::from(self)
+        PrivateKey::from(self.keypair())
             .sign(namespace, HashAlg::Sha512, message)
             .expect("an ed25519 key signs under a non-empty namespace")
     }
@@ -206,20 +206,14 @@ impl<L: Level> Seed<L> {
         sealed.open(&self.sealing_key(), aad)
     }
 
+    /// Returns this seed's endpoint key as ssh-key's ed25519 key pair.
+    fn keypair(&self) -> Ed25519Keypair {
+        Ed25519Keypair::from_seed(&derive(ENDPOINT_KEY, &[self.bytes.as_slice()]))
+    }
+
     /// Returns this seed's 64-byte AES-256-SIV key.
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(SEALING_KEY, &[self.bytes.as_slice()])
-    }
-}
-
-/// Returns the seed's endpoint key in SSH's form, which authenticates an SSH session as this
-/// seed's [`Id`].
-impl<L: Level> From<&Seed<L>> for PrivateKey {
-    fn from(seed: &Seed<L>) -> Self {
-        PrivateKey::from(Ed25519Keypair::from_seed(&derive(
-            ENDPOINT_KEY,
-            &[seed.bytes.as_slice()],
-        )))
     }
 }
 
@@ -285,6 +279,22 @@ impl Seed<Root> {
             READ_KEY,
             &[self.bytes.as_slice(), name.as_str().as_bytes()],
         ))
+    }
+
+    /// Returns the root's endpoint key in SSH's form: the key a repository registers for write
+    /// access, which authenticates a push as the root.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed, ssh_key::PublicKey};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// assert_eq!(root.ssh_key().public_key(), &PublicKey::from(root.id()));
+    /// ```
+    #[must_use]
+    pub fn ssh_key(&self) -> PrivateKey {
+        PrivateKey::from(self.keypair())
     }
 
     /// Returns a root seed of 32 bytes from the operating system's random source.
@@ -503,7 +513,7 @@ H/nWMZKnZ4HDkcesTOXgg=
             public.to_openssh().expect("an OpenSSH public key"),
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONjo9ksKHszv84qFVtHmqLhBGX0KeZXSkcZSOzlYwNn"
         );
-        assert_eq!(PrivateKey::from(&root).public_key(), &public);
+        assert_eq!(root.ssh_key().public_key(), &public);
     }
 
     #[test]
