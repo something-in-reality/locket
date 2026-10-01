@@ -18,10 +18,6 @@
 
     crane.url = "github:ipetkov/crane";
 
-    # A pass-through: build's pool expression consumes it, reached through
-    # this flake's own inputs at composition.
-    impermanence.url = "github:nix-community/impermanence";
-
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";

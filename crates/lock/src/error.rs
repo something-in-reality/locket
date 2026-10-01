@@ -202,7 +202,7 @@ pub enum Error {
     },
     /// nix failed to resolve a pin.
     #[error(transparent)]
-    Nix(#[from] belmont_nix::Error),
+    Nix(#[from] nix::Error),
 }
 
 impl Error {

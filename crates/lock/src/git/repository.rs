@@ -13,7 +13,7 @@ use identity::{Id, ReadKey, Root, Seed};
 use ssh_key::PrivateKey;
 
 use crate::error::{Error, Result};
-use crate::git::{commit, fetch, push, ssh};
+use crate::git::{commit, export, fetch, push, ssh};
 use crate::remote::Remote;
 use crate::tree;
 
@@ -277,6 +277,17 @@ impl Repository {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Writes the tree of `commit` into `dir`, created when absent, byte for byte as its blobs
+    /// hold it: the tree nix's own git fetch of the commit reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
+    /// submodule, and [`Error::Io`] when a file fails to write.
+    pub fn export(&self, commit: ObjectId, dir: impl AsRef<Path>) -> Result<()> {
+        export::export(&self.open()?, commit, dir.as_ref())
     }
 
     /// Opens the repository, isolated from configuration around it when it is a builder's copy.

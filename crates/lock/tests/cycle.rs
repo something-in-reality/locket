@@ -1,6 +1,7 @@
 //! The cycle's behaviour, in process: an operator authors the fixture cluster under a generated
 //! root and commits it; the builder accepts the commit only signed by that root and descending
-//! from the revision last deployed, and reads the same declaration back from the commit's tree.
+//! from the revision last deployed, exports the commit's tree, and reads the same declaration back
+//! from it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,28 +84,6 @@ fn author(root: &Seed<Root>, dir: &Path) -> Declaration {
         .expect("the lock")
 }
 
-/// Writes the tree of `commit` in the repository at `repository` into `into`, as a checkout does.
-fn read_back(repository: &Path, commit: ObjectId, into: &Path) {
-    let repo = gix::open(repository).expect("the repository");
-    let tree = repo
-        .find_commit(commit)
-        .expect("the commit")
-        .tree()
-        .expect("its tree");
-    let mut recorder = gix::traverse::tree::Recorder::default();
-    tree.traverse()
-        .breadthfirst(&mut recorder)
-        .expect("the traversal");
-    for entry in recorder.records {
-        if entry.mode.is_blob() {
-            let path = into.join(entry.filepath.to_string());
-            fs::create_dir_all(path.parent().expect("a directory")).expect("directories");
-            let blob = repo.find_object(entry.oid).expect("the blob");
-            fs::write(path, &blob.data).expect("the file");
-        }
-    }
-}
-
 #[test]
 fn committed_cluster_verifies_and_reads_back_as_authored() {
     let root = Seed::<Root>::generate();
@@ -118,15 +97,11 @@ fn committed_cluster_verifies_and_reads_back_as_authored() {
         .expect("the builder accepts the root's commit");
 
     let tree = tempfile::tempdir().expect("a directory");
-    read_back(dir.path(), head, tree.path());
+    repository
+        .export(head, tree.path())
+        .expect("the commit's tree");
     let read = Declaration::open(tree.path().join("clusters/dev")).expect("the committed tree");
     assert_eq!(read, authored);
-    for (host, _) in authored.hosts() {
-        assert_eq!(
-            serde_json::to_string(&read.input(host).expect("the input")).expect("JSON"),
-            serde_json::to_string(&authored.input(host).expect("the input")).expect("JSON"),
-        );
-    }
 
     // The worktree is the commit's tree, which the root signed: committing again is the head.
     assert_eq!(repository.commit(&root, "lock").expect("the commit"), head);

@@ -1,8 +1,7 @@
 //! The wire: every format two belmont programs must agree on, and the domain
-//! values those formats carry. The log's three messages, the disk layout, the
-//! names and addresses a host's units spell, and the sealed placements a
-//! generation carries. One crate owns them all, so a second copy has nowhere
-//! to live.
+//! values those formats carry. The log's three messages, the names and
+//! addresses a host's units spell, and the sealed placements a generation
+//! carries. One crate owns them all, so a second copy has nowhere to live.
 //!
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
 //! build time. Field numbers are never reused; the schema files state the
@@ -11,10 +10,8 @@
 //! The generated types are private. A protobuf message translates into a
 //! struct of public fields nothing has checked, so what leaves this crate is
 //! the parsed value: a [`Payload`] names the generated view it renders as, and
-//! [`Payload::parse`] is the one way back. That is why the addresses the wire
-//! carries — [`struct@Hash`], [`Rev`], [`StorePath`] — are declared here: a
-//! message whose every field is parsed needs the types those fields parse
-//! into.
+//! [`Payload::parse`] is the one way back. Every field parses into a domain
+//! type: [`struct@Hash`] and [`Rev`] here, and `nix::StorePath`.
 //!
 //! # Examples
 //!
@@ -38,13 +35,10 @@
 
 mod error;
 mod hash;
-mod layout;
 mod machine;
 mod message;
-mod pool;
 mod rev;
 mod sealed;
-mod store;
 
 /// The `belmont.v1` messages as the build compiled them from `proto/`.
 ///
@@ -64,13 +58,10 @@ mod wire {
 
 pub use error::{Error, Report, Result};
 pub use hash::Hash;
-pub use layout::{Format, Label, Layout, Partition};
 pub use machine::Machine;
 pub use message::{
     App, Build, Deploy, Event, Head, PathInfo, Payload, Refusal, Status, Topic, Topology, build,
     content_type, message_name, status,
 };
-pub use pool::Pool;
 pub use rev::Rev;
 pub use sealed::Sealed;
-pub use store::{BaseName, Digest, STORE_DIR, StorePath};

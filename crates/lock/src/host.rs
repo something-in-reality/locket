@@ -1,16 +1,18 @@
 //! A host: what `cluster.toml` declares of it (where it exists, what it builds for, what it
-//! selects from the three roots) joined with the ids `cluster.lock` resolves for it. `location` is
-//! the one grammar that departs serde's defaults: a bare `"metal"` or a provider's own table,
-//! tagged by `cloud`.
+//! selects from the three roots), the ids `cluster.lock` resolves for it, and what it composes from
+//! them. `location` is the one grammar that departs serde's defaults: a bare `"metal"` or a
+//! provider's own table, tagged by `cloud`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use identity::{Id, Service};
+use nix::System;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::role::Role;
+use crate::placement::File;
+use crate::role::{Role, Roles};
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
@@ -29,10 +31,10 @@ pub(crate) enum Architecture {
 
 impl Architecture {
     /// Returns the nix system a NixOS host builds for: the architecture on Linux.
-    pub(crate) fn system(self) -> &'static str {
+    pub(crate) fn system(self) -> System {
         match self {
-            Architecture::X86_64 => "x86_64-linux",
-            Architecture::Aarch64 => "aarch64-linux",
+            Architecture::X86_64 => System::X86_64Linux,
+            Architecture::Aarch64 => System::Aarch64Linux,
         }
     }
 }
@@ -93,7 +95,7 @@ impl Declared {
     }
 }
 
-/// A host of the cluster: its declaration, its id, and its services' ids.
+/// A host of the cluster: its declaration, its ids, and its [`Composition`].
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +103,23 @@ pub struct Host {
     pub(crate) declared: Declared,
     pub(crate) id: Id<identity::Host>,
     pub(crate) services: BTreeMap<Role, Id<Service>>,
+    pub(crate) composition: Composition,
+}
+
+/// What a host composes: the modules and packages its selections name, the users it carries, the
+/// files its selections place, and the roles it holds with their settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Composition {
+    /// The `.nix` fragments, repository-relative, in placement order.
+    pub modules: Vec<String>,
+    /// The packages its `features/` selections name, each an attribute of nixpkgs.
+    pub packages: BTreeSet<String>,
+    /// The users it carries.
+    pub users: Vec<String>,
+    /// The files its selections place, in placement order.
+    pub files: Vec<File>,
+    /// The roles it holds.
+    pub roles: Roles,
 }
 
 impl Host {
@@ -112,7 +131,7 @@ impl Host {
 
     /// Returns the nix system the host builds for.
     #[must_use]
-    pub fn system(&self) -> &'static str {
+    pub fn system(&self) -> System {
         self.declared.architecture.system()
     }
 
@@ -125,6 +144,12 @@ impl Host {
     /// Returns each role the host holds, with the id of the service that carries it out.
     pub fn services(&self) -> impl Iterator<Item = (Role, Id<Service>)> + '_ {
         self.services.iter().map(|(role, id)| (*role, *id))
+    }
+
+    /// Returns what the host composes.
+    #[must_use]
+    pub fn composition(&self) -> &Composition {
+        &self.composition
     }
 }
 

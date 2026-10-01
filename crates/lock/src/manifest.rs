@@ -56,7 +56,7 @@ pub(crate) struct Document {
     pub(crate) cluster: Cluster,
     pub(crate) repositories: Repositories<Remote>,
     #[serde(default)]
-    pub(crate) roles: Roles,
+    pub(crate) roles: RolesTable,
     #[serde(default)]
     pub(crate) nixos: Nixos,
 }
@@ -72,23 +72,23 @@ pub(crate) struct Cluster {
 /// `[roles]`: each role the cluster declares, with the hosts that hold it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Roles {
-    pub(crate) log: Option<Hosts>,
-    pub(crate) object: Option<Object>,
-    pub(crate) builder: Option<Builder>,
+pub(crate) struct RolesTable {
+    pub(crate) log: Option<HostsTable>,
+    pub(crate) object: Option<ObjectTable>,
+    pub(crate) builder: Option<BuilderTable>,
 }
 
-/// A role's hosts.
+/// `log = { hosts }`: a role's hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Hosts {
+pub(crate) struct HostsTable {
     pub(crate) hosts: Vec<Name>,
 }
 
 /// `object = { hosts, grace-days }`: the replicas, and the days a superseded blob is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Object {
+pub(crate) struct ObjectTable {
     pub(crate) hosts: Vec<Name>,
     #[serde(rename = "grace-days")]
     pub(crate) grace_days: u32,
@@ -97,7 +97,7 @@ pub(crate) struct Object {
 /// `builder = { hosts, jobs, cores }`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Builder {
+pub(crate) struct BuilderTable {
     pub(crate) hosts: Vec<Name>,
     /// nix `--max-jobs`.
     #[serde(default = "default_jobs")]
@@ -120,7 +120,7 @@ pub(crate) struct Nixos {
     pub(crate) hosts: BTreeMap<Name, Declared>,
 }
 
-impl Roles {
+impl RolesTable {
     /// Returns the hosts a role is declared on, or `None` where the cluster does not declare it.
     pub(crate) fn hosts(&self, role: Role) -> Option<&[Name]> {
         match role {

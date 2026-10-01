@@ -210,6 +210,21 @@ impl<T> Repositories<T> {
             belmont: f(NAMES.belmont, &self.belmont),
         }
     }
+
+    /// Returns one value per repository, made by `f`, or the first error it returns.
+    ///
+    /// # Errors
+    ///
+    /// The first error `f` returns, in the order `infra`, then `belmont`.
+    pub fn try_map<U, E>(
+        &self,
+        mut f: impl FnMut(&'static str, &T) -> Result<U, E>,
+    ) -> Result<Repositories<U>, E> {
+        Ok(Repositories {
+            infra: f(NAMES.infra, &self.infra)?,
+            belmont: f(NAMES.belmont, &self.belmont)?,
+        })
+    }
 }
 
 impl Repositories<ReadKey> {

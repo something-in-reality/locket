@@ -1,9 +1,8 @@
-# The workspace's native build foundation: toolchain, crane, dev shell, and
-# the flake's checks. `config.workspace` is the interface the crates write
-# into: each declares its packages and test needs in its own nix/, and this module
-# folds the union into the one nextest check and the dev shell, so the two
-# runs carry the same binaries and environment and cannot desync. The outer
-# function captures the flake's inputs; the inner is the flake-parts module.
+# The workspace's native build foundation: toolchain, crane, dev shell, the flake's checks, and
+# the overlay of belmont's host packages. `config.workspace` is the interface the crates write
+# into: each declares its test needs in its own nix/, and this module folds the union into the one
+# nextest check and the dev shell, so the two runs carry the same binaries and environment. The
+# outer function captures the flake's inputs; the inner is the flake-parts module.
 {
   rust-overlay,
   crane,
@@ -13,32 +12,76 @@
   lib,
   flake-parts-lib,
   inputs,
+  config,
   ...
 }:
+let
+  # rust-toolchain.toml's toolchain for `pkgs`, the one spelling rustup reads too: a bare cargo
+  # outside the dev shell resolves the same rustc.
+  toolchainFor =
+    pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
+
+  # The host packages the crates contribute, read inside perSystem, where `config` is the system's.
+  inherit (config) hostPackages;
+
+  # The workspace built from `pkgs`: crane over the toolchain, and one argument set feeding the
+  # dependency cache, the packages and the checks, so adding a build input never desyncs them.
+  workspaceFor =
+    pkgs:
+    let
+      craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
+      commonArgs = {
+        src = lib.cleanSourceWith {
+          src = craneLib.path inputs.self.outPath;
+          # filterCargoSources drops non-Rust files; the sets the build reads must survive it:
+          # the `.proto` schemas protocol's build script compiles, the fixtures under each crate's
+          # tests/, and protocol/machine.json, which a pinning test holds its type to.
+          filter =
+            path: type:
+            (lib.hasSuffix ".proto" path)
+            || (lib.hasInfix "/crates/nix/tests/" path)
+            || (lib.hasInfix "/crates/build/tests/" path)
+            || (lib.hasInfix "/crates/lock/tests/" path)
+            || (lib.hasSuffix "/crates/protocol/machine.json" path)
+            || craneLib.filterCargoSources path type;
+        };
+        strictDeps = true;
+      };
+      args = commonArgs // {
+        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+      };
+    in
+    {
+      inherit pkgs craneLib args;
+      # A workspace binary, named by its cargo scope; the checks own the tests.
+      bin =
+        pname: cargoExtraArgs:
+        craneLib.buildPackage (
+          args
+          // {
+            inherit pname cargoExtraArgs;
+            doCheck = false;
+          }
+        );
+    };
+in
 {
   imports = [ treefmt-nix.flakeModule ];
+
+  options.hostPackages = lib.mkOption {
+    type = lib.types.lazyAttrsOf (lib.types.functionTo lib.types.package);
+    default = { };
+    description = "The packages belmont adds to a host's package set, each a function of the workspace built from that package set. Each crate contributes the packages its NixOS module launches.";
+  };
 
   options.perSystem = flake-parts-lib.mkPerSystemOption (
     { ... }:
     {
       options.workspace = lib.mkOption {
         default = { };
-        description = "The workspace interface: the crane internals crates build through, and what each crate contributes to the shared test runs and to a host's package set.";
+        description = "The workspace interface: what each crate contributes to the shared test runs.";
         type = lib.types.submodule {
           options = {
-            craneLib = lib.mkOption {
-              type = lib.types.raw;
-              internal = true;
-            };
-            args = lib.mkOption {
-              type = lib.types.raw;
-              internal = true;
-            };
-            bin = lib.mkOption {
-              type = lib.types.raw;
-              internal = true;
-              description = "One workspace binary, named by its cargo scope: pname: cargoExtraArgs: package. The checks own the tests.";
-            };
             tools = lib.mkOption {
               type = lib.types.listOf lib.types.package;
               default = [ ];
@@ -49,79 +92,35 @@
               default = { };
               description = "Test-time environment, declared by the crate whose tests read each variable; folded into the nextest check and the dev shell both.";
             };
-            hostPackages = lib.mkOption {
-              type = lib.types.attrsOf lib.types.package;
-              default = { };
-              description = "The binaries composed into every host's pkgs: each crate contributes the packages its NixOS module launches.";
-            };
           };
         };
       };
     }
   );
 
+  # belmont's host packages built from the package set this overlay extends: a host's system
+  # carries them from its own nixpkgs pin.
+  config.flake.overlays.default =
+    final: _:
+    let
+      workspace = workspaceFor final;
+    in
+    lib.mapAttrs (_: package: package workspace) hostPackages;
+
   config.perSystem =
     { config, system, ... }:
     let
-      pkgs = import inputs.nixpkgs {
-        inherit system;
-        overlays = [ rust-overlay.overlays.default ];
-      };
-
-      # The toolchain is rust-toolchain.toml's, the one spelling rustup reads
-      # too: a bare cargo outside this shell resolves the same rustc.
-      toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-      craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
-
-      # One arg set feeds the dep cache, the packages, and the checks, so
-      # adding a build input can never desync them.
-      commonArgs = {
-        src = lib.cleanSourceWith {
-          src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; the sets the build reads
-          # must survive it: the `.proto` schemas protocol's build script
-          # compiles, crates/nix/tests' narinfo and path-info documents its
-          # format tests hold byte for byte, build/tests' credential fixtures
-          # its assembly tests hold byte for byte, lock/tests' data repo and
-          # the documents it holds authoring to, protocol/{pool,machine,
-          # layout}.json (the documents nix reads and a pinning test holds each
-          # declaring type to), and every crate's nix/, which build embeds in
-          # its binary.
-          filter =
-            path: type:
-            (lib.hasSuffix ".proto" path)
-            || (lib.hasInfix "/crates/nix/tests/" path)
-            || (lib.hasInfix "/crates/build/tests/" path)
-            || (lib.hasInfix "/crates/lock/tests/" path)
-            || (lib.hasSuffix "/crates/protocol/pool.json" path)
-            || (lib.hasSuffix "/crates/protocol/machine.json" path)
-            || (lib.hasSuffix "/crates/protocol/layout.json" path)
-            || (lib.hasInfix "/nix/" path && lib.hasSuffix ".nix" path)
-            || craneLib.filterCargoSources path type;
-        };
-        strictDeps = true;
-      };
-      cargoArtifacts = craneLib.buildDepsOnly commonArgs;
-      args = commonArgs // {
-        inherit cargoArtifacts;
-      };
+      pkgs = import inputs.nixpkgs { inherit system; };
+      workspace = workspaceFor pkgs;
+      toolchain = toolchainFor pkgs;
     in
     {
       _module.args.pkgs = pkgs;
 
-      workspace = {
-        inherit craneLib args;
-        # A workspace binary, named by its cargo scope; the checks own the
-        # tests.
-        bin =
-          pname: cargoExtraArgs:
-          craneLib.buildPackage (
-            args
-            // {
-              inherit pname cargoExtraArgs;
-              doCheck = false;
-            }
-          );
+      # The host packages built from the flake's own nixpkgs, and crane's dependency-only build,
+      # which a fresh worktree on the same Cargo.lock substitutes.
+      packages = lib.mapAttrs (_: package: package workspace) hostPackages // {
+        deps = workspace.args.cargoArtifacts;
       };
 
       devShells.default = pkgs.mkShell (
@@ -137,10 +136,6 @@
           RUSTC_WRAPPER = "sccache";
         }
       );
-
-      # crane's dependency-only build: the store path a fresh worktree on the same
-      # Cargo.lock substitutes instead of recompiling every dependency.
-      packages.deps = cargoArtifacts;
 
       # `nix run .#fmt`: the whole tree, in the order the gates read it:
       # cargo's own formatter for Rust, then treefmt for everything else.
@@ -164,21 +159,17 @@
         # `#[ignore]`d, and the sandbox carries every crate-declared binary
         # and variable the dev shell does, so this check and a bare
         # `cargo nextest run` in the dev shell are the same run.
-        nextest = craneLib.cargoNextest (
-          args
+        nextest = workspace.craneLib.cargoNextest (
+          workspace.args
           // config.workspace.env
           // {
             cargoNextestExtraArgs = "--no-tests=pass";
             nativeBuildInputs = config.workspace.tools;
-            # The compose tests instantiate through a nested nix; the
-            # sandbox has no daemon, so they evaluate against a scratch
-            # store of their own.
-            BELMONT_EVAL_STORE = "1";
           }
         );
 
-        clippy = craneLib.cargoClippy (
-          args
+        clippy = workspace.craneLib.cargoClippy (
+          workspace.args
           // {
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           }

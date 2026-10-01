@@ -7,8 +7,8 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# The nixpkgs pin: one prefetch of the declared branch, and the NAR hash it answers.
-belmont-nix.workspace = true
+# The nixpkgs pin through one prefetch, and the nix system a host builds for.
+nix.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
 # Commit assembly, fetch, verification and the transport seam push is built on.

@@ -1,0 +1,117 @@
+{
+  "host": "dev-3",
+  "system": "aarch64-linux",
+  "nixpkgs": "github:NixOS/nixpkgs/e4bae1bd10c9c57b2cf517953ab70060a828ee6f?narHash=sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
+  "modules": [
+    "features/base/firewall.nix",
+    "features/base/openssh.nix",
+    "features/shell/tmux.nix",
+    "features/shell/zsh",
+    "settings/tuning",
+    "users/dyl"
+  ],
+  "packages": [
+    "eza",
+    "zsh"
+  ],
+  "users": [
+    "dyl"
+  ],
+  "files": [
+    {
+      "destination": "/home/dyl/.zshrc",
+      "owner": "dyl",
+      "group": "users",
+      "directories": [],
+      "source": "features/shell/zsh/home/.zshrc"
+    },
+    {
+      "destination": "/etc/issue",
+      "owner": "root",
+      "group": "root",
+      "directories": [],
+      "source": "settings/tuning/root/etc/issue"
+    },
+    {
+      "destination": "/var/lib/secrets/token",
+      "owner": "root",
+      "group": "root",
+      "directories": [
+        {
+          "path": "/var/lib",
+          "mode": "0755"
+        },
+        {
+          "path": "/var/lib/secrets",
+          "mode": "0755"
+        }
+      ],
+      "copy": {
+        "sealed": "ACdDTfVXjCgMJT8nGCpQvwuqHaZfWU2m/g857yb0d8OyfcDXIe59uUw=",
+        "associated-data": [
+          "settings/tuning/root/var/lib/secrets/token.secret",
+          "/var/lib/secrets/token"
+        ]
+      }
+    },
+    {
+      "destination": "/home/dyl/.config/git/config",
+      "owner": "dyl",
+      "group": "users",
+      "directories": [
+        {
+          "path": "/home/dyl/.config",
+          "mode": "0700"
+        },
+        {
+          "path": "/home/dyl/.config/git",
+          "mode": "0700"
+        }
+      ],
+      "source": "users/dyl/home/.config/git/config"
+    },
+    {
+      "destination": "/home/dyl/.config/git/credentials",
+      "owner": "dyl",
+      "group": "users",
+      "directories": [
+        {
+          "path": "/home/dyl/.config",
+          "mode": "0700"
+        },
+        {
+          "path": "/home/dyl/.config/git",
+          "mode": "0700"
+        }
+      ],
+      "copy": {
+        "sealed": "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ==",
+        "associated-data": [
+          "users/dyl/home/.config/git/credentials.secret",
+          "~/.config/git/credentials"
+        ]
+      }
+    }
+  ],
+  "roles": {
+    "log": {}
+  },
+  "topology": {
+    "log": [
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
+    ],
+    "object": [
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+    ],
+    "builder": [
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+    ],
+    "members": [
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243",
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3",
+      "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+      "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+    ]
+  }
+}

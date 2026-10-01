@@ -8,7 +8,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.29.0"
+version = "0.30.0"
 
 # crane reads the workspace name/version from here for the deps-only build;
 # without them it warns and uses a placeholder.
@@ -35,19 +35,18 @@ semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
 
 [workspace.dependencies]
-belmont-nix = { path = "crates/nix" }
 build = { path = "crates/build" }
 builder = { path = "bin/services/builder" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
-proc = { path = "crates/proc" }
+nix = { path = "crates/nix" }
 protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }
-# `raw_value` nests an already rendered JSON document inside another as its
-# exact bytes, which is how build hands nix a host's input.
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = "1"
 toml = "1.1.4"
 anyhow = "1"
+# ANSI styling stripped from text, without the terminal detection behind its defaults.
+anstream = { version = "1", default-features = false }
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
 # `Display` line, with the chain left to `std::error::Error`.
 thiserror = "2"
@@ -58,7 +57,6 @@ fs-err = "3"
 # which is the whole of what `WatchdogSec=` needs and the whole of what this
 # does. No libsystemd.
 sd-notify = "0.5"
-sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
 walkdir = "2"
@@ -124,8 +122,3 @@ prost = "0.14"
 protox = "0.9"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
-
-# Hashing an image is hashing a gigabyte, and sha2 unoptimized runs at 30 MB/s:
-# the one dependency whose debug build decides how long the inner loop takes.
-[profile.dev.package.sha2]
-opt-level = 3

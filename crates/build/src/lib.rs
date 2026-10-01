@@ -1,154 +1,114 @@
-//! build: what a cluster's declaration produces, which is NixOS closures and
-//! the disk a machine with no log to read boots from. Every host of a system
-//! boots the same generic system, one closure and one UKI naming its
-//! toplevel, and a disk differs from its sibling in the credential it carries
-//! and in the pool, where it carries one. The host's own configuration
-//! arrives by converging.
+//! build: a revision becomes each host's system.
 //!
-//! The nix expressions ship embedded in the binary: nix receives a rendered
-//! [`lock::Input`] and reads neither the lock nor the tree, and every run of
-//! nix goes out through `belmont-nix`.
+//! nix reads three inputs. Two are trees in the store, each pinned by its NAR hash: belmont's at
+//! the revision the lock pins, and infra's at the verified revision. [`tree`] exports a commit's
+//! tree and adds it to the store, so no git runs in the build. The third is the host's
+//! [`Document`], resolved by Rust.
+//!
+//! A [`Configuration`] is the three together. Evaluation is pure: one constant expression loads
+//! belmont's flake from its tree and applies its `lib.compose` to the document and infra's tree.
+//! [`Configuration::toplevel`] evaluates the system without building it, and its output path
+//! identifies the host's system; [`nix::Derivation::build`] realises it.
 //!
 //! # Examples
 //!
-//! ```no_run
-//! use build::{Build, Options, Category};
-//! use identity::Name;
-//! use lock::{Cluster, Lock};
+//! The builder's pass over a verified revision, building each host whose system moved:
 //!
-//! # async fn build(lock: &Lock, cluster: &Cluster, host: &Name) -> build::Result<()> {
-//! let toplevel = Category::new(lock, host)?
-//!     .build(lock, cluster, host, &Options::default())
-//!     .await?;
-//! println!("{toplevel}");
+//! ```no_run
+//! use std::path::{Path, PathBuf};
+//!
+//! use build::{Configuration, Document};
+//! use lock::{Declaration, ObjectId, Repository};
+//! use nix::StorePath;
+//!
+//! # async fn pass(
+//! #     infra: &Repository,
+//! #     belmont: &Repository,
+//! #     head: ObjectId,
+//! #     deployed: impl Fn(&identity::Name) -> Option<StorePath>,
+//! # ) -> build::Result<()> {
+//! let infra = build::tree(infra, head).await?;
+//! let declaration = Declaration::open(PathBuf::from(&infra.path).join("clusters/dev"))?;
+//! let belmont = build::tree(belmont, declaration.belmont()).await?;
+//! for (name, _) in declaration.hosts() {
+//!     let document = Document::new(&declaration, name)?;
+//!     let configuration = Configuration {
+//!         document: &document,
+//!         belmont: &belmont,
+//!         infra: &infra,
+//!     };
+//!     let toplevel = configuration.toplevel().await?;
+//!     if deployed(name).as_ref() != Some(&toplevel.out) {
+//!         let out_link = Path::new("/var/lib/belmont-builder").join(name.as_str());
+//!         toplevel.build(&out_link).await?;
+//!     }
+//! }
 //! # Ok(())
 //! # }
 //! ```
 
+mod document;
 mod error;
-mod image;
-mod nix;
-mod nixos;
 
-use std::future::Future;
+use lock::{ObjectId, Repository};
+use nix::{Derivation, Expression, FlakeRef, Tree};
 
-use identity::Name;
-use lock::{Cluster, Lock};
-use protocol::StorePath;
-
-/// How a build runs: the boundary's own knobs, since a build is one
-/// `nix build`.
-pub use belmont_nix::Options;
+pub use document::Document;
 pub use error::{Error, Result};
-pub use image::{Image, Parts, Uki};
-pub use nixos::{Closure, Nixos};
 
-/// What a host is built into.
+/// The expression every evaluation runs: belmont's flake, read from its tree, composes the document
+/// over infra's tree into a NixOS system.
+const COMPOSE: &str = "{ belmont, infra, document }:
+  (builtins.getFlake belmont).lib.compose (builtins.fromJSON document) (builtins.fetchTree infra)";
+
+/// A host's NixOS configuration: its document, and the trees nix composes it from.
 ///
-/// Each category composes its own kind of subject, and every one of them
-/// answers with the store path nix realised.
-pub trait Build {
-    /// Builds `host` of `cluster` as `lock` declares it, under `options`.
-    fn build(
-        &self,
-        lock: &Lock,
-        cluster: &Cluster,
-        host: &Name,
-        options: &Options,
-    ) -> impl Future<Output = Result<StorePath>> + Send;
+/// Every output of the system evaluates the same composition, so the store path of each is a
+/// function of the document and the two trees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Configuration<'a> {
+    /// The host's document.
+    pub document: &'a Document,
+    /// belmont's tree, whose `lib.compose` composes the system.
+    pub belmont: &'a Tree,
+    /// infra's tree, which the document's paths name files of.
+    pub infra: &'a Tree,
 }
 
-/// The host category a host is built through, read off the lock's own
-/// declaration.
-///
-/// Every host a lock declares is a `[nixos.hosts]` entry, so every host of a
-/// pass composes a closure. A subject reaches its category by construction
-/// rather than by a caller choosing one, and a category enters this set when
-/// the lock's grammar declares hosts that reach it.
-#[derive(Debug, Clone, Copy)]
-pub enum Category {
-    /// A host declared under `[nixos.hosts]`, built into a closure.
-    Nixos,
-}
-
-impl Category {
-    /// Returns the category `lock` declares `host` under.
+impl Configuration<'_> {
+    /// Evaluates the system's toplevel, without building it.
     ///
-    /// A name the lock does not declare is refused by that name, because every
-    /// host a lock holds is a `[nixos.hosts]` entry and an unknown name is a
-    /// typo or a retired host.
+    /// The derivation's output path identifies the host's system.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when the lock declares no such host.
-    pub fn new(lock: &Lock, host: &Name) -> Result<Self> {
-        if lock.hosts().contains_key(host) {
-            return Ok(Category::Nixos);
-        }
-        Err(Error::declared(format!(
-            "the lock declares no host `{host}`"
-        )))
+    /// [`Error::Io`] when the document fails to write, and [`Error::Nix`] when the evaluation fails.
+    pub async fn toplevel(&self) -> Result<Derivation> {
+        self.evaluate("config.system.build.toplevel").await
+    }
+
+    /// Evaluates the attribute `attribute` of the composed system.
+    async fn evaluate(&self, attribute: &str) -> Result<Derivation> {
+        let document = tempfile::NamedTempFile::new()?;
+        let json = serde_json::to_vec(self.document).expect("a document renders as JSON");
+        std::fs::write(document.path(), json)?;
+        let expression = Expression::new(COMPOSE)
+            .argstr("belmont", FlakeRef::from(self.belmont))
+            .argstr("infra", FlakeRef::from(self.infra))
+            .arg_from_file("document", document.path());
+        Ok(expression.evaluate(attribute).await?)
     }
 }
 
-impl Build for Category {
-    async fn build(
-        &self,
-        lock: &Lock,
-        cluster: &Cluster,
-        host: &Name,
-        options: &Options,
-    ) -> Result<StorePath> {
-        match self {
-            Category::Nixos => Nixos.build(lock, cluster, host, options).await,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // The category is the lock's declaration read back, and a name it does not
-    // declare is refused by that name.
-    #[test]
-    fn host_the_lock_does_not_declare_is_refused_by_name() {
-        let cluster = fixture::cluster();
-        let lock = fixture::lock(&cluster);
-        let declared: Name = "dev-3".parse().unwrap();
-        assert!(matches!(
-            Category::new(&lock, &declared),
-            Ok(Category::Nixos)
-        ));
-
-        let typo: Name = "dev-33".parse().unwrap();
-        let err = Category::new(&lock, &typo).unwrap_err().to_string();
-        assert!(err.contains("declares no host `dev-33`"), "{err}");
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod fixture {
-    //! The lock crate's committed data repo, read as the workspace's authored
-    //! ground truth: `dev` declares two hosts across both locations, every
-    //! service the grammar names, and placements of both trees. Nothing here
-    //! writes to it.
-
-    use std::path::PathBuf;
-
-    use lock::{Cluster, Lock};
-
-    // Returns the `dev` cluster of the fixture repo.
-    pub(crate) fn cluster() -> Cluster {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the build crate sits in the workspace root")
-            .join("lock/tests/fixture/clusters/dev");
-        Cluster::open(&dir).expect("the fixture cluster opens")
-    }
-
-    // Returns its committed lock, through the one verification.
-    pub(crate) fn lock(cluster: &Cluster) -> Lock {
-        cluster.lock().expect("the fixture lock verifies")
-    }
+/// Writes the tree of `commit` in `repository` into the store, pinned by its NAR hash: the store
+/// path nix's own git fetch of the commit gives.
+///
+/// # Errors
+///
+/// [`Error::Lock`] when the tree fails to export, [`Error::Io`] when its directory fails to
+/// create, and [`Error::Nix`] when nix fails to add it.
+pub async fn tree(repository: &Repository, commit: ObjectId) -> Result<Tree> {
+    let dir = tempfile::tempdir()?;
+    repository.export(commit, dir.path())?;
+    Ok(Tree::add(dir.path()).await?)
 }

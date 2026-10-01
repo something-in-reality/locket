@@ -11,7 +11,7 @@ anyhow.workspace = true
 belmont-log = { path = "../../../crates/log" }
 # The three runs a converge makes: register the shipped closure, realise the
 # generation, set the system profile.
-belmont-nix.workspace = true
+nix.workspace = true
 builder = { path = "../../services/builder" }
 fs-err.workspace = true
 # The way to the log is a trait whose one method answers with a boxed future.
@@ -24,9 +24,6 @@ iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
 lock.workspace = true
 object = { path = "../../../crates/object" }
-# The machine edge: systemctl, systemd-run, journalctl and the generation's own
-# switch-to-configuration, each behind the workspace's one subprocess edge.
-proc.workspace = true
 protocol.workspace = true
 # The unit's `WatchdogSec=`, fed from the converge loop.
 sd-notify.workspace = true

@@ -1,5 +1,5 @@
 [package]
-name = "belmont-nix"
+name = "nix"
 version.workspace = true
 edition.workspace = true
 
@@ -7,41 +7,14 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# SRI, which is the spelling a `NarHash` renders in.
+# Strips the ANSI styling nix writes into its log messages.
+anstream.workspace = true
+# The SRI spelling of a NAR hash.
 base64.workspace = true
-# The chunks `dump` yields, in the spelling a blob store takes.
-bytes.workspace = true
-# The stream `dump` is: `unfold` turns a pipe into one without a hand-written
-# `Stream` impl.
-futures-util.workspace = true
-# `algo:base16`, one of the four spellings a hash arrives in.
-hex.workspace = true
-# The hash a `CA` line renders.
+# The digest of a store path, in nix's base32.
 nix-base32.workspace = true
-proc.workspace = true
-# `StorePath`: the store path grammar, owned by the crate whose wire carries
-# one.
-protocol.workspace = true
-# `path-info` answers JSON, and the composition's arguments carry a system.
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The sink a build's words travel to while it is still going.
-tokio = { workspace = true, features = ["sync"] }
-
-# The two types this crate publishes for its tests alone: the system double a
-# lock carries as a string, and the narinfo renderer `object` writes a second
-# time from wire strings. The protocol pass's value-type audit rules whether
-# their consumers adopt them. Off for the platform's binaries, on for anyone's
-# tests.
-[features]
-fixture = []
-
-[dev-dependencies]
-# This crate's own tests need the fixture the crate gates behind a feature.
-belmont-nix = { path = ".", features = ["fixture"] }
-bytes.workspace = true
-futures-util.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "process"] }
+tracing.workspace = true

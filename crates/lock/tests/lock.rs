@@ -1,13 +1,12 @@
 //! The crate against a real tree, through its public surface. `tests/fixture/` is a data
 //! repository whose intakes, `cluster.lock` and sealed copies are what authoring writes under the
-//! known-answer root, and `tests/input/<host>.json` is each host's input. `BLESS=1` re-authors
-//! both.
+//! known-answer root. `BLESS=1` re-authors them.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use identity::{Name, Root, Sealed, Seed};
+use identity::{Name, Root, Seed};
+use lock::placement::{Content, SealedCopy};
 use lock::{Declaration, Error, Manifest, Nixpkgs, ObjectId, Repositories, Repository};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
@@ -181,36 +180,10 @@ fn committed_fixture_is_what_authoring_writes() {
     }
 }
 
-// Each host's input is a known answer: the fixture's declaration, resolutions and tree, read
-// together, render it byte for byte.
+// A declaration is a function of the cluster's files: one cluster read from two places is one
+// declaration, every host resolved alike.
 #[test]
-fn input_is_the_known_answer() {
-    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
-    let hosts: Vec<_> = declaration.hosts().map(|(name, _)| name.clone()).collect();
-    assert_eq!(hosts, [name("dev-3"), name("local-server")]);
-    for host in hosts {
-        let path = tests().join("input").join(format!("{host}.json"));
-        let rendered = serde_json::to_string_pretty(&declaration.input(&host).expect("the input"))
-            .expect("the input renders")
-            + "\n";
-        if std::env::var_os("BLESS").is_some() {
-            fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
-            fs::write(&path, &rendered).expect("blessing");
-        }
-        let committed = fs::read_to_string(&path).expect("the committed input");
-        assert_eq!(
-            committed,
-            rendered,
-            "{} is not the host's input; BLESS=1 re-authors it",
-            path.display()
-        );
-    }
-}
-
-// The input is a function of the declaration, the resolutions and the tree: one cluster read from
-// two places is one declaration, with one input per host.
-#[test]
-fn input_holds_no_path_of_the_reader() {
+fn declaration_holds_no_path_of_the_reader() {
     let one = tempfile::tempdir().expect("a directory");
     let two = tempfile::tempdir().expect("a directory");
     copy(&fixture(), one.path(), |_| true);
@@ -219,12 +192,6 @@ fn input_holds_no_path_of_the_reader() {
     let two =
         Declaration::open(two.path().join("elsewhere/clusters/dev")).expect("the second copy");
     assert_eq!(one, two);
-    for (host, _) in one.hosts() {
-        let render = |declaration: &Declaration| {
-            serde_json::to_string(&declaration.input(host).expect("the input")).expect("JSON")
-        };
-        assert_eq!(render(&one), render(&two));
-    }
 }
 
 /// Returns what opening a copy of the fixture refuses once `edit` changes one thing in it.
@@ -357,42 +324,22 @@ fn coverage_refuses_each_missing_resolution() {
     );
 }
 
-/// Every sealed copy in the fixture, with the associated data the input names for it.
-fn copies(declaration: &Declaration) -> Vec<(Name, String, String, String)> {
-    let mut copies = BTreeMap::new();
-    for (host, _) in declaration.hosts() {
-        let input = serde_json::to_value(declaration.input(host).expect("the input"))
-            .expect("the input as JSON");
-        for file in input["spec"]["files"].as_array().expect("files") {
-            if let Some(copy) = file["copy"].as_str() {
-                let source = file["src"].as_str().expect("a source").to_owned();
-                let destination = file["destination"]
-                    .as_str()
-                    .expect("a destination")
-                    .to_owned();
-                copies.insert((host.clone(), copy.to_owned()), (source, destination));
+/// Every sealed copy the fixture's hosts receive: each sealed file's and each read key's.
+fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy)> {
+    let mut copies = Vec::new();
+    for (name, host) in declaration.hosts() {
+        for file in &host.composition().files {
+            if let Content::Copy(copy) = &file.content {
+                copies.push((name.clone(), copy.clone()));
             }
         }
-        if let Some(builder) = input["spec"]["roles"].get("builder") {
-            for credential in builder["credentials"]
-                .as_object()
-                .expect("credentials")
-                .values()
-            {
-                let copy = credential["copy"].as_str().expect("a copy").to_owned();
-                let source = credential["src"].as_str().expect("a source").to_owned();
-                let destination = credential["destination"]
-                    .as_str()
-                    .expect("a name")
-                    .to_owned();
-                copies.insert((host.clone(), copy), (source, destination));
+        if let Some(builder) = &host.composition().roles.builder {
+            for (_, copy) in builder.read_keys.iter() {
+                copies.push((name.clone(), copy.clone()));
             }
         }
     }
     copies
-        .into_iter()
-        .map(|((host, copy), (source, destination))| (host, copy, source, destination))
-        .collect()
 }
 
 // A sealed copy opens for its own host, with its own source and destination, and for no other.
@@ -403,12 +350,17 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
     let copies = copies(&declaration);
     assert_eq!(copies.len(), 5, "{copies:?}");
     let keys = Repositories::read_keys(&known_root());
-    for (host, copy, source, destination) in &copies {
-        let sealed = Sealed::try_from(fs::read(fixture().join(copy)).expect("the copy").as_slice())
-            .expect("sealed bytes");
+    for (
+        host,
+        SealedCopy {
+            sealed,
+            associated_data: [source, destination],
+        },
+    ) in &copies
+    {
         let seed = cluster.child(host);
         let opened = seed
-            .open(&[source.as_bytes(), destination.as_bytes()], &sealed)
+            .open(&[source.as_bytes(), destination.as_bytes()], sealed)
             .expect("its own copy opens");
         let expected = INTAKES
             .iter()
@@ -420,13 +372,13 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
                     .map(|(_, key)| key.to_bytes().to_vec())
             })
             .expect("a known plaintext");
-        assert_eq!(*opened, expected, "{copy}");
+        assert_eq!(*opened, expected, "{host}: {source}");
         for other in ["dev-3", "local-server"].map(name) {
             if &other != host {
                 let refused = cluster
                     .child(&other)
-                    .open(&[source.as_bytes(), destination.as_bytes()], &sealed);
-                assert!(refused.is_err(), "{copy} opened for {other}");
+                    .open(&[source.as_bytes(), destination.as_bytes()], sealed);
+                assert!(refused.is_err(), "{source} opened for {other}");
             }
         }
         for (other_source, other_destination) in [
@@ -435,11 +387,11 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
         ] {
             let refused = seed.open(
                 &[other_source.as_bytes(), other_destination.as_bytes()],
-                &sealed,
+                sealed,
             );
             assert!(
                 refused.is_err(),
-                "{copy} opened at {other_source} {other_destination}"
+                "{source} opened at {other_source} {other_destination}"
             );
         }
     }

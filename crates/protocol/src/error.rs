@@ -36,6 +36,9 @@ pub enum Error {
     /// The bytes are not the message they were read as.
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
+    /// A store path field holds no store path.
+    #[error(transparent)]
+    Nix(#[from] nix::Error),
 }
 
 impl Error {

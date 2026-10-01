@@ -3,35 +3,32 @@
 # crate's cross-machine tests spawn on loopback.
 { ... }:
 {
-  perSystem =
-    { config, pkgs, ... }:
-    {
-      packages = {
-        # The log node, from the Apache Iggy monorepo at the server tag that
-        # pairs with the `iggy` client the log crate uses. Its own lockfile,
-        # outside the workspace; hwloc is needed at build and runtime.
-        # Built on darwin too: it is what the log crate's tests run against,
-        # and the CI checks run them on every system.
-        iggy-server = config.workspace.craneLib.buildPackage {
-          pname = "iggy-server";
-          version = "0.8.0";
-          src = pkgs.fetchFromGitHub {
-            owner = "apache";
-            repo = "iggy";
-            tag = "server-0.8.0";
-            hash = "sha256-WeqS6XVnDiTJlSs+AdOmBrQIZh5reW9YWbzm0sk34o0=";
-          };
-          cargoExtraArgs = "--package server --bin iggy-server";
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.hwloc ];
-          doCheck = false;
-          strictDeps = true;
-        };
+  # The log node, from the Apache Iggy monorepo at the server tag that
+  # pairs with the `iggy` client the log crate uses. Its own lockfile,
+  # outside the workspace; hwloc is needed at build and runtime.
+  # Built on darwin too: it is what the log crate's tests run against,
+  # and the CI checks run them on every system.
+  hostPackages.iggy-server =
+    { pkgs, craneLib, ... }:
+    craneLib.buildPackage {
+      pname = "iggy-server";
+      version = "0.8.0";
+      src = pkgs.fetchFromGitHub {
+        owner = "apache";
+        repo = "iggy";
+        tag = "server-0.8.0";
+        hash = "sha256-WeqS6XVnDiTJlSs+AdOmBrQIZh5reW9YWbzm0sk34o0=";
       };
+      cargoExtraArgs = "--package server --bin iggy-server";
+      nativeBuildInputs = [ pkgs.pkg-config ];
+      buildInputs = [ pkgs.hwloc ];
+      doCheck = false;
+      strictDeps = true;
+    };
 
-      workspace = {
-        hostPackages = { inherit (config.packages) iggy-server; };
-        env.IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
-      };
+  perSystem =
+    { config, ... }:
+    {
+      workspace.env.IGGY_SERVER = "${config.packages.iggy-server}/bin/iggy-server";
     };
 }
