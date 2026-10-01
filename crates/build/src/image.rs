@@ -1,4 +1,4 @@
-//! [`Image`]: a composed system's raw GPT disk, and the copies a host takes of it: stamped with its
+//! [`Image`]: a host's disk, stamped from a composed system's raw GPT disk with the host's
 //! credential, and packed as GCE imports a disk.
 
 use std::io::{self, Read as _, Write as _};
@@ -8,15 +8,17 @@ use std::path::{Path, PathBuf};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use fs_err::os::unix::fs::OpenOptionsExt as _;
-use gpt::GptConfig;
-use gpt::partition_types::EFI;
 use identity::Credential;
 use nix::StorePath;
+use serde::Deserialize;
 
 use crate::error::{Error, Result};
 
 /// The file a built `system.build.image` holds its disk in: image.nix's `image.repart.name`, raw.
 const DISK: &str = "disk.raw";
+
+/// The file beside it in which systemd-repart describes the disk's partitions.
+const PARTITIONS: &str = "repart-output.json";
 
 /// The name GCE reads the disk under, inside the tarball.
 const GCE_DISK: &str = "disk.raw";
@@ -24,12 +26,20 @@ const GCE_DISK: &str = "disk.raw";
 /// The size GCE requires a disk to be a multiple of.
 const GIB: u64 = 1 << 30;
 
-/// A composed system's raw GPT disk: an ESP holding systemd-boot and the system's boot entry, and
-/// the pool holding the system's closure.
+/// A partition, as systemd-repart's `--json` describes it: its type and its bytes on the disk.
+#[derive(Deserialize)]
+struct Partition {
+    #[serde(rename = "type")]
+    kind: String,
+    offset: u64,
+    raw_size: u64,
+}
+
+/// A host's disk: a copy of a composed system's raw GPT disk, whose ESP holds the host's
+/// credential.
 ///
-/// [`Image::from`] reads the disk a built [`Configuration::image`](crate::Configuration::image)
-/// holds. [`Image::stamp`] copies it for one host with the host's credential, and [`Image::pack`]
-/// writes a disk as GCE imports one.
+/// [`Image::stamp`] creates one from a built [`Configuration::image`](crate::Configuration::image),
+/// and [`Image::pack`] writes it as GCE imports a disk.
 ///
 /// # Examples
 ///
@@ -46,8 +56,7 @@ const GIB: u64 = 1 << 30;
 /// #     dir: &Path,
 /// # ) -> build::Result<()> {
 /// let built = generic.image().await?.build(&dir.join("generic")).await?;
-/// let stamped = Image::from(&built).stamp(credential, dir.join("disk.raw"))?;
-/// stamped.pack(dir.join("disk.tar.gz"))?;
+/// Image::stamp(&built, credential, dir.join("disk.raw"))?.pack(dir.join("disk.tar.gz"))?;
 /// # Ok(())
 /// # }
 /// ```
@@ -57,24 +66,24 @@ pub struct Image {
 }
 
 impl Image {
-    /// Returns the image's file.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Copies the image to a new file at `path`, readable and writable by its owner alone, and
-    /// writes `credential` at the root of the copy's ESP, named [`Credential::NAME`].
+    /// Copies the disk of `built`, a built [`Configuration::image`](crate::Configuration::image),
+    /// to a new file at `path`, readable and writable by its owner alone, and writes `credential`
+    /// at the root of the copy's ESP, named [`Credential::NAME`].
     ///
     /// The copy holds the host's seed in the clear.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the image fails to read or the copy fails to create, which includes a
-    /// file already at `path`. [`Error::PartitionTable`] when the copy's partition table fails to
-    /// read, [`Error::Esp`] when it holds no ESP, and [`Error::Fat`] when the ESP fails to read or
-    /// write as FAT.
-    pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<Image> {
+    /// [`Error::Io`] when the built image fails to read or the copy fails to create, which includes
+    /// a file already at `path`. [`Error::Esp`] when the build's description of the disk names no
+    /// ESP, and [`Error::Fat`] when the ESP fails to read or write as FAT.
+    pub fn stamp(
+        built: &StorePath,
+        credential: &Credential,
+        path: impl AsRef<Path>,
+    ) -> Result<Image> {
+        let built = PathBuf::from(built);
+        let esp = esp(&built.join(PARTITIONS))?;
         let path = path.as_ref();
         let mut disk = fs_err::OpenOptions::new()
             .read(true)
@@ -82,8 +91,7 @@ impl Image {
             .create_new(true)
             .mode(0o600)
             .open(path)?;
-        io::copy(&mut fs_err::File::open(&self.path)?, &mut disk)?;
-        let esp = esp(&mut disk, path)?;
+        io::copy(&mut fs_err::File::open(built.join(DISK))?, &mut disk)?;
         write_credential(&mut disk, esp, credential).map_err(|source| Error::Fat {
             path: path.to_owned(),
             source,
@@ -93,12 +101,18 @@ impl Image {
         })
     }
 
-    /// Writes the image as GCE imports a disk, to a new file at `path` readable and writable by
-    /// its owner alone: a gzip tar of one file, `disk.raw`, the image zero-padded to a whole GiB.
+    /// Returns the disk's file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes the disk as GCE imports one, to a new file at `path` readable and writable by its
+    /// owner alone: a gzip tar of one file, `disk.raw`, the disk zero-padded to a whole GiB.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the image fails to read or the tarball fails to write, which includes a
+    /// [`Error::Io`] when the disk fails to read or the tarball fails to write, which includes a
     /// file already at `path`.
     pub fn pack(&self, path: impl AsRef<Path>) -> Result<()> {
         let disk = fs_err::File::open(&self.path)?;
@@ -123,33 +137,20 @@ impl Image {
     }
 }
 
-impl From<&StorePath> for Image {
-    /// Returns the image a built [`Configuration::image`](crate::Configuration::image) holds.
-    fn from(out: &StorePath) -> Self {
-        Image {
-            path: PathBuf::from(out).join(DISK),
-        }
-    }
-}
-
-/// Returns the byte range of the ESP in `disk`, the image at `path`.
-fn esp(disk: &mut fs_err::File, path: &Path) -> Result<Range<u64>> {
-    let table = GptConfig::new()
-        .open_from_device(&mut *disk)
-        .map_err(|source| Error::PartitionTable {
-            path: path.to_owned(),
-            source,
-        })?;
-    let block = *table.logical_block_size();
-    let esp = table
-        .partitions()
-        .values()
-        .find(|partition| partition.part_type_guid.guid == EFI.guid)
-        .ok_or_else(|| Error::Esp {
-            path: path.to_owned(),
-        })?;
-    let start = esp.bytes_start(block)?;
-    Ok(start..start + esp.bytes_len(block)?)
+/// Returns the byte range of the ESP that `partitions`, systemd-repart's description of a disk,
+/// names.
+fn esp(partitions: &Path) -> Result<Range<u64>> {
+    let refused = |source| Error::Esp {
+        path: partitions.to_owned(),
+        source,
+    };
+    let described: Vec<Partition> =
+        serde_json::from_slice(&fs_err::read(partitions)?).map_err(|error| refused(Some(error)))?;
+    described
+        .into_iter()
+        .find(|partition| partition.kind == "esp")
+        .map(|esp| esp.offset..esp.offset + esp.raw_size)
+        .ok_or_else(|| refused(None))
 }
 
 /// Writes `credential` as the file [`Credential::NAME`] at the root of the FAT volume at `esp` in

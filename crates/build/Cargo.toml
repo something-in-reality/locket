@@ -11,7 +11,6 @@ fatfs.workspace = true
 flate2.workspace = true
 fs-err.workspace = true
 fscommon.workspace = true
-gpt.workspace = true
 identity.workspace = true
 lock.workspace = true
 nix.workspace = true

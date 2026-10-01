@@ -13,8 +13,9 @@
 //! [`Configuration::image`] evaluates the same system's disk: a raw GPT image holding an ESP,
 //! which boots the system through systemd-boot, and the pool, which holds the system's closure.
 //! One composition gives the generic image of an architecture, from [`Document::generic`], and a
-//! host's own image, from [`Document::new`]. An [`Image`] is the built disk: [`Image::stamp`]
-//! copies it for one host with its credential, and [`Image::pack`] writes it as GCE imports one.
+//! host's own image, from [`Document::new`]. An [`Image`] is a host's disk: [`Image::stamp`]
+//! copies the built disk with the host's credential, and [`Image::pack`] writes it as GCE imports
+//! one.
 //!
 //! # Examples
 //!
@@ -78,7 +79,7 @@
 //! };
 //! let built = configuration.image().await?.build(Path::new("result")).await?;
 //! let credential = declaration.credential(root, host)?;
-//! Image::from(&built).stamp(&credential, format!("{host}.raw"))?;
+//! Image::stamp(&built, &credential, format!("{host}.raw"))?;
 //! # Ok(())
 //! # }
 //! ```
@@ -127,7 +128,7 @@ impl Configuration<'_> {
 
     /// Evaluates the system's disk image, without building it.
     ///
-    /// The derivation's output holds the disk [`Image::from`] reads.
+    /// The derivation's output holds the disk [`Image::stamp`] copies.
     ///
     /// # Errors
     ///
