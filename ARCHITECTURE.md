@@ -94,15 +94,30 @@ This document is the design. Crates are built to it cycle by cycle.
 ## Build
 
 - A host's system is identified by its toplevel's store path. belmont computes no build hash.
-- The flake exports the composition as `lib.compose`, and every build evaluates it at the lock's
-  pinned belmont revision: the builder, `belmont build` and `nix eval` alike.
+- The remote is the truth. belmont fetches and verifies the remote's commits, exports each tree
+  with gix and adds it to the store. Nix reads three inputs, each pinned by its hash: belmont's
+  tree at the lock's revision, infra's tree, and the host's document. Evaluation is pure, and no
+  git runs in the build.
+- The flake exports the composition as `lib.compose document infra`. Every build evaluates it
+  through one constant expression: the builder and `belmont build` alike. It reads infra one file
+  at a time and no revision metadata, so a commit outside a host's selections leaves the host's
+  store path unchanged.
+- Rust resolves one document per host: its system, nixpkgs pin, modules, packages, placed files,
+  users, roles and topology. Nix derives nothing. The generic system is the composition of a
+  document without a host.
+- A host builds from the cluster's nixpkgs pin, and belmont's packages are the flake's
+  `overlays.default` over that same package set.
+- The builder evaluates a host, compares its toplevel with the newest `Deploy`'s, and builds only
+  on a difference. `nix::build` realises the evaluated derivation, so the built path is the
+  evaluated one.
 - The runtime topology is rendered into the closure: the log host, the object hosts, the builder
   and the member endpoint ids. A membership change rebuilds every host.
 - Images use nixpkgs `image.repart`. Rust writes only the encrypted credential into the ESP.
   `filesystem.nix` declares the tmpfs root and the persisted pool.
 - A host boots the generic image for its architecture plus its credential, then converges.
   `belmont build --with-closure` produces the first hosts' images through the builder's library.
-- Nix's structured log (`--log-format internal-json`) becomes `tracing` events.
+- Nix's structured log (`--log-format internal-json`) becomes `tracing`: activities as spans
+  nested by parent, results and messages as events.
 
 ## Object and substitution
 
@@ -210,7 +225,7 @@ pub struct Record<T> {
 ```
 crates/identity/     seeds and ids, sealing, the credential
 crates/lock/         declaration, tree walk, resolutions, secret placement; git inside
-crates/nix/          StorePath, PathInfo, narinfo; eval, build, realise, switch; subprocesses inside
+crates/nix/          StorePath, narinfo; add, evaluate, build, realise, switch; the log; subprocesses
 crates/build/        composition input, flake evaluation, images; nix/ exports lib.compose
 crates/log/          client and tracing layer; `server`: irpc service and fjall; wit/
 crates/object/       closure format and substituter; `server`: blob store and keep rule
@@ -222,7 +237,6 @@ bin/services/        belmont-log, belmont-object, belmont-builder, belmont-provi
 
 - A boundary to an external tool lives inside its only consumer and becomes a crate once it has
   several: subprocesses inside `nix`, git inside `lock`, sealing inside `identity`.
-  `crates/proc` and `crates/secrets` fold accordingly.
 - Binary packages are `belmont-<name>`. Every crate or binary with nix has `nix/flake-module.nix`,
   plus `nix/module.nix` when it ships a NixOS module; `flake.nix` imports only those.
 
