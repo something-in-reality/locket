@@ -1,6 +1,6 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: the belmont revision
-//! that authored it, the nixpkgs pin, and the ids of the cluster, its hosts and their services. TOML, with a `version` read first and an unknown one refused by
-//! name.
+//! that authored it, the nixpkgs pin, and the ids of the cluster, its hosts and their services.
+//! TOML, with a `version` read first and an unknown one refused by name.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -185,16 +185,13 @@ impl fmt::Display for Lock {
 
 impl Nixpkgs {
     /// Resolves `branch` of nixpkgs on GitHub to its newest revision and that tree's NAR hash, with
-    /// one `nix flake prefetch`.
+    /// one `nix flake prefetch`. The branch is the one a [`Manifest`](crate::Manifest) declares.
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when `branch` is no git branch name or nix locks it to no revision, and
-    /// [`Error::Nix`] when the prefetch fails.
+    /// [`Error::Value`] when nix locks the branch to no revision, and [`Error::Nix`] when the
+    /// prefetch fails.
     pub async fn resolve(branch: &str) -> Result<Self> {
-        if gix::validate::reference::name_partial(branch.into()).is_err() || branch.contains('#') {
-            return Err(Error::value("a nixpkgs branch name", branch));
-        }
         let flake = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"));
         let prefetched = belmont_nix::prefetch(&flake).await?;
         let revision = prefetched

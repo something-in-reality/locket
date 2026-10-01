@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use identity::{Name, ReadKey, Root, Sealed, Seed};
+use identity::{Name, Root, Sealed, Seed};
 use lock::{Declaration, Error, Manifest, Nixpkgs, ObjectId, Repositories, Repository};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
@@ -402,7 +402,7 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
     let cluster = known_root().child(&name("dev"));
     let copies = copies(&declaration);
     assert_eq!(copies.len(), 5, "{copies:?}");
-    let keys = Repositories::<ReadKey>::from(&known_root());
+    let keys = Repositories::read_keys(&known_root());
     for (host, copy, source, destination) in &copies {
         let sealed = Sealed::try_from(fs::read(fixture().join(copy)).expect("the copy").as_slice())
             .expect("sealed bytes");
@@ -467,7 +467,7 @@ fn credential_is_minted_under_the_lock_root() {
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), &name("local-server"))
         .expect_err("another root");
-    assert!(matches!(refusal, Error::Coverage(_)), "{refusal}");
+    assert!(matches!(refusal, Error::Root { .. }), "{refusal}");
 }
 
 // A secret is sealed only at a path the lock places.

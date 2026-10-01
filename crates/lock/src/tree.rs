@@ -226,7 +226,7 @@ pub(crate) fn sealed_source(source: &Path) -> Option<(Root, Tree)> {
 struct File {
     /// Where it sits.
     path: PathBuf,
-    /// Whether its bytes hold nothing to import.
+    /// Whether it is a `.nix` fragment whose bytes hold nothing to import.
     empty: bool,
 }
 
@@ -356,9 +356,9 @@ fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     Some((tree, components.as_path().to_string_lossy().into_owned()))
 }
 
-/// Walks `dir`: every file below it, sorted per directory. A file is read, a directory descended,
-/// and anything else refused where it sits, because nix reads neither a fragment nor a placed file
-/// through a link.
+/// Walks `dir`: every file below it, sorted per directory. A file is kept, a `.nix` fragment read,
+/// a directory descended, and anything else refused where it sits, because nix reads neither a
+/// fragment nor a placed file through a link.
 fn walk(dir: &Path) -> Result<Vec<File>> {
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).sort_by_file_name() {
@@ -375,11 +375,9 @@ fn walk(dir: &Path) -> Result<Vec<File>> {
             )));
         }
         let path = entry.into_path();
-        let bytes = fs_err::read(&path)?;
-        files.push(File {
-            path,
-            empty: bytes.trim_ascii().is_empty(),
-        });
+        let empty = path.extension().is_some_and(|extension| extension == "nix")
+            && fs_err::read(&path)?.trim_ascii().is_empty();
+        files.push(File { path, empty });
     }
     Ok(files)
 }

@@ -37,16 +37,16 @@ const SSH_PORT: u16 = 22;
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Spelling", into = "Spelling")]
+#[serde(try_from = "Table", into = "Table")]
 pub struct Remote {
     url: Url,
     host_key: Entry,
 }
 
-/// A remote as `cluster.toml` and the per-host input write it.
+/// A remote as `cluster.toml` and the per-host input write it: a table of its url and its host key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Spelling {
+struct Table {
     url: String,
     host_key: String,
 }
@@ -139,17 +139,17 @@ impl Remote {
     }
 }
 
-impl TryFrom<Spelling> for Remote {
+impl TryFrom<Table> for Remote {
     type Error = Error;
 
-    fn try_from(spelling: Spelling) -> Result<Self> {
-        Remote::new(&spelling.url, &spelling.host_key)
+    fn try_from(table: Table) -> Result<Self> {
+        Remote::new(&table.url, &table.host_key)
     }
 }
 
-impl From<Remote> for Spelling {
+impl From<Remote> for Table {
     fn from(remote: Remote) -> Self {
-        Spelling {
+        Table {
             url: remote.to_string(),
             host_key: remote.host_key.to_string(),
         }
@@ -168,16 +168,16 @@ impl fmt::Display for Remote {
 ///
 /// Each repository's name is the name the root derives its read key under and the credential
 /// the builder loads that key as. `Repositories<Remote>` is `cluster.toml`'s `[repositories]`, and
-/// `Repositories<ReadKey>` is the read keys the root derives.
+/// [`Repositories::read_keys`] derives the read keys.
 ///
 /// # Examples
 ///
 /// ```
-/// use identity::{ReadKey, Root, Seed};
+/// use identity::{Root, Seed};
 /// use lock::Repositories;
 ///
 /// let root = Seed::<Root>::generate();
-/// let keys = Repositories::<ReadKey>::from(&root);
+/// let keys = Repositories::read_keys(&root);
 /// let names: Vec<_> = keys.iter().map(|(name, _)| name).collect();
 /// assert_eq!(names, ["infra", "belmont"]);
 /// ```
@@ -190,22 +190,39 @@ pub struct Repositories<T = Remote> {
     pub belmont: T,
 }
 
+/// Each repository's name.
+const NAMES: Repositories<&str> = Repositories {
+    infra: "infra",
+    belmont: "belmont",
+};
+
 impl<T> Repositories<T> {
     /// Returns each repository's name with its value: `infra`, then `belmont`.
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &T)> {
-        [("infra", &self.infra), ("belmont", &self.belmont)].into_iter()
+        [(NAMES.infra, &self.infra), (NAMES.belmont, &self.belmont)].into_iter()
+    }
+
+    /// Returns one value per repository, made by `f` from the repository's name and its value
+    /// here.
+    pub fn map<U>(&self, mut f: impl FnMut(&'static str, &T) -> U) -> Repositories<U> {
+        Repositories {
+            infra: f(NAMES.infra, &self.infra),
+            belmont: f(NAMES.belmont, &self.belmont),
+        }
     }
 }
 
-/// Derives each repository's read key from the root, by the repository's name.
-impl From<&Seed<Root>> for Repositories<ReadKey> {
-    fn from(root: &Seed<Root>) -> Self {
-        let key =
-            |name: &str| root.read_key(&name.parse().expect("a repository's name is a DNS label"));
-        Repositories {
-            infra: key("infra"),
-            belmont: key("belmont"),
-        }
+impl Repositories<ReadKey> {
+    /// Derives each repository's read key from the root, by the repository's name.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "each repository's name is a DNS label"
+    )]
+    pub fn read_keys(root: &Seed<Root>) -> Self {
+        NAMES.map(|name, _| {
+            root.read_key(&name.parse().expect("a repository's name is a DNS label"))
+        })
     }
 }
 

@@ -8,7 +8,7 @@ use gix::ObjectId;
 use gix::protocol::transport::Service;
 use gix::refs::FullName;
 use gix::refs::Target;
-use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+use gix::refs::transaction::{PreviousValue, RefEdit};
 use identity::{Id, ReadKey, Root, Seed};
 use ssh_key::PrivateKey;
 
@@ -18,6 +18,10 @@ use crate::remote::Remote;
 use crate::tree;
 
 /// What a fetch asks a remote for: a branch's tip, or one commit.
+///
+/// A fetch keeps what it fetched under git's refs for fetched state: a branch at
+/// `refs/remotes/origin/<branch>`, and a commit at `refs/commit/<id>`, as cargo keeps a git
+/// dependency's pinned revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Revision {
     /// A branch, by its full name: `refs/heads/main`.
@@ -57,6 +61,7 @@ impl Revision {
 /// let infra = Repository::init_bare("/var/lib/belmont-builder/infra.git")?;
 /// let head = infra.fetch(&remote, &key, &Revision::branch("main")?).await?;
 /// infra.verify(head, root, base)?;
+/// // `head` is the commit nix builds, by its id, from `refs/remotes/origin/main`.
 /// # Ok(())
 /// # }
 /// ```
@@ -108,7 +113,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when `source` is no sealed placement, [`Error::Git`] when the repository
+    /// [`Error::Value`] when `source` is no sealed placement, [`Error::Bare`] when the repository
     /// has no working tree, and [`Error::Io`] when the file fails to write.
     pub fn secret(
         &self,
@@ -143,18 +148,19 @@ impl Repository {
     /// in git's SSH signature format, and returns the commit.
     ///
     /// The author and committer are git's configured identity. When the working tree is HEAD's
-    /// tree and the root signed HEAD, the commit is HEAD as it stands. The index is
-    /// rewritten to the commit's tree.
+    /// tree and the root signed HEAD, the commit is HEAD as it stands. HEAD's branch moves as
+    /// `git commit` moves it, with git's reflog entry, and the index is rewritten to the commit's
+    /// tree.
     ///
     /// # Errors
     ///
-    /// [`Error::Detached`] when HEAD names no branch, [`Error::Identityless`] when git's
-    /// configuration names no author, [`Error::Declared`] when the working tree holds a nested
+    /// [`Error::Detached`] when HEAD names no branch, [`Error::Author`] when git's configuration
+    /// names no author identity, [`Error::Declared`] when the working tree holds a nested
     /// repository, and [`Error::Git`] when a git operation fails, including a branch that moved
     /// during the commit.
     pub fn commit(&self, root: &Seed<Root>, message: &str) -> Result<ObjectId> {
         let repo = self.open()?;
-        let (branch, parent) = branch(&repo)?;
+        let (_, parent) = branch(&repo)?;
         let tree = commit::snapshot(&repo)?;
         if let Some(parent) = parent {
             let unchanged = repo.find_commit(parent)?.tree_id()?.detach() == tree;
@@ -162,13 +168,12 @@ impl Repository {
                 return Ok(parent);
             }
         }
-        let author = repo.author().ok_or(Error::Identityless)??.to_owned()?;
-        let committer = repo.committer().ok_or(Error::Identityless)??.to_owned()?;
+        let author = repo.author().ok_or(Error::Author)??.to_owned()?;
+        let committer = repo.committer().ok_or(Error::Author)??.to_owned()?;
         let mut message = message.to_owned();
         if !message.ends_with('\n') {
             message.push('\n');
         }
-        let subject = message.lines().next().unwrap_or_default().to_owned();
         let unsigned = gix::objs::Commit {
             tree,
             parents: parent.into_iter().collect(),
@@ -178,46 +183,48 @@ impl Repository {
             message: message.into(),
             extra_headers: Vec::new(),
         };
+        let reflog = gix::reference::log::message(
+            "commit",
+            unsigned.message.as_ref(),
+            unsigned.parents.len(),
+        );
         let id = repo.write_object(commit::sign(root, unsigned))?.detach();
-        repo.edit_reference(RefEdit {
-            change: Change::Update {
-                log: LogChange {
-                    mode: RefLog::AndReference,
-                    force_create_reflog: false,
-                    message: format!("commit: {subject}").into(),
-                },
-                expected: parent.map_or(PreviousValue::MustNotExist, |parent| {
-                    PreviousValue::MustExistAndMatch(Target::Object(parent))
-                }),
-                new: Target::Object(id),
-            },
-            name: branch,
-            deref: false,
-        })?;
+        let head = FullName::try_from("HEAD").map_err(gix::Error::from_error)?;
+        let expected = parent.map_or(PreviousValue::MustNotExist, |parent| {
+            PreviousValue::MustExistAndMatch(Target::Object(parent))
+        });
+        repo.edit_reference(RefEdit::update(head, id, expected, reflog).with_deref(true))?;
         let mut index = repo.index_from_tree(&tree)?;
         index.write(gix::index::write::Options::default())?;
         Ok(id)
     }
 
     /// Pushes HEAD's branch to the same branch of `remote`, authenticated by the root's key, and
-    /// returns the commit pushed.
+    /// returns the commit pushed. The commit is one the root signed, so a cluster reaches its
+    /// remote only through a commit [`Repository::commit`] made.
     ///
     /// The push fast-forwards: it refuses a remote branch that holds a commit this repository's
     /// branch does not descend from, and the remote refuses one that moved since it advertised it.
     ///
     /// # Errors
     ///
-    /// [`Error::Detached`] when HEAD names no branch or no commit, [`Error::Diverged`] when the
-    /// remote's branch is ahead, [`Error::Rejected`] when the remote refuses the update, and
-    /// [`Error::Ssh`], [`Error::Authentication`] and [`Error::Remote`] when the session fails.
+    /// [`Error::Detached`] when HEAD names no branch, [`Error::Unborn`] when the branch holds no
+    /// commit, [`Error::Unsigned`] and [`Error::Signature`] when the root did not sign it,
+    /// [`Error::Diverged`] when the remote's branch is ahead, [`Error::Rejected`] when the remote
+    /// refuses the update, and [`Error::HostKey`], [`Error::Ssh`], [`Error::Authentication`],
+    /// [`Error::Remote`] and [`Error::Timeout`] when the session fails.
     pub async fn push(&self, remote: &Remote, root: &Seed<Root>) -> Result<ObjectId> {
-        let (branch, tip) = branch(&self.open()?)?;
-        let tip = tip.ok_or(Error::Detached)?;
+        let repo = self.open()?;
+        let (branch, tip) = branch(&repo)?;
+        let tip = tip.ok_or_else(|| Error::Unborn {
+            branch: branch.to_string(),
+        })?;
+        commit::signed_by(&repo, tip, root.id())?;
         let repository = self.clone();
         let url = remote.to_string();
         ssh::run(
             remote,
-            PrivateKey::from(root),
+            root.ssh_key(),
             Service::ReceivePack,
             move |transport| push::push(transport, &repository.open()?, &branch, tip, &url),
         )
@@ -226,12 +233,15 @@ impl Repository {
     }
 
     /// Fetches `revision` from `remote`, authenticated by `key`, and returns the commit it names: a
-    /// branch's tip, which also updates this repository's branch of the same name, or the commit.
+    /// branch's tip or the commit. What a fetch brings is fetched state, kept where
+    /// [`Revision`] says; it moves no local branch, and [`Repository::verify`] decides whether a
+    /// fetched head deploys.
     ///
     /// # Errors
     ///
-    /// [`Error::Missing`] when the remote holds no such branch or commit, and [`Error::Ssh`],
-    /// [`Error::Authentication`] and [`Error::Remote`] when the session or the exchange fails.
+    /// [`Error::Missing`] when the remote holds no such branch or commit, and [`Error::HostKey`],
+    /// [`Error::Ssh`], [`Error::Authentication`], [`Error::Remote`] and [`Error::Timeout`] when
+    /// the session or the exchange fails.
     pub async fn fetch(
         &self,
         remote: &Remote,
@@ -281,12 +291,12 @@ impl Repository {
 
     /// Returns the working tree.
     fn workdir(&self) -> Result<PathBuf> {
-        self.open()?.workdir().map(Path::to_owned).ok_or_else(|| {
-            Error::value(
-                "a repository with a working tree",
-                self.path.display().to_string(),
-            )
-        })
+        self.open()?
+            .workdir()
+            .map(Path::to_owned)
+            .ok_or_else(|| Error::Bare {
+                path: self.path.clone(),
+            })
     }
 }
 

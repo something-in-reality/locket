@@ -11,7 +11,8 @@ use crate::error::{Error, Result};
 use crate::git::Revision;
 
 /// Fetches `revision` from the remote at `url` into `repo` and returns the commit it names: a
-/// branch's tip, updating the local branch of the same name, or the commit itself.
+/// branch's tip, kept at `refs/remotes/origin/<branch>`, or the commit itself, kept at
+/// `refs/commit/<id>`.
 pub(crate) fn fetch<T: Transport>(
     transport: T,
     repo: &gix::Repository,
@@ -19,8 +20,10 @@ pub(crate) fn fetch<T: Transport>(
     revision: &Revision,
 ) -> Result<ObjectId> {
     let refspec = match revision {
-        Revision::Branch(branch) => format!("+{branch}:{branch}"),
-        Revision::Commit(id) => id.to_string(),
+        Revision::Branch(branch) => {
+            format!("+{branch}:refs/remotes/origin/{}", branch.shorten())
+        }
+        Revision::Commit(id) => format!("+{id}:refs/commit/{id}"),
     };
     let remote = repo
         .remote_at(url.clone())?

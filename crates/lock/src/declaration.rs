@@ -2,20 +2,21 @@
 //! other. Opening one checks coverage; authoring one is a seed moment.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::Path;
 
 use gix::ObjectId;
-use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, ReadKey, Root, Sealed, Seed};
+use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::{Host, ROOT, UserName};
 use crate::input::{self, Builder, Directory, Fetch, File, Input, Object, Spec, Topology};
-use crate::manifest::{Manifest, Roles};
+use crate::manifest::{CLUSTERS, Manifest, Roles};
 use crate::remote::{Remote, Repositories};
 use crate::resolution::{LOCK, Lock, Nixpkgs, Resolved};
 use crate::role::Role;
-use crate::tree::{self, Destination, Root as TreeRoot, RootName, Selection};
+use crate::tree::{self, Destination, RootName, Selection};
 
 /// The directory below a cluster's directory that holds its sealed copies, one directory per host.
 const SECRETS: &str = "secrets";
@@ -33,7 +34,7 @@ const SEALED: &str = "0600";
 const USERS: &str = "users";
 
 /// Every selection a cluster's hosts name, walked once.
-type Selections = BTreeMap<(TreeRoot, RootName), Selection>;
+type Selections = BTreeMap<(tree::Root, RootName), Selection>;
 
 /// A cluster's declaration with its resolutions: `cluster.toml` and `cluster.lock`, read together.
 ///
@@ -70,7 +71,7 @@ pub struct Declaration {
 /// A sealed copy a host receives: its source and the destination its associated data names. A
 /// read key's source is the repository name it derives under, and every other source is an intake.
 #[derive(Debug)]
-struct Copy<'a> {
+struct SealedCopy<'a> {
     source: &'a str,
     destination: String,
 }
@@ -296,15 +297,16 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when the cluster declares no such host or no log, and
-    /// [`Error::Coverage`] when `root` is not the root the cluster's lock was authored under.
+    /// [`Error::Declared`] when the cluster declares no such host or no log, and [`Error::Root`]
+    /// when `root` is not the root the cluster was locked under.
     pub fn credential(&self, root: &Seed<Root>, host: &Name) -> Result<Credential> {
         let (host, _) = self.host(host)?;
-        if root.child(&self.name).id() != self.id {
-            return Err(Error::coverage(format!(
-                "cluster.lock resolves cluster `{}` under another root",
-                self.name
-            )));
+        let derived = root.child(&self.name).id();
+        if derived != self.id {
+            return Err(Error::Root {
+                locked: self.id,
+                derived,
+            });
         }
         let topology = self.topology();
         let log = topology.log.first().copied().ok_or_else(|| {
@@ -335,7 +337,7 @@ impl Declaration {
     }
 
     /// Returns one walked selection.
-    fn selection(&self, root: TreeRoot, name: &RootName) -> &Selection {
+    fn selection(&self, root: tree::Root, name: &RootName) -> &Selection {
         self.selections
             .get(&(root, name.clone()))
             .expect("the walk covers every selection a host names")
@@ -379,7 +381,7 @@ impl Declaration {
 
     /// Returns the sealed copies `host` receives: one per sealed source its selections place on
     /// it, and one per read key when it holds the builder.
-    fn copies(&self, host: &Name) -> Result<Vec<Copy<'_>>> {
+    fn copies(&self, host: &Name) -> Result<Vec<SealedCopy<'_>>> {
         let (_, declared) = self.host(host)?;
         let mut copies = Vec::new();
         let mut seen = BTreeSet::new();
@@ -388,7 +390,7 @@ impl Declaration {
             for placed in &self.selection(selected.root, selected.name).files {
                 let lands = tree::places(selected.root, placed.destination.tree(), carried);
                 if placed.sealed && lands && seen.insert(placed.source.as_str()) {
-                    copies.push(Copy {
+                    copies.push(SealedCopy {
                         source: &placed.source,
                         destination: placed.destination.to_string(),
                     });
@@ -397,7 +399,7 @@ impl Declaration {
         }
         if declared.services.contains_key(&Role::Builder) {
             for (name, _) in self.repositories.iter() {
-                copies.push(Copy {
+                copies.push(SealedCopy {
                     source: name,
                     destination: name.to_owned(),
                 });
@@ -408,20 +410,16 @@ impl Declaration {
 
     /// Returns the read-key credentials of the builder on `host`.
     fn credentials(&self, host: &Name) -> Repositories<input::Credential> {
-        let credential = |name: &'static str| input::Credential {
+        self.repositories.map(|name, _| input::Credential {
             src: name,
             destination: name,
             copy: self.copy_path(host, name),
-        };
-        Repositories {
-            infra: credential("infra"),
-            belmont: credential("belmont"),
-        }
+        })
     }
 
     /// Returns the repository-relative path of `host`'s sealed copy of `source`.
     fn copy_path(&self, host: &Name, source: &str) -> String {
-        format!("clusters/{}/{SECRETS}/{host}/{source}", self.name)
+        format!("{CLUSTERS}/{}/{SECRETS}/{host}/{source}", self.name)
     }
 }
 
@@ -435,14 +433,15 @@ impl Manifest {
     /// sealed under its host's seed with `[source, destination]`, at
     /// `clusters/<name>/secrets/<host>/<source>`. The copies are a function of the root, the
     /// intakes and the declaration: sealing is deterministic, so an unchanged secret writes
-    /// unchanged bytes.
+    /// unchanged bytes. Every copy is sealed before anything is written, so a refusal leaves the
+    /// cluster's files as they were.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when `nixpkgs` pins another branch, a selection fails to walk or a host
-    /// fails to compose, [`Error::Identity`] when an intake fails to open under `root` at its
-    /// path, [`Error::Io`] when a file fails to read or write, and whatever
-    /// [`Declaration::open`] refuses.
+    /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
+    /// [`Error::Declared`] when `nixpkgs` pins another branch, a selection fails to walk, a host
+    /// fails to compose or an intake fails to open under `root` at its path, [`Error::Io`] when a
+    /// file fails to read or write, and whatever [`Lock::open`] and [`Declaration::open`] refuse.
     pub fn lock(
         self,
         root: &Seed<Root>,
@@ -456,8 +455,20 @@ impl Manifest {
                 nixpkgs.branch
             )));
         }
-        let selections = walk(&self)?;
         let cluster = root.child(&self.name);
+        let derived = cluster.id();
+        match Lock::open(&self.dir) {
+            Ok(locked) if locked.cluster != derived => {
+                return Err(Error::Root {
+                    locked: locked.cluster,
+                    derived,
+                });
+            }
+            Ok(_) => {}
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let selections = walk(&self)?;
         let hosts = self
             .document
             .nixos
@@ -483,20 +494,17 @@ impl Manifest {
         let lock = Lock {
             belmont,
             nixpkgs,
-            cluster: cluster.id(),
+            cluster: derived,
             hosts,
         };
         let declaration = Declaration::join(self.clone(), lock.clone(), selections)?;
 
         let secrets = self.dir.join(SECRETS);
-        if secrets.exists() {
-            fs_err::remove_dir_all(&secrets)?;
-        }
-        let mut plaintexts: BTreeMap<&str, Zeroizing<Vec<u8>>> =
-            Repositories::<ReadKey>::from(root)
-                .iter()
-                .map(|(name, key)| (name, key.to_bytes()))
-                .collect();
+        let mut plaintexts: BTreeMap<&str, Zeroizing<Vec<u8>>> = Repositories::read_keys(root)
+            .iter()
+            .map(|(name, key)| (name, key.to_bytes()))
+            .collect();
+        let mut copies = Vec::new();
         for host in declaration.hosts.keys() {
             let seed = cluster.child(host);
             for copy in declaration.copies(host)? {
@@ -508,12 +516,18 @@ impl Manifest {
                     &[copy.source.as_bytes(), copy.destination.as_bytes()],
                     &plaintexts[copy.source],
                 );
-                let path = secrets.join(host.as_str()).join(copy.source);
-                if let Some(parent) = path.parent() {
-                    fs_err::create_dir_all(parent)?;
-                }
-                fs_err::write(&path, sealed.to_bytes())?;
+                copies.push((secrets.join(host.as_str()).join(copy.source), sealed));
             }
+        }
+
+        if secrets.exists() {
+            fs_err::remove_dir_all(&secrets)?;
+        }
+        for (path, sealed) in copies {
+            if let Some(parent) = path.parent() {
+                fs_err::create_dir_all(parent)?;
+            }
+            fs_err::write(path, sealed.to_bytes())?;
         }
         fs_err::write(self.dir.join(LOCK), lock.to_string())?;
         Declaration::open(&self.dir)

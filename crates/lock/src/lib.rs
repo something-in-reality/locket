@@ -13,8 +13,8 @@
 //! the root in git's SSH signature format, and [`Repository::push`] pushes it over SSH.
 //!
 //! The builder fetches with a read key ([`Repository::fetch`]) and accepts a head only if the root
-//! signed it and it descends from the revision last deployed ([`Repository::verify`]). No `git` or
-//! `ssh` program runs: russh carries git's protocol for gix, with keys held in memory.
+//! signed it and it descends from the revision last deployed ([`Repository::verify`]). russh
+//! carries git's protocol for gix in process, with keys held in memory.
 //!
 //! # Examples
 //!
@@ -27,8 +27,13 @@
 //! # async fn lock(belmont: lock::ObjectId) -> lock::Result<()> {
 //! let root = Seed::<Root>::load("root.seed")?;
 //! let manifest = Manifest::open("clusters/dev")?;
-//! let nixpkgs = match Lock::open("clusters/dev") {
-//!     Ok(lock) if lock.nixpkgs().branch == manifest.nixpkgs() => lock.nixpkgs().clone(),
+//! let previous = match Lock::open("clusters/dev") {
+//!     Ok(lock) => Some(lock),
+//!     Err(lock::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+//!     Err(error) => return Err(error),
+//! };
+//! let nixpkgs = match previous {
+//!     Some(lock) if lock.nixpkgs().branch == manifest.nixpkgs() => lock.nixpkgs().clone(),
 //!     _ => Nixpkgs::resolve(manifest.nixpkgs()).await?,
 //! };
 //! let declaration = manifest.lock(&root, belmont, nixpkgs)?;

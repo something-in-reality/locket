@@ -9,25 +9,21 @@ use std::time::Duration;
 
 use gix::protocol::transport::client::git::{ConnectMode, blocking_io::Connection};
 use gix::protocol::transport::{Protocol, Service};
-use russh::client::{self, AuthResult, Handle, Msg};
-use russh::keys::PrivateKeyWithHashAlg;
-use russh::{ChannelMsg, ChannelWriteHalf, Preferred};
+use russh::client::{self, AuthResult, Handle};
+use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Preferred};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _, ReadHalf, SimplexStream};
-use tokio::task::JoinHandle;
+use tokio::task::JoinError;
+use tokio::time::{Instant, timeout_at};
 use tokio_util::io::SyncIoBridge;
 
 use crate::error::{Error, Result};
 use crate::remote::Remote;
 
-/// How long a session waits on a silent server before it closes.
-const INACTIVITY: Duration = Duration::from_mins(2);
-
-/// How often a session asks a silent server whether it is still there.
-const KEEPALIVE: Duration = Duration::from_secs(15);
-
-/// How long the remote has to report its exit once the exchange ends.
-const EXIT: Duration = Duration::from_secs(30);
+/// How long one exchange with a remote may take: connecting, authenticating, the transfer, and
+/// the remote's exit.
+const DEADLINE: Duration = Duration::from_mins(10);
 
 /// The pipe the service's standard output arrives through.
 const PIPE: usize = 64 * 1024;
@@ -49,26 +45,48 @@ struct Exit {
 #[derive(Debug)]
 struct Pinned(PublicKey);
 
+/// Why a session failed to open: russh's own failure, or the host key the server presented in
+/// place of the pinned one.
+#[derive(Debug)]
+enum Refused {
+    /// russh failed.
+    Ssh(russh::Error),
+    /// The server presented this host key.
+    HostKey(PublicKey),
+}
+
+impl From<russh::Error> for Refused {
+    fn from(error: russh::Error) -> Self {
+        Refused::Ssh(error)
+    }
+}
+
 impl client::Handler for Pinned {
-    type Error = russh::Error;
+    type Error = Refused;
 
     async fn check_server_key(
         &mut self,
-        presented: &russh::keys::PublicKeyOrCertificate,
+        presented: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(matches!(
-            presented,
-            russh::keys::PublicKeyOrCertificate::PublicKey { key, .. }
-                if key.key_data() == self.0.key_data()
-        ))
+        let key = match presented {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                PublicKey::from(certificate.public_key().clone())
+            }
+        };
+        if key.key_data() == self.0.key_data() {
+            Ok(true)
+        } else {
+            Err(Refused::HostKey(key))
+        }
     }
 }
 
 /// Runs `service` on `remote`'s repository, authenticated by `key`, and hands its transport to
-/// `work` on the blocking pool.
+/// `work` on the blocking pool, all within [`DEADLINE`].
 ///
-/// The exchange ends when `work` returns: the channel takes an EOF, the remote's exit status is
-/// awaited, and a failure carries what the remote wrote to standard error.
+/// The session ends when the exchange does, or at the deadline: disconnecting closes the channel,
+/// whose pipe then reaches its end, and the blocking side returns.
 pub(crate) async fn run<T, F>(
     remote: &Remote,
     key: PrivateKey,
@@ -79,8 +97,36 @@ where
     T: Send + 'static,
     F: FnOnce(Transport) -> Result<T> + Send + 'static,
 {
+    let deadline = Instant::now() + DEADLINE;
+    let timeout = |_| Error::Timeout {
+        url: remote.to_string(),
+        deadline: DEADLINE,
+    };
+    let handle = timeout_at(deadline, connect(remote, key))
+        .await
+        .map_err(timeout)??;
+    let exchanged = timeout_at(deadline, exchange(&handle, remote, service, work)).await;
+    handle
+        .disconnect(russh::Disconnect::ByApplication, "", "")
+        .await
+        .ok();
+    exchanged.map_err(timeout)?
+}
+
+/// Runs `service` on a new channel of `handle` and hands its transport to `work` on the blocking
+/// pool. The exchange ends when `work` returns: the channel takes an EOF, the remote's exit status
+/// is awaited, and a failure carries what the remote wrote to standard error.
+async fn exchange<T, F>(
+    handle: &Handle<Pinned>,
+    remote: &Remote,
+    service: Service,
+    work: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(Transport) -> Result<T> + Send + 'static,
+{
     let url = remote.to_string();
-    let handle = connect(remote, key).await?;
     let command = remote.command(service);
     let ssh = |source| Error::Ssh {
         url: url.clone(),
@@ -100,7 +146,7 @@ where
     channel.exec(false, command.as_bytes()).await.map_err(ssh)?;
     let (mut read, write) = channel.split();
     let (output, mut pipe) = tokio::io::simplex(PIPE);
-    let exited: JoinHandle<Exit> = tokio::spawn(async move {
+    let exited = tokio::spawn(async move {
         let mut exit = Exit::default();
         while let Some(message) = read.wait().await {
             if let ChannelMsg::Data { data } = &message {
@@ -131,14 +177,9 @@ where
         false,
     )
     .custom_url(Some(remote.url().to_bstring()));
-    let worked = tokio::task::spawn_blocking(move || work(transport))
-        .await
-        .expect("the git exchange runs to completion");
-    let exit = finish(&write, exited).await;
-    handle
-        .disconnect(russh::Disconnect::ByApplication, "", "")
-        .await
-        .ok();
+    let worked = joined(tokio::task::spawn_blocking(move || work(transport)).await);
+    write.eof().await.ok();
+    let exit = joined(exited.await);
     let failed = |source| Error::Remote {
         url: url.clone(),
         command: command.clone(),
@@ -157,42 +198,51 @@ where
 /// the url's user.
 async fn connect(remote: &Remote, key: PrivateKey) -> Result<Handle<Pinned>> {
     let url = remote.to_string();
-    let ssh = |source| Error::Ssh {
-        url: url.clone(),
-        source,
-    };
     let config = Arc::new(client::Config {
         preferred: Preferred {
             key: Cow::Owned(vec![Algorithm::Ed25519]),
             ..Preferred::default()
         },
-        inactivity_timeout: Some(INACTIVITY),
-        keepalive_interval: Some(KEEPALIVE),
         ..client::Config::default()
     });
     let pinned = Pinned(remote.host_key().clone());
     let mut handle = client::connect(config, (remote.host(), remote.port()), pinned)
         .await
-        .map_err(ssh)?;
-    let offered = key.public_key().to_openssh().unwrap_or_default();
+        .map_err(|refused| match refused {
+            Refused::Ssh(source) => Error::Ssh {
+                url: url.clone(),
+                source,
+            },
+            Refused::HostKey(found) => Error::HostKey {
+                url: url.clone(),
+                pinned: openssh(remote.host_key()),
+                found: openssh(&found),
+            },
+        })?;
+    let offered = openssh(key.public_key());
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
-    match handle
+    let authenticated = handle
         .authenticate_publickey(remote.user(), key)
         .await
-        .map_err(ssh)?
-    {
+        .map_err(|source| Error::Ssh {
+            url: url.clone(),
+            source,
+        })?;
+    match authenticated {
         AuthResult::Success => Ok(handle),
         AuthResult::Failure { .. } => Err(Error::Authentication { url, key: offered }),
     }
 }
 
-/// Ends the exchange: an EOF on the channel, then the remote's exit, within [`EXIT`].
-async fn finish(write: &ChannelWriteHalf<Msg>, exited: JoinHandle<Exit>) -> Exit {
-    write.eof().await.ok();
-    match tokio::time::timeout(EXIT, exited).await {
-        Ok(Ok(exit)) => exit,
-        Ok(Err(_)) | Err(_) => Exit::default(),
-    }
+/// Returns a public key in OpenSSH's form, as a `known_hosts` line and a deploy key write it.
+fn openssh(key: &PublicKey) -> String {
+    key.to_openssh()
+        .expect("an ed25519 public key encodes in OpenSSH's form")
+}
+
+/// Returns a task's output, resuming the task's panic as its own.
+fn joined<T>(result: std::result::Result<T, JoinError>) -> T {
+    result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
 /// Returns what the remote wrote to standard error, and its exit status.
@@ -427,10 +477,10 @@ mod tests {
         assert!(seen.eof);
     }
 
-    // A remote program that fails is refused in its own words, with its exit status; upload-pack
-    // runs with protocol version 2 asked for.
+    // A remote program that fails is refused with what it wrote to standard error and its exit
+    // status; upload-pack runs with protocol version 2 asked for.
     #[tokio::test(flavor = "multi_thread")]
-    async fn failing_remote_is_refused_in_its_own_words() {
+    async fn failing_remote_is_refused_with_its_stderr() {
         let (host, client) = (key(1), key(2));
         let (remote, seen) = serve(
             &host,
@@ -485,7 +535,7 @@ mod tests {
         let refusal = run(&remote, client, Service::UploadPack, |_| Ok(()))
             .await
             .expect_err("another host key");
-        assert!(matches!(refusal, Error::Ssh { .. }), "{refusal}");
+        assert!(matches!(refusal, Error::HostKey { .. }), "{refusal}");
         assert!(seen.lock().expect("the record").command.is_none());
     }
 

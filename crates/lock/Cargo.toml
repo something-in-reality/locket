@@ -31,8 +31,6 @@ walkdir.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-# Test repositories: `gix::init`, an unsigned commit, and a commit's tree read back.
-gix.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

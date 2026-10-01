@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::sync::atomic::AtomicBool;
 
 use gix::ObjectId;
-use gix::bstr::{BStr, ByteSlice as _};
+use gix::bstr::ByteSlice as _;
 use gix::protocol::transport::client::blocking_io::{ReadlineBufRead, Transport};
 use gix::protocol::transport::client::{MessageKind, WriteMode};
 use gix::protocol::transport::{Protocol, Service, packetline::PacketLineRef};
@@ -157,17 +157,16 @@ fn report(reply: &mut dyn ReadlineBufRead, reference: &FullName, url: &str) -> R
         Some(Some(status)) => return Err(rejected(format!("unpack {}", status.as_bstr()))),
         _ => return Err(rejected("no report-status".to_owned())),
     }
-    let ours = |line: &BStr, prefix: &str| {
-        line.strip_prefix(prefix.as_bytes())
-            .and_then(|rest| rest.strip_prefix(reference.as_bstr().as_bytes()))
-            .map(|rest| rest.trim_start().as_bstr().to_string())
-    };
     for line in lines {
-        if ours(line, "ok ").is_some() {
-            return Ok(());
+        let (status, rest) = line.split_once_str(" ").unwrap_or((line, b""));
+        let (name, reason) = rest.split_once_str(" ").unwrap_or((rest, b""));
+        if name != reference.as_bstr() {
+            continue;
         }
-        if let Some(reason) = ours(line, "ng ") {
-            return Err(rejected(reason));
+        match status {
+            b"ok" => return Ok(()),
+            b"ng" => return Err(rejected(reason.as_bstr().to_string())),
+            _ => {}
         }
     }
     Err(rejected(format!("no status for {reference}")))

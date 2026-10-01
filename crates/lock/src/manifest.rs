@@ -17,7 +17,7 @@ use crate::tree::{Root, RootName};
 pub(crate) const MANIFEST: &str = "cluster.toml";
 
 /// The directory a data repository holds its clusters in.
-const CLUSTERS: &str = "clusters";
+pub(crate) const CLUSTERS: &str = "clusters";
 
 /// The longest retention window a cluster may state, in days: ten years.
 const GRACE_DAYS_MAX: u32 = 3650;
@@ -201,9 +201,10 @@ impl Document {
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
         let branch = self.cluster.nixpkgs.as_str();
-        if gix::validate::reference::name_partial(branch.into()).is_err() {
+        if gix::validate::reference::name_partial(branch.into()).is_err() || branch.contains('#') {
             return Err(Error::declared(format!(
-                "expected a nixpkgs branch name in [cluster], found `{branch}`"
+                "expected a nixpkgs branch name in [cluster], a git branch name without the `#` a \
+                 flake reference reserves, found `{branch}`"
             )));
         }
         if self.nixos.hosts.is_empty() {
