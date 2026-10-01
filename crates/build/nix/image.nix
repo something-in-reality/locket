@@ -1,5 +1,5 @@
 # A system's disk image, `system.build.image`: the raw GPT disk systemd-repart writes in the build
-# sandbox, which `build::Image` copies and stamps with a host's credential.
+# sandbox, which `build::Image::stamp` copies with a host's credential.
 #
 # The ESP holds systemd-boot at the fallback path, and the system as NixOS's systemd-boot installs a
 # generation: its entry, kernel and initrd, under the names systemd-boot-builder.py gives them. The
@@ -17,21 +17,21 @@ let
   toplevel = config.system.build.toplevel;
   efiArch = pkgs.stdenv.hostPlatform.efiArch;
 
-  # A store file at the path systemd-boot-builder.py copies it to.
-  copy = file: {
-    name = builtins.unsafeDiscardStringContext "/EFI/nixos/${baseNameOf (dirOf file)}-${baseNameOf file}.efi";
-    value.source = file;
-  };
-  kernel = copy "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
-  initrd = copy "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+  kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
+  initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+
+  # The ESP's path systemd-boot-builder.py copies a store file to.
+  efi =
+    file:
+    builtins.unsafeDiscardStringContext "/EFI/nixos/${baseNameOf (dirOf file)}-${baseNameOf file}.efi";
 
   # The first generation's entry, as systemd-boot-builder.py writes it.
   entry = pkgs.writeText "nixos-generation-1.conf" ''
     title ${config.system.nixos.distroName}
     sort-key ${config.boot.loader.systemd-boot.sortKey}
     version Generation 1
-    linux ${kernel.name}
-    initrd ${initrd.name}
+    linux ${efi kernel}
+    initrd ${efi initrd}
     options init=${toplevel}/init ${toString config.boot.kernelParams}
   '';
 
@@ -43,7 +43,7 @@ in
 
   image.repart = {
     name = "disk";
-    # The sector size firmware boots from, and `build::Image` reads the partition table in.
+    # The targets' logical sector size.
     sectorSize = 512;
     partitions = {
       "10-esp" = {
@@ -51,11 +51,9 @@ in
           "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
             "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
           "/loader/entries/nixos-generation-1.conf".source = entry;
-        }
-        // lib.listToAttrs [
-          kernel
-          initrd
-        ];
+          ${efi kernel}.source = kernel;
+          ${efi initrd}.source = initrd;
+        };
         repartConfig = {
           Type = "esp";
           Format = "vfat";
