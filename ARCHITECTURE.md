@@ -51,9 +51,11 @@ This document is the design. Crates are built to it cycle by cycle.
   `Sealed` value, parsed where the file is read.
 - The credential is a postcard enum, `Credential::V1 { .. }`: the host seed, the cluster and host
   names, the root's and the cluster's ids, and the bootstrap topology (the log and object
-  services' ids). Minting one takes the root seed. It sits
-  on the host's ESP as a systemd credential under the null key. Every persisted format refuses an
-  unknown version by name.
+  services' ids). Minting one takes the root seed. Every persisted format refuses an unknown
+  version by name.
+- The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the daemon's
+  unit loads with `LoadCredential=`. A stamped image holds the host seed in the clear, so it is
+  written mode 0600 and never enters the nix store.
 - Admission is membership. A host accepts connections only from the endpoint ids its closure names,
   plus the cluster endpoint. A host on the generic image accepts only the cluster endpoint.
 - iroh runs with n0's public relays and discovery.
@@ -112,10 +114,19 @@ This document is the design. Crates are built to it cycle by cycle.
   evaluated one.
 - The runtime topology is rendered into the closure: the log host, the object hosts, the builder
   and the member endpoint ids. A membership change rebuilds every host.
-- Images use nixpkgs `image.repart`. Rust writes only the encrypted credential into the ESP.
-  `filesystem.nix` declares the tmpfs root and the persisted pool.
-- A host boots the generic image for its architecture plus its credential, then converges.
-  `belmont build --with-closure` produces the first hosts' images through the builder's library.
+- Hosts boot as NixOS machines: systemd-boot keeps the generations, converge switches and installs
+  each one, and a reboot returns to the converged system.
+- An image is a composed system's own `system.build.image`, from nixpkgs `image.repart`: an ESP
+  holding systemd-boot and the system's generation, and one ext4 pool holding the closure and the
+  registration its first boot loads. Rust copies an image and writes only the credential into its
+  ESP. `build` owns every transformation of a raw image, GCE's `disk.raw` tarball included; the
+  provisioner and the CLI only upload and write images.
+- `filesystem.nix` declares a tmpfs root, the ESP at `/boot`, and the pool, which the initrd's
+  systemd-repart grows on first boot. `/nix`, `/var` and `/etc/machine-id` come from the pool.
+- A host boots the generic image for its architecture plus its credential, then converges. A
+  host's own image (`belmont build --with-closure`) boots one of the first hosts into its own
+  system. Another architecture builds through emulation, which runs the native derivations, so
+  store paths agree.
 - Nix's structured log (`--log-format internal-json`) becomes `tracing`: activities as spans
   nested by parent, results and messages as events.
 
