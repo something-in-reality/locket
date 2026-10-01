@@ -16,8 +16,9 @@ use tokio::sync::mpsc::Sender;
 
 use crate::error::{Error, Result};
 use crate::flake::FlakeRef;
+use crate::hash::NixHash;
 use crate::info::PathInfo;
-use protocol::StorePath;
+use protocol::{Rev, StorePath};
 
 /// The `path-info` document belmont reads.
 ///
@@ -185,32 +186,45 @@ pub async fn build(expr: &str, options: &Options) -> Result<StorePath> {
     }
 }
 
-/// Fetches what `flake` names into the store and returns the path it landed
-/// at.
+/// What `nix flake prefetch` answers for a flake it fetched: where the tree landed, the tree's NAR
+/// hash, and the revision a reference to a branch locked to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prefetched {
+    /// The store path the tree landed at.
+    pub store_path: StorePath,
+    /// The NAR hash of the tree, which `fetchTree` holds a pinned fetch to.
+    pub hash: NixHash,
+    /// What the reference locked to.
+    pub locked: Locked,
+}
+
+/// The locked half of a prefetch: the revision a git or GitHub reference resolved to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Locked {
+    /// The revision, which a reference with no revision of its own resolves to; a path flake has
+    /// none.
+    pub rev: Option<Rev>,
+}
+
+/// Fetches what `flake` names into the store and returns what nix answers for it: the store
+/// path, the tree's NAR hash, and the revision it locked to.
 ///
-/// The fetcher clones the repository and content-addresses the tree, so a
-/// caller reads the result over bytes that cannot move under it.
+/// The fetcher content-addresses the tree, so a caller reads the result over bytes that cannot
+/// move under it.
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run, cannot fetch the reference or is
-/// still fetching at [`PREFETCH`], [`Error::Json`] when it printed something
-/// else, and [`Error::Value`] when what it fetched is at no store path.
-pub async fn prefetch(flake: &FlakeRef) -> Result<StorePath> {
-    /// What `nix flake prefetch --json` prints of the tree it fetched.
-    #[derive(Debug, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Prefetched {
-        store_path: StorePath,
-    }
-
+/// [`Error::Nix`] when nix does not run, cannot fetch the reference or is still fetching at
+/// [`PREFETCH`], and [`Error::Json`] when it printed something else, including a store path, a
+/// hash or a revision that does not parse.
+pub async fn prefetch(flake: &FlakeRef) -> Result<Prefetched> {
     let printed = proc::Command::new("nix", PREFETCH)
         .args(["flake", "prefetch", "--json"])
         .arg(flake.to_string())
         .output()
         .await?;
-    let prefetched: Prefetched = serde_json::from_slice(&printed)?;
-    Ok(prefetched.store_path)
+    Ok(serde_json::from_slice(&printed)?)
 }
 
 /// Ensures `path` is in the local store, substituting when it is not.
@@ -339,4 +353,29 @@ pub async fn set_profile(profile: &Path, path: &StorePath) -> Result<()> {
         .output()
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `nix flake prefetch --json github:nix-systems/default`, as nix 2.34.8 printed it.
+    const PRINTED: &str = r#"{"hash":"sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=","locked":{"lastModified":1681028828,"owner":"nix-systems","repo":"default","rev":"da67096a3b9bf56a91d16901293e51ba5b49a27e","type":"github"},"original":{"owner":"nix-systems","repo":"default","type":"github"},"storePath":"/nix/store/yj1wxm9hh8610iyzqnz75kvs6xl8j3my-source"}"#;
+
+    #[test]
+    fn prefetch_document_reads_as_nix_prints_it() {
+        let prefetched: Prefetched = serde_json::from_str(PRINTED).expect("the document");
+        assert_eq!(
+            prefetched.store_path.to_string(),
+            "/nix/store/yj1wxm9hh8610iyzqnz75kvs6xl8j3my-source"
+        );
+        assert_eq!(
+            prefetched.hash.to_string(),
+            "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768="
+        );
+        assert_eq!(
+            prefetched.locked.rev.map(|rev| rev.to_string()).as_deref(),
+            Some("da67096a3b9bf56a91d16901293e51ba5b49a27e")
+        );
+    }
 }

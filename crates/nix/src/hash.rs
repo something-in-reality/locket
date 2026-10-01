@@ -184,6 +184,13 @@ pub(crate) fn bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     decoded.try_into().ok()
 }
 
+impl serde::Serialize for NixHash {
+    /// Writes SRI, as [`Display`](fmt::Display) does.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for NixHash {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::from_text(deserializer)
