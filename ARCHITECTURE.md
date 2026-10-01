@@ -10,14 +10,14 @@ This document is the design. Crates are built to it cycle by cycle.
 ## The system
 
 1. The infra repository declares a cluster: its hosts, each host's module selections and placed
-   files, its sealed secrets, and which hosts run which services (log, object, builder,
-   provisioner, apphost).
-2. One root seed, held by the operator, derives every key: cluster, host, service. The fleet never
-   holds the root seed or a cluster seed.
+   files, its sealed secrets, and which hosts hold which roles (log, object, builder, provisioner,
+   apphost).
+2. One root seed, held by the operator, derives every key: cluster, host, service, and the read
+   keys for git. The fleet never holds the root seed or a cluster seed.
 3. `belmont lock` resolves the pins, derives every endpoint id, places sealed secrets, and commits
-   and pushes under a signature from the cluster key.
-4. The builder follows remote main, verifies the signature, evaluates and builds each host's
-   system, and appends one `Deploy` per host.
+   and pushes under the root's signature.
+4. The builder fetches infra's main, accepts a head the root signed that descends from the last
+   deployed revision, evaluates and builds each host's system, and appends one `Deploy` per host.
 5. Object hosts are the only durable store for blobs: closures, app artifacts and app data.
 6. The log is one totally ordered store of records on one host, reached over iroh. It carries every
    system record and all app data.
@@ -37,15 +37,21 @@ This document is the design. Crates are built to it cycle by cycle.
 - `belmont lock` computes every host's and every service's id and records them in the lock.
 - At boot the daemon derives each service's endpoint key from the host seed, and systemd hands each
   unit only its own key through `LoadCredential=`. A service never holds a seed.
-- `belmont seed` creates the root seed file (mode 0600, never overwriting). The CLI takes it as
-  `--seed <path>` and derives the cluster seed per invocation. The operator's endpoint is the
-  cluster's.
+- `belmont seed new <path>` creates the root seed file (mode 0600, never overwriting). The CLI
+  takes it as `--seed <path>` and derives the cluster seed per invocation. The operator's endpoint
+  is the cluster's.
+- The root signs: `Seed::sign` makes git's SSH signature (SSHSIG, namespace `git`) and `Id::verify`
+  checks one. Only the root's key has an SSH form for signing and pushing.
+- A read key is an ed25519 key the root derives by a repository's name (`infra`, `belmont`), one
+  way, under its own context. `belmont seed keys --seed <path>` prints the root's public key and
+  the two read keys', each labelled with its repository and access, for registering once.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key derived from the
   seed. Equal inputs seal to equal bytes. Associated data is a list of parts, each an RFC 5297
   header, which binds a sealed file to its source and destination paths. A sealed blob is a
   `Sealed` value, parsed where the file is read.
 - The credential is a postcard enum, `Credential::V1 { .. }`: the host seed, the cluster and host
-  names, the cluster's id, and the bootstrap topology (the log and object services' ids). It sits
+  names, the root's and the cluster's ids, and the bootstrap topology (the log and object
+  services' ids). Minting one takes the root seed. It sits
   on the host's ESP as a systemd credential under the null key. Every persisted format refuses an
   unknown version by name.
 - Admission is membership. A host accepts connections only from the endpoint ids its closure names,
@@ -55,25 +61,35 @@ This document is the design. Crates are built to it cycle by cycle.
 ## The lock
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: the belmont revision,
-  the nixpkgs pin, and the endpoint ids of the cluster, hosts and services. `Cluster::open(dir)`
-  reads both and returns one typed value, as Cargo reads `Cargo.toml` and `Cargo.lock`.
+  the nixpkgs pin (branch, revision and NAR hash), and the ids of the cluster, its hosts and their
+  services. `Declaration::open(dir)` reads both and returns one typed value, as Cargo reads
+  `Cargo.toml` and `Cargo.lock`.
 - Rust reads the declaration and walks the tree; nix parses neither.
-- Verification is the commit signature plus coverage: every declared host and service has an
-  endpoint id, every placed secret has a sealed copy for each host that receives it, and every
-  service has the inputs it requires.
-- Git lives inside `lock` (gix): `Cluster::head()`, `Cluster::at(revision)` (fetch and verify),
-  `Lock::publish()` (commit, sign, push). Infra changes are committed only by `belmont lock`,
-  signed with the cluster key in git's SSH signature format. The builder deploys only signed
-  commits, fetching with a read-only GitHub token delivered as a service secret.
-- Secrets are sealed at rest. `belmont secret` seals plaintext from stdin under the root seed and
-  writes a `.secret` file. Placement trees carry `.secret` files for hosts; `services/<service>/`
-  carries them for services, selected by name in `cluster.toml`
-  (`builder = { hosts = [..], token = "github-1" }`). Each service's required inputs are defined in
-  belmont's code, and `lock` refuses one that is missing or unknown.
-- `belmont lock` opens each `.secret` and seals one copy per receiving host under that host's key,
-  at `clusters/<c>/secrets/<host>/<path>`. The daemon opens its host's copies: placed files into
-  tmpfs, service inputs into their unit only through `LoadCredential=`.
-- The service enum is `Service`; infra's `services/` and `[cluster.services]` use the same word.
+- A role is a responsibility `cluster.toml` declares once (`[roles]`: log, object, builder). Each
+  host holding a role runs its service, with the service's own `Id<Service>`. The enum is
+  `lock::Role`.
+- Verification is the commit signature plus coverage, which is exact: every declared host and
+  service has an id, every id has a declaration, and every placed secret and read key has a sealed
+  copy for each host that receives it.
+- `belmont lock` resolves the nixpkgs branch through nix's prefetch. The belmont pin is the
+  revision of the belmont that authored the lock.
+- Git lives inside `lock`: gix over SSH through russh, keys in memory, and no `git` or `ssh`
+  program. `Repository` names git's verbs: `commit`, `push`, `fetch`, `verify`. Each repository's
+  url and SSH host key are declared in `cluster.toml` (`[repositories.infra]`,
+  `[repositories.belmont]`).
+- Infra changes are committed only by `belmont lock`, signed by the root. The root's key is
+  infra's write deploy key, and each read key is a read-only deploy key on its repository.
+- The builder fetches infra's main with the infra read key, and belmont at the pinned revision
+  with the belmont read key, into repositories in its state directory. It accepts a head only if
+  the root signed it and it descends from the newest `Deploy`'s revision; otherwise it refuses,
+  logs a diagnostic and waits. belmont needs no signature: the signed lock pins its commit.
+- Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
+  path as associated data, writing a `.secret` intake in a placement tree.
+- `belmont lock` opens each intake and seals one copy per receiving host under that host's seed,
+  with `[source, destination]` as associated data, at `clusters/<c>/secrets/<host>/<source>`. It
+  seals the read keys to each builder host the same way, as the builder role's inputs. The daemon
+  opens its host's copies: placed files into tmpfs, role inputs into their unit only through
+  `LoadCredential=`.
 
 ## Build
 
@@ -136,8 +152,8 @@ pub struct Record<T> {
 - fjall is the engine: one keyspace per topic, offsets as big-endian keys dense from zero, and
   group commit. System topics never expire; the diagnostics topic uses fjall's FIFO strategy. The
   log keeps every record; folds live in consumers.
-- There are two system records: `Deploy { host, store_path, closure }` from the builder and
-  `Status { store_path, outcome }` from each host on a change of state. Everything else is a
+- There are two system records: `Deploy { host, revision, store_path, closure }` from the builder
+  and `Status { store_path, outcome }` from each host on a change of state. Everything else is a
   diagnostic: every binary installs a `tracing` layer that appends its events.
 - Records are serde types encoded with postcard, holding dependency types (`EndpointId`, iroh's
   `Hash`, gix's `ObjectId`, nix's `StorePath`). A changed record becomes a versioned enum, upgraded
@@ -158,8 +174,9 @@ pub struct Record<T> {
 
 ## CLI and operator
 
-- `belmont seed` creates the root seed file. `belmont secret` seals a secret. `belmont lock` places
-  sealed secrets, resolves, commits, signs and pushes. `belmont build` builds images, including
+- `belmont seed new` creates the root seed file, and `belmont seed keys` prints the keys to
+  register. `belmont secret` seals a secret. `belmont lock` places sealed secrets, resolves,
+  commits, signs and pushes. `belmont build` builds images, including
   `--with-closure`. `belmont read <topic> [--follow]` reads records and diagnostics.
   `belmont ssh <host>` opens a shell.
 - `ssh` is a Rust SSH server (russh) on every NixOS host behind an iroh ALPN, authenticated by the
@@ -173,7 +190,7 @@ pub struct Record<T> {
 - `belmont-provisioner` reads the lock at remote main and reconciles GCP instances with
   google-cloud-rust, level-triggered. It destroys instances the lock no longer declares, touching
   only those labelled with the cluster and host names. It emits diagnostics only; a new host proves
-  itself by appending `Status`. Its GCP credentials are a service input.
+  itself by appending `Status`. Its GCP credentials are a role input.
 
 ## Runtime
 
@@ -223,7 +240,8 @@ bin/services/        belmont-log, belmont-object, belmont-builder, belmont-provi
 - **Prose.** Comments state what code does, in concise technical English. Standard vocabulary
   only; full names over abbreviations; no em-dashes; no history, alternatives or negation-defined
   terms.
-- **Workflow.** Each cycle is a design, a question round, a build, and a report. Cycles land on
+- **Workflow.** Each cycle is a design, a question round, a build, and a report. A cycle writes its
+  crates anew from this document; earlier code is read for facts only. Cycles land on
   `main`, gated per crate (`check`, `clippy`, `test`, each `-p`); dependents stay red until their
   own cycle. Iterate in large steps with `cargo check`, and run the full gates once per landing.
   Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the minor version).

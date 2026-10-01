@@ -25,7 +25,10 @@ pub use hash::{CaHash, NixHash};
 #[cfg(feature = "fixture")]
 pub use info::NarInfo;
 pub use info::PathInfo;
-pub use run::{Options, build, dump, dump_db, load_db, path_info, prefetch, realise, set_profile};
+pub use run::{
+    Locked, Options, Prefetched, build, dump, dump_db, load_db, path_info, prefetch, realise,
+    set_profile,
+};
 pub use signature::Signature;
 #[cfg(feature = "fixture")]
 pub use system::System;

@@ -1,72 +1,24 @@
+# Written by `belmont lock`: the resolutions of cluster.toml.
 version = 1
-repo = "https://github.com/012-dev/fixture.git"
-belmont = { version = "0.6.0", rev = "0000000000000000000000000000000000000000" }
-nixpkgs = { rev = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f", hash = "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=" }
+belmont = "8d70653a2305f76bba65abd233e9fd2c9d0a5519"
 
-[identity]
-cluster = "46421e78ab5139cff429590c4e853beb0cf4b83cb039957775e590cdd31818c9"
+[nixpkgs]
+branch = "nixos-unstable"
+revision = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f"
+hash = "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
 
-[features.base]
-hash     = "blake3-5ebd033907b1f5b43a0fb66fd3ba3510073ff5a591c11f35881a2720e8d8ff60"
-modules  = ["features/base/firewall.nix", "features/base/openssh.nix"]
-
-[features.shell]
-hash     = "blake3-b22acf00ba75477aec7a383fac935f60e198df4d1ccae812a87d2d233b79b6e0"
-modules  = ["features/shell/tmux.nix", "features/shell/zsh"]
-packages = ["eza", "zsh"]
-files    = [
-  { src = "features/shell/zsh/home/.zshrc", destination = "~/.zshrc" },
-]
-
-[settings.tuning]
-hash     = "blake3-7c301e9d6288064603210acc598ed20dcee4b3f728d5c0fe9197a5d1083b001c"
-modules  = ["settings/tuning"]
-files    = [
-  { src = "settings/tuning/root/etc/issue", destination = "/etc/issue" },
-  { src = "settings/tuning/root/var/lib/secrets/token.secret", destination = "/var/lib/secrets/token", secret = true },
-]
-
-[users.dyl]
-hash     = "blake3-f8f81549e713b2ee1d365cc14735113acfdb217ad6ad21e9f04ac3a62195fc4e"
-modules  = ["users/dyl"]
-files    = [
-  { src = "users/dyl/home/.config/git/config", destination = "~/.config/git/config" },
-  { src = "users/dyl/home/.config/git/credentials.secret", destination = "~/.config/git/credentials", secret = true },
-]
-
-[services.log]
-hosts = ["dev-3"]
-
-[services.object]
-hosts      = ["local-server"]
-grace-days = 30
-
-[services.builder]
-hosts = ["local-server"]
-jobs  = 2
-cores = 4
+[cluster]
+id = "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
 
 [hosts.dev-3]
-location = "metal"
-system   = "aarch64-linux"
-features = ["base", "shell"]
-settings = ["tuning"]
-users    = ["dyl"]
-identity = "8d996ab4bda52decacfc6d1b0f867a5ae7683d7c64368206c45add4659338298"
+id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[hosts.dev-3.services]
+log = "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
 
 [hosts.local-server]
-location = { cloud = "gcp", disk-gb = "40", machine-type = "e2-small", zone = "us-central1-a" }
-system   = "x86_64-linux"
-features = ["base"]
-settings = ["tuning"]
-identity = "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
+id = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 
-[[secrets]]
-src      = "settings/tuning/root/var/lib/secrets/token.secret"
-audience = ["dev-3", "local-server"]
-sealed   = { dev-3 = "blake3-05c4f7f7853a115779c452290af7447ab34ba5f4cb6846fc9061070b33a862af", local-server = "blake3-bccb5a6b3ee00ed6cacb5d74885e30729ee57a8526fb1d75dd41dccae6e63907" }
-
-[[secrets]]
-src      = "users/dyl/home/.config/git/credentials.secret"
-audience = ["dev-3"]
-sealed   = { dev-3 = "blake3-68d423dc5aad8b231d177f22df5677c182a344bd30502266bcc2a063c9ca0b25" }
+[hosts.local-server.services]
+object = "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+builder = "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"

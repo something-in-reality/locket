@@ -1,0 +1,21 @@
+# Produced once, offline, by generate.py with git version 2.52.0 and ssh-keygen (OpenSSH_10.0p2, LibreSSL 3.3.6):
+# `git add -A` of tree/ with an ignored file, an ignored directory and an empty one
+# added, then `git commit -S` with gpg.format=ssh under the known-answer root's key
+# at 1759276800 +1000 as operator <operator@belmont>. `git verify-commit` printed:
+#   Good "git" signature for root with ED25519 key SHA256:NC6Y6hNISqTRbGbUV+w/2G0ipRlwH7c17DGTU7SXVHw
+date = "1759276800 +1000"
+tree = "689f5c9ce783175391915a2d42e89b5eab146d77"
+commit = "0cbbf42c64934532efd949d25231ab72efe3013a"
+object = '''
+tree 689f5c9ce783175391915a2d42e89b5eab146d77
+author operator <operator@belmont> 1759276800 +1000
+committer operator <operator@belmont> 1759276800 +1000
+gpgsig -----BEGIN SSH SIGNATURE-----
+ U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg42Oj2SwoezO/zioVW0eaouEEZf
+ Qp5ldKRxlI7OVjA2cAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+ AAAAQHf1MutgyiMFqDbVd9d07Lv1Pqn1DzzL9Eg/PDOyKPw00NHsRbybA4bShSK35j2Juy
+ U9GIBfX7Y+hNn3GNckPQg=
+ -----END SSH SIGNATURE-----
+
+lock
+'''
