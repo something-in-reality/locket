@@ -6,9 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
-use lock::{
-    Content, Declaration, Error, Manifest, Nixpkgs, ObjectId, Repositories, Repository, SealedCopy,
-};
+use lock::placement::{Content, SealedCopy};
+use lock::{Declaration, Error, Manifest, Nixpkgs, ObjectId, Repositories, Repository};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -329,12 +328,12 @@ fn coverage_refuses_each_missing_resolution() {
 fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy)> {
     let mut copies = Vec::new();
     for (name, host) in declaration.hosts() {
-        for file in host.files() {
-            if let Content::Sealed { copy, .. } = &file.content {
+        for file in &host.composition().files {
+            if let Content::Copy(copy) = &file.content {
                 copies.push((name.clone(), copy.clone()));
             }
         }
-        if let Some(builder) = &host.roles().builder {
+        if let Some(builder) = &host.composition().roles.builder {
             for (_, copy) in builder.read_keys.iter() {
                 copies.push((name.clone(), copy.clone()));
             }
@@ -354,17 +353,14 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
     for (
         host,
         SealedCopy {
-            copy,
-            associated_data,
+            sealed,
+            associated_data: [source, destination],
         },
     ) in &copies
     {
-        let [source, destination] = associated_data.as_slice() else {
-            panic!("expected two parts of associated data, found {associated_data:?}");
-        };
         let seed = cluster.child(host);
         let opened = seed
-            .open(&[source.as_bytes(), destination.as_bytes()], copy)
+            .open(&[source.as_bytes(), destination.as_bytes()], sealed)
             .expect("its own copy opens");
         let expected = INTAKES
             .iter()
@@ -381,7 +377,7 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
             if &other != host {
                 let refused = cluster
                     .child(&other)
-                    .open(&[source.as_bytes(), destination.as_bytes()], copy);
+                    .open(&[source.as_bytes(), destination.as_bytes()], sealed);
                 assert!(refused.is_err(), "{source} opened for {other}");
             }
         }
@@ -391,7 +387,7 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
         ] {
             let refused = seed.open(
                 &[other_source.as_bytes(), other_destination.as_bytes()],
-                copy,
+                sealed,
             );
             assert!(
                 refused.is_err(),

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gix::ObjectId;
 use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
@@ -11,9 +11,9 @@ use nix::System;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::{Declared, Host};
+use crate::host::{Composition, Host};
 use crate::manifest::{Document, Manifest};
-use crate::placement::{self, SealedCopy};
+use crate::placement::{self, Placement, SealedCopy};
 use crate::remote::{Remote, Repositories};
 use crate::resolution::{LOCK, Lock, Nixpkgs, Resolved};
 use crate::role::{Builder, Log, Object, Role, Roles, Topology};
@@ -37,7 +37,7 @@ const SECRETS: &str = "secrets";
 ///
 /// let declaration = Declaration::open("infra/clusters/dev")?;
 /// for (name, host) in declaration.hosts() {
-///     println!("{name} ({}): {} files", host.system(), host.files().len());
+///     println!("{name} ({}): {} files", host.system(), host.composition().files.len());
 /// }
 /// # Ok::<(), lock::Error>(())
 /// ```
@@ -85,23 +85,46 @@ impl Declaration {
                 Error::coverage(format!("cluster.lock resolves no id for host `{host}`"))
             })?;
             let services = services(&document, host, resolved.services)?;
-            let copy = |source: &str| read_copy(&secrets, host, source);
-            let files = placement::placements(host, declared, &selections)?
+            let placements = placement::placements(host, declared, &selections)?;
+            let copies = copies(&document, host, &placements)
                 .into_iter()
-                .map(|placement| placement.file(copy))
-                .collect::<Result<_>>()?;
-            let roles = roles(&document, &services, &systems, copy)?;
-            let (modules, packages) = composition(declared, &selections);
+                .map(|(source, data)| {
+                    let sealed = read_copy(&secrets, host, source)?;
+                    let associated_data = data.map(str::to_owned);
+                    Ok((
+                        source,
+                        SealedCopy {
+                            sealed,
+                            associated_data,
+                        },
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            let mut composition = Composition {
+                users: declared.users.iter().map(ToString::to_string).collect(),
+                files: placements
+                    .iter()
+                    .map(|placement| placement.file(&copies))
+                    .collect(),
+                roles: roles(&document, &services, &systems, &copies),
+                ..Composition::default()
+            };
+            for selected in declared.selected() {
+                let selection = &selections[&(selected.root, selected.name.clone())];
+                composition
+                    .modules
+                    .extend(selection.modules.iter().cloned());
+                composition
+                    .packages
+                    .extend(selection.packages.iter().cloned());
+            }
             hosts.insert(
                 host.clone(),
                 Host {
                     declared: declared.clone(),
                     id: resolved.id,
                     services,
-                    modules,
-                    packages,
-                    files,
-                    roles,
+                    composition,
                 },
             );
         }
@@ -277,38 +300,21 @@ impl Manifest {
         let hosts = &self.document.nixos.hosts;
 
         let secrets = self.dir.join(SECRETS);
-        let mut plaintexts: BTreeMap<&str, Zeroizing<Vec<u8>>> = Repositories::read_keys(root)
+        let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = Repositories::read_keys(root)
             .iter()
-            .map(|(name, key)| (name, key.to_bytes()))
+            .map(|(name, key)| (name.to_owned(), key.to_bytes()))
             .collect();
-        let mut copies = Vec::new();
+        let mut sealed = Vec::new();
         for (host, declared) in hosts {
             let seed = cluster.child(host);
-            let mut sealed = BTreeSet::new();
-            for placement in placement::placements(host, declared, &selections)? {
-                let Some(data) = placement.associated_data() else {
-                    continue;
-                };
-                if !sealed.insert(placement.source) {
-                    continue;
+            let placements = placement::placements(host, declared, &selections)?;
+            for (source, data) in copies(&self.document, host, &placements) {
+                if !plaintexts.contains_key(source) {
+                    let opened = open_intake(root, &self.repository, source)?;
+                    plaintexts.insert(source.to_owned(), opened);
                 }
-                if !plaintexts.contains_key(placement.source) {
-                    let opened = open_intake(root, &self.repository, placement.source)?;
-                    plaintexts.insert(placement.source, opened);
-                }
-                let copy = seed.seal(&data.map(str::as_bytes), &plaintexts[placement.source]);
-                copies.push((secrets.join(host.as_str()).join(placement.source), copy));
-            }
-            if self
-                .document
-                .roles
-                .held(host)
-                .any(|role| role == Role::Builder)
-            {
-                for (name, _) in self.document.repositories.iter() {
-                    let copy = seed.seal(&[name.as_bytes(), name.as_bytes()], &plaintexts[name]);
-                    copies.push((secrets.join(host.as_str()).join(name), copy));
-                }
+                let copy = seed.seal(&data.map(str::as_bytes), &plaintexts[source]);
+                sealed.push((copy_path(&secrets, host, source), copy));
             }
         }
         let lock = Lock {
@@ -334,7 +340,7 @@ impl Manifest {
         if secrets.exists() {
             fs_err::remove_dir_all(&secrets)?;
         }
-        for (path, copy) in copies {
+        for (path, copy) in sealed {
             if let Some(parent) = path.parent() {
                 fs_err::create_dir_all(parent)?;
             }
@@ -372,59 +378,76 @@ fn services(
     Ok(held)
 }
 
+/// Returns each copy sealed for `host`, by source, with the associated data it is sealed with:
+/// each sealed source its placements name, and each repository's read key when it holds the
+/// builder, whose associated data is the repository's name twice.
+fn copies<'a>(
+    document: &'a Document,
+    host: &Name,
+    placements: &'a [Placement<'a>],
+) -> BTreeMap<&'a str, [&'a str; 2]> {
+    let mut copies: BTreeMap<_, _> = placements
+        .iter()
+        .filter_map(|placement| Some((placement.source, placement.associated_data()?)))
+        .collect();
+    if document.roles.held(host).any(|role| role == Role::Builder) {
+        copies.extend(
+            document
+                .repositories
+                .iter()
+                .map(|(name, _)| (name, [name, name])),
+        );
+    }
+    copies
+}
+
 /// Returns the roles a host holds by `services`, each with the settings `cluster.toml` declares,
-/// and a builder's read keys as `copy` reads them.
+/// and a builder's read keys from `copies`.
 fn roles(
     document: &Document,
     services: &BTreeMap<Role, Id<identity::Service>>,
     systems: &BTreeSet<System>,
-    copy: impl Fn(&str) -> Result<Sealed>,
-) -> Result<Roles> {
-    let holds = |role| services.contains_key(&role);
-    let builder = match &document.roles.builder {
-        Some(builder) if holds(Role::Builder) => Some(Builder {
-            jobs: builder.jobs,
-            cores: builder.cores,
-            systems: systems.clone(),
-            repositories: document.repositories.clone(),
-            read_keys: document.repositories.try_map(|name, _| {
-                Ok::<_, Error>(SealedCopy {
-                    copy: copy(name)?,
-                    associated_data: vec![name.to_owned(), name.to_owned()],
-                })
-            })?,
-        }),
-        _ => None,
-    };
-    Ok(Roles {
-        log: holds(Role::Log).then_some(Log {}),
+    copies: &BTreeMap<&str, SealedCopy>,
+) -> Roles {
+    let held = |role| services.contains_key(&role);
+    Roles {
+        log: document
+            .roles
+            .log
+            .as_ref()
+            .filter(|_| held(Role::Log))
+            .map(|_| Log {}),
         object: document
             .roles
             .object
             .as_ref()
-            .filter(|_| holds(Role::Object))
+            .filter(|_| held(Role::Object))
             .map(|object| Object {
                 grace_days: object.grace_days,
             }),
-        builder,
-    })
+        builder: document
+            .roles
+            .builder
+            .as_ref()
+            .filter(|_| held(Role::Builder))
+            .map(|builder| Builder {
+                jobs: builder.jobs,
+                cores: builder.cores,
+                systems: systems.clone(),
+                repositories: document.repositories.clone(),
+                read_keys: document.repositories.map(|name, _| copies[name].clone()),
+            }),
+    }
 }
 
-/// Returns the modules and packages a host's selections name.
-fn composition(declared: &Declared, selections: &Selections) -> (Vec<String>, BTreeSet<String>) {
-    let mut modules = Vec::new();
-    let mut packages = BTreeSet::new();
-    for selected in declared.selected() {
-        let selection = &selections[&(selected.root, selected.name.clone())];
-        modules.extend(selection.modules.iter().cloned());
-        packages.extend(selection.packages.iter().cloned());
-    }
-    (modules, packages)
+/// Returns where `host`'s copy of `source` sits below `secrets`.
+fn copy_path(secrets: &Path, host: &Name, source: &str) -> PathBuf {
+    secrets.join(host.as_str()).join(source)
 }
 
 /// Reads `host`'s sealed copy of `source` below `secrets`.
 fn read_copy(secrets: &Path, host: &Name, source: &str) -> Result<Sealed> {
-    let path = secrets.join(host.as_str()).join(source);
+    let path = copy_path(secrets, host, source);
     let bytes = fs_err::read(&path).map_err(|_| {
         Error::coverage(format!(
             "expected a sealed copy of `{source}` for `{host}` at {}, found none",

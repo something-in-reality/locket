@@ -1,5 +1,5 @@
-//! Export: a commit's tree written to a directory as its objects hold it, with no filter applied,
-//! which is the tree nix's own git fetch reads.
+//! Export: a commit's tree written to a directory byte for byte as its blobs hold it, which is the
+//! tree nix's own git fetch reads.
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;

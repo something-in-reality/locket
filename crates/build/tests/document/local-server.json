@@ -1,13 +1,7 @@
 {
   "host": "local-server",
   "system": "x86_64-linux",
-  "nixpkgs": {
-    "type": "github",
-    "owner": "NixOS",
-    "repo": "nixpkgs",
-    "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
-    "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
-  },
+  "nixpkgs": "github:NixOS/nixpkgs/e4bae1bd10c9c57b2cf517953ab70060a828ee6f?narHash=sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
   "modules": [
     "features/base/firewall.nix",
     "features/base/openssh.nix",
@@ -37,13 +31,12 @@
           "mode": "0755"
         }
       ],
-      "sealed": {
-        "copy": "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg=",
+      "copy": {
+        "sealed": "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg=",
         "associated-data": [
           "settings/tuning/root/var/lib/secrets/token.secret",
           "/var/lib/secrets/token"
-        ],
-        "mode": "0600"
+        ]
       }
     }
   ],
@@ -70,14 +63,14 @@
       },
       "read-keys": {
         "infra": {
-          "copy": "ADHa6yk/+iM3tpY5EBoossI9P7b+ZMDkWK0vNTQak9IvaCse+5QMsYVcOPrqirTGKoxG",
+          "sealed": "ADHa6yk/+iM3tpY5EBoossI9P7b+ZMDkWK0vNTQak9IvaCse+5QMsYVcOPrqirTGKoxG",
           "associated-data": [
             "infra",
             "infra"
           ]
         },
         "belmont": {
-          "copy": "ADEXJt38dfgaBT4rJTCk0x23EXPhUUFnvyGlz0wzBe6eFEUNF4Zi4W5NDzFZFumP+rMv",
+          "sealed": "ADEXJt38dfgaBT4rJTCk0x23EXPhUUFnvyGlz0wzBe6eFEUNF4Zi4W5NDzFZFumP+rMv",
           "associated-data": [
             "belmont",
             "belmont"

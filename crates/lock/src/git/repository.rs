@@ -279,9 +279,8 @@ impl Repository {
         }
     }
 
-    /// Writes the tree of `commit` into `dir`, created when absent, as its objects hold it: no
-    /// filter or attribute applies, so the directory is the tree nix's own git fetch of the commit
-    /// reads.
+    /// Writes the tree of `commit` into `dir`, created when absent, byte for byte as its blobs
+    /// hold it: the tree nix's own git fetch of the commit reads.
     ///
     /// # Errors
     ///

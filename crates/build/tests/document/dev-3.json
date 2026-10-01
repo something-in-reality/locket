@@ -1,13 +1,7 @@
 {
   "host": "dev-3",
   "system": "aarch64-linux",
-  "nixpkgs": {
-    "type": "github",
-    "owner": "NixOS",
-    "repo": "nixpkgs",
-    "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
-    "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
-  },
+  "nixpkgs": "github:NixOS/nixpkgs/e4bae1bd10c9c57b2cf517953ab70060a828ee6f?narHash=sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
   "modules": [
     "features/base/firewall.nix",
     "features/base/openssh.nix",
@@ -52,13 +46,12 @@
           "mode": "0755"
         }
       ],
-      "sealed": {
-        "copy": "ACdDTfVXjCgMJT8nGCpQvwuqHaZfWU2m/g857yb0d8OyfcDXIe59uUw=",
+      "copy": {
+        "sealed": "ACdDTfVXjCgMJT8nGCpQvwuqHaZfWU2m/g857yb0d8OyfcDXIe59uUw=",
         "associated-data": [
           "settings/tuning/root/var/lib/secrets/token.secret",
           "/var/lib/secrets/token"
-        ],
-        "mode": "0600"
+        ]
       }
     },
     {
@@ -91,13 +84,12 @@
           "mode": "0700"
         }
       ],
-      "sealed": {
-        "copy": "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ==",
+      "copy": {
+        "sealed": "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ==",
         "associated-data": [
           "users/dyl/home/.config/git/credentials.secret",
           "~/.config/git/credentials"
-        ],
-        "mode": "0600"
+        ]
       }
     }
   ],

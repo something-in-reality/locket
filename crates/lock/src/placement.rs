@@ -18,9 +18,6 @@ const OWNED: &str = "0700";
 /// The mode a directory on the way to an absolute path is created with.
 const SYSTEM: &str = "0755";
 
-/// The mode a sealed file's plaintext lands at.
-const SEALED: &str = "0600";
-
 /// The group a user's files belong to.
 const USERS: &str = "users";
 
@@ -56,14 +53,8 @@ pub struct Directory {
 pub enum Content {
     /// A file of the repository, by its repository-relative path, placed as it is.
     Source(String),
-    /// A copy sealed for the host, and the mode, in octal, its plaintext lands at.
-    Sealed {
-        /// The copy.
-        #[serde(flatten)]
-        copy: SealedCopy,
-        /// The plaintext's mode.
-        mode: String,
-    },
+    /// The copy of a sealed source sealed for the host, which the host opens.
+    Copy(SealedCopy),
 }
 
 /// A copy sealed for one host, and the associated data that opens it under the host's seed.
@@ -71,9 +62,9 @@ pub enum Content {
 #[serde(rename_all = "kebab-case")]
 pub struct SealedCopy {
     /// The sealed bytes.
-    pub copy: Sealed,
-    /// The associated data, one part per entry.
-    pub associated_data: Vec<String>,
+    pub sealed: Sealed,
+    /// The associated data: the source, then the destination.
+    pub associated_data: [String; 2],
 }
 
 /// A file a host places before its content is read: what authoring seals and opening reads.
@@ -100,25 +91,19 @@ impl Placement<'_> {
             .map(|destination| [self.source, destination])
     }
 
-    /// Returns the file, holding `copy` when its source is sealed.
-    pub(crate) fn file(self, copy: impl FnOnce(&str) -> Result<Sealed>) -> Result<File> {
-        let content = match self.associated_data() {
-            Some(data) => Content::Sealed {
-                copy: SealedCopy {
-                    copy: copy(self.source)?,
-                    associated_data: data.map(str::to_owned).to_vec(),
-                },
-                mode: SEALED.to_owned(),
-            },
+    /// Returns the file, holding its copy from `copies` when its source is sealed.
+    pub(crate) fn file(&self, copies: &BTreeMap<&str, SealedCopy>) -> File {
+        let content = match self.sealed {
+            Some(_) => Content::Copy(copies[self.source].clone()),
             None => Content::Source(self.source.to_owned()),
         };
-        Ok(File {
-            destination: self.destination,
+        File {
+            destination: self.destination.clone(),
             owner: self.owner.to_owned(),
             group: self.group.to_owned(),
-            directories: self.directories,
+            directories: self.directories.clone(),
             content,
-        })
+        }
     }
 }
 

@@ -95,8 +95,7 @@ impl Declared {
     }
 }
 
-/// A host of the cluster: its declaration, its ids, and what it composes: the modules and packages
-/// its selections name, the files they place, and the roles it holds with their settings.
+/// A host of the cluster: its declaration, its ids, and its [`Composition`].
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,10 +103,23 @@ pub struct Host {
     pub(crate) declared: Declared,
     pub(crate) id: Id<identity::Host>,
     pub(crate) services: BTreeMap<Role, Id<Service>>,
-    pub(crate) modules: Vec<String>,
-    pub(crate) packages: BTreeSet<String>,
-    pub(crate) files: Vec<File>,
-    pub(crate) roles: Roles,
+    pub(crate) composition: Composition,
+}
+
+/// What a host composes: the modules and packages its selections name, the users it carries, the
+/// files its selections place, and the roles it holds with their settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Composition {
+    /// The `.nix` fragments, repository-relative, in placement order.
+    pub modules: Vec<String>,
+    /// The packages its `features/` selections name, each an attribute of nixpkgs.
+    pub packages: BTreeSet<String>,
+    /// The users it carries.
+    pub users: Vec<String>,
+    /// The files its selections place, in placement order.
+    pub files: Vec<File>,
+    /// The roles it holds.
+    pub roles: Roles,
 }
 
 impl Host {
@@ -134,33 +146,10 @@ impl Host {
         self.services.iter().map(|(role, id)| (*role, *id))
     }
 
-    /// Returns the `.nix` fragments its selections name, repository-relative, in placement order.
+    /// Returns what the host composes.
     #[must_use]
-    pub fn modules(&self) -> &[String] {
-        &self.modules
-    }
-
-    /// Returns the packages its `features/` selections name, each an attribute of nixpkgs.
-    #[must_use]
-    pub fn packages(&self) -> &BTreeSet<String> {
-        &self.packages
-    }
-
-    /// Returns the files its selections place, in placement order.
-    #[must_use]
-    pub fn files(&self) -> &[File] {
-        &self.files
-    }
-
-    /// Returns the users it carries.
-    pub fn users(&self) -> impl Iterator<Item = &str> {
-        self.declared.users.iter().map(UserName::as_str)
-    }
-
-    /// Returns the roles it holds, with their settings.
-    #[must_use]
-    pub fn roles(&self) -> &Roles {
-        &self.roles
+    pub fn composition(&self) -> &Composition {
+        &self.composition
     }
 }
 
