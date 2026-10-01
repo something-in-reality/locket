@@ -3,8 +3,9 @@
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] an operator writes, and
 //! `clusters/<name>/cluster.lock`, the [`Lock`] of its resolutions: the belmont revision, the
 //! nixpkgs pin, and the ids of the cluster, its hosts and their services. [`Declaration::open`]
-//! reads both and holds them to each other, and everything else is derived from the result: each
-//! host's [`Input`], its credential, the [`Topology`].
+//! reads both, holds them to each other, and resolves every [`Host`]: the modules and packages its
+//! selections name, the [`File`]s they place, and the [`Roles`] it holds. The [`Topology`] and
+//! each host's credential derive from the result.
 //!
 //! Authoring is a seed moment. [`Repository::secret`] seals a plaintext under the root as an
 //! intake file; [`Manifest::lock`] opens each intake and seals one copy per receiving host,
@@ -13,8 +14,9 @@
 //! the root in git's SSH signature format, and [`Repository::push`] pushes it over SSH.
 //!
 //! The builder fetches with a read key ([`Repository::fetch`]) and accepts a head only if the root
-//! signed it and it descends from the revision last deployed ([`Repository::verify`]). russh
-//! carries git's protocol for gix in process, with keys held in memory.
+//! signed it and it descends from the revision last deployed ([`Repository::verify`]), then
+//! writes the commit's tree to a directory ([`Repository::export`]). russh carries git's protocol
+//! for gix in process, with keys held in memory.
 //!
 //! # Examples
 //!
@@ -48,8 +50,8 @@ mod declaration;
 mod error;
 mod git;
 mod host;
-mod input;
 mod manifest;
+mod placement;
 mod remote;
 mod resolution;
 mod role;
@@ -60,8 +62,8 @@ pub use error::{Error, Result};
 pub use git::{Repository, Revision};
 pub use gix::ObjectId;
 pub use host::{Host, Location, Provider};
-pub use input::{Fetch, Input, Topology};
 pub use manifest::Manifest;
+pub use placement::{Content, Directory, File, SealedCopy};
 pub use remote::{Remote, Repositories};
 pub use resolution::{Lock, Nixpkgs};
-pub use role::Role;
+pub use role::{Builder, Log, Object, Role, Roles, Topology};

@@ -194,16 +194,9 @@ impl Nixpkgs {
     pub async fn resolve(branch: &str) -> Result<Self> {
         let flake = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"));
         let prefetched = nix::prefetch(&flake).await?;
-        let revision = prefetched
-            .revision
-            .as_deref()
-            .and_then(object_id::parse)
-            .ok_or_else(|| {
-                Error::value(
-                    "the revision nix locks the branch to",
-                    prefetched.revision.clone().unwrap_or_default(),
-                )
-            })?;
+        let locked = prefetched.revision.unwrap_or_default();
+        let revision = object_id::parse(&locked)
+            .ok_or_else(|| Error::value("the revision nix locks the branch to", locked))?;
         Ok(Nixpkgs {
             branch: branch.to_owned(),
             revision,

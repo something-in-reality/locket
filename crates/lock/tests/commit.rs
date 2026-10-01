@@ -1,11 +1,13 @@
 //! Commit assembly against stock git: `tests/commit/signed.toml` holds the commit git and
 //! ssh-keygen made of `tests/commit/tree/` under the known-answer root's key, once, offline, and
 //! `Repository::commit` reproduces it byte for byte. What belmont publishes is what stock git
-//! writes and verifies.
+//! writes and verifies, and `Repository::export` writes the commit's tree as nix's own git fetch
+//! reads it.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use identity::{Root, Seed};
 use lock::{ObjectId, Repository};
@@ -13,6 +15,11 @@ use serde::Deserialize;
 
 /// The known-answer root: the bytes 0 to 31.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+/// The NAR hash of the fixture commit's tree as nix's git fetch reads it, from Nix 2.34.8's
+/// `(builtins.fetchTree { type = "git"; url = "file://…"; rev = "0cbbf42…"; }).narHash`, which
+/// lands at `/nix/store/1xyp8fzvx6zbyy7q1ga1qczrmhjq7y1i-source`.
+const NAR_HASH: &str = "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=";
 
 /// The fixture git produced.
 #[derive(Deserialize)]
@@ -91,8 +98,19 @@ fn commit_is_byte_for_byte_what_git_writes() {
         signed.object
     );
     assert_eq!(id, signed.commit.parse::<ObjectId>().expect("an object id"));
-    Repository::discover(dir.path())
-        .expect("the repository")
+    let repository = Repository::discover(dir.path()).expect("the repository");
+    repository
         .verify(id, root.id(), None)
         .expect("the commit verifies");
+
+    let tree = tempfile::tempdir().expect("a directory");
+    repository
+        .export(id, tree.path())
+        .expect("the commit's tree");
+    let hashed = Command::new("nix")
+        .args(["hash", "path"])
+        .arg(tree.path())
+        .output()
+        .expect("nix runs");
+    assert_eq!(String::from_utf8_lossy(&hashed.stdout).trim(), NAR_HASH);
 }

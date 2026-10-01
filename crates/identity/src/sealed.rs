@@ -6,7 +6,9 @@ use std::fmt;
 
 use aes_siv::KeyInit;
 use aes_siv::siv::Aes256Siv;
-use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
 use crate::encoding::{self, Format};
@@ -17,7 +19,7 @@ use crate::error::{Error, Result};
 /// [`Seed::seal`](crate::Seed::seal) returns one, and [`Seed::open`](crate::Seed::open)
 /// authenticates and decrypts it. [`Sealed::to_bytes`] writes the persisted form and
 /// `TryFrom<&[u8]>` reads it back. One seed, one list of associated data parts and one plaintext
-/// seal to one value.
+/// seal to one value. Serde writes the persisted form in standard base64.
 ///
 /// # Examples
 ///
@@ -86,6 +88,24 @@ impl TryFrom<&[u8]> for Sealed {
     /// decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {
         encoding::decode(bytes).map(Sealed)
+    }
+}
+
+impl Serialize for Sealed {
+    /// Writes the persisted form in standard base64.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(self.to_bytes()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Sealed {
+    /// Reads the persisted form in standard base64.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
+        let bytes = STANDARD
+            .decode(text.as_bytes())
+            .map_err(serde::de::Error::custom)?;
+        Sealed::try_from(bytes.as_slice()).map_err(serde::de::Error::custom)
     }
 }
 

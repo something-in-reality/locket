@@ -3,6 +3,7 @@
 //! once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,9 @@ impl Tree {
         }
     }
 }
+
+/// Every selection a cluster's hosts name, walked once, by root and name.
+pub(crate) type Selections = BTreeMap<(Root, RootName), Selection>;
 
 /// One selection of one root, walked: the modules nix imports, the packages it resolves by name,
 /// and the files it places.
