@@ -1,6 +1,6 @@
 # Every belmont host's filesystems. The root is tmpfs, so each boot starts it empty. The disk holds
-# two partitions, found by label: the ESP, mounted at /boot, and the pool, which holds what persists
-# at the path it persists for: /nix, /var and /etc/machine-id.
+# two partitions, found by label: the ESP, mounted at /boot, and the pool, mounted at /pool, which
+# holds what persists. /nix, /var and /etc/machine-id bind from the same paths under /pool.
 #
 # The disk is image.nix's image, written to a disk of any size. On each boot the initrd's
 # systemd-repart grows the pool into the space after it, and the pool's filesystem grows to its

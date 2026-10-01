@@ -1,7 +1,6 @@
 # How every belmont host boots: UEFI firmware loads systemd-boot from the ESP's fallback path, and
-# systemd-boot the newest of the system's NixOS generations from the ESP at /boot. Each switch
-# installs its generation there. The firmware's boot entries stay untouched, so the disk alone
-# decides what boots.
+# systemd-boot loads the NixOS generation the last switch installed on the ESP, mounted at /boot.
+# The disk alone decides what boots, so the firmware's variables stay as the platform set them.
 {
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
