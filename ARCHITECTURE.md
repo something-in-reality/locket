@@ -122,7 +122,8 @@ This document is the design. Crates are built to it cycle by cycle.
   ESP. `build` owns every transformation of a raw image, GCE's `disk.raw` tarball included; the
   provisioner and the CLI only upload and write images.
 - `filesystem.nix` declares a tmpfs root, the ESP at `/boot`, and the pool, which the initrd's
-  systemd-repart grows on first boot. `/nix`, `/var` and `/etc/machine-id` come from the pool.
+  systemd-repart grows to fill its disk at each boot. `/nix`, `/var` and `/etc/machine-id` come
+  from the pool.
 - A host boots the generic image for its architecture plus its credential, then converges. A
   host's own image (`belmont build --with-closure`) boots one of the first hosts into its own
   system. Another architecture builds through emulation, which runs the native derivations, so
