@@ -7,12 +7,17 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+fatfs.workspace = true
+flate2.workspace = true
+fs-err.workspace = true
+fscommon.workspace = true
+gpt.workspace = true
 identity.workspace = true
 lock.workspace = true
 nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 # The directory a tree is exported to, and the file the document travels in.
 tempfile.workspace = true
 thiserror.workspace = true
-
