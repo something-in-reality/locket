@@ -1,9 +1,9 @@
 # lib.compose: a host's NixOS system from its document and infra's tree.
 #
-# The document is build::Document, resolved by Rust: each field routes onto NixOS as it is given.
+# The document is build::Document, resolved by Rust: each field sets its NixOS option as given.
 # The system builds from the document's nixpkgs pin, with belmont's packages from the same package
 # set. Infra is read one file at a time, so the system changes only with the files its document
-# names, and no revision metadata is read.
+# names, and its inputs are the document and the two trees' contents.
 { self }:
 document: infra:
 let
@@ -19,29 +19,30 @@ let
       name = "source";
     };
 
-  # The module at `path` of infra. A fragment states its class halves, `system.` for every OS and
-  # `nixos.` for Linux, and both are imported; any other key is refused by name.
+  # The module at `path` of infra. A fragment holds two modules, `system` for every OS and `nixos`
+  # for NixOS hosts, and both are imported; any other key is refused by name.
   module =
     path:
     let
       fragment = import (source path);
-      unclassed = lib.subtractLists [ "system" "nixos" ] (lib.attrNames fragment);
+      others = lib.subtractLists [ "system" "nixos" ] (lib.attrNames fragment);
     in
-    if unclassed != [ ] then
-      throw "infra's `${path}` states ${lib.concatStringsSep ", " unclassed} beside its class halves `system` and `nixos`"
+    if others != [ ] then
+      throw "infra's `${path}` states ${lib.concatStringsSep ", " others} beside its modules `system` and `nixos`"
     else
       {
+        _file = path;
         imports = [
           (fragment.system or { })
           (fragment.nixos or { })
         ];
       };
 
-  # The files placed from infra as they are; a sealed file is the daemon's to open.
+  # The files placed from infra as they are; the daemon places each sealed copy.
   placed = builtins.filter (file: file ? source) document.files;
 
-  # The document's fields, routed onto NixOS.
-  routed =
+  # The document's fields as NixOS options.
+  options =
     { pkgs, ... }:
     {
       nixpkgs.hostPlatform = document.system;
@@ -52,14 +53,27 @@ let
       });
       environment.systemPackages = map (name: pkgs.${name}) document.packages;
       # Each directory on the way to a file, owned as the file is, then the file, linked into the
-      # store.
-      systemd.tmpfiles.rules =
-        lib.unique (
-          lib.concatMap (
-            file: map (dir: "d ${dir.path} ${dir.mode} ${file.owner} ${file.group} -") file.directories
-          ) placed
-        )
-        ++ map (file: "L+ ${file.destination} - - - - ${source file.source}") placed;
+      # store. One directory stated twice must state one mode and owner.
+      systemd.tmpfiles.settings.belmont = lib.mkMerge (
+        map (
+          file:
+          lib.listToAttrs (
+            map (
+              directory:
+              lib.nameValuePair directory.path {
+                d = {
+                  inherit (directory) mode;
+                  user = file.owner;
+                  inherit (file) group;
+                };
+              }
+            ) file.directories
+          )
+          // {
+            ${file.destination}."L+".argument = "${source file.source}";
+          }
+        ) placed
+      );
       # The whole document, which the system's services read: the topology, the roles and the
       # sealed copies.
       environment.etc."belmont/document.json".text = builtins.toJSON document;
@@ -70,7 +84,7 @@ import "${nixpkgs}/nixos/lib/eval-config.nix" {
   modules = [
     ./boot.nix
     ./filesystem.nix
-    routed
+    options
   ]
   ++ map module document.modules;
 }

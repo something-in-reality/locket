@@ -1,4 +1,4 @@
-# build's flake face: `lib.compose`, which every build evaluates from the tree of the belmont
+# build's flake outputs: `lib.compose`, which every build evaluates from the tree of the belmont
 # revision a cluster's lock pins.
 { self, ... }:
 {

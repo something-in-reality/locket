@@ -101,7 +101,11 @@ in
   # belmont's host packages built from the package set this overlay extends: a host's system
   # carries them from its own nixpkgs pin.
   config.flake.overlays.default =
-    final: _: lib.mapAttrs (_: package: package (workspaceFor final)) hostPackages;
+    final: _:
+    let
+      workspace = workspaceFor final;
+    in
+    lib.mapAttrs (_: package: package workspace) hostPackages;
 
   config.perSystem =
     { config, system, ... }:

@@ -2,5 +2,5 @@
 # beside this file launches it by.
 { ... }:
 {
-  hostPackages.belmont-nixos = workspace: workspace.bin "belmont-nixos" "-p belmont-nixos";
+  hostPackages.belmont-nixos = { bin, ... }: bin "belmont-nixos" "-p belmont-nixos";
 }
