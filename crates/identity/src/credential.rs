@@ -20,8 +20,8 @@ use crate::seed::Seed;
 /// log and object services are until its first closure arrives.
 ///
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
-/// cluster's name and the host seed from the host's name. Image assembly writes
-/// [`Credential::to_bytes`] into the host's image, and the host reads it at every boot with
+/// cluster's name and the host seed from the host's name. `build::Image::stamp` writes
+/// [`Credential::to_bytes`] into the host's disk, and the host reads it at every boot with
 /// [`Credential::from_boot`].
 ///
 /// # Examples
@@ -92,7 +92,8 @@ impl Format for Persisted {
 }
 
 impl Credential {
-    /// The name systemd hands the credential under: [`Credential::from_boot`] reads
+    /// The credential's name: of its file at the root of a host's ESP, `/boot/belmont`, and of the
+    /// credential systemd hands a unit from it, which [`Credential::from_boot`] reads at
     /// `$CREDENTIALS_DIRECTORY/belmont`.
     pub const NAME: &'static str = "belmont";
 
