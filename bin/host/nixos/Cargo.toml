@@ -30,7 +30,6 @@ proc.workspace = true
 protocol.workspace = true
 # The unit's `WatchdogSec=`, fed from the converge loop.
 sd-notify.workspace = true
-secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

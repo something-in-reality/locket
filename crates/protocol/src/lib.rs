@@ -1,8 +1,8 @@
 //! The wire: every format two belmont programs must agree on, and the domain
-//! values those formats carry. The log's three messages, the credential a host
-//! boots with, the disk layout, the names and addresses a host's units spell,
-//! and the sealed placements a generation carries. One crate owns them all, so
-//! a second copy has nowhere to live.
+//! values those formats carry. The log's three messages, the disk layout, the
+//! names and addresses a host's units spell, and the sealed placements a
+//! generation carries. One crate owns them all, so a second copy has nowhere
+//! to live.
 //!
 //! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
 //! build time. Field numbers are never reused; the schema files state the
@@ -36,7 +36,6 @@
 //! # Ok::<(), protocol::Error>(())
 //! ```
 
-mod credential;
 mod error;
 mod hash;
 mod layout;
@@ -63,7 +62,6 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/belmont.v1.rs"));
 }
 
-pub use credential::{CREDENTIAL, Credential};
 pub use error::{Error, Report, Result};
 pub use hash::Hash;
 pub use layout::{Format, Label, Layout, Partition};

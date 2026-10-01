@@ -3,10 +3,7 @@
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=proto");
-    let descriptors = protox::compile(
-        ["belmont/v1/log.proto", "belmont/v1/credential.proto"],
-        ["proto"],
-    )?;
+    let descriptors = protox::compile(["belmont/v1/log.proto"], ["proto"])?;
     prost_build::Config::new()
         // `prost::Name` on every message: the content type on the log names
         // the message by its full `belmont.v1.…` name.

@@ -30,20 +30,24 @@ This document is the design. Crates are built to it cycle by cycle.
 ## Identity
 
 - Seeds form one hierarchy, `Seed<Root>` → `Seed<Cluster>` → `Seed<Host>` → `Seed<Service>`, each
-  a BLAKE3 derivation of its parent by name. Every seed has one endpoint id, the public half of its
-  ed25519 endpoint key. Every cluster derives from the root.
-- `belmont lock` computes every host's and every service's endpoint id and records them in the
-  lock.
+  a BLAKE3 derivation of its parent by name. Every seed has one id, `Id<L>`: the public half of its
+  ed25519 endpoint key, typed by level, so a host's id cannot stand where the cluster's belongs.
+  Every cluster derives from the root.
+- A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
+- `belmont lock` computes every host's and every service's id and records them in the lock.
 - At boot the daemon derives each service's endpoint key from the host seed, and systemd hands each
   unit only its own key through `LoadCredential=`. A service never holds a seed.
-- The CLI takes the root seed as `--seed <path>` and derives the cluster seed per invocation. The
-  operator's endpoint is the cluster's.
-- Sealing is `Seed::seal` and `Seed::open`: AES-SIV (RFC 5297) under a key derived from the seed.
-  Equal inputs seal to equal bytes. Associated data binds a sealed file to its source and
-  destination paths.
+- `belmont seed` creates the root seed file (mode 0600, never overwriting). The CLI takes it as
+  `--seed <path>` and derives the cluster seed per invocation. The operator's endpoint is the
+  cluster's.
+- Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key derived from the
+  seed. Equal inputs seal to equal bytes. Associated data is a list of parts, each an RFC 5297
+  header, which binds a sealed file to its source and destination paths. A sealed blob is a
+  `Sealed` value, parsed where the file is read.
 - The credential is a postcard enum, `Credential::V1 { .. }`: the host seed, the cluster and host
-  names, the cluster endpoint id, and the bootstrap topology (the log and object hosts). It sits on
-  the host's ESP as a systemd credential under the null key.
+  names, the cluster's id, and the bootstrap topology (the log and object services' ids). It sits
+  on the host's ESP as a systemd credential under the null key. Every persisted format refuses an
+  unknown version by name.
 - Admission is membership. A host accepts connections only from the endpoint ids its closure names,
   plus the cluster endpoint. A host on the generic image accepts only the cluster endpoint.
 - iroh runs with n0's public relays and discovery.
@@ -154,9 +158,10 @@ pub struct Record<T> {
 
 ## CLI and operator
 
-- `belmont secret` seals a secret. `belmont lock` places sealed secrets, resolves, commits, signs
-  and pushes. `belmont build` builds images, including `--with-closure`. `belmont read <topic>
-  [--follow]` reads records and diagnostics. `belmont ssh <host>` opens a shell.
+- `belmont seed` creates the root seed file. `belmont secret` seals a secret. `belmont lock` places
+  sealed secrets, resolves, commits, signs and pushes. `belmont build` builds images, including
+  `--with-closure`. `belmont read <topic> [--follow]` reads records and diagnostics.
+  `belmont ssh <host>` opens a shell.
 - `ssh` is a Rust SSH server (russh) on every NixOS host behind an iroh ALPN, authenticated by the
   handshake and usable as a `ProxyCommand`. The cluster endpoint may log in as any user the lock
   places. A session is a byte stream between two endpoints; the log carries records, never
@@ -186,7 +191,7 @@ pub struct Record<T> {
 ## Code map
 
 ```
-crates/identity/     seeds, sealing, the credential
+crates/identity/     seeds and ids, sealing, the credential
 crates/lock/         declaration, tree walk, resolutions, secret placement; git inside
 crates/nix/          StorePath, PathInfo, narinfo; eval, build, realise, switch; subprocesses inside
 crates/build/        composition input, flake evaluation, images; nix/ exports lib.compose

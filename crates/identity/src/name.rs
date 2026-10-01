@@ -1,8 +1,8 @@
-//! The name a level is minted under. One grammar, because one mechanism
-//! mints every level: a DNS label. A host's name is its
-//! `networking.hostName`, and a cluster's and a host's both travel in the
-//! cloud image name, which every store spells as one.
+//! [`Name`]: the DNS label a seed derives its children under. A host's name is its
+//! `networking.hostName`, and cluster and host names appear in cloud resource names, which take
+//! the same grammar.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -10,20 +10,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// The longest a label may be: RFC 1035's ceiling, which GCE's resource
-/// names take verbatim.
+/// The longest label: RFC 1035's limit, which cloud resource names share.
 pub(crate) const MAX_LEN: usize = 63;
 
-/// A name in the hierarchy: a cluster's, a host's, and whatever level comes
-/// next.
+/// A DNS label: a lowercase letter, then lowercase letters, digits and dashes, ending on a letter
+/// or a digit, at most 63 characters.
 ///
-/// Parsed, never validated in passing, so a value that exists is a label.
+/// A `Name` holds the text it parsed from, byte for byte, and the derivation uses those bytes as
+/// key material. Deserializing parses, so a serialized value that breaks the grammar fails to decode.
+///
+/// # Examples
+///
+/// ```
+/// use identity::Name;
+///
+/// let name: Name = "dev-3".parse()?;
+/// assert_eq!(name.to_string(), "dev-3");
+/// assert!("Dev_3".parse::<Name>().is_err());
+/// # Ok::<(), identity::Error>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Name(String);
 
 impl Name {
-    /// Returns the name as the label it parsed from.
+    /// Returns the label.
     ///
     /// # Examples
     ///
@@ -43,49 +54,36 @@ impl Name {
 impl FromStr for Name {
     type Err = Error;
 
-    /// Parses a DNS label: a lowercase letter, then lowercase letters, digits
-    /// and dashes, ending on a letter or a digit.
+    /// Parses a DNS label.
     ///
     /// # Errors
     ///
-    /// [`Error::Name`] when the text is no label.
-    fn from_str(s: &str) -> Result<Self> {
-        let label = s.len() <= MAX_LEN
-            && s.starts_with(|c: char| c.is_ascii_lowercase())
-            && s.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && s.bytes()
+    /// [`Error::Name`] when the text breaks the grammar.
+    fn from_str(text: &str) -> Result<Self> {
+        let label = text.len() <= MAX_LEN
+            && text.starts_with(|c: char| c.is_ascii_lowercase())
+            && text.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && text
+                .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if label {
-            Ok(Name(s.to_owned()))
+            Ok(Name(text.to_owned()))
         } else {
             Err(Error::Name {
-                found: s.to_owned(),
+                found: text.to_owned(),
             })
         }
-    }
-}
-
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `pad`, not `write_str`, so width and alignment flags apply.
-        f.pad(&self.0)
-    }
-}
-
-// `Ord` orders as the inner `str`, so a `BTreeMap<Name, _>` can be indexed by
-// `&str` without allocating.
-impl std::borrow::Borrow<str> for Name {
-    fn borrow(&self) -> &str {
-        &self.0
     }
 }
 
 impl TryFrom<String> for Name {
     type Error = Error;
 
+    /// Parses a DNS label.
+    ///
     /// # Errors
     ///
-    /// [`Error::Name`] when the text is no label.
+    /// [`Error::Name`] when the text breaks the grammar.
     fn try_from(text: String) -> Result<Self> {
         text.parse()
     }
@@ -97,55 +95,80 @@ impl From<Name> for String {
     }
 }
 
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Name {
+    /// Writes the label; `pad` applies the formatter's width and alignment.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
+}
+
+/// Indexes a `BTreeMap<Name, _>` or `HashSet<Name>` by `&str`. `Eq`, `Ord` and `Hash` agree with
+/// `str`'s, as `Borrow` requires.
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+
     use super::*;
+    use crate::encoding;
+    use crate::fixture::LABEL;
 
-    #[test]
-    fn name_is_a_dns_label() {
-        for good in [
-            "dev",
-            "dev-3",
-            "local-server",
-            "a",
-            "a1",
-            &"a".repeat(MAX_LEN),
-        ] {
-            assert!(good.parse::<Name>().is_ok(), "{good}");
-        }
-        for bad in [
-            "",
-            "-dev",
-            "dev-",
-            "3dev",
-            "Dev",
-            "dev_3",
-            "dev.3",
-            &"a".repeat(MAX_LEN + 1),
-        ] {
-            assert!(bad.parse::<Name>().is_err(), "{bad}");
-        }
+    // Labels that break the grammar in one place: empty, a leading digit or dash, a trailing
+    // dash, a character outside the alphabet, or a length past `MAX_LEN`.
+    fn invalid() -> impl Strategy<Value = String> {
+        let outside = any::<char>().prop_filter("a character outside the alphabet", |c| {
+            !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        });
+        prop_oneof![
+            Just(String::new()),
+            (0..10u8, LABEL).prop_map(|(digit, label)| format!("{digit}{label}")),
+            LABEL.prop_map(|label| format!("-{label}")),
+            LABEL.prop_map(|label| format!("{label}-")),
+            (LABEL, any::<Index>(), outside).prop_map(|(mut label, at, c)| {
+                label.insert(at.index(label.len() + 1), c);
+                label
+            }),
+            (MAX_LEN + 1..=2 * MAX_LEN).prop_map(|len| "a".repeat(len)),
+        ]
     }
 
-    // A name is key material, so a normalising parse would move every identity
-    // under it.
-    #[test]
-    fn name_displays_as_it_parsed() {
-        let name: Name = "dev-3".parse().unwrap();
-        assert_eq!(name.to_string(), "dev-3");
-        assert_eq!(name.as_str(), "dev-3");
-    }
+    proptest! {
+        #[test]
+        fn label_parses_and_displays_as_written(text in LABEL) {
+            let name: Name = text.parse().expect("a DNS label");
+            prop_assert_eq!(name.as_str(), text.as_str());
+            prop_assert_eq!(name.to_string(), text);
+        }
 
-    #[test]
-    fn name_parses_from_json_and_refuses_the_rest() {
-        assert_eq!(
-            serde_json::from_str::<Name>("\"dev-3\"").unwrap(),
-            "dev-3".parse::<Name>().unwrap()
-        );
-        assert!(serde_json::from_str::<Name>("\"Dev\"").is_err());
-        assert_eq!(
-            serde_json::to_string(&"dev-3".parse::<Name>().unwrap()).unwrap(),
-            "\"dev-3\""
-        );
+        #[test]
+        fn invalid_label_is_refused(text in invalid()) {
+            let parsed = text.parse::<Name>();
+            prop_assert!(matches!(parsed, Err(Error::Name { .. })), "{text:?} parsed as {parsed:?}");
+        }
+
+        #[test]
+        fn name_decodes_as_it_encodes(text in LABEL) {
+            let name: Name = text.parse().expect("a DNS label");
+            let decoded: Name = postcard::from_bytes(&encoding::encode(&name)).expect("a name");
+            prop_assert_eq!(decoded, name);
+        }
+
+        // Deserializing parses: the encoding of an invalid label fails to decode as a name.
+        #[test]
+        fn invalid_label_fails_to_decode(text in invalid()) {
+            prop_assert!(postcard::from_bytes::<Name>(&encoding::encode(&text)).is_err());
+        }
     }
 }

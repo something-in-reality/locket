@@ -31,20 +31,11 @@ pub enum Error {
         /// The field the bytes came from.
         field: &'static str,
         /// What the key parse refused with.
-        source: identity::KeyParsingError,
+        source: iroh_base::KeyParsingError,
     },
     /// The bytes are not the message they were read as.
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
-    /// The credential did not read.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// A name the credential carries is no name.
-    #[error(transparent)]
-    Identity(#[from] identity::Error),
-    /// systemd handed this program no credentials directory.
-    #[error("expected $CREDENTIALS_DIRECTORY in the environment, found none")]
-    Boot,
 }
 
 impl Error {

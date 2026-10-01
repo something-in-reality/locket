@@ -9,9 +9,7 @@ workspace = true
 [dependencies]
 # The content address every message on the wire names a blob by.
 blake3.workspace = true
-# The path an `io::Error` drops, folded back in where the read happens.
-fs-err.workspace = true
-# `Hash` and `Rev` render as hex; the credential is read as bytes.
+# `Hash` and `Rev` render as hex.
 hex.workspace = true
 identity.workspace = true
 iroh-base.workspace = true
@@ -21,11 +19,7 @@ prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-zeroize.workspace = true
 
 [build-dependencies]
 prost-build = "0.14"
 protox.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
