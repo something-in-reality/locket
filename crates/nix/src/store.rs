@@ -1,6 +1,7 @@
 //! [`StorePath`]: a path in the nix store, its [`Digest`] and its name.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -141,6 +142,12 @@ impl FromStr for StorePath {
 impl fmt::Display for StorePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{STORE_DIR}/{}-{}", self.digest, self.name)
+    }
+}
+
+impl From<&StorePath> for PathBuf {
+    fn from(path: &StorePath) -> Self {
+        PathBuf::from(path.to_string())
     }
 }
 

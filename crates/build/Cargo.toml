@@ -5,3 +5,16 @@ edition.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+identity.workspace = true
+lock.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The directory a tree is exported to, and the file the document travels in.
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

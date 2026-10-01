@@ -1,0 +1,107 @@
+{
+  "host": "local-server",
+  "system": "x86_64-linux",
+  "nixpkgs": {
+    "type": "github",
+    "owner": "NixOS",
+    "repo": "nixpkgs",
+    "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+    "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+  },
+  "modules": [
+    "features/base/firewall.nix",
+    "features/base/openssh.nix",
+    "settings/tuning"
+  ],
+  "packages": [],
+  "users": [],
+  "files": [
+    {
+      "destination": "/etc/issue",
+      "owner": "root",
+      "group": "root",
+      "directories": [],
+      "source": "settings/tuning/root/etc/issue"
+    },
+    {
+      "destination": "/var/lib/secrets/token",
+      "owner": "root",
+      "group": "root",
+      "directories": [
+        {
+          "path": "/var/lib",
+          "mode": "0755"
+        },
+        {
+          "path": "/var/lib/secrets",
+          "mode": "0755"
+        }
+      ],
+      "sealed": {
+        "copy": "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg=",
+        "associated-data": [
+          "settings/tuning/root/var/lib/secrets/token.secret",
+          "/var/lib/secrets/token"
+        ],
+        "mode": "0600"
+      }
+    }
+  ],
+  "roles": {
+    "object": {
+      "grace-days": 30
+    },
+    "builder": {
+      "jobs": 2,
+      "cores": 4,
+      "systems": [
+        "x86_64-linux",
+        "aarch64-linux"
+      ],
+      "repositories": {
+        "infra": {
+          "url": "git@github.com:012-dev/infra.git",
+          "host-key": "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        },
+        "belmont": {
+          "url": "git@github.com:012-dev/belmont.git",
+          "host-key": "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        }
+      },
+      "read-keys": {
+        "infra": {
+          "copy": "ADHa6yk/+iM3tpY5EBoossI9P7b+ZMDkWK0vNTQak9IvaCse+5QMsYVcOPrqirTGKoxG",
+          "associated-data": [
+            "infra",
+            "infra"
+          ]
+        },
+        "belmont": {
+          "copy": "ADEXJt38dfgaBT4rJTCk0x23EXPhUUFnvyGlz0wzBe6eFEUNF4Zi4W5NDzFZFumP+rMv",
+          "associated-data": [
+            "belmont",
+            "belmont"
+          ]
+        }
+      }
+    }
+  },
+  "topology": {
+    "log": [
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
+    ],
+    "object": [
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+    ],
+    "builder": [
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+    ],
+    "members": [
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243",
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3",
+      "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+      "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+    ]
+  }
+}

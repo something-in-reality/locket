@@ -746,6 +746,16 @@ dependencies = [
 [[package]]
 name = "build"
 version = "0.29.0"
+dependencies = [
+ "identity",
+ "lock",
+ "nix 0.29.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "builder"
