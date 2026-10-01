@@ -84,6 +84,7 @@ import "${nixpkgs}/nixos/lib/eval-config.nix" {
   modules = [
     ./boot.nix
     ./filesystem.nix
+    ./image.nix
     options
   ]
   ++ map module document.modules;
