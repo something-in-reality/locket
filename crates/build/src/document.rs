@@ -58,7 +58,7 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// [`lock::Error::Declared`] when the cluster declares no such host.
+    /// [`Error::Lock`](crate::Error::Lock) when the cluster declares no such host.
     pub fn new(declaration: &Declaration, host: &Name) -> Result<Self> {
         let resolved = declaration.host(host)?;
         Ok(Document {

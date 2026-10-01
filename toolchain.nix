@@ -113,9 +113,8 @@ in
     {
       _module.args.pkgs = pkgs;
 
-      # The host packages built from the flake's own nixpkgs, and crane's dependency-only build:
-      # the store path a fresh worktree on the same Cargo.lock substitutes instead of recompiling
-      # every dependency.
+      # The host packages built from the flake's own nixpkgs, and crane's dependency-only build,
+      # which a fresh worktree on the same Cargo.lock substitutes.
       packages = lib.mapAttrs (_: package: package workspace) hostPackages // {
         deps = workspace.args.cargoArtifacts;
       };

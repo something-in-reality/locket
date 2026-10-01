@@ -163,10 +163,8 @@ impl AsRef<str> for Topic {
 /// [`parse`](Payload::parse) is the reading every fold takes, so the two
 /// directions of one wire have one spelling each.
 ///
-/// Sealed: the set of payloads is closed to extension from outside, so a
-/// topic has exactly one message type in the whole workspace. Sealing does not
-/// make `TOPIC` injective — two payloads could name one topic and compile —
-/// but the implementor set being closed is what lets one test settle it.
+/// Sealed: the set of payloads is closed to extension from outside, so one
+/// test over the closed set holds each topic to exactly one message type.
 pub trait Payload: Sized + sealed::Sealed {
     /// The topic that carries this message type.
     const TOPIC: Topic;

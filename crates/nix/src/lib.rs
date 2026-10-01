@@ -46,6 +46,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::command::{nix, run};
+
 pub use error::{Error, Result};
 pub use hash::NarHash;
 pub use store::{Digest, StorePath};
@@ -208,24 +210,14 @@ pub async fn add(dir: &Path) -> Result<Tree> {
         nar_hash: NarHash,
     }
 
-    let added = command::run([
-        "store".as_ref(),
-        "add".as_ref(),
-        "--mode".as_ref(),
-        "nar".as_ref(),
-        "--name".as_ref(),
-        "source".as_ref(),
-        dir.as_os_str(),
-    ])
+    let added = run(nix()
+        .args(["store", "add", "--mode", "nar", "--name", "source"])
+        .arg(dir))
     .await?;
     let path: StorePath = added.text().trim_end().parse()?;
-    let infos: BTreeMap<StorePath, Info> = command::run([
-        "path-info",
-        "--json",
-        "--json-format",
-        "1",
-        &path.to_string(),
-    ])
+    let infos: BTreeMap<StorePath, Info> = run(nix()
+        .args(["path-info", "--json", "--json-format", "1"])
+        .arg(path.to_string()))
     .await?
     .json()?;
     let nar_hash = infos
@@ -244,10 +236,11 @@ pub async fn add(dir: &Path) -> Result<Tree> {
 /// [`Error::Io`] and [`Error::Nix`] when nix fails, and [`Error::Json`] when it answers something
 /// else.
 pub async fn evaluate(expression: &Expression) -> Result<Derivation> {
-    let flags = ["build", "--dry-run", "--json"].map(OsString::from);
-    let [derivation]: [Derivation; 1] = command::run(flags.iter().chain(&expression.args))
-        .await?
-        .json()?;
+    let [derivation]: [Derivation; 1] = run(nix()
+        .args(["build", "--dry-run", "--json"])
+        .args(&expression.args))
+    .await?
+    .json()?;
     Ok(derivation)
 }
 
@@ -259,14 +252,10 @@ pub async fn evaluate(expression: &Expression) -> Result<Derivation> {
 /// [`Error::Io`] and [`Error::Nix`] when nix fails, and [`Error::Value`] when it prints something
 /// other than the store path.
 pub async fn build(derivation: &Derivation, root: &Path) -> Result<StorePath> {
-    let installable = format!("{}^out", derivation.path);
-    command::run([
-        "build".as_ref(),
-        "--print-out-paths".as_ref(),
-        "--out-link".as_ref(),
-        root.as_os_str(),
-        installable.as_ref(),
-    ])
+    run(nix()
+        .args(["build", "--print-out-paths", "--out-link"])
+        .arg(root)
+        .arg(format!("{}^out", derivation.path)))
     .await?
     .text()
     .trim_end()
@@ -281,12 +270,14 @@ pub async fn build(derivation: &Derivation, root: &Path) -> Result<StorePath> {
 /// [`Error::Io`] and [`Error::Nix`] when nix fails, including when `path` is not in the store, and
 /// [`Error::Value`] when it prints something other than store paths.
 pub async fn closure(path: &StorePath) -> Result<BTreeSet<StorePath>> {
-    command::run(["path-info", "--recursive", &path.to_string()])
-        .await?
-        .text()
-        .lines()
-        .map(str::parse)
-        .collect()
+    run(nix()
+        .args(["path-info", "--recursive"])
+        .arg(path.to_string()))
+    .await?
+    .text()
+    .lines()
+    .map(str::parse)
+    .collect()
 }
 
 /// Fetches `flake` into the store and returns the tree and the revision it locked to.
@@ -296,9 +287,11 @@ pub async fn closure(path: &StorePath) -> Result<BTreeSet<StorePath>> {
 /// [`Error::Io`] and [`Error::Nix`] when nix fails, and [`Error::Json`] when it answers something
 /// else.
 pub async fn prefetch(flake: &FlakeRef) -> Result<Prefetched> {
-    command::run(["flake", "prefetch", "--json", &flake.to_string()])
-        .await?
-        .json()
+    run(nix()
+        .args(["flake", "prefetch", "--json"])
+        .arg(flake.to_string()))
+    .await?
+    .json()
 }
 
 #[cfg(test)]

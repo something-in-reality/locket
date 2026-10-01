@@ -7,10 +7,11 @@ use std::path::Path;
 
 use gix::ObjectId;
 use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
+use nix::System;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::Host;
+use crate::host::{Declared, Host};
 use crate::manifest::{Document, Manifest};
 use crate::placement::{self, SealedCopy};
 use crate::remote::{Remote, Repositories};
@@ -72,7 +73,7 @@ impl Declaration {
         let selections = walk(&manifest)?;
         let secrets = manifest.dir.join(SECRETS);
         let Manifest { name, document, .. } = manifest;
-        let systems = document
+        let systems: BTreeSet<System> = document
             .nixos
             .hosts
             .values()
@@ -89,33 +90,7 @@ impl Declaration {
                 .into_iter()
                 .map(|placement| placement.file(copy))
                 .collect::<Result<_>>()?;
-            let holds = |role| services.contains_key(&role);
-            let roles = Roles {
-                log: holds(Role::Log).then_some(Log {}),
-                object: document
-                    .roles
-                    .object
-                    .as_ref()
-                    .filter(|_| holds(Role::Object))
-                    .map(|object| Object {
-                        grace_days: object.grace_days,
-                    }),
-                builder: match document.roles.builder.as_ref() {
-                    Some(builder) if holds(Role::Builder) => Some(Builder {
-                        jobs: builder.jobs,
-                        cores: builder.cores,
-                        systems: BTreeSet::clone(&systems),
-                        repositories: document.repositories.clone(),
-                        read_keys: document.repositories.try_map(|name, _| {
-                            Ok::<_, Error>(SealedCopy {
-                                copy: copy(name)?,
-                                associated_data: vec![name.to_owned(), name.to_owned()],
-                            })
-                        })?,
-                    }),
-                    _ => None,
-                },
-            };
+            let roles = roles(&document, &services, &systems, copy)?;
             let (modules, packages) = composition(declared, &selections);
             hosts.insert(
                 host.clone(),
@@ -397,11 +372,46 @@ fn services(
     Ok(held)
 }
 
+/// Returns the roles a host holds by `services`, each with the settings `cluster.toml` declares,
+/// and a builder's read keys as `copy` reads them.
+fn roles(
+    document: &Document,
+    services: &BTreeMap<Role, Id<identity::Service>>,
+    systems: &BTreeSet<System>,
+    copy: impl Fn(&str) -> Result<Sealed>,
+) -> Result<Roles> {
+    let holds = |role| services.contains_key(&role);
+    let builder = match &document.roles.builder {
+        Some(builder) if holds(Role::Builder) => Some(Builder {
+            jobs: builder.jobs,
+            cores: builder.cores,
+            systems: systems.clone(),
+            repositories: document.repositories.clone(),
+            read_keys: document.repositories.try_map(|name, _| {
+                Ok::<_, Error>(SealedCopy {
+                    copy: copy(name)?,
+                    associated_data: vec![name.to_owned(), name.to_owned()],
+                })
+            })?,
+        }),
+        _ => None,
+    };
+    Ok(Roles {
+        log: holds(Role::Log).then_some(Log {}),
+        object: document
+            .roles
+            .object
+            .as_ref()
+            .filter(|_| holds(Role::Object))
+            .map(|object| Object {
+                grace_days: object.grace_days,
+            }),
+        builder,
+    })
+}
+
 /// Returns the modules and packages a host's selections name.
-fn composition(
-    declared: &crate::host::Declared,
-    selections: &Selections,
-) -> (Vec<String>, BTreeSet<String>) {
+fn composition(declared: &Declared, selections: &Selections) -> (Vec<String>, BTreeSet<String>) {
     let mut modules = Vec::new();
     let mut packages = BTreeSet::new();
     for selected in declared.selected() {

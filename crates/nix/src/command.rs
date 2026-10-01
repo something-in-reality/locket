@@ -2,11 +2,11 @@
 //! followed onto `tracing` as it arrives.
 
 use std::borrow::Cow;
-use std::ffi::OsStr;
 use std::process::Stdio;
 
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt as _;
+use tokio::process::Command;
 
 use crate::error::{Error, Result};
 use crate::log::Log;
@@ -41,18 +41,19 @@ impl Printed {
     }
 }
 
-/// Runs `nix` with `args` and returns what it printed on standard output.
+/// Returns the `nix` command with the flags every run carries, ready for a verb's arguments.
+pub(crate) fn nix() -> Command {
+    let mut command = Command::new("nix");
+    command.args(FLAGS);
+    command
+}
+
+/// Runs `command`, following its log as it arrives, and returns what it printed on standard
+/// output.
 ///
 /// The child is killed when the returned future is dropped.
-pub(crate) async fn run<I, S>(args: I) -> Result<Printed>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = tokio::process::Command::new("nix");
+pub(crate) async fn run(command: &mut Command) -> Result<Printed> {
     command
-        .args(FLAGS)
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
