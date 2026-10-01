@@ -1,4 +1,4 @@
-//! build: a revision becomes each host's system.
+//! build: a revision becomes each host's system, and a system becomes a disk.
 //!
 //! nix reads three inputs. Two are trees in the store, each pinned by its NAR hash: belmont's at
 //! the revision the lock pins, and infra's at the verified revision. [`tree`] exports a commit's
@@ -9,6 +9,13 @@
 //! belmont's flake from its tree and applies its `lib.compose` to the document and infra's tree.
 //! [`Configuration::toplevel`] evaluates the system without building it, and its output path
 //! identifies the host's system; [`nix::Derivation::build`] realises it.
+//!
+//! [`Configuration::image`] evaluates the same system's disk: a raw GPT image holding an ESP,
+//! which boots the system through systemd-boot, and the pool, which holds the system's closure.
+//! One composition gives the generic image of an architecture, from [`Document::generic`], and a
+//! host's own image, from [`Document::new`]. An [`Image`] is a host's disk: [`Image::stamp`]
+//! copies the built disk with the host's credential, and [`Image::pack`] writes it as GCE imports
+//! one.
 //!
 //! # Examples
 //!
@@ -46,15 +53,47 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! `belmont build --with-closure`: a first host's own image, stamped with its credential.
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use build::{Configuration, Document, Image};
+//! use identity::{Name, Root, Seed};
+//! use lock::Declaration;
+//! use nix::Tree;
+//!
+//! # async fn first(
+//! #     declaration: &Declaration,
+//! #     root: &Seed<Root>,
+//! #     host: &Name,
+//! #     belmont: &Tree,
+//! #     infra: &Tree,
+//! # ) -> build::Result<()> {
+//! let document = Document::new(declaration, host)?;
+//! let configuration = Configuration {
+//!     document: &document,
+//!     belmont,
+//!     infra,
+//! };
+//! let built = configuration.image().await?.build(Path::new("result")).await?;
+//! let credential = declaration.credential(root, host)?;
+//! Image::stamp(&built, &credential, format!("{host}.raw"))?;
+//! # Ok(())
+//! # }
+//! ```
 
 mod document;
 mod error;
+mod image;
 
 use lock::{ObjectId, Repository};
 use nix::{Derivation, Expression, FlakeRef, Tree};
 
 pub use document::Document;
 pub use error::{Error, Result};
+pub use image::Image;
 
 /// The expression every evaluation runs: belmont's flake, read from its tree, composes the document
 /// over infra's tree into a NixOS system.
@@ -85,6 +124,17 @@ impl Configuration<'_> {
     /// [`Error::Io`] when the document fails to write, and [`Error::Nix`] when the evaluation fails.
     pub async fn toplevel(&self) -> Result<Derivation> {
         self.evaluate("config.system.build.toplevel").await
+    }
+
+    /// Evaluates the system's disk image, without building it.
+    ///
+    /// The derivation's output holds the disk [`Image::stamp`] copies.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the document fails to write, and [`Error::Nix`] when the evaluation fails.
+    pub async fn image(&self) -> Result<Derivation> {
+        self.evaluate("config.system.build.image").await
     }
 
     /// Evaluates the attribute `attribute` of the composed system.
