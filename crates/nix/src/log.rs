@@ -4,6 +4,9 @@
 //! span under its parent activity, or under the span the command runs in; a result is an event in
 //! its activity's span; a message is an event at its own level; any other line is an event
 //! carrying the line.
+//!
+//! A message carrying `raw_msg` is an error report, and one at level 0 is an error. nix prints
+//! other output at level 0 too, as a dry run's plan, which is information.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -47,8 +50,12 @@ pub(crate) enum Event {
         #[serde(default)]
         fields: Vec<Field>,
     },
-    /// A message at a verbosity level.
-    Msg { level: u8, msg: String },
+    /// A message at a verbosity level, with the report's own text when it reports an error.
+    Msg {
+        level: u8,
+        msg: String,
+        raw_msg: Option<String>,
+    },
     /// An action this crate does not name.
     #[serde(other)]
     Unknown,
@@ -211,11 +218,19 @@ impl Log {
                     trace!(parent: span, result = result(kind), ?fields);
                 }
             }
-            Event::Msg { level, msg } => {
+            Event::Msg {
+                level,
+                msg,
+                raw_msg,
+            } => {
                 let text = anstream::adapter::strip_str(&msg).to_string();
-                event_at!(level, parent: &self.root, "{text}");
-                if level == 0 {
-                    self.errors.push(text);
+                match (level, raw_msg) {
+                    (0, Some(_)) => {
+                        tracing::error!(parent: &self.root, "{text}");
+                        self.errors.push(text);
+                    }
+                    (0, None) => info!(parent: &self.root, "{text}"),
+                    _ => event_at!(level, parent: &self.root, "{text}"),
                 }
             }
             Event::Unknown => trace!(parent: &self.root, "{line}"),
@@ -266,7 +281,12 @@ mod tests {
             kind: BUILD_LOG_LINE,
             fields: vec![Field::Text("building 1790850874597165000".into())],
         })));
-        let Some(Some(Event::Msg { level: 0, msg })) = events.last() else {
+        let Some(Some(Event::Msg {
+            level: 0,
+            msg,
+            raw_msg: Some(_),
+        })) = events.last()
+        else {
             panic!("expected the error last, found {:?}", events.last());
         };
         let message = anstream::adapter::strip_str(msg).to_string();
