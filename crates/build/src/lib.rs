@@ -8,7 +8,7 @@
 //! A [`Configuration`] is the three together. Evaluation is pure: one constant expression loads
 //! belmont's flake from its tree and applies its `lib.compose` to the document and infra's tree.
 //! [`Configuration::toplevel`] evaluates the system without building it, and its output path
-//! identifies the host's system; `nix::build` realises it.
+//! identifies the host's system; [`nix::Derivation::build`] realises it.
 //!
 //! # Examples
 //!
@@ -32,12 +32,15 @@
 //! let belmont = build::tree(belmont, declaration.belmont()).await?;
 //! for (name, _) in declaration.hosts() {
 //!     let document = Document::new(&declaration, name)?;
-//!     let toplevel = Configuration::new(document, belmont.clone(), infra.clone())
-//!         .toplevel()
-//!         .await?;
+//!     let configuration = Configuration {
+//!         document: &document,
+//!         belmont: &belmont,
+//!         infra: &infra,
+//!     };
+//!     let toplevel = configuration.toplevel().await?;
 //!     if deployed(name).as_ref() != Some(&toplevel.out) {
-//!         let root = Path::new("/var/lib/belmont-builder").join(name.as_str());
-//!         nix::build(&toplevel, &root).await?;
+//!         let out_link = Path::new("/var/lib/belmont-builder").join(name.as_str());
+//!         toplevel.build(&out_link).await?;
 //!     }
 //! }
 //! # Ok(())
@@ -54,33 +57,25 @@ pub use document::Document;
 pub use error::{Error, Result};
 
 /// The expression every evaluation runs: belmont's flake, read from its tree, composes the document
-/// over infra's tree, and `output` names one of the system's `system.build` outputs.
-const COMPOSE: &str = "{ belmont, infra, document, output }:
-  ((builtins.getFlake belmont).lib.compose (builtins.fromJSON document) (builtins.fetchTree infra))
-  .config.system.build.${output}";
+/// over infra's tree into a NixOS system.
+const COMPOSE: &str = "{ belmont, infra, document }:
+  (builtins.getFlake belmont).lib.compose (builtins.fromJSON document) (builtins.fetchTree infra)";
 
 /// A host's NixOS configuration: its document, and the trees nix composes it from.
 ///
 /// Every output of the system evaluates the same composition, so the store path of each is a
 /// function of the document and the two trees.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Configuration {
-    document: Document,
-    belmont: Tree,
-    infra: Tree,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Configuration<'a> {
+    /// The host's document.
+    pub document: &'a Document,
+    /// belmont's tree, whose `lib.compose` composes the system.
+    pub belmont: &'a Tree,
+    /// infra's tree, which the document's paths name files of.
+    pub infra: &'a Tree,
 }
 
-impl Configuration {
-    /// Returns the configuration `belmont`'s `lib.compose` makes of `document` over `infra`.
-    #[must_use]
-    pub fn new(document: Document, belmont: Tree, infra: Tree) -> Self {
-        Configuration {
-            document,
-            belmont,
-            infra,
-        }
-    }
-
+impl Configuration<'_> {
     /// Evaluates the system's toplevel, without building it.
     ///
     /// The derivation's output path identifies the host's system.
@@ -89,20 +84,19 @@ impl Configuration {
     ///
     /// [`Error::Io`] when the document fails to write, and [`Error::Nix`] when the evaluation fails.
     pub async fn toplevel(&self) -> Result<Derivation> {
-        self.evaluate("toplevel").await
+        self.evaluate("config.system.build.toplevel").await
     }
 
-    /// Evaluates the output `output` of the system's `system.build`.
-    async fn evaluate(&self, output: &str) -> Result<Derivation> {
+    /// Evaluates the attribute `attribute` of the composed system.
+    async fn evaluate(&self, attribute: &str) -> Result<Derivation> {
         let document = tempfile::NamedTempFile::new()?;
-        let json = serde_json::to_vec(&self.document).expect("a document renders as JSON");
+        let json = serde_json::to_vec(self.document).expect("a document renders as JSON");
         std::fs::write(document.path(), json)?;
         let expression = Expression::new(COMPOSE)
-            .argstr("belmont", FlakeRef::from(&self.belmont))
-            .argstr("infra", FlakeRef::from(&self.infra))
-            .arg_from_file("document", document.path())
-            .argstr("output", output);
-        Ok(nix::evaluate(&expression).await?)
+            .argstr("belmont", FlakeRef::from(self.belmont))
+            .argstr("infra", FlakeRef::from(self.infra))
+            .arg_from_file("document", document.path());
+        Ok(expression.evaluate(attribute).await?)
     }
 }
 
@@ -116,5 +110,5 @@ impl Configuration {
 pub async fn tree(repository: &Repository, commit: ObjectId) -> Result<Tree> {
     let dir = tempfile::tempdir()?;
     repository.export(commit, dir.path())?;
-    Ok(nix::add(dir.path()).await?)
+    Ok(Tree::add(dir.path()).await?)
 }

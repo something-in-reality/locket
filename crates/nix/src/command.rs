@@ -21,12 +21,12 @@ const FLAGS: [&str; 4] = [
 
 /// What a run printed on standard output, with the command line that printed it.
 #[derive(Debug)]
-pub(crate) struct Printed {
+pub(crate) struct Output {
     command: String,
     stdout: Vec<u8>,
 }
 
-impl Printed {
+impl Output {
     /// Returns the output as text.
     pub(crate) fn text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.stdout)
@@ -52,13 +52,13 @@ pub(crate) fn nix() -> Command {
 /// output.
 ///
 /// The child is killed when the returned future is dropped.
-pub(crate) async fn run(command: &mut Command) -> Result<Printed> {
+pub(crate) async fn run(command: &mut Command) -> Result<Output> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let line = describe(command.as_std());
+    let line = format!("{:?}", command.as_std());
     let io = |source| Error::Io {
         command: line.clone(),
         source,
@@ -73,23 +73,14 @@ pub(crate) async fn run(command: &mut Command) -> Result<Printed> {
     followed.map_err(io)?;
     let status = child.wait().await.map_err(io)?;
     if !status.success() {
-        return Err(Error::Nix {
+        return Err(Error::Exit {
             command: line,
             status,
             message: log.errors(),
         });
     }
-    Ok(Printed {
+    Ok(Output {
         command: line,
         stdout: printed,
     })
-}
-
-/// Returns the command line as an error names it: each part quoted.
-fn describe(command: &std::process::Command) -> String {
-    std::iter::once(command.get_program())
-        .chain(command.get_args())
-        .map(|part| format!("{:?}", part.to_string_lossy()))
-        .collect::<Vec<_>>()
-        .join(" ")
 }

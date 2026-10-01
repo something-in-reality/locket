@@ -1,5 +1,5 @@
-//! The crate's error: nix failing to run or to succeed, an answer this crate does not read, and
-//! text that is no value nix spells.
+//! The crate's error: nix failing to start or exiting unsuccessfully, a printed document departing
+//! from the shape a verb reads, and text breaking nix's grammar for a value.
 
 use std::io;
 use std::process::ExitStatus;
@@ -19,9 +19,9 @@ pub enum Error {
         /// What the operating system refused.
         source: io::Error,
     },
-    /// nix ran and failed.
+    /// nix exited unsuccessfully.
     #[error("expected `{command}` to succeed, found it exiting with {status}: {message}")]
-    Nix {
+    Exit {
         /// The command line.
         command: String,
         /// How nix exited.
@@ -29,18 +29,18 @@ pub enum Error {
         /// The errors nix logged, without their styling.
         message: String,
     },
-    /// nix printed a document this crate does not read.
+    /// nix printed a document that departs from the shape the verb reads.
     #[error("reading what `{command}` printed")]
     Json {
         /// The command line.
         command: String,
-        /// Where the document departs from what this crate reads.
+        /// Where the document departs from that shape.
         source: serde_json::Error,
     },
-    /// The text is no value nix spells.
+    /// The text breaks nix's grammar for the value expected.
     #[error("expected {expected}, found `{found}`")]
     Value {
-        /// What nix spells at this position.
+        /// The value nix's grammar spells at this position.
         expected: &'static str,
         /// The text that was offered.
         found: String,

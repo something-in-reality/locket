@@ -4,9 +4,6 @@
 //! span under its parent activity, or under the span the command runs in; a result is an event in
 //! its activity's span; a message is an event at its own level; any other line is an event
 //! carrying the line.
-//!
-//! A message carrying `raw_msg` is an error report, and one at level 0 is an error. nix prints
-//! other output at level 0 too, as a dry run's plan, which is information.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -50,13 +47,9 @@ pub(crate) enum Event {
         #[serde(default)]
         fields: Vec<Field>,
     },
-    /// A message at a verbosity level, with the report's own text when it reports an error.
-    Msg {
-        level: u8,
-        msg: String,
-        raw_msg: Option<String>,
-    },
-    /// An action this crate does not name.
+    /// A message at a verbosity level.
+    Msg { level: u8, msg: String },
+    /// Any other action.
     #[serde(other)]
     Unknown,
 }
@@ -218,19 +211,11 @@ impl Log {
                     trace!(parent: span, result = result(kind), ?fields);
                 }
             }
-            Event::Msg {
-                level,
-                msg,
-                raw_msg,
-            } => {
+            Event::Msg { level, msg } => {
                 let text = anstream::adapter::strip_str(&msg).to_string();
-                match (level, raw_msg) {
-                    (0, Some(_)) => {
-                        tracing::error!(parent: &self.root, "{text}");
-                        self.errors.push(text);
-                    }
-                    (0, None) => info!(parent: &self.root, "{text}"),
-                    _ => event_at!(level, parent: &self.root, "{text}"),
+                event_at!(level, parent: &self.root, "{text}");
+                if level == 0 {
+                    self.errors.push(text);
                 }
             }
             Event::Unknown => trace!(parent: &self.root, "{line}"),
@@ -244,7 +229,7 @@ mod tests {
 
     /// A failing `nix build` of a one-line derivation under `--log-format internal-json`, as Nix
     /// 2.34.8 wrote it, with its repeated progress results thinned, and with a line from another
-    /// program and an action this crate does not name inserted before the error.
+    /// program and an inbound-only action inserted before the error.
     const CAPTURED: &str = include_str!("../tests/build.log");
 
     /// The build activity's id in the capture.
@@ -281,12 +266,7 @@ mod tests {
             kind: BUILD_LOG_LINE,
             fields: vec![Field::Text("building 1790850874597165000".into())],
         })));
-        let Some(Some(Event::Msg {
-            level: 0,
-            msg,
-            raw_msg: Some(_),
-        })) = events.last()
-        else {
+        let Some(Some(Event::Msg { level: 0, msg })) = events.last() else {
             panic!("expected the error last, found {:?}", events.last());
         };
         let message = anstream::adapter::strip_str(msg).to_string();

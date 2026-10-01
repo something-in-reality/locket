@@ -192,16 +192,32 @@ impl Nixpkgs {
     /// [`Error::Value`] when nix locks the branch to no revision, and [`Error::Nix`] when the
     /// prefetch fails.
     pub async fn resolve(branch: &str) -> Result<Self> {
-        let flake = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"));
-        let prefetched = nix::prefetch(&flake).await?;
-        let locked = prefetched.revision.unwrap_or_default();
-        let revision = object_id::parse(&locked)
-            .ok_or_else(|| Error::value("the revision nix locks the branch to", locked))?;
+        let prefetched = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"))
+            .prefetch()
+            .await?;
+        let rev = prefetched.locked.rev;
+        let revision = rev.as_deref().and_then(object_id::parse).ok_or_else(|| {
+            Error::value(
+                "a revision nix locks the branch to",
+                rev.unwrap_or_default(),
+            )
+        })?;
         Ok(Nixpkgs {
             branch: branch.to_owned(),
             revision,
-            hash: prefetched.tree.nar_hash,
+            hash: prefetched.hash,
         })
+    }
+}
+
+impl From<&Nixpkgs> for FlakeRef {
+    /// Returns the GitHub reference locked to the pin: `github:NixOS/nixpkgs/<revision>` with its
+    /// NAR hash.
+    fn from(pin: &Nixpkgs) -> Self {
+        FlakeRef::from(format!(
+            "github:NixOS/nixpkgs/{}?narHash={}",
+            pin.revision, pin.hash
+        ))
     }
 }
 
