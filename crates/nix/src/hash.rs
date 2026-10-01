@@ -11,8 +11,8 @@ use crate::error::{Error, Result};
 
 /// A hash nix wrote, algorithm and bytes, whatever spelling it arrived in.
 ///
-/// nix writes a hash four ways — SRI (`sha256-<base64>`), and the algorithm
-/// prefixed to base32, base16 or base64 by a colon — and this parses all four.
+/// nix writes a hash four ways: SRI (`sha256-<base64>`), and the algorithm
+/// prefixed to base32, base16 or base64 by a colon. This parses all four.
 /// [`Display`](fmt::Display) is SRI, which is what nix's own `path-info` writes
 /// and what belmont's binary cache serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,11 +102,11 @@ impl fmt::Display for NixHash {
 /// from the substituter that supplied it, in nix's own spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CaHash {
-    /// `text:` — the bytes of one file, hashed flat, referring to store paths.
+    /// `text:`: the bytes of one file, hashed flat, referring to store paths.
     Text(NixHash),
-    /// `fixed:` — one file, hashed flat.
+    /// `fixed:`: one file, hashed flat.
     Flat(NixHash),
-    /// `fixed:r:` — a tree, hashed as its NAR.
+    /// `fixed:r:`: a tree, hashed as its NAR.
     Recursive(NixHash),
 }
 

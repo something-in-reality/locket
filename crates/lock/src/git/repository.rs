@@ -143,7 +143,7 @@ impl Repository {
     /// in git's SSH signature format, and returns the commit.
     ///
     /// The author and committer are git's configured identity. When the working tree is HEAD's
-    /// tree and the root signed HEAD, HEAD is the commit, and nothing is written. The index is
+    /// tree and the root signed HEAD, the commit is HEAD as it stands. The index is
     /// rewritten to the commit's tree.
     ///
     /// # Errors

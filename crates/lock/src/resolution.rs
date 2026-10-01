@@ -1,6 +1,5 @@
-//! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to and nothing it
-//! states: the belmont revision that authored it, the nixpkgs pin, and the ids of the cluster, its
-//! hosts and their services. TOML, with a `version` read first and an unknown one refused by
+//! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: the belmont revision
+//! that authored it, the nixpkgs pin, and the ids of the cluster, its hosts and their services. TOML, with a `version` read first and an unknown one refused by
 //! name.
 
 use std::collections::BTreeMap;

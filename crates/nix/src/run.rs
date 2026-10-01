@@ -215,8 +215,8 @@ pub struct Locked {
 ///
 /// # Errors
 ///
-/// [`Error::Nix`] when nix does not run, cannot fetch the reference or is still fetching at
-/// [`PREFETCH`], and [`Error::Json`] when it printed something else, including a store path, a
+/// [`Error::Nix`] when nix does not run, cannot fetch the reference or is still fetching at its
+/// deadline, and [`Error::Json`] when it printed something else, including a store path, a
 /// hash or a revision that does not parse.
 pub async fn prefetch(flake: &FlakeRef) -> Result<Prefetched> {
     let printed = proc::Command::new("nix", PREFETCH)

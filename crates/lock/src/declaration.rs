@@ -94,7 +94,7 @@ impl Declaration {
     }
 
     /// Joins a declaration with its resolutions: every declared host and service takes its id, and
-    /// the resolutions hold nothing else.
+    /// the resolutions hold exactly those ids.
     fn join(manifest: Manifest, mut lock: Lock, selections: Selections) -> Result<Self> {
         let Manifest { name, document, .. } = manifest;
         if lock.nixpkgs.branch != document.cluster.nixpkgs {

@@ -1,5 +1,5 @@
-//! Push: git's receive-pack, as the client half of gitprotocol-pack, on gix's transport. gix
-//! implements fetch and no push, so this sends one reference update and the pack that carries it:
+//! Push: git's receive-pack, as the client half of gitprotocol-pack, on gix's transport, beside
+//! gix's own fetch. It sends one reference update and the pack that carries it:
 //! the advertisement read by gix's handshake, one command naming the old and new ids, a pack of
 //! base entries from gix-pack, and report-status read back.
 
@@ -89,8 +89,8 @@ pub(crate) fn push<T: Transport>(
 }
 
 /// Writes the pack of every object `new` reaches that `old` does not: each commit between them,
-/// and the trees and blobs each adds to its parents. Entries are whole objects, so the pack needs
-/// no object the remote holds.
+/// and the trees and blobs each adds to its parents. Entries are whole objects, so the pack is
+/// self-contained.
 pub(crate) fn pack(
     repo: &gix::Repository,
     new: ObjectId,

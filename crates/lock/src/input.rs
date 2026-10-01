@@ -2,7 +2,7 @@
 //! whole of what nix reads of a declaration. Every derivation composition needs happens here: a `~`
 //! expanded for the users that carry it, ownership and ancestors from tree position, each sealed
 //! copy and the associated data that opens it, the homes that persist, and the roles this host
-//! holds. compose renders and walks nothing.
+//! holds. compose renders the input as given.
 
 use std::collections::BTreeSet;
 
@@ -17,8 +17,8 @@ use crate::resolution::{Nixpkgs, object_id};
 /// nix by any serde serializer.
 ///
 /// [`Declaration::input`](crate::Declaration::input) returns one. The input is a function of the
-/// declaration, its resolutions and the tree it was read from, and holds no path of the machine
-/// that read it.
+/// declaration, its resolutions and the tree it was read from, and its paths are
+/// repository-relative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Input<'a> {
     pub(crate) spec: Spec<'a>,

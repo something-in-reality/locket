@@ -1,5 +1,5 @@
-//! Commit assembly, signing and verification. gix has no `git add`, so the tree is built from the
-//! working tree with gix's own directory walk and its own worktree-to-object conversion; the commit
+//! Commit assembly, signing and verification. The tree is built from the working tree as
+//! `git add -A` stages it, with gix's directory walk and its worktree-to-object conversion; the commit
 //! carries git's SSH signature (SSHSIG, namespace `git`) in a `gpgsig` header, placed where git
 //! places it, over the commit as written without it.
 
@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 /// The namespace git signs commits under.
 pub(crate) const NAMESPACE: &str = "git";
 
-/// The interrupt a directory walk polls, which nothing raises.
+/// The interrupt flag a directory walk polls, which stays clear.
 static UNINTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Returns the tree the working tree's files make, as `git add -A` stages them: every tracked and

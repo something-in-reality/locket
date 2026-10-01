@@ -1,6 +1,6 @@
 //! The data repository's tree, and the walk over it: one selection under one root becomes the
 //! modules nix imports, the packages it resolves by name, and the files it places. The walk runs
-//! once, in Rust, so nix reads its result and walks nothing.
+//! once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;

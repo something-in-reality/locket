@@ -24,7 +24,7 @@
 //! use identity::{Root, Seed};
 //! use lock::{Lock, Manifest, Nixpkgs, Repository};
 //!
-//! # async fn lock(belmont: gix::ObjectId) -> lock::Result<()> {
+//! # async fn lock(belmont: lock::ObjectId) -> lock::Result<()> {
 //! let root = Seed::<Root>::load("root.seed")?;
 //! let manifest = Manifest::open("clusters/dev")?;
 //! let nixpkgs = match Lock::open("clusters/dev") {

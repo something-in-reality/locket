@@ -1,5 +1,5 @@
 //! [`ReadKey`]: the ed25519 key the root derives per repository name, which a repository registers
-//! for read access. A unit holds the key and never the seed above it, so the key travels in its
+//! for read access. A unit holds the key alone, apart from the seed above it, so the key travels in its
 //! own persisted form: a postcard enum whose variant is the version.
 
 use std::fmt;

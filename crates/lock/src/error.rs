@@ -1,6 +1,6 @@
-//! The crate's error: a declaration that does not parse or whose relations do not hold,
-//! resolutions that do not cover it, a commit the builder refuses, a remote that refuses, and the
-//! failures of the tools underneath.
+//! The crate's error: a declaration that breaks its grammar or its relations, resolutions that
+//! leave it uncovered, a commit the builder refuses, a remote that refuses, and the failures of the
+//! tools underneath.
 
 use std::path::PathBuf;
 
@@ -16,7 +16,7 @@ pub enum Error {
     /// A file failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// A document is not TOML, or not its grammar.
+    /// A document breaks TOML or its grammar.
     #[error("parsing {}", path.display())]
     Toml {
         /// The document that was parsed.
@@ -24,7 +24,7 @@ pub enum Error {
         /// Where the grammar was left.
         source: toml::de::Error,
     },
-    /// The text is not the grammar's spelling of a value.
+    /// The text breaks the grammar's spelling of a value.
     #[error("expected {expected}, found `{found}`")]
     Value {
         /// What the grammar spells at this position.
@@ -96,13 +96,13 @@ pub enum Error {
         /// The branch asked for.
         reference: String,
     },
-    /// The commit carries no signature.
+    /// The commit is unsigned.
     #[error("expected commit {commit} signed by the root, found it unsigned")]
     Unsigned {
         /// The commit.
         commit: ObjectId,
     },
-    /// The commit's signature is not the root's over its own bytes.
+    /// The commit's signature fails to verify as the root's over the commit's own bytes.
     #[error("expected commit {commit} signed by the root, found a signature that does not verify")]
     Signature {
         /// The commit.
@@ -110,7 +110,7 @@ pub enum Error {
         /// What the verification refused.
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// The head does not descend from the base revision: a rollback or a rewritten history.
+    /// The head fails to descend from the base revision: a rollback or a rewritten history.
     #[error(
         "expected {head} to descend from {base}, the revision last deployed, found it does not"
     )]
@@ -177,7 +177,7 @@ impl Error {
     }
 }
 
-/// Converts gix's `Exn` failures, which carry no `std::error::Error` of their own.
+/// Converts gix's `Exn` failures into `gix::Error`, which implements `std::error::Error`.
 impl<E: std::error::Error + Send + Sync + 'static> From<gix::Exn<E>> for Error {
     fn from(exn: gix::Exn<E>) -> Self {
         Error::Git(gix::Error::from(exn))

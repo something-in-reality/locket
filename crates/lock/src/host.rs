@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::role::Role;
 use crate::tree::{Root, RootName};
 
-/// The superuser, which owns an absolute placement and which no user declaration names.
+/// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
 pub(crate) const ROOT: &str = "root";
 
 /// A machine architecture a NixOS host declares; the host category supplies the OS.
@@ -128,8 +128,8 @@ impl Host {
     }
 }
 
-/// A user a host declares: a selection into `users/`, under the same grammar as a selection name,
-/// and never the superuser, whose files are placed by absolute path.
+/// A user a host declares: a selection into `users/`, under a selection name's grammar. The
+/// superuser's files are placed by absolute path, so `root` is refused.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct UserName(RootName);
