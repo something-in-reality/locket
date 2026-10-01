@@ -63,14 +63,14 @@ sha2 = "0.10"
 hex = "0.4"
 getrandom = "0.3"
 walkdir = "2"
-# The remote's refs: `ls-refs` over a blocking transport, against a url and no
-# local repository. Default features off keeps the async stack and the CLI
-# conveniences out; narrowing to gix-protocol and gix-transport is a later pass.
-gix = { version = "0.87", default-features = false, features = [
+gix = { version = "0.88", default-features = false, features = [
   "blocking-network-client",
-  "blocking-http-transport-reqwest-rust-tls",
+  "dirwalk",
   "sha1",
 ] }
+gix-pack = { version = "0.75", default-features = false, features = ["generate"] }
+russh = { version = "0.63.3", default-features = false, features = ["ring"] }
+ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["alloc", "ed25519"] }
 base64 = "0.22"
 blake3 = "1"
 # nix's own base32, alphabet and bit order both: the digest of a store path and
@@ -123,7 +123,7 @@ zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
 prost = "0.14"
 protox = "0.9"
-tokio-util = { version = "0.7", features = ["io"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
 
 # Hashing an image is hashing a gigabyte, and sha2 unoptimized runs at 30 MB/s:
