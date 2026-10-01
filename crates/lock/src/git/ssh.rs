@@ -198,11 +198,306 @@ async fn finish(write: &ChannelWriteHalf<Msg>, exited: JoinHandle<Exit>) -> Exit
 /// Returns what the remote wrote to standard error, and its exit status.
 fn describe(exit: &Exit) -> String {
     let stderr = String::from_utf8_lossy(&exit.stderr);
-    let stderr = stderr.trim();
-    match (stderr.is_empty(), exit.status) {
-        (true, None) => "no message and no exit status".to_owned(),
-        (true, Some(status)) => format!("no message, exit status {status}"),
-        (false, None) => stderr.to_owned(),
-        (false, Some(status)) => format!("{stderr} (exit status {status})"),
+    let stderr = match stderr.trim() {
+        "" => "nothing".to_owned(),
+        words => format!("`{words}`"),
+    };
+    match exit.status {
+        Some(status) => format!("{stderr} and exited with status {status}"),
+        None => format!("{stderr} and reported no exit status"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use russh::server::{self, Auth, ChannelOpenHandle, Session};
+    use russh::{Channel, ChannelId};
+    use ssh_key::private::Ed25519Keypair;
+
+    use super::*;
+    use crate::git::push;
+
+    /// What the test server saw of its client.
+    #[derive(Debug, Default)]
+    struct Seen {
+        command: Option<String>,
+        env: Vec<(String, String)>,
+        received: Vec<u8>,
+        eof: bool,
+    }
+
+    /// How the test server answers an exec.
+    #[derive(Clone)]
+    enum Answer {
+        /// Writes these bytes, and exits 0 at the client's EOF.
+        Serve(Vec<u8>),
+        /// Writes this to standard error and exits with this status.
+        Fail(&'static str, u32),
+    }
+
+    /// An SSH server that admits one key as `git` and answers every exec the same way.
+    struct Server {
+        client: PublicKey,
+        answer: Answer,
+        seen: Arc<Mutex<Seen>>,
+    }
+
+    impl server::Handler for Server {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            user: &str,
+            key: &PublicKey,
+        ) -> Result<Auth, Self::Error> {
+            if user == "git" && key.key_data() == self.client.key_data() {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::reject())
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _: Channel<server::Msg>,
+            reply: ChannelOpenHandle,
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn env_request(
+            &mut self,
+            _: ChannelId,
+            name: &str,
+            value: &str,
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            let mut seen = self.seen.lock().expect("the record");
+            seen.env.push((name.to_owned(), value.to_owned()));
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            command: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.seen.lock().expect("the record").command =
+                Some(String::from_utf8_lossy(command).into_owned());
+            match &self.answer {
+                Answer::Serve(bytes) => session.data(channel, bytes.clone())?,
+                Answer::Fail(stderr, status) => {
+                    session.extended_data(channel, 1, stderr.as_bytes().to_vec())?;
+                    session.exit_status_request(channel, *status)?;
+                    session.eof(channel)?;
+                    session.close(channel)?;
+                }
+            }
+            Ok(())
+        }
+
+        async fn data(
+            &mut self,
+            _: ChannelId,
+            data: &[u8],
+            _: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.seen
+                .lock()
+                .expect("the record")
+                .received
+                .extend_from_slice(data);
+            Ok(())
+        }
+
+        async fn channel_eof(
+            &mut self,
+            channel: ChannelId,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.seen.lock().expect("the record").eof = true;
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    fn key(seed: u8) -> PrivateKey {
+        PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]))
+    }
+
+    /// Serves one SSH connection on loopback under host key `host`, admitting `client`, and
+    /// returns the remote that names it with `pinned` as its host key.
+    async fn serve(
+        host: &PrivateKey,
+        pinned: &PublicKey,
+        client: &PrivateKey,
+        answer: Answer,
+    ) -> (Remote, Arc<Mutex<Seen>>) {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let config = Arc::new(server::Config {
+            keys: vec![host.clone()],
+            auth_rejection_time: Duration::ZERO,
+            ..server::Config::default()
+        });
+        let handler = Server {
+            client: client.public_key().clone(),
+            answer,
+            seen: seen.clone(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a connection");
+            if let Ok(session) = server::run_stream(config, stream, handler).await {
+                session.await.ok();
+            }
+        });
+        let remote = Remote::new(
+            &format!("ssh://git@127.0.0.1:{port}/infra.git"),
+            &format!(
+                "[127.0.0.1]:{port} {}",
+                pinned.to_openssh().expect("an OpenSSH key")
+            ),
+        )
+        .expect("the remote");
+        (remote, seen)
+    }
+
+    /// A bare repository whose main holds one commit.
+    fn repository() -> (tempfile::TempDir, gix::ObjectId) {
+        let dir = tempfile::tempdir().expect("a directory");
+        gix::init_bare(dir.path()).expect("a repository");
+        let repo = gix::open_opts(
+            dir.path(),
+            gix::open::Options::isolated()
+                .config_overrides(["user.name=pusher", "user.email=pusher@belmont"]),
+        )
+        .expect("the repository");
+        let tree = gix::ObjectId::empty_tree(repo.object_hash());
+        let tip = repo
+            .commit("refs/heads/main", "one", tree, None::<gix::ObjectId>)
+            .expect("a commit")
+            .detach();
+        (dir, tip)
+    }
+
+    // The session pins the host key, authenticates with the key in memory, runs receive-pack on
+    // the url's path, and carries git's protocol both ways: the advertisement in, the request out,
+    // and an EOF that ends the exchange.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_carries_git_both_ways() {
+        let (host, client) = (key(1), key(2));
+        let (dir, tip) = repository();
+        let line = format!(
+            "{tip} refs/heads/main\0report-status delete-refs side-band-64k quiet atomic ofs-delta \
+             object-format=sha1 agent=git/2.52.0\n"
+        );
+        let advertisement = format!("{:04x}{line}0000", line.len() + 4);
+        let (remote, seen) = serve(
+            &host,
+            host.public_key(),
+            &client,
+            Answer::Serve(advertisement.into_bytes()),
+        )
+        .await;
+        let path = dir.path().to_owned();
+        let main: gix::refs::FullName = "refs/heads/main".try_into().expect("a reference");
+        run(&remote, client, Service::ReceivePack, move |transport| {
+            let repo = gix::open(path)?;
+            push::push(transport, &repo, &main, tip, "ssh://infra")
+        })
+        .await
+        .expect("an exchange with nothing to push");
+        let seen = seen.lock().expect("the record");
+        assert_eq!(
+            seen.command.as_deref(),
+            Some("git-receive-pack '/infra.git'")
+        );
+        assert!(seen.env.is_empty(), "{:?}", seen.env);
+        assert_eq!(seen.received, b"0000");
+        assert!(seen.eof);
+    }
+
+    // A remote program that fails is refused in its own words, with its exit status; upload-pack
+    // runs with protocol version 2 asked for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failing_remote_is_refused_in_its_own_words() {
+        let (host, client) = (key(1), key(2));
+        let (remote, seen) = serve(
+            &host,
+            host.public_key(),
+            &client,
+            Answer::Fail(
+                "fatal: '/infra.git' does not appear to be a git repository\n",
+                128,
+            ),
+        )
+        .await;
+        let refusal = run(&remote, client, Service::UploadPack, |mut transport| {
+            gix::protocol::handshake(
+                &mut transport,
+                Service::UploadPack,
+                |_| Ok(None),
+                Vec::new(),
+                &mut gix::progress::Discard,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect_err("a failing remote");
+        let said = refusal.to_string();
+        assert!(matches!(refusal, Error::Remote { .. }), "{said}");
+        assert!(
+            said.contains("does not appear to be a git repository"),
+            "{said}"
+        );
+        assert!(said.contains("exited with status 128"), "{said}");
+        let seen = seen.lock().expect("the record");
+        assert_eq!(
+            seen.command.as_deref(),
+            Some("git-upload-pack '/infra.git'")
+        );
+        assert_eq!(
+            seen.env,
+            [("GIT_PROTOCOL".to_owned(), "version=2".to_owned())]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_presenting_another_key_is_refused() {
+        let (host, client) = (key(1), key(2));
+        let (remote, seen) = serve(
+            &host,
+            key(3).public_key(),
+            &client,
+            Answer::Serve(Vec::new()),
+        )
+        .await;
+        let refusal = run(&remote, client, Service::UploadPack, |_| Ok(()))
+            .await
+            .expect_err("another host key");
+        assert!(matches!(refusal, Error::Ssh { .. }), "{refusal}");
+        assert!(seen.lock().expect("the record").command.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn key_the_remote_does_not_admit_is_refused() {
+        let (host, client) = (key(1), key(2));
+        let (remote, seen) =
+            serve(&host, host.public_key(), &client, Answer::Serve(Vec::new())).await;
+        let refusal = run(&remote, key(4), Service::UploadPack, |_| Ok(()))
+            .await
+            .expect_err("an unregistered key");
+        assert!(matches!(refusal, Error::Authentication { .. }), "{refusal}");
+        assert!(seen.lock().expect("the record").command.is_none());
     }
 }

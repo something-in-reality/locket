@@ -72,8 +72,11 @@ pub enum Error {
         /// The key offered, in OpenSSH's form.
         key: String,
     },
-    /// The remote's git program failed, in its own words.
-    #[error("expected {url} to serve `{command}`, found it failing: {stderr}")]
+    /// The exchange with the remote's git program failed: the remote's words, and the failure on
+    /// this side when there is one.
+    #[error(
+        "expected `{command}` on {url} to complete, found it failing; the remote wrote {stderr}"
+    )]
     Remote {
         /// The remote's url.
         url: String,

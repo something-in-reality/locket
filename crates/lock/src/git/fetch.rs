@@ -26,26 +26,34 @@ pub(crate) fn fetch<T: Transport>(
         .remote_at(url.clone())?
         .with_fetch_tags(Tags::None)
         .with_refspecs([refspec.as_str()], Direction::Fetch)?;
-    let outcome = remote
+    let prepared = remote
         .to_connection_with_transport(transport)
         .prepare_fetch(
             gix::progress::Discard,
             gix::remote::ref_map::Options::default(),
-        )?
-        .receive(gix::progress::Discard, &AtomicBool::new(false))?;
+        )?;
     let missing = || Error::Missing {
         url: url.to_bstring().to_string(),
-        reference: refspec.clone(),
+        reference: match revision {
+            Revision::Branch(branch) => branch.to_string(),
+            Revision::Commit(id) => id.to_string(),
+        },
     };
-    match revision {
-        Revision::Branch(branch) => outcome
-            .ref_map
+    let tip = match revision {
+        Revision::Branch(branch) => prepared
+            .ref_map()
             .mappings
             .iter()
             .find(|mapping| mapping.remote.as_name() == Some(branch.as_bstr()))
             .and_then(|mapping| mapping.remote.as_id())
             .map(ToOwned::to_owned)
-            .ok_or_else(missing),
-        Revision::Commit(id) => repo.has_object(id).then_some(*id).ok_or_else(missing),
+            .ok_or_else(missing)?,
+        Revision::Commit(id) => *id,
+    };
+    prepared.receive(gix::progress::Discard, &AtomicBool::new(false))?;
+    if repo.has_object(tip) {
+        Ok(tip)
+    } else {
+        Err(missing())
     }
 }
