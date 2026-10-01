@@ -7,19 +7,24 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# `derive_key`: domain-separated derivation from a context string, the
-# primitive the hierarchy is one call of.
-blake3.workspace = true
-getrandom.workspace = true
-# `read_to_string` naming the path it read, which `io::Error` drops.
+aes-siv.workspace = true
+# `zeroize`: `Zeroize` for the hasher and output reader, which hold copies of
+# the key material they derive from.
+blake3 = { workspace = true, features = ["zeroize"] }
 fs-err.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 iroh-base.workspace = true
-# The names are what the manifest parses into.
+postcard.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
+# Declared for their `zeroize` feature: the AES key schedules and the CMAC
+# state inside `aes-siv` are cleared on drop.
+aes.workspace = true
+cmac.workspace = true
+
 [dev-dependencies]
-serde_json.workspace = true
+proptest.workspace = true
 tempfile.workspace = true

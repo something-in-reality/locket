@@ -1,16 +1,15 @@
 //! What a host's units spell: the agreement between the nix that renders a
 //! host (`bin/host/nixos/nix`, `crates/log/nix`) and the programs those units
 //! start: the loopback sockets one program binds and another dials, the name
-//! systemd hands the boot credential under ([`crate::CREDENTIAL`]), the
+//! systemd hands the boot credential under ([`Credential::NAME`]), the
 //! environment the broker's account travels in, the document a generation
 //! carries its sealed placements in ([`crate::Sealed`]), and the watchdog
 //! bound the daemon reports inside.
 //! [`Machine::declared`] is the one declaration, `protocol/machine.json` is
 //! what it renders, and each module reads that document.
 
+use identity::Credential;
 use serde::Serialize;
-
-use crate::CREDENTIAL;
 
 /// The names, addresses and bounds a host's units spell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -81,7 +80,7 @@ impl Machine {
             broker_credential: "IGGY_ROOT_PASSWORD",
             broker_user: "IGGY_ROOT_USERNAME",
             cache: "127.0.0.1:8090",
-            credential: CREDENTIAL,
+            credential: Credential::NAME,
             log: "127.0.0.1:8012",
             mesh_port: 8012,
             sealed: "belmont-sealed.json",
