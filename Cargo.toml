@@ -43,9 +43,8 @@ lock = { path = "crates/lock" }
 proc = { path = "crates/proc" }
 protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }
-# `raw_value` carries a rendered document through a second serialization
-# without re-serializing it, which is how the composition nests exactly the
-# bytes `lock::Lock::digest` hashed.
+# `raw_value` nests an already rendered JSON document inside another as its
+# exact bytes, which is how build hands nix a host's input.
 serde_json = { version = "1", features = ["raw_value"] }
 toml = "1.1.4"
 anyhow = "1"
