@@ -13,7 +13,9 @@ use identity::EndpointId;
 
 use crate::error::{Error, Result};
 use crate::wire;
-use crate::{Digest, Hash, Rev, StorePath};
+use nix::{Digest, StorePath};
+
+use crate::{Hash, Rev};
 
 /// `Build`'s domain: what one attempt of one generation came to.
 pub mod build {
@@ -550,7 +552,7 @@ impl Payload for PathInfo {
                 .references
                 .iter()
                 .map(|reference| StorePath::from_base_name(reference))
-                .collect::<Result<_>>()?,
+                .collect::<nix::Result<_>>()?,
             signatures: wire.signatures,
             ca: wire.ca,
             blob: Hash::try_from(wire.blob.as_slice())?,
@@ -565,11 +567,7 @@ impl From<&PathInfo> for wire::PathInfo {
             store_hash: info.store_hash().to_string(),
             nar_hash: info.nar_hash.clone(),
             nar_size: info.nar_size,
-            references: info
-                .references
-                .iter()
-                .map(|path| path.base_name().to_string())
-                .collect(),
+            references: info.references.iter().map(StorePath::base_name).collect(),
             signatures: info.signatures.clone(),
             ca: info.ca.clone(),
             blob: info.blob.as_bytes().to_vec(),

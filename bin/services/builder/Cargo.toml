@@ -18,8 +18,6 @@ futures-util.workspace = true
 identity.workspace = true
 lock.workspace = true
 object = { path = "../../../crates/object" }
-# `Item`: a build's words as nix writes them.
-proc.workspace = true
 protocol.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

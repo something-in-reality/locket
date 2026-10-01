@@ -35,19 +35,18 @@ semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
 
 [workspace.dependencies]
-belmont-nix = { path = "crates/nix" }
 build = { path = "crates/build" }
 builder = { path = "bin/services/builder" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
-proc = { path = "crates/proc" }
+nix = { path = "crates/nix" }
 protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }
-# `raw_value` nests an already rendered JSON document inside another as its
-# exact bytes, which is how build hands nix a host's input.
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = "1"
 toml = "1.1.4"
 anyhow = "1"
+# ANSI styling stripped from text, without the terminal detection behind its defaults.
+anstream = { version = "1", default-features = false }
 # The derive behind every crate's one `Error`: `#[from]`, `#[source]` and the
 # `Display` line, with the chain left to `std::error::Error`.
 thiserror = "2"

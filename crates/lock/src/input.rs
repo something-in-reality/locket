@@ -58,7 +58,7 @@ pub struct Fetch<'a> {
     #[serde(with = "object_id")]
     rev: gix::ObjectId,
     #[serde(rename = "narHash")]
-    nar_hash: &'a belmont_nix::NixHash,
+    nar_hash: &'a nix::NarHash,
 }
 
 impl<'a> From<&'a Nixpkgs> for Fetch<'a> {

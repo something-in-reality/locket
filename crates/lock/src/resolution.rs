@@ -7,9 +7,9 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use belmont_nix::{FlakeRef, NixHash};
 use gix::ObjectId;
 use identity::{Cluster, Host, Id, Name, Service};
+use nix::{FlakeRef, NarHash};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -66,7 +66,7 @@ pub struct Nixpkgs {
     #[serde(with = "object_id")]
     pub revision: ObjectId,
     /// The NAR hash of the tree at that revision, which `fetchTree` holds the fetch to.
-    pub hash: NixHash,
+    pub hash: NarHash,
 }
 
 /// `cluster.lock` as written; the `version` key is the version.
@@ -193,15 +193,21 @@ impl Nixpkgs {
     /// prefetch fails.
     pub async fn resolve(branch: &str) -> Result<Self> {
         let flake = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"));
-        let prefetched = belmont_nix::prefetch(&flake).await?;
+        let prefetched = nix::prefetch(&flake).await?;
         let revision = prefetched
-            .locked
-            .rev
-            .ok_or_else(|| Error::value("a revision nix locks the branch to", "none"))?;
+            .revision
+            .as_deref()
+            .and_then(object_id::parse)
+            .ok_or_else(|| {
+                Error::value(
+                    "the revision nix locks the branch to",
+                    prefetched.revision.clone().unwrap_or_default(),
+                )
+            })?;
         Ok(Nixpkgs {
             branch: branch.to_owned(),
-            revision: ObjectId::from(*revision.as_bytes()),
-            hash: prefetched.hash,
+            revision,
+            hash: prefetched.tree.nar_hash,
         })
     }
 }
@@ -287,7 +293,7 @@ mod tests {
                 nixpkgs: Nixpkgs {
                     branch,
                     revision,
-                    hash: NixHash::Sha256(hash),
+                    hash: NarHash::from(hash),
                 },
                 cluster,
                 hosts: hosts
@@ -335,7 +341,7 @@ mod tests {
             nixpkgs: Nixpkgs {
                 branch: "nixos-unstable".into(),
                 revision: ObjectId::from([8; 20]),
-                hash: NixHash::Sha256([9; 32]),
+                hash: NarHash::from([9; 32]),
             },
             cluster: hex_id([1; 32]).parse().expect("an id"),
             hosts: BTreeMap::new(),

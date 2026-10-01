@@ -1,5 +1,0 @@
-{
-  "mount": "/pool",
-  "registration": "nix-path-registration",
-  "toplevel": "genesis"
-}
