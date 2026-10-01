@@ -95,9 +95,9 @@ This document is the design. Crates are built to it cycle by cycle.
 
 - A host's system is identified by its toplevel's store path. belmont computes no build hash.
 - The remote is the truth. belmont fetches and verifies the remote's commits, exports each tree
-  with gix and adds it to the store. Nix reads three inputs, each pinned by its hash: belmont's
-  tree at the lock's revision, infra's tree, and the host's document. Evaluation is pure, and no
-  git runs in the build.
+  with gix and adds it to the store. Nix reads belmont's tree at the lock's revision and infra's
+  tree, each a store path pinned by its hash, and the host's document as an argument. Evaluation is
+  pure, and no git runs in the build.
 - The flake exports the composition as `lib.compose document infra`. Every build evaluates it
   through one constant expression: the builder and `belmont build` alike. It reads infra one file
   at a time and no revision metadata, so a commit outside a host's selections leaves the host's
@@ -226,7 +226,7 @@ pub struct Record<T> {
 crates/identity/     seeds and ids, sealing, the credential
 crates/lock/         declaration, tree walk, resolutions, secret placement; git inside
 crates/nix/          StorePath, narinfo; add, evaluate, build, realise, switch; the log; subprocesses
-crates/build/        composition input, flake evaluation, images; nix/ exports lib.compose
+crates/build/        the per-host document, flake evaluation, images; nix/ exports lib.compose
 crates/log/          client and tracing layer; `server`: irpc service and fjall; wit/
 crates/object/       closure format and substituter; `server`: blob store and keep rule
 crates/protocol/     Deploy, Status
