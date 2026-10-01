@@ -1,18 +1,22 @@
-# The crate's fixture cluster, exercising the grammar end to end: a feature
-# group holding a fragment, an empty fragment naming a package and a leaf
-# subtree with a home placement; a feature leaf that is a package and nothing
-# else; a settings selection carrying a root-owned sealed file; a user with a
-# home tree and a sealed file of their own; every service the grammar names;
-# and both locations, on two hosts — one carrying a user, one carrying none, so
-# a `~` placement's audience is the derived thing it is.
-# lock/tests/lock.rs holds cluster.lock and ../input/<host>.json to be exactly
-# what authoring writes from this tree (BLESS=1 re-authors them).
+# The crate's fixture cluster, exercising the grammar end to end: a feature group holding a
+# fragment, an empty fragment naming a package and a leaf subtree with a home placement; a
+# settings selection carrying a root-owned sealed file; a user with a home tree and a sealed file
+# of their own; every role; and both locations, on two hosts, one carrying a user and one carrying
+# none. tests/lock.rs holds cluster.lock, secrets/ and ../../input/<host>.json to be what authoring
+# writes from this tree under the known-answer root (BLESS=1 re-authors them).
 
 [cluster]
 nixpkgs = "nixos-unstable"
-repo    = "https://github.com/012-dev/fixture.git"
 
-[cluster.services]
+[repositories.infra]
+url      = "git@github.com:012-dev/infra.git"
+host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+[repositories.belmont]
+url      = "git@github.com:012-dev/belmont.git"
+host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+[roles]
 log     = { hosts = ["dev-3"] }
 object  = { hosts = ["local-server"], grace-days = 30 }
 builder = { hosts = ["local-server"], jobs = 2, cores = 4 }

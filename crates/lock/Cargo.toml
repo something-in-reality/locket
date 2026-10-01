@@ -7,30 +7,33 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# `Remote::fetch` hands a revision to the fetcher, as a flake reference held
-# to it.
+# The nixpkgs pin: one prefetch of the declared branch, and the NAR hash it answers.
 belmont-nix.workspace = true
-# The selection hash: one call over the selection's paths and bytes, under a
-# derivation context of its own.
-blake3.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
-# `Remote::head`: the remote's refs over `ls-refs`, no local repository.
+# Commit assembly, fetch, verification and the transport seam push is built on.
 gix.workspace = true
-hex.workspace = true
+# Pack generation for push, which gix compiles out of its own gix-pack.
+gix-pack.workspace = true
 identity.workspace = true
-# `Hash` and `Rev`: the content address and the object id, owned by the crate
-# whose wire carries both.
-protocol.workspace = true
+# The SSH session gix's transport runs over, with keys held in memory.
+russh.workspace = true
 serde.workspace = true
-# `to_spec` renders the document nix reads; the lock itself is TOML.
-serde_json.workspace = true
+# The pinned host key, as a known_hosts line, and the keys russh authenticates with.
+ssh-key.workspace = true
 thiserror.workspace = true
+# The blocking pool gix runs on, the pipe between it and the session, and its deadlines.
+tokio = { workspace = true, features = ["io-util", "rt", "time"] }
+# `SyncIoBridge`: the session's async halves as the blocking reader and writer gix takes.
+tokio-util.workspace = true
 toml.workspace = true
-# The prefetch's deadline, and the runtime the verb behind it runs on.
-tokio = { workspace = true, features = ["time"] }
 walkdir.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
+# Test repositories: `gix::init`, an unsigned commit, and a commit's tree read back.
+gix.workspace = true
+proptest.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }

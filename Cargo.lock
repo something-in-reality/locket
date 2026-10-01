@@ -4554,13 +4554,11 @@ name = "lock"
 version = "0.28.0"
 dependencies = [
  "belmont-nix",
- "blake3",
  "fs-err",
  "gix",
  "gix-pack",
- "hex",
  "identity",
- "protocol",
+ "proptest",
  "russh",
  "serde",
  "serde_json",
@@ -4571,6 +4569,7 @@ dependencies = [
  "tokio-util",
  "toml",
  "walkdir",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,75 +1,107 @@
 {
   "spec": {
-    "files": [
-      {
-        "group": "root",
-        "owner": "root",
-        "path": "/etc/issue",
-        "src": "settings/tuning/root/etc/issue"
-      },
-      {
-        "blob": "blake3-bccb5a6b3ee00ed6cacb5d74885e30729ee57a8526fb1d75dd41dccae6e63907",
-        "dirs": [
-          {
-            "mode": "0755",
-            "path": "/var/lib"
-          },
-          {
-            "mode": "0755",
-            "path": "/var/lib/secrets"
-          }
-        ],
-        "group": "root",
-        "mode": "0600",
-        "owner": "root",
-        "path": "/var/lib/secrets/token",
-        "src": "settings/tuning/root/var/lib/secrets/token.secret"
-      }
-    ],
     "host": "local-server",
+    "system": "x86_64-linux",
     "location": {
       "cloud": "gcp",
       "disk-gb": "40",
       "machine-type": "e2-small",
       "zone": "us-central1-a"
     },
+    "nixpkgs": {
+      "type": "github",
+      "owner": "NixOS",
+      "repo": "nixpkgs",
+      "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
+      "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+    },
     "modules": [
       "features/base/firewall.nix",
       "features/base/openssh.nix",
       "settings/tuning"
     ],
-    "nixpkgs": {
-      "narHash": "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc=",
-      "owner": "nixos",
-      "repo": "nixpkgs",
-      "rev": "e4bae1bd10c9c57b2cf517953ab70060a828ee6f",
-      "type": "github"
-    },
     "packages": [],
-    "persist": [],
-    "services": {
-      "builder": {
-        "cores": 4,
-        "jobs": 2,
-        "repo": "https://github.com/012-dev/fixture.git",
-        "systems": [
-          "aarch64-linux",
-          "x86_64-linux"
-        ]
+    "files": [
+      {
+        "src": "settings/tuning/root/etc/issue",
+        "path": "/etc/issue",
+        "owner": "root",
+        "group": "root"
       },
+      {
+        "src": "settings/tuning/root/var/lib/secrets/token.secret",
+        "path": "/var/lib/secrets/token",
+        "owner": "root",
+        "group": "root",
+        "dirs": [
+          {
+            "path": "/var/lib",
+            "mode": "0755"
+          },
+          {
+            "path": "/var/lib/secrets",
+            "mode": "0755"
+          }
+        ],
+        "copy": "clusters/dev/secrets/local-server/settings/tuning/root/var/lib/secrets/token.secret",
+        "destination": "/var/lib/secrets/token",
+        "mode": "0600"
+      }
+    ],
+    "persist": [],
+    "roles": {
       "log": false,
       "object": {
         "grace-days": 30
+      },
+      "builder": {
+        "jobs": 2,
+        "cores": 4,
+        "repositories": {
+          "infra": {
+            "url": "git@github.com:012-dev/infra.git",
+            "host-key": "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+          },
+          "belmont": {
+            "url": "git@github.com:012-dev/belmont.git",
+            "host-key": "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+          }
+        },
+        "systems": [
+          "aarch64-linux",
+          "x86_64-linux"
+        ],
+        "credentials": {
+          "infra": {
+            "src": "infra",
+            "destination": "infra",
+            "copy": "clusters/dev/secrets/local-server/infra"
+          },
+          "belmont": {
+            "src": "belmont",
+            "destination": "belmont",
+            "copy": "clusters/dev/secrets/local-server/belmont"
+          }
+        }
       }
-    },
-    "system": "x86_64-linux"
+    }
   },
   "topology": {
     "log": [
-      "8d996ab4bda52decacfc6d1b0f867a5ae7683d7c64368206c45add4659338298"
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
     ],
     "object": [
-      "f363def4c5125e18f4d3fc7cc74f0a85ecf009937b706df172616a626f46339b"
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+    ],
+    "builder": [
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+    ],
+    "members": [
+      "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243",
+      "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3",
+      "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+      "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+      "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
     ]
   }
 }
