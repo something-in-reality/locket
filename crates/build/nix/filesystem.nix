@@ -2,9 +2,9 @@
 # two partitions, found by label: the ESP, mounted at /boot, and the pool, mounted at /pool, which
 # holds what persists. /nix, /var and /etc/machine-id bind from the same paths under /pool.
 #
-# The disk is image.nix's image, written to a disk of any size. On each boot the initrd's
-# systemd-repart grows the pool into the space after it, and the pool's filesystem grows to its
-# partition once mounted.
+# The disk is image.nix's image, written to a disk of any size. At boot the initrd's systemd-repart
+# grows the pool's partition into the space after it, and the pool's filesystem then grows to fill
+# the partition.
 {
   fileSystems."/" = {
     device = "none";
@@ -22,13 +22,11 @@
     ];
   };
 
-  # Mounted after repart, which resizes the partition beneath it.
   fileSystems."/pool" = {
     device = "/dev/disk/by-partlabel/pool";
     fsType = "ext4";
     neededForBoot = true;
     autoResize = true;
-    options = [ "x-systemd.after=systemd-repart.service" ];
   };
 
   fileSystems."/nix" = {
@@ -51,11 +49,20 @@
     neededForBoot = true;
   };
 
+  # systemd writes the machine id straight into the bound pool file. systemd-machine-id-commit
+  # commits a tmpfs-backed id, and the bind's mount point would start it on every boot.
+  systemd.suppressedSystemUnits = [ "systemd-machine-id-commit.service" ];
+
   # repart resolves the ESP's partition to the disk holding it.
   boot.initrd.systemd.repart = {
     enable = true;
     device = "/dev/disk/by-partlabel/esp";
   };
+
+  # repart grows the pool's partition beneath the mounted pool, as it grows a mounted root. The
+  # mount keeps the disk busy, so udev's reread of the table repart writes sends change events, and
+  # the pool's device stays plugged beneath its mount.
+  boot.initrd.systemd.services.systemd-repart.after = [ "sysroot-pool.mount" ];
 
   # The pool, as the image creates it and each boot grows it: last on the disk, so it grows into the
   # space after it.
