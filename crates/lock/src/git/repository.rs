@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gix::ObjectId;
 use gix::protocol::transport::Service;
@@ -55,7 +55,8 @@ impl Revision {
     }
 }
 
-/// A local git repository: an operator's checkout, or a builder's bare copy.
+/// A local git repository: an operator's checkout, or a builder's bare copy. It holds gix's
+/// thread-safe handle, opened once, and each verb works on a thread-local handle of it.
 ///
 /// [`Repository::discover`] opens a checkout as git does, with the user's configuration;
 /// [`Repository::init_bare`] creates a bare copy, or opens the one already there, isolated from
@@ -77,11 +78,8 @@ impl Revision {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repository {
-    path: PathBuf,
-    isolated: bool,
-}
+#[derive(Debug, Clone)]
+pub struct Repository(gix::ThreadSafeRepository);
 
 impl Repository {
     /// Opens the repository whose working tree holds `path`, as git's discovery finds it.
@@ -90,12 +88,7 @@ impl Repository {
     ///
     /// [`Error::Git`] when no repository holds `path`.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
-        let repo = gix::discover(path.as_ref())?;
-        let path = repo.workdir().unwrap_or_else(|| repo.git_dir()).to_owned();
-        Ok(Repository {
-            path,
-            isolated: false,
-        })
+        Ok(Repository(gix::discover(path.as_ref())?.into_sync()))
     }
 
     /// Creates a bare repository at `path`, absent or an empty directory, or opens the one already
@@ -115,12 +108,8 @@ impl Repository {
         if empty {
             gix::init_bare(path)?;
         }
-        let repository = Repository {
-            path: path.to_owned(),
-            isolated: true,
-        };
-        repository.open()?;
-        Ok(repository)
+        let repo = gix::open_opts(path, gix::open::Options::isolated())?;
+        Ok(Repository(repo.into_sync()))
     }
 
     /// Commits the working tree on HEAD's branch as `git add -A` would stage it, signed by `root`
@@ -138,7 +127,7 @@ impl Repository {
     /// repository, and [`Error::Git`] when a git operation fails, including a branch that moved
     /// during the commit.
     pub fn commit(&self, root: &Seed<Root>, message: &str) -> Result<ObjectId> {
-        let repo = self.open()?;
+        let repo = self.to_thread_local();
         let (_, parent) = branch(&repo)?;
         let tree = commit::snapshot(&repo)?;
         if let Some(parent) = parent {
@@ -192,7 +181,7 @@ impl Repository {
     /// [`Error::Remote`] when the remote's branch is ahead, the remote refuses the update, or the
     /// session fails.
     pub async fn push(&self, remote: &Remote, root: &Seed<Root>) -> Result<ObjectId> {
-        let repo = self.open()?;
+        let repo = self.to_thread_local();
         let (branch, tip) = branch(&repo)?;
         let tip = tip.ok_or_else(|| Error::Unborn {
             branch: branch.to_string(),
@@ -204,7 +193,15 @@ impl Repository {
             remote,
             PrivateKey::from(root),
             Service::ReceivePack,
-            move |transport| push::push(transport, &repository.open()?, &branch, tip, &pushed),
+            move |transport| {
+                push::push(
+                    transport,
+                    &repository.to_thread_local(),
+                    &branch,
+                    tip,
+                    &pushed,
+                )
+            },
         )
         .await?;
         Ok(tip)
@@ -232,7 +229,14 @@ impl Repository {
             remote,
             PrivateKey::from(key),
             Service::UploadPack,
-            move |transport| fetch::fetch(transport, &repository.open()?, &fetched, &revision),
+            move |transport| {
+                fetch::fetch(
+                    transport,
+                    &repository.to_thread_local(),
+                    &fetched,
+                    &revision,
+                )
+            },
         )
         .await
     }
@@ -251,7 +255,7 @@ impl Repository {
         root: Id<Root>,
         deployed: Option<ObjectId>,
     ) -> Result<Commit<'_>> {
-        let repo = self.open()?;
+        let repo = self.to_thread_local();
         commit::signed_by(&repo, head, root)?;
         match deployed {
             Some(deployed) if !commit::descends(&repo, head, deployed)? => {
@@ -265,25 +269,16 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// [`Error::Bare`] when the repository has no working tree, and [`Error::Git`] when it fails to
-    /// open.
-    pub fn workdir(&self) -> Result<PathBuf> {
-        self.open()?
-            .workdir()
-            .map(Path::to_owned)
-            .ok_or_else(|| Error::Bare {
-                path: self.path.clone(),
-            })
+    /// [`Error::Bare`] when the repository has no working tree.
+    pub fn workdir(&self) -> Result<&Path> {
+        self.0.work_dir().ok_or_else(|| Error::Bare {
+            path: self.0.git_dir().to_owned(),
+        })
     }
 
-    /// Opens the repository, isolated from configuration around it when it is a builder's copy.
-    pub(crate) fn open(&self) -> Result<gix::Repository> {
-        let options = if self.isolated {
-            gix::open::Options::isolated()
-        } else {
-            gix::open::Options::default()
-        };
-        Ok(gix::open_opts(&self.path, options)?)
+    /// Returns a handle of the repository for the calling thread.
+    pub(crate) fn to_thread_local(&self) -> gix::Repository {
+        self.0.to_thread_local()
     }
 }
 

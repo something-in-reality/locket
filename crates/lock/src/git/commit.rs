@@ -82,7 +82,7 @@ impl<'repo> Commit<'repo> {
     /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
     /// submodule, and [`Error::Io`] when a file fails to write.
     pub fn export(&self, dir: impl AsRef<Path>) -> Result<()> {
-        export::export(&self.repository.open()?, self.id, dir.as_ref())
+        export::export(&self.repository.to_thread_local(), self.id, dir.as_ref())
     }
 
     /// Returns the belmont commit that the lock of the cluster `cluster` pins at this commit, from
@@ -98,7 +98,7 @@ impl<'repo> Commit<'repo> {
     /// when `belmont` lacks the pinned commit.
     pub fn belmont<'b>(&self, cluster: &Name, belmont: &'b Repository) -> Result<Commit<'b>> {
         let path = Path::new(CLUSTERS).join(cluster.as_str()).join(LOCK);
-        let repo = self.repository.open()?;
+        let repo = self.repository.to_thread_local();
         let entry = repo
             .find_commit(self.id)?
             .tree()?
@@ -118,7 +118,7 @@ impl<'repo> Commit<'repo> {
             ))
         })?;
         let pin = text.parse::<Lock>()?.belmont();
-        belmont.open()?.find_commit(pin)?;
+        belmont.to_thread_local().find_commit(pin)?;
         Ok(Commit::new(belmont, pin))
     }
 }

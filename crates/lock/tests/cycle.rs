@@ -72,15 +72,13 @@ fn checkout() -> tempfile::TempDir {
 
 /// Seals the intakes and locks the cluster in `dir` under `root`, pinning `belmont`.
 fn author(root: &Seed<Root>, dir: &Path, belmont: ObjectId) -> Declaration {
-    let workdir = Repository::discover(dir)
-        .expect("the repository")
-        .workdir()
-        .expect("a working tree");
+    let repository = Repository::discover(dir).expect("the repository");
+    let workdir = repository.workdir().expect("a working tree");
     for (source, plaintext) in INTAKES {
         source
             .parse::<Intake>()
             .expect("an intake's source")
-            .write(root, &workdir, plaintext)
+            .write(root, workdir, plaintext)
             .expect("an intake");
     }
     Manifest::open(dir.join("clusters/dev"))

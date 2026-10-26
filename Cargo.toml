@@ -65,9 +65,12 @@ sd-notify = "0.5"
 hex = "0.4"
 getrandom = "0.3"
 walkdir = "2"
+# `parallel` makes gix's handles `Send` and `Sync`: a repository opens once and its handle reaches
+# the blocking pool.
 gix = { version = "0.88", default-features = false, features = [
   "blocking-network-client",
   "dirwalk",
+  "parallel",
   "sha1",
 ] }
 gix-pack = { version = "0.75", default-features = false, features = ["generate"] }

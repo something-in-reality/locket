@@ -126,15 +126,13 @@ fn declared() -> tempfile::TempDir {
 
 /// Authors the cluster in `dir` under `root`: seals the intakes, then locks.
 fn author(root: &Seed<Root>, dir: &Path) -> Declaration {
-    let workdir = Repository::discover(dir)
-        .expect("the repository")
-        .workdir()
-        .expect("a working tree");
+    let repository = Repository::discover(dir).expect("the repository");
+    let workdir = repository.workdir().expect("a working tree");
     for (source, plaintext) in INTAKES {
         source
             .parse::<Intake>()
             .expect("an intake's source")
-            .write(root, &workdir, plaintext)
+            .write(root, workdir, plaintext)
             .expect("an intake");
     }
     Manifest::open(dir.join("clusters/dev"))
