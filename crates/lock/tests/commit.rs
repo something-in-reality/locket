@@ -54,8 +54,8 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-#[test]
-fn commit_is_byte_for_byte_what_git_writes() {
+#[tokio::test]
+async fn commit_is_byte_for_byte_what_git_writes() {
     let signed: Signed =
         toml::from_str(&fs::read_to_string(here().join("signed.toml")).expect("the fixture"))
             .expect("the fixture's grammar");
@@ -104,7 +104,10 @@ fn commit_is_byte_for_byte_what_git_writes() {
         .expect("the commit verifies");
 
     let tree = tempfile::tempdir().expect("a directory");
-    verified.export(tree.path()).expect("the commit's tree");
+    verified
+        .export(tree.path())
+        .await
+        .expect("the commit's tree");
     let hashed = Command::new("nix")
         .args(["hash", "path"])
         .arg(tree.path())

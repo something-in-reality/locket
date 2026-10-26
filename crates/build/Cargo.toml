@@ -26,8 +26,6 @@ tar.workspace = true
 # they persist at their destinations.
 tempfile.workspace = true
 thiserror.workspace = true
-# `block_in_place`, under which `Cluster::new` exports and reads the trees it borrows.
-tokio = { workspace = true, features = ["rt-multi-thread"] }
 # The host input nix reads with `builtins.fromTOML`.
 toml.workspace = true
 

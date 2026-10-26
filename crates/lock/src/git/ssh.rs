@@ -14,11 +14,11 @@ use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Preferred};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _, ReadHalf, SimplexStream};
-use tokio::task::JoinError;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::io::SyncIoBridge;
 
 use crate::error::{Error, RemoteError, Result};
+use crate::git::joined;
 use crate::remote::Remote;
 
 /// How long one exchange with a remote may take: connecting, authenticating, the transfer, and
@@ -232,11 +232,6 @@ async fn connect(remote: &Remote, key: PrivateKey) -> Result<Handle<Pinned>> {
 fn openssh(key: &PublicKey) -> String {
     key.to_openssh()
         .expect("an ed25519 public key encodes in OpenSSH's form")
-}
-
-/// Returns a task's output, resuming the task's panic as its own.
-fn joined<T>(result: std::result::Result<T, JoinError>) -> T {
-    result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
 /// Returns what the remote wrote to standard error, and its exit status.

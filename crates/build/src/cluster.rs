@@ -4,7 +4,6 @@
 use identity::{Name, ReadKey};
 use lock::{CLUSTERS, Commit, Declaration, Host, Repository, Revision};
 use nix::{Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
-use tokio::task::block_in_place;
 
 use crate::error::Result;
 use crate::image::Image;
@@ -72,19 +71,11 @@ impl Cluster {
     /// fetches belmont at the commit its lock pins into `belmont` with `key`, and exports
     /// belmont's tree; both trees are added to the store.
     ///
-    /// Exporting a tree and opening the declaration block, so they run under
-    /// [`tokio::task::block_in_place`] on the commit they borrow.
-    ///
     /// # Errors
     ///
     /// [`Error::Lock`](crate::Error::Lock) when a tree fails to export, the declaration fails to
     /// open, or the fetch fails, [`Error::Io`](crate::Error::Io) when a directory fails to create,
     /// and [`Error::Nix`](crate::Error::Nix) when nix fails to add a tree.
-    ///
-    /// # Panics
-    ///
-    /// Panics on tokio's current-thread runtime: `block_in_place` hands the thread's other tasks
-    /// to the multi-thread runtime's other workers.
     pub async fn new(
         commit: Commit<'_>,
         name: &Name,
@@ -92,20 +83,14 @@ impl Cluster {
         key: &ReadKey,
     ) -> Result<Cluster> {
         let infra = tempfile::tempdir()?;
-        let declaration = block_in_place(|| -> Result<Declaration> {
-            commit.export(infra.path())?;
-            Ok(Declaration::open(
-                infra.path().join(CLUSTERS).join(name.as_str()),
-            )?)
-        })?;
+        commit.export(infra.path()).await?;
+        let declaration = Declaration::open(infra.path().join(CLUSTERS).join(name.as_str()))?;
         let pin = Revision::Commit(declaration.belmont());
         belmont
             .fetch(&declaration.repositories().belmont, key, &pin)
             .await?;
         let pinned = tempfile::tempdir()?;
-        block_in_place(|| -> Result<()> {
-            Ok(commit.belmont(name, belmont)?.export(pinned.path())?)
-        })?;
+        commit.belmont(name, belmont)?.export(pinned.path()).await?;
         Ok(Cluster {
             belmont: Tree::add(pinned.path()).await?,
             infra: Tree::add(infra.path()).await?,

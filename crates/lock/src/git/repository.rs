@@ -74,7 +74,7 @@ impl Revision {
 /// let infra = Repository::init_bare("/var/lib/belmont-builder/infra.git")?;
 /// let head = infra.fetch(&remote, &key, &Revision::branch("main")?).await?;
 /// let commit = infra.verify(head, root, deployed)?;
-/// commit.export("/var/lib/belmont-builder/infra")?;
+/// commit.export("/var/lib/belmont-builder/infra").await?;
 /// # Ok(())
 /// # }
 /// ```

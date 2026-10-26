@@ -16,7 +16,7 @@ use identity::{Id, Name, Root, Seed, SshSig};
 use ssh_key::LineEnding;
 
 use crate::error::{Error, Result};
-use crate::git::{Repository, UNINTERRUPTED, export};
+use crate::git::{Repository, UNINTERRUPTED, export, joined};
 use crate::manifest::CLUSTERS;
 use crate::resolution::{LOCK, Lock};
 
@@ -47,12 +47,12 @@ pub(crate) const NAMESPACE: &str = "git";
 /// #     deployed: Option<ObjectId>,
 /// # ) -> lock::Result<()> {
 /// let commit = infra.verify(head, root, deployed)?;
-/// commit.export("/var/lib/belmont-builder/infra")?;
+/// commit.export("/var/lib/belmont-builder/infra").await?;
 /// let declaration = Declaration::open("/var/lib/belmont-builder/infra/clusters/dev")?;
 /// let pin = Revision::Commit(declaration.belmont());
 /// belmont.fetch(&declaration.repositories().belmont, key, &pin).await?;
 /// let pinned = commit.belmont(declaration.name(), belmont)?;
-/// pinned.export("/var/lib/belmont-builder/belmont")?;
+/// pinned.export("/var/lib/belmont-builder/belmont").await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -75,14 +75,21 @@ impl<'repo> Commit<'repo> {
     }
 
     /// Writes the commit's tree into `dir`, created when absent, byte for byte as its blobs hold
-    /// it: the tree nix's own git fetch of the commit reads.
+    /// it: the tree nix's own git fetch of the commit reads. The tree is written on tokio's
+    /// blocking pool, through a clone of the repository's handle.
     ///
     /// # Errors
     ///
     /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
     /// submodule, and [`Error::Io`] when a file fails to write.
-    pub fn export(&self, dir: impl AsRef<Path>) -> Result<()> {
-        export::export(&self.repository.to_thread_local(), self.id, dir.as_ref())
+    pub async fn export(&self, dir: impl AsRef<Path>) -> Result<()> {
+        let (repository, id, dir) = (self.repository.clone(), self.id, dir.as_ref().to_owned());
+        joined(
+            tokio::task::spawn_blocking(move || {
+                export::export(&repository.to_thread_local(), id, &dir)
+            })
+            .await,
+        )
     }
 
     /// Returns the belmont commit that the lock of the cluster `cluster` pins at this commit, from

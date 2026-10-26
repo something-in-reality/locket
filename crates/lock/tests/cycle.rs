@@ -105,8 +105,8 @@ fn belmont() -> (tempfile::TempDir, Repository, ObjectId) {
     (dir, repository, commit)
 }
 
-#[test]
-fn committed_cluster_verifies_and_reads_back_as_authored() {
+#[tokio::test]
+async fn committed_cluster_verifies_and_reads_back_as_authored() {
     let root = Seed::<Root>::generate();
     let dir = checkout();
     let (_belmont_dir, belmont, pin) = belmont();
@@ -120,7 +120,7 @@ fn committed_cluster_verifies_and_reads_back_as_authored() {
     assert_eq!(commit.id(), head);
 
     let tree = tempfile::tempdir().expect("a directory");
-    commit.export(tree.path()).expect("the commit's tree");
+    commit.export(tree.path()).await.expect("the commit's tree");
     let read = Declaration::open(tree.path().join("clusters/dev")).expect("the committed tree");
     assert_eq!(read, authored);
 

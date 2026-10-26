@@ -87,8 +87,9 @@ This document is the design. Crates are built to it cycle by cycle.
   commit of the belmont that authored the lock.
 - Git lives inside `lock`: gix over SSH through russh, keys in memory, and no `git` or `ssh`
   program. `Repository` holds gix's thread-safe handle, opened once, and names git's verbs:
-  `commit`, `push`, `fetch`, `verify`. Each repository's url and SSH host key are declared in
-  `cluster.toml` (`[repositories.infra]`, `[repositories.belmont]`).
+  `commit`, `push`, `fetch`, `verify`. `fetch`, `push` and `Commit::export` are async, and run gix
+  on tokio's blocking pool through a clone of the handle. Each repository's url and SSH host key
+  are declared in `cluster.toml` (`[repositories.infra]`, `[repositories.belmont]`).
 - Infra changes are committed only by `belmont lock`, signed by the root. The root's key is
   infra's write deploy key, and each read key is a read-only deploy key on its repository.
 - The builder fetches infra's main with the infra read key, and belmont at the pinned commit

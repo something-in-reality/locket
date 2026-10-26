@@ -4,6 +4,8 @@
 
 use std::sync::atomic::AtomicBool;
 
+use tokio::task::JoinError;
+
 mod commit;
 mod export;
 mod fetch;
@@ -17,3 +19,8 @@ pub use repository::{Repository, Revision};
 /// The interrupt flag gix's long operations poll, which stays clear: an operation ends by its own
 /// completion or its session's deadline.
 pub(crate) static UNINTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Returns a task's output, resuming the task's panic as its own.
+pub(crate) fn joined<T>(result: Result<T, JoinError>) -> T {
+    result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
