@@ -69,7 +69,8 @@ pub(crate) struct Store {
 
 impl Store {
     /// Opens the store in `dir`, creating it with a new id when absent, with a keyspace for each
-    /// of `topics`, and starts the writer thread from the newest stored record.
+    /// of `topics`, and starts the writer thread after the newest record of any topic the store
+    /// holds, `topics` or one an earlier access table named.
     pub(crate) fn open<'a>(dir: &Path, topics: impl IntoIterator<Item = &'a str>) -> Result<Store> {
         let db = Database::builder(dir).open()?;
         let id = id(&db)?;
@@ -81,7 +82,13 @@ impl Store {
                 Ok((topic.to_owned(), keyspace))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let newest = newest(topics.values())?;
+        let stored = db
+            .list_keyspace_names()
+            .iter()
+            .filter(|name| name.starts_with(TOPIC))
+            .map(|name| db.keyspace(name, KeyspaceCreateOptions::default))
+            .collect::<fjall::Result<Vec<_>>>()?;
+        let newest = newest(&stored)?;
         let (next, clock) = newest
             .as_ref()
             .map_or((Offset::ZERO, Timestamp::UNIX_EPOCH), |(offset, time)| {

@@ -276,7 +276,11 @@ async fn following(
         };
         match client.server_streaming(request, BUFFER).await {
             Ok(mut items) => loop {
-                let event = match items.recv().await {
+                let item = tokio::select! {
+                    () = events.closed() => return,
+                    item = items.recv() => item,
+                };
+                let event = match item {
                     Ok(Some(Item::Opened(id))) => {
                         log = Some(id);
                         backoff = Backoff::default();
