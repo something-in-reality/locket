@@ -14,6 +14,7 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, PrivateKey, SshSig};
 use zeroize::Zeroizing;
 
+use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Level, Parent, Root};
@@ -85,7 +86,8 @@ impl<L: Level> Seed<L> {
         &self.bytes
     }
 
-    /// Returns this seed's ed25519 endpoint key, which its endpoint binds with.
+    /// Returns this seed's ed25519 endpoint key, which its endpoint binds with. Its persisted form
+    /// is a [`Format`], as a service receives its key.
     ///
     /// # Examples
     ///
@@ -410,6 +412,12 @@ impl From<&Seed<Root>> for PrivateKey {
     }
 }
 
+/// An endpoint key as its format writes it: the ed25519 secret key's 32 bytes, as the daemon hands
+/// each service its own key.
+impl Format for SecretKey {
+    const NAME: &'static str = "an endpoint key";
+}
+
 impl<L: Level> fmt::Debug for Seed<L> {
     /// Writes the level and elides the bytes: `Seed<Host> { .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -516,6 +524,19 @@ H/nWMZKnZ4HDkcesTOXgg=
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONjo9ksKHszv84qFVtHmqLhBGX0KeZXSkcZSOzlYwNn"
         );
         assert_eq!(PrivateKey::from(&root).public_key(), &public);
+    }
+
+    // An endpoint key's bytes are the version, then the 32 bytes as postcard writes bytes: their
+    // length, then the bytes. They read back to the same key.
+    #[test]
+    fn endpoint_key_encodes_as_its_secret_bytes() {
+        let key = fixture::known_root().child(&name("dev")).endpoint_key();
+        let bytes = Zeroizing::new(key.encode());
+        assert_eq!(bytes.len(), 2 + 32);
+        assert_eq!(&bytes[..2], [0, 32]);
+        assert_eq!(&bytes[2..], &key.to_bytes());
+        let read = SecretKey::decode(&bytes).expect("the key decodes");
+        assert_eq!(read.public(), key.public());
     }
 
     #[test]
