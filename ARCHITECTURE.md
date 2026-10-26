@@ -72,9 +72,10 @@ This document is the design. Crates are built to it cycle by cycle.
 - A role is a responsibility `cluster.toml` declares once, as a list of hosts under `[roles]`:
   `log = ["dev-3"]`. The log and the builder hold one host each, and object hosts are replicas.
   Each host holding a role runs its service, with the service's own `Id<Service>`. The enum is
-  `lock::Role`, and every structure past the declaration maps from it: a host's roles, each with its
-  service's id and the inputs lock resolves for it (the builder's repositories, read keys and
-  platforms), and `Topology`, each role's services plus the members. Adding a role is a variant.
+  `lock::Role`, which strum derives from `lock::role::Inputs`, the inputs lock resolves for each
+  role's service (the builder's repositories, read keys and platforms). Every structure past the
+  declaration maps from it: a host's roles, each with its service's id and inputs, and `Topology`,
+  each role's services plus the members. Adding a role is a variant of `Inputs`.
 - A `Host` holds what it resolves to: its name, id, location and platform, its services by role,
   and the modules, packages, users and files its selections compose.
 - belmont's behaviour is defaults in code. A tunable, once one is needed, is declared in
@@ -85,9 +86,9 @@ This document is the design. Crates are built to it cycle by cycle.
 - `belmont lock` resolves the nixpkgs branch through nix's prefetch. The belmont pin is the
   commit of the belmont that authored the lock.
 - Git lives inside `lock`: gix over SSH through russh, keys in memory, and no `git` or `ssh`
-  program. `Repository` names git's verbs: `commit`, `push`, `fetch`, `verify`. Each repository's
-  url and SSH host key are declared in `cluster.toml` (`[repositories.infra]`,
-  `[repositories.belmont]`).
+  program. `Repository` holds gix's thread-safe handle, opened once, and names git's verbs:
+  `commit`, `push`, `fetch`, `verify`. Each repository's url and SSH host key are declared in
+  `cluster.toml` (`[repositories.infra]`, `[repositories.belmont]`).
 - Infra changes are committed only by `belmont lock`, signed by the root. The root's key is
   infra's write deploy key, and each read key is a read-only deploy key on its repository.
 - The builder fetches infra's main with the infra read key, and belmont at the pinned commit
@@ -179,7 +180,7 @@ This document is the design. Crates are built to it cycle by cycle.
 ## The log
 
 ```rust
-pub trait Payload: Format {
+pub trait Payload: Format + Send + 'static {
     const TOPIC: &'static str;
 }
 
@@ -193,7 +194,7 @@ impl Log {
 }
 
 impl<T: Payload> Writer<T> {
-    pub async fn append(&self, payload: &T) -> Result<Offset>;
+    pub async fn append(&mut self, payload: &T) -> Result<Offset>;
 }
 
 pub struct Record<T> {
@@ -206,30 +207,36 @@ pub struct Record<T> {
 
 - A writer is the capability. `Log::writer` is authorized once, when it opens, and a reconnect
   reopens it and checks it again; appends carry no topic. `Writer::append` returns the payload's
-  offset, at least once: a client sends an append whose answer it lost again, and folds read
-  records idempotently.
+  offset, at least once: a client sends an append whose answer it lost again, so a payload may be
+  stored twice, and a fold's `S` must extend idempotently. An append dropped before its answer
+  leaves the next append to reopen the writer.
 - One global sequence of offsets spans every topic. Each topic is a fjall keyspace keyed by the
   big-endian offset, so a topic's offsets have gaps, and a reader of several topics merges them by
   offset into one order. There are no filters: each consumer keeps what it needs.
 - `Log::subscribe` yields a topic's history from an offset, then live records, for `--follow`. It
   resumes after its last record across reconnects. The log mints an id at creation, and a
   subscription ends with an error when the log answering is another: the log was wiped.
-- `Log::fold` resolves once the history is folded, so its receiver holds only complete values.
-  Live records then update it, and a wipe refolds from `S::default()`. The catch-up marker that
-  ends the history lives only on the wire.
+- `Log::fold` folds the history within its own future and resolves once it is folded, so its
+  receiver holds only complete values. One task then extends it with live records until every
+  receiver is dropped, and a wipe refolds from `S::default()`. The catch-up marker that ends the
+  history lives only on the wire, and follows the records below the log's end as the subscription
+  opens.
 - The service, `log::server` behind the `server` feature, speaks irpc over iroh with postcard. It
-  admits the cluster's members and the cluster endpoint, every admitted endpoint reads every
-  topic, and a writer opens only if its author is among the topic's writers. It stamps each
-  record's author from the connection, and its time from its own clock, which holds or advances
-  along offsets.
+  admits the cluster's members and the cluster endpoint as a connection opens and closes every
+  other, every admitted endpoint reads every topic, and a writer opens only if its author is among
+  the topic's writers. A refusal is an access decision; a store failure ends the stream
+  unanswered, and the client reopens or resubscribes. It stamps each record's author from the
+  connection, and its time from its own clock, which holds or advances along offsets.
 - The topic table is data, `log::Access`, and the `log` crate names no topic. build resolves it
   during evaluation from the lock and protocol's topic names: `deploy` is written by the builder's
   services, and `status` by every host. The log's module renders it into the closure as
   `belmont-log`'s input, so what the log enforces is readable in its closure, and a closure that
   changes the table restarts the log.
 - Storage is one writer thread that batches the appends waiting for it, writes them, syncs once and
-  answers each with its offset: group commit. A watch of the newest offset wakes subscriptions, and
-  on restart the counter resumes from the largest stored offset.
+  answers each with its offset: group commit. A watch of the log's end, the offset the next append
+  takes, wakes subscriptions, and on restart the counter resumes after the largest stored offset.
+  A failed commit stops the writer, since fjall refuses every write after one: `Server::closed`
+  completes, and `belmont-log` exits so that systemd restarts it from the journal.
 - The log holds every record. Retention gets its own pass in cycle 5's design: compaction,
   archives in the object store that back the log up, and the keep rule blobs share.
 - There are two system records: `Deploy { host, commit, system }` from the builder and
@@ -309,8 +316,8 @@ pub struct Record<T> {
 ```
 crates/identity/     seeds and ids, sealing, the credential, the persisted Format
 crates/lock/         declaration, tree walk, resolutions, intakes, secret placement; git inside
-crates/nix/          StorePath, Platform, System, typed derivations, narinfo; add, evaluate, build,
-                     realise, switch; nix's structured log; subprocesses
+crates/nix/          StorePath, Platform, System, typed derivations; add, evaluate, build, closure,
+                     prefetch; nix's structured log; subprocesses
 crates/build/        Cluster, the host input, images and disks; nix/ exports lib.compose
 crates/log/          the client; `server`: the irpc service over fjall
 crates/object/       closure format and substituter; `server`: blob store and keep rule
@@ -332,8 +339,9 @@ bin/services/        belmont-log, belmont-object, belmont-builder, belmont-provi
   bespoke methods. Modules export a few deep types, not a grab bag of functions, with types only
   where they carry a guarantee.
 - **Dependencies.** belmont mirrors its dependencies' primitives, with gix's handles as the model:
-  a verified `Commit<'repo>` borrows its repository, the log's service is an iroh protocol handler,
-  and a spelling is stated once through `strum` and `serde_with`.
+  `Repository` holds gix's thread-safe handle and a verified `Commit<'repo>` borrows it, the log's
+  service is an iroh protocol handler, and a spelling is stated once through `strum` and
+  `serde_with`.
 - **Names.** A value is named for its type, and an id for what it identifies. Where two values of
   one type meet, nix's words or a qualifier tell them apart: `drv_path` and `out_path`.
 - **Formats.** TOML for configuration and service input: `cluster.toml`, the host input, and each
