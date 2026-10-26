@@ -39,6 +39,7 @@ build = { path = "crates/build" }
 builder = { path = "bin/services/builder" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
+log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }
@@ -103,15 +104,22 @@ iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
 iroh-blobs = "0.103"
 iroh-mdns-address-lookup = "0.4.0"
-# The broker and the two crates its client surface is built from. One vendor,
-# one version: the wire the front speaks and the traits it implements are the
-# broker's own, so the three move together.
-iggy = "0.10"
-iggy_binary_protocol = "0.10"
-iggy_common = "0.10"
+# The log's protocol: typed requests and streams, in process or over an iroh connection.
+irpc = "0.17"
+irpc-iroh = "0.17"
+# The log's store: one keyspace per topic, and a write batch synced once per group of appends.
+fjall = "3.1"
+# A record's time, the log's clock at append.
+jiff = { version = "0.2", features = ["serde"] }
+# gix's object id with its serde form, which a record carries; the version gix depends on, and
+# the hash belmont's repositories use, whose variant comes first in the id's encoding.
+gix-hash = { version = "0.27", features = ["serde", "sha1"] }
+# A service's events, to systemd's journal.
+tracing-journald = "0.3"
+# A service binary's command line.
+clap = { version = "4", features = ["derive"] }
 # The substituter face is three fixed routes on loopback: hyper directly, since
-# no router earns its place, and hyper/http-body-util are already in the
-# tree via iggy.
+# no router earns its place.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
@@ -130,7 +138,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
-prost = "0.14"
-protox = "0.9"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"

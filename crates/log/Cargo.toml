@@ -1,0 +1,33 @@
+[package]
+name = "log"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The log's service: the access table enforced over iroh, and the store in fjall.
+server = ["dep:fjall", "dep:getrandom"]
+
+[dependencies]
+fjall = { workspace = true, optional = true }
+futures-util.workspace = true
+# The log's id, minted when its store is created.
+getrandom = { workspace = true, optional = true }
+identity.workspace = true
+iroh.workspace = true
+irpc.workspace = true
+irpc-iroh.workspace = true
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+# The integration test serves the log in process.
+log = { path = ".", features = ["server"] }
+tempfile.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

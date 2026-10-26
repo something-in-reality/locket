@@ -1,0 +1,17 @@
+[package]
+name = "protocol"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gix-hash.workspace = true
+identity.workspace = true
+log.workspace = true
+nix.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+hex.workspace = true

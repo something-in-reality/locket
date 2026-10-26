@@ -1,0 +1,34 @@
+//! log: one totally ordered store of records on one host, reached over iroh.
+//!
+//! Each record sits on one topic at an [`Offset`] of one sequence across every topic. The log
+//! stamps each [`Record`] with its author, the endpoint whose writer appended it, and its time, the
+//! log's clock, which holds or advances from each offset to the next. A topic's records have one
+//! type, a [`Payload`], which names the topic and encodes through `identity`'s `Format`.
+//!
+//! [`Log`] is the client. [`Log::writer`] opens a [`Writer`], the capability to append to one
+//! topic, which the log authorizes once, as it opens; [`Writer::append`] stores a payload at least
+//! once and returns its offset. [`Log::subscribe`] yields a topic's records from an offset, the
+//! history then live records, and [`Log::fold`] keeps a value of a topic current.
+//!
+//! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that
+//! admits the endpoints an [`Access`] table names, lets every admitted endpoint read every topic,
+//! and opens a writer only for a topic's writers. It stores each topic in a fjall keyspace and
+//! holds every record.
+
+mod access;
+mod client;
+mod error;
+mod offset;
+mod protocol;
+mod record;
+#[cfg(feature = "server")]
+pub mod server;
+
+pub use access::{Access, Topic};
+pub use client::{Log, Writer};
+pub use error::{Error, Result};
+pub use offset::Offset;
+pub use record::{Payload, Record};
+
+/// The ALPN the log's protocol runs on.
+pub const ALPN: &[u8] = b"belmont/log/1";
