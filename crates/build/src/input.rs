@@ -3,11 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use identity::Name;
+use identity::{EndpointId, Name};
 use lock::placement::File;
 use lock::role::{Role, Service};
 use lock::{Declaration, Host, UserName};
+use log::{Access, Payload as _, Topic};
 use nix::{FlakeRef, Platform};
+use protocol::{Deploy, Status};
 use serde::Serialize;
 
 /// The generic system's packages: it composes no host's selections.
@@ -17,10 +19,12 @@ static PACKAGES: BTreeSet<String> = BTreeSet::new();
 static ROLES: BTreeMap<Role, Service> = BTreeMap::new();
 
 /// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its state
-/// follows, its modules, packages, users and files, and the service it runs for each role.
+/// follows, its modules, packages, users and files, the service it runs for each role, and on the
+/// log role's host, the log's access table.
 ///
-/// TOML has no null, so the generic system's input omits its name, which `lib.compose` reads as
-/// `host.name or null`.
+/// TOML has no null, so an input omits what it lacks: the generic system's input its name, and
+/// every other host's input the log's access table. `lib.compose` reads each as
+/// `host.<field> or null`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct Input<'a> {
@@ -34,6 +38,8 @@ pub(crate) struct Input<'a> {
     users: &'a [UserName],
     files: &'a [File],
     roles: &'a BTreeMap<Role, Service>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log: Option<Access>,
 }
 
 impl<'a> Input<'a> {
@@ -49,6 +55,10 @@ impl<'a> Input<'a> {
             users: host.users(),
             files: host.files(),
             roles: host.roles(),
+            log: host
+                .roles()
+                .contains_key(&Role::Log)
+                .then(|| access(declaration)),
         }
     }
 
@@ -65,12 +75,39 @@ impl<'a> Input<'a> {
             users: &[],
             files: &[],
             roles: &ROLES,
+            log: None,
         }
     }
 
     /// Returns the input as TOML.
     pub(crate) fn to_toml(&self) -> String {
         toml::to_string(self).expect("the host input renders as TOML")
+    }
+}
+
+/// Returns the log's access table for `declaration`: every host's and every service's id as a
+/// member, the cluster's endpoint, and two topics: `deploy`, written by the builder's services, and
+/// `status`, written by every host.
+fn access(declaration: &Declaration) -> Access {
+    let topology = declaration.topology();
+    let builders = topology
+        .services
+        .get(&Role::Builder)
+        .into_iter()
+        .flatten()
+        .map(|id| EndpointId::from(*id))
+        .collect();
+    let hosts = declaration
+        .hosts()
+        .map(|host| EndpointId::from(host.id()))
+        .collect();
+    Access {
+        members: topology.members,
+        cluster: declaration.id().into(),
+        topics: BTreeMap::from([
+            (Deploy::TOPIC.to_owned(), Topic { writers: builders }),
+            (Status::TOPIC.to_owned(), Topic { writers: hosts }),
+        ]),
     }
 }
 

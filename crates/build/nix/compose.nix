@@ -4,9 +4,10 @@
 # for the generic system; its platform is nixpkgs.hostPlatform; its nixpkgs pin is the package set
 # the system builds from, with belmont's packages from the same set; its state-version is
 # system.stateVersion; its modules are imported from infra; its packages are installed; its users
-# become normal users; and its files become tmpfiles rules. TOML has no null, so an omitted field
-# reads as `host.<field> or null`. Infra is read one file at a time, so the system changes only
-# with the files its input names.
+# become normal users; its files become tmpfiles rules; and its log, on the log role's host, is
+# services.belmont-log's input. TOML has no null, so an omitted field reads as `host.<field> or
+# null`. Infra is read one file at a time, so the system changes only with the files its input
+# names.
 { self }:
 host: infra:
 let
@@ -80,6 +81,10 @@ let
         pkgs.${package} or (throw "infra selects the package `${package}`, which nixpkgs does not define")
       ) host.packages;
       systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
+      services.belmont-log = {
+        enable = host ? log;
+        input = host.log or { };
+      };
     };
 in
 import "${nixpkgs}/nixos/lib/eval-config.nix" {
@@ -88,6 +93,7 @@ import "${nixpkgs}/nixos/lib/eval-config.nix" {
     ./boot.nix
     ./filesystem.nix
     ./image.nix
+    self.nixosModules.belmont-log
     options
   ]
   ++ map module host.modules;

@@ -70,3 +70,13 @@ associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/g
 
 [roles.log]
 id = "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
+
+[log]
+members = ["440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243", "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3", "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb", "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"]
+cluster = "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
+
+[log.topics.deploy]
+writers = ["ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"]
+
+[log.topics.status]
+writers = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
