@@ -2,14 +2,14 @@
 //! its fields, framed by hand below.
 
 use identity::Format;
-use nix::{Output, System};
+use nix::{StorePath, System};
 use protocol::{Deploy, Status};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
 
 fn system() -> System {
-    System::from_out_path(SYSTEM.parse().expect("a store path")).expect("a system")
+    System::from(SYSTEM.parse::<StorePath>().expect("a store path"))
 }
 
 /// The store path as postcard writes a string: its length, then its bytes.

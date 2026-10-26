@@ -8,13 +8,15 @@
 //!
 //! ```
 //! use identity::Format;
-//! use nix::{Output, System};
+//! use nix::{StorePath, System};
 //! use protocol::Status;
 //!
-//! let system = System::from_out_path(
-//!     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?,
-//! )?;
-//! let status = Status { system, result: Ok(()) };
+//! let toplevel: StorePath =
+//!     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
+//! let status = Status {
+//!     system: System::from(toplevel),
+//!     result: Ok(()),
+//! };
 //! assert_eq!(Status::decode(&status.encode())?, status);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
