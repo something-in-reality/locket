@@ -1,9 +1,9 @@
 //! [`Store`]: the log's records in fjall. One keyspace per topic holds its records, keyed by the
 //! big-endian offset; a meta keyspace holds the log's id. One writer thread assigns offsets from
 //! one counter, stamps each record's time, and writes each group of queued appends in one batch,
-//! synced once.
+//! synced once. A failed commit stops the writer thread: fjall refuses every write after one.
 
-use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
@@ -13,6 +13,7 @@ use identity::{EndpointId, Format};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
+use tracing::error;
 
 use crate::error::{Error, Result};
 use crate::offset::Offset;
@@ -57,53 +58,43 @@ struct Append {
     stored: oneshot::Sender<Result<Offset>>,
 }
 
-/// The log's records: each topic's keyspace, the log's id, the newest offset stored, and the queue
-/// to the writer thread.
+/// The log's records: the database of every topic's keyspace, the log's id, the log's end, and
+/// the queue to the writer thread.
 #[derive(Clone)]
 pub(crate) struct Store {
-    topics: Arc<BTreeMap<String, Keyspace>>,
+    db: Database,
     id: u128,
-    head: watch::Receiver<Option<Offset>>,
+    end: watch::Receiver<Offset>,
     appends: mpsc::Sender<Append>,
 }
 
 impl Store {
-    /// Opens the store in `dir`, creating it with a new id when absent, with a keyspace for each
-    /// of `topics`, and starts the writer thread after the newest record of any topic the store
-    /// holds, `topics` or one an earlier access table named.
-    pub(crate) fn open<'a>(dir: &Path, topics: impl IntoIterator<Item = &'a str>) -> Result<Store> {
+    /// Opens the store in `dir`, creating it with a new id when absent, and starts the writer
+    /// thread after the newest record of any topic the store holds.
+    pub(crate) fn open(dir: &Path) -> Result<Store> {
         let db = Database::builder(dir).open()?;
         let id = id(&db)?;
-        let topics = topics
-            .into_iter()
-            .map(|topic| {
-                let keyspace =
-                    db.keyspace(&format!("{TOPIC}{topic}"), KeyspaceCreateOptions::default)?;
-                Ok((topic.to_owned(), keyspace))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
         let stored = db
             .list_keyspace_names()
             .iter()
             .filter(|name| name.starts_with(TOPIC))
             .map(|name| db.keyspace(name, KeyspaceCreateOptions::default))
             .collect::<fjall::Result<Vec<_>>>()?;
-        let newest = newest(&stored)?;
-        let (next, clock) = newest
-            .as_ref()
+        let (next, clock) = newest(&stored)?
             .map_or((Offset::ZERO, Timestamp::UNIX_EPOCH), |(offset, time)| {
-                (offset.next(), *time)
+                (offset.next(), time)
             });
-        let (head, watched) = watch::channel(newest.map(|(offset, _)| offset));
+        let (end, watched) = watch::channel(next);
         let (appends, queued) = mpsc::channel(QUEUE);
+        let writer = db.clone();
         thread::Builder::new()
             .name("belmont-log-writer".to_owned())
-            .spawn(move || write(&db, queued, &head, next, clock))
+            .spawn(move || write(&writer, queued, &end, next, clock))
             .expect("the operating system starts the writer thread");
         Ok(Store {
-            topics: Arc::new(topics),
+            db,
             id,
-            head: watched,
+            end: watched,
             appends,
         })
     }
@@ -113,51 +104,66 @@ impl Store {
         self.id
     }
 
-    /// Returns whether the store holds `topic`.
-    pub(crate) fn holds(&self, topic: &str) -> bool {
-        self.topics.contains_key(topic)
+    /// Returns the log's end: the offset the next append takes, which advances as each batch is
+    /// stored.
+    pub(crate) fn end(&self) -> watch::Receiver<Offset> {
+        self.end.clone()
     }
 
-    /// Returns the newest offset stored, which changes as each batch is stored.
-    pub(crate) fn head(&self) -> watch::Receiver<Option<Offset>> {
-        self.head.clone()
+    /// Returns the keyspace of `topic`'s records, created when absent.
+    pub(crate) fn keyspace(&self, topic: &str) -> Result<Keyspace> {
+        Ok(self
+            .db
+            .keyspace(&format!("{TOPIC}{topic}"), KeyspaceCreateOptions::default)?)
     }
 
-    /// Stores `payload` on `topic` as `author`'s, and returns its offset once it is synced.
+    /// Completes once the writer thread has stopped, after a failed commit.
+    pub(crate) async fn closed(&self) {
+        self.appends.closed().await;
+    }
+
+    /// Stores `payload` in `keyspace` as `author`'s, and returns its offset once it is synced.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics when the store holds no such topic, or the writer thread has ended.
+    /// [`Error::Store`] when its batch fails to commit, or as fjall's `Poisoned` once the writer
+    /// thread has stopped after an earlier failure.
     pub(crate) async fn append(
         &self,
-        topic: &str,
+        keyspace: &Keyspace,
         author: EndpointId,
         payload: Vec<u8>,
     ) -> Result<Offset> {
+        let poisoned = || Error::from(fjall::Error::Poisoned);
         let (stored, offset) = oneshot::channel();
         let append = Append {
-            keyspace: self.topics[topic].clone(),
+            keyspace: keyspace.clone(),
             author,
             payload,
             stored,
         };
-        self.appends
-            .send(append)
-            .await
-            .unwrap_or_else(|_| panic!("the writer thread runs while the store does"));
-        offset.await.expect("the writer thread answers each append")
+        self.appends.send(append).await.map_err(|_| poisoned())?;
+        offset.await.unwrap_or_else(|_| Err(poisoned()))
     }
 
-    /// Returns up to [`READ`] of `topic`'s records from `from`, in order.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the store holds no such topic.
-    pub(crate) async fn read(&self, topic: &str, from: Offset) -> Result<Vec<Record<Vec<u8>>>> {
-        let keyspace = self.topics[topic].clone();
+    /// Returns up to [`READ`] of `keyspace`'s records from `from`, in order, below `end` when one
+    /// is given. An end at or below `from` reads none.
+    pub(crate) async fn read(
+        &self,
+        keyspace: &Keyspace,
+        from: Offset,
+        end: Option<Offset>,
+    ) -> Result<Vec<Record<Vec<u8>>>> {
+        let keyspace = keyspace.clone();
+        let keys = (
+            Bound::Included(from.to_key()),
+            end.map_or(Bound::Unbounded, |end| {
+                Bound::Excluded(end.max(from).to_key())
+            }),
+        );
         tokio::task::spawn_blocking(move || {
             keyspace
-                .range(from.to_key()..)
+                .range(keys)
                 .take(READ)
                 .map(|guard| {
                     let (key, value) = guard.into_inner()?;
@@ -173,9 +179,8 @@ impl Store {
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Store")
-            .field("topics", &self.topics.keys().collect::<Vec<_>>())
             .field("id", &self.id)
-            .field("head", &*self.head.borrow())
+            .field("end", &*self.end.borrow())
             .finish_non_exhaustive()
     }
 }
@@ -243,12 +248,15 @@ fn record(key: &[u8], value: &[u8]) -> Result<Record<Vec<u8>>> {
 }
 
 /// Writes each group of queued appends in one batch, synced once, from the offset `next` and the
-/// time `clock`, and answers each append with its offset once the batch is stored. The thread
-/// ends when every queue sender is dropped.
+/// time `clock`, moves the log's `end` past the batch, and answers each append with its offset.
+///
+/// A failed commit answers its appends with the failure and ends the thread: fjall poisons its
+/// database when a commit fails, and refuses every write after. The thread also ends when every
+/// queue sender is dropped.
 fn write(
     db: &Database,
     mut queued: mpsc::Receiver<Append>,
-    head: &watch::Sender<Option<Offset>>,
+    end: &watch::Sender<Offset>,
     mut next: Offset,
     mut clock: Timestamp,
 ) {
@@ -259,7 +267,6 @@ fn write(
         {
             group.push(append);
         }
-        let start = next;
         let mut batch = db.batch().durability(Some(PersistMode::SyncAll));
         let mut answers = Vec::with_capacity(group.len());
         for append in group {
@@ -273,20 +280,17 @@ fn write(
             answers.push((append.stored, next));
             next = next.next();
         }
-        match batch.commit() {
-            Ok(()) => {
-                head.send_replace(answers.last().map(|(_, offset)| *offset));
-                for (stored, offset) in answers {
-                    stored.send(Ok(offset)).ok();
-                }
+        if let Err(error) = batch.commit() {
+            error!(%error, "committing a batch; the store stops writing");
+            let error = Arc::new(error);
+            for (stored, _) in answers {
+                stored.send(Err(Error::Store(error.clone()))).ok();
             }
-            Err(error) => {
-                next = start;
-                let error = Arc::new(error);
-                for (stored, _) in answers {
-                    stored.send(Err(Error::Store(error.clone()))).ok();
-                }
-            }
+            return;
+        }
+        end.send_replace(next);
+        for (stored, offset) in answers {
+            stored.send(Ok(offset)).ok();
         }
     }
 }

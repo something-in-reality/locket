@@ -13,7 +13,8 @@ use crate::record::Record;
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum Protocol {
     /// Opens a writer of `topic`. The log answers [`Answer::Opened`] or [`Answer::Refused`], then
-    /// one [`Answer::Appended`] for each payload the client sends, once it is stored.
+    /// one [`Answer::Appended`] for each payload the client sends, once it is stored. A store
+    /// failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Answer>, rx = mpsc::Receiver<Vec<u8>>)]
     #[wrap(Open)]
     Open {
@@ -21,7 +22,7 @@ pub(crate) enum Protocol {
         topic: String,
     },
     /// Subscribes to `topic` from `from`. `log` is the log the subscriber followed, when it
-    /// followed one.
+    /// followed one. A store failure ends the stream unanswered.
     #[rpc(tx = mpsc::Sender<Item>)]
     #[wrap(Subscribe)]
     Subscribe {

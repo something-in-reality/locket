@@ -1,11 +1,12 @@
 //! belmont-log: the cluster's log service. It reads its access table from `--config`, keeps its
 //! store in `$STATE_DIRECTORY`, binds its endpoint under the key systemd hands it as the credential
-//! `endpoint-key`, logs to the journal, and serves the log until systemd stops it.
+//! `endpoint-key`, logs to the journal, and serves the log until systemd stops it. When the store
+//! stops writing, it exits with an error, and systemd restarts it from the store's journal.
 
 use std::env;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use clap::Parser;
 use identity::{Format, SecretKey};
 use iroh::Endpoint;
@@ -54,14 +55,17 @@ async fn main() -> Result<()> {
         .bind()
         .await
         .context("binding the endpoint")?;
-    let router = Router::builder(endpoint).accept(log::ALPN, server).spawn();
+    let router = Router::builder(endpoint)
+        .accept(log::ALPN, server.clone())
+        .spawn();
     info!(id = %router.endpoint().id(), "serving the log");
-    signal(SignalKind::terminate())
-        .context("handling SIGTERM")?
-        .recv()
-        .await;
+    let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
+    let result = tokio::select! {
+        _ = terminate.recv() => Ok(()),
+        () = server.closed() => Err(anyhow!("the store stopped writing after a failed commit")),
+    };
     router.shutdown().await.context("stopping the router")?;
-    Ok(())
+    result
 }
 
 /// Returns the directory systemd names in `variable` for the unit.

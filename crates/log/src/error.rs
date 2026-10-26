@@ -10,8 +10,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The log refused a writer or a subscription: an endpoint it admits none of, an author outside
-    /// a topic's writers, or a topic outside its table.
+    /// The log refused a writer or a subscription: an author outside a topic's writers, or a topic
+    /// outside its table.
     #[error("expected the log to accept the request, found it refused: {reason}")]
     Refused {
         /// The log's reason.
@@ -39,7 +39,8 @@ pub enum Error {
         /// What the log answered.
         found: String,
     },
-    /// The store failed. Every append of a batch that fails to store shares the failure.
+    /// The store failed. Every append of a batch that fails to store shares the failure, and
+    /// every later append fails as fjall's `Poisoned`.
     #[cfg(feature = "server")]
     #[error(transparent)]
     Store(std::sync::Arc<fjall::Error>),

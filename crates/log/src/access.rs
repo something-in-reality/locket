@@ -6,7 +6,8 @@ use identity::EndpointId;
 use serde::{Deserialize, Serialize};
 
 /// The log's access table: the members and the cluster endpoint it admits, and each topic with
-/// the endpoints that write it. Every admitted endpoint reads every topic.
+/// the endpoints that write it. Every admitted endpoint reads every topic, and the log closes the
+/// connection of every other endpoint.
 ///
 /// The table is data: belmont resolves it from the cluster's lock, and the log takes every topic
 /// from it. Its serde form is the log service's input.
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 ///     "#,
 /// )?;
 /// let host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb".parse()?;
+/// assert!(access.admits(host));
 /// assert!(access.writes(host, "status"));
 /// assert!(!access.writes(host, "deploy"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -56,13 +58,11 @@ impl Access {
         endpoint == self.cluster || self.members.contains(&endpoint)
     }
 
-    /// Returns whether `endpoint` writes `topic`: it is admitted and among the topic's writers.
+    /// Returns whether `endpoint` writes `topic`: it is among the topic's writers.
     #[must_use]
     pub fn writes(&self, endpoint: EndpointId, topic: &str) -> bool {
-        self.admits(endpoint)
-            && self
-                .topics
-                .get(topic)
-                .is_some_and(|topic| topic.writers.contains(&endpoint))
+        self.topics
+            .get(topic)
+            .is_some_and(|topic| topic.writers.contains(&endpoint))
     }
 }

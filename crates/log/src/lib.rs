@@ -11,9 +11,9 @@
 //! history then live records, and [`Log::fold`] keeps a value of a topic current.
 //!
 //! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that
-//! admits the endpoints an [`Access`] table names, lets every admitted endpoint read every topic,
-//! and opens a writer only for a topic's writers. It stores each topic in a fjall keyspace and
-//! holds every record.
+//! admits the endpoints an [`Access`] table names and closes every other connection, lets every
+//! admitted endpoint read every topic, and opens a writer only for a topic's writers. It stores
+//! each topic in a fjall keyspace and holds every record.
 
 mod access;
 mod client;
