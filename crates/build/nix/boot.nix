@@ -5,8 +5,15 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
 
-  # The initrd runs systemd, whose systemd-repart grows the pool (filesystem.nix).
-  boot.initrd.systemd.enable = true;
+  # The 1 GiB ESP holds the newest four generations, and nix's garbage collector runs daily over
+  # generations older than a week, so the ESP and /nix stay bounded. The current generation is
+  # always kept.
+  boot.loader.systemd-boot.configurationLimit = 4;
+  nix.gc = {
+    automatic = true;
+    dates = "daily";
+    options = "--delete-older-than 7d";
+  };
 
   # The consoles the targets present: GCE's serial port, and Apple Virtualization's virtio console.
   # The last console present is /dev/console.

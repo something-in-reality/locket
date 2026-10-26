@@ -1,11 +1,11 @@
 # A system's disk image, `system.build.image`: the raw GPT disk systemd-repart writes in the build
 # sandbox, which `build::Image::stamp` copies with a host's credential.
 #
-# The ESP holds systemd-boot at the fallback path, and the system as NixOS's systemd-boot installs a
-# generation: its entry, kernel and initrd, under the names systemd-boot-builder.py gives them. The
-# pool holds the system's closure and its registration. On first boot nix's database loads the
-# registration, and the system becomes the first generation of the system profile, the generation
-# the ESP's entry names.
+# The ESP holds systemd-boot at the fallback path, one entry booting the system as generation 1,
+# and the kernel and initrd under the names systemd-boot-builder.py gives them. The pool holds the
+# system's closure and its registration. On first boot nix's database loads the registration, and
+# the system becomes the first generation of the system profile. The first switch rewrites the ESP
+# with systemd-boot-builder.py's own entries.
 {
   config,
   lib,
@@ -25,7 +25,7 @@ let
     file:
     builtins.unsafeDiscardStringContext "/EFI/nixos/${baseNameOf (dirOf file)}-${baseNameOf file}.efi";
 
-  # The first generation's entry, as systemd-boot-builder.py writes it.
+  # The entry that boots the system as generation 1.
   entry = pkgs.writeText "nixos-generation-1.conf" ''
     title ${config.system.nixos.distroName}
     sort-key ${config.boot.loader.systemd-boot.sortKey}
@@ -42,6 +42,7 @@ in
   imports = [ "${modulesPath}/image/repart.nix" ];
 
   image.repart = {
+    enable = true;
     name = "disk";
     # The targets' logical sector size.
     sectorSize = 512;
@@ -76,12 +77,17 @@ in
     };
   };
 
-  # On first boot, before systemd starts.
+  # On first boot, before systemd starts: the registration loads into nix's database, the system
+  # becomes the system profile's first generation, and the registration is removed. Each step
+  # runs only once the one before it succeeds.
   boot.postBootCommands = ''
     if [ -f /pool/nix-path-registration ]; then
-      ${config.nix.package.out}/bin/nix-store --load-db < /pool/nix-path-registration \
-        && ${config.nix.package.out}/bin/nix-env --profile /nix/var/nix/profiles/system --set /run/current-system \
-        && rm /pool/nix-path-registration
+      (
+        set -euo pipefail
+        ${config.nix.package.out}/bin/nix-store --load-db < /pool/nix-path-registration
+        ${config.nix.package.out}/bin/nix-env --profile /nix/var/nix/profiles/system --set /run/current-system
+        rm /pool/nix-path-registration
+      )
     fi
   '';
 }

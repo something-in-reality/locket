@@ -1,0 +1,72 @@
+name = "dev-3"
+platform = "aarch64-linux"
+nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
+state-version = "26.11"
+modules = ["features/base/firewall.nix", "features/base/openssh.nix", "features/shell/tmux.nix", "features/shell/zsh", "settings/tuning", "users/dyl"]
+packages = ["eza", "zsh"]
+users = ["dyl"]
+
+[[files]]
+destination = "/home/dyl/.zshrc"
+owner = "dyl"
+group = "users"
+directories = []
+source = "features/shell/zsh/home/.zshrc"
+
+[[files]]
+destination = "/etc/issue"
+owner = "root"
+group = "root"
+directories = []
+source = "settings/tuning/root/etc/issue"
+
+[[files]]
+destination = "/var/lib/secrets/token"
+owner = "root"
+group = "root"
+
+[[files.directories]]
+path = "/var/lib"
+mode = "0755"
+
+[[files.directories]]
+path = "/var/lib/secrets"
+mode = "0755"
+
+[files.copy]
+sealed = "ACdDTfVXjCgMJT8nGCpQvwuqHaZfWU2m/g857yb0d8OyfcDXIe59uUw="
+associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
+
+[[files]]
+destination = "/home/dyl/.config/git/config"
+owner = "dyl"
+group = "users"
+source = "users/dyl/home/.config/git/config"
+
+[[files.directories]]
+path = "/home/dyl/.config"
+mode = "0700"
+
+[[files.directories]]
+path = "/home/dyl/.config/git"
+mode = "0700"
+
+[[files]]
+destination = "/home/dyl/.config/git/credentials"
+owner = "dyl"
+group = "users"
+
+[[files.directories]]
+path = "/home/dyl/.config"
+mode = "0700"
+
+[[files.directories]]
+path = "/home/dyl/.config/git"
+mode = "0700"
+
+[files.copy]
+sealed = "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ=="
+associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
+
+[roles.log]
+id = "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"

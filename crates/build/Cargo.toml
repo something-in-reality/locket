@@ -15,8 +15,16 @@ identity.workspace = true
 lock.workspace = true
 nix.workspace = true
 serde.workspace = true
+# systemd-repart's description of a built image's partitions.
 serde_json.workspace = true
 tar.workspace = true
-# The directory a tree is exported to, and the file the document travels in.
+# The directories a tree is exported to, and the files a disk and a tarball are written to before
+# they persist at their destinations.
 tempfile.workspace = true
 thiserror.workspace = true
+# The host input nix reads with `builtins.fromTOML`.
+toml.workspace = true
+
+[dev-dependencies]
+# The examples run stamping on the blocking pool.
+tokio = { workspace = true, features = ["rt"] }
