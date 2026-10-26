@@ -57,7 +57,12 @@ impl Intake {
     /// # Errors
     ///
     /// [`Error::Io`] when the file or its directories fail to write.
-    pub fn write(&self, root: &Seed<Root>, workdir: impl AsRef<Path>, plaintext: &[u8]) -> Result<()> {
+    pub fn write(
+        &self,
+        root: &Seed<Root>,
+        workdir: impl AsRef<Path>,
+        plaintext: &[u8],
+    ) -> Result<()> {
         let sealed = root.seal(&[self.0.as_bytes()], plaintext);
         let path = workdir.as_ref().join(&self.0);
         if let Some(parent) = path.parent() {
@@ -170,7 +175,10 @@ mod tests {
             "./users/dyl/home/.netrc.secret",
         ] {
             let refusal = source.parse::<Intake>().expect_err(source);
-            assert!(matches!(refusal, Error::Value { .. }), "{source}: {refusal}");
+            assert!(
+                matches!(refusal, Error::Value { .. }),
+                "{source}: {refusal}"
+            );
         }
     }
 }

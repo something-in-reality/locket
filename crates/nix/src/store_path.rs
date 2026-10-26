@@ -36,7 +36,9 @@ const PUNCTUATION: [char; 6] = ['+', '-', '.', '_', '?', '='];
 /// assert_eq!(path.base_name(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12");
 /// # Ok::<(), nix::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
 pub struct StorePath {
     digest: Digest,
     name: String,
@@ -97,7 +99,9 @@ impl StorePath {
     /// the store, and [`Error::Value`] when it prints something other than store paths.
     pub async fn closure(&self) -> Result<BTreeSet<StorePath>> {
         run(
-            nix().args(["path-info", "--recursive"]).arg(self.to_string()),
+            nix()
+                .args(["path-info", "--recursive"])
+                .arg(self.to_string()),
             &[],
         )
         .await?
@@ -136,7 +140,6 @@ impl From<&StorePath> for PathBuf {
         PathBuf::from(path.to_string())
     }
 }
-
 
 #[cfg(test)]
 mod tests {

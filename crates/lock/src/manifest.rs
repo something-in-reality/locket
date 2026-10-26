@@ -138,7 +138,11 @@ impl Document {
                     hosts.0.len()
                 )));
             }
-            if let Some(host) = hosts.0.iter().find(|host| !self.nixos.hosts.contains_key(*host)) {
+            if let Some(host) = hosts
+                .0
+                .iter()
+                .find(|host| !self.nixos.hosts.contains_key(*host))
+            {
                 return Err(Error::declared(format!(
                     "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
                 )));
@@ -187,7 +191,9 @@ impl Manifest {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .parse()
-            .map_err(|error| Error::declared(format!("the cluster at {}: {error}", dir.display())))?;
+            .map_err(|error| {
+                Error::declared(format!("the cluster at {}: {error}", dir.display()))
+            })?;
         let text = fs_err::read_to_string(&path)?;
         let document: Document = toml::from_str(&text).map_err(|source| Error::Toml {
             path: path.clone(),
@@ -285,12 +291,21 @@ mod tests {
         let held: Vec<_> = document.held(&a).collect();
         assert_eq!(held, [Role::Log, Role::Object]);
         for (roles, named) in [
-            (r#"log = ["a", "b"]"#, "expected one host for role `log`, found 2"),
+            (
+                r#"log = ["a", "b"]"#,
+                "expected one host for role `log`, found 2",
+            ),
             (r"log = []", "expected at least one host, found none"),
-            (r#"object = ["a", "a"]"#, "expected each host once, found `a` twice"),
+            (
+                r#"object = ["a", "a"]"#,
+                "expected each host once, found `a` twice",
+            ),
             (r#"builder = ["ghost"]"#, "names host `ghost`"),
             (r#"provisioner = ["a"]"#, "unknown variant `provisioner`"),
-            (r#"log = { hosts = ["a"] }"#, "invalid type: map, expected a sequence"),
+            (
+                r#"log = { hosts = ["a"] }"#,
+                "invalid type: map, expected a sequence",
+            ),
         ] {
             let refusal = chain(&parse(&with_roles(roles)).expect_err(roles));
             assert!(refusal.contains(named), "{roles}: {refusal}");
@@ -323,7 +338,10 @@ mod tests {
             "architecture = \"aarch64\"\nusers = [\"root\"]",
         );
         let refusal = chain(&parse(&root).expect_err("the superuser"));
-        assert!(refusal.contains("other than `root`, found `root`"), "{refusal}");
+        assert!(
+            refusal.contains("other than `root`, found `root`"),
+            "{refusal}"
+        );
         let twice = with_roles("").replace(
             "architecture = \"aarch64\"",
             "architecture = \"aarch64\"\nfeatures = [\"shell\", \"shell\"]",

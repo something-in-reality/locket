@@ -25,7 +25,9 @@ const SHA256: &str = "sha256-";
 /// assert_eq!(hash.to_string(), "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=");
 /// # Ok::<(), nix::Error>(())
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
 pub struct NarHash([u8; 32]);
 
 impl NarHash {

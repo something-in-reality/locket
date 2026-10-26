@@ -462,7 +462,11 @@ mod tests {
             "settings/base/root/var/lib/token.secret",
             "sealed\n",
         );
-        write(repository.path(), "settings/base/root/etc/.secret", "plain\n");
+        write(
+            repository.path(),
+            "settings/base/root/etc/.secret",
+            "plain\n",
+        );
         let base = select(repository.path(), Root::Settings, "base").expect("the selection");
         let placed: Vec<_> = base
             .files
@@ -483,7 +487,11 @@ mod tests {
                     "~/.gitconfig".into(),
                     false
                 ),
-                ("settings/base/root/etc/.secret", "/etc/.secret".into(), false),
+                (
+                    "settings/base/root/etc/.secret",
+                    "/etc/.secret".into(),
+                    false
+                ),
                 ("settings/base/root/etc/issue", "/etc/issue".into(), false),
                 (
                     "settings/base/root/var/lib/token.secret",

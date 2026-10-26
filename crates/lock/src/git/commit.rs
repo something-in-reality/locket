@@ -184,7 +184,8 @@ pub(crate) fn sign(root: &Seed<Root>, mut commit: gix::objs::Commit) -> gix::obj
 
 /// Checks `commit` carries the root's SSH signature over its own bytes.
 pub(crate) fn signed_by(repo: &gix::Repository, commit: ObjectId, root: Id<Root>) -> Result<()> {
-    let refused = |source: Box<dyn std::error::Error + Send + Sync>| Error::Signature { commit, source };
+    let refused =
+        |source: Box<dyn std::error::Error + Send + Sync>| Error::Signature { commit, source };
     let found = repo.find_commit(commit)?;
     let (armor, signed) = found.signature()?.ok_or(Error::Unsigned { commit })?;
     let signature: SshSig = armor

@@ -222,8 +222,10 @@ impl Log {
             }
             Event::Result { id, kind, fields } => {
                 let span = self.activities.get(&id).unwrap_or(&self.root);
-                if let (ResultType::BuildLogLine | ResultType::PostBuildLogLine, [Field::Text(line)]) =
-                    (kind, fields.as_slice())
+                if let (
+                    ResultType::BuildLogLine | ResultType::PostBuildLogLine,
+                    [Field::Text(line)],
+                ) = (kind, fields.as_slice())
                 {
                     debug!(parent: span, "{line}");
                 } else {

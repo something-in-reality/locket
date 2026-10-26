@@ -306,7 +306,10 @@ mod tests {
         for (bad, named) in [
             ("\"embedded\"", "\"metal\" or a table tagged `cloud`"),
             ("{ zone = \"z\" }", "missing field `cloud`"),
-            ("{ cloud = \"aws\" }", "unknown variant `aws`, expected `gcp`"),
+            (
+                "{ cloud = \"aws\" }",
+                "unknown variant `aws`, expected `gcp`",
+            ),
             (
                 "{ cloud = \"gcp\", machine-type = \"e2-small\", zone = [\"a\"], disk-gb = 40 }",
                 "expected a string",
@@ -322,7 +325,15 @@ mod tests {
         for name in ["dyl", "_build", "a-b_c9"] {
             assert!(UserName::try_from(name.to_owned()).is_ok(), "{name}");
         }
-        for name in ["", "root", "9dyl", "-dyl", "Dyl", "dyl.bak", &"a".repeat(33)] {
+        for name in [
+            "",
+            "root",
+            "9dyl",
+            "-dyl",
+            "Dyl",
+            "dyl.bak",
+            &"a".repeat(33),
+        ] {
             let refusal = UserName::try_from(name.to_owned()).expect_err(name);
             assert!(matches!(refusal, Error::Value { .. }), "{name}: {refusal}");
         }

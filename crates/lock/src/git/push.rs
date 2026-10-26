@@ -343,8 +343,8 @@ mod tests {
         let exchange = exchange();
         let mut connection = transport(&(exchange.empty + &exchange.declined));
         let main: FullName = "refs/heads/main".try_into().expect("a reference");
-        let refusal = push(&mut connection, &repo, &main, second, &remote())
-            .expect_err("a declined update");
+        let refusal =
+            push(&mut connection, &repo, &main, second, &remote()).expect_err("a declined update");
         assert!(
             matches!(
                 &refusal,

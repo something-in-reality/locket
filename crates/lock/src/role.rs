@@ -116,7 +116,9 @@ mod tests {
         ] {
             assert_eq!(role.to_string(), spelled);
             assert_eq!(Name::from(role).as_str(), spelled);
-            let read: Role = toml::Value::String(spelled.into()).try_into().expect("a role");
+            let read: Role = toml::Value::String(spelled.into())
+                .try_into()
+                .expect("a role");
             assert_eq!(read, role);
         }
     }

@@ -77,11 +77,8 @@ pub(crate) async fn run(command: &mut Command, stdin: &[u8]) -> Result<Output> {
         input.write_all(stdin).await?;
         input.shutdown().await
     };
-    let (written, read, followed) = tokio::join!(
-        write,
-        stdout.read_to_end(&mut printed),
-        log.follow(stderr)
-    );
+    let (written, read, followed) =
+        tokio::join!(write, stdout.read_to_end(&mut printed), log.follow(stderr));
     let status = child.wait().await.map_err(io)?;
     if !status.success() {
         return Err(Error::Exit {

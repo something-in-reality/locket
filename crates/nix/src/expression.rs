@@ -11,7 +11,8 @@ use crate::error::Result;
 use crate::store_path::StorePath;
 
 /// The function `nix eval` applies to a derivation: its `.drv` and its output path.
-const DERIVATION: &str = "derivation: { drv_path = derivation.drvPath; out_path = derivation.outPath; }";
+const DERIVATION: &str =
+    "derivation: { drv_path = derivation.drvPath; out_path = derivation.outPath; }";
 
 /// A nix expression and the arguments nix calls it with, as `nix eval --expr` takes them.
 ///

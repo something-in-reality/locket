@@ -127,7 +127,10 @@ mod tests {
         };
         let bytes = pair.encode();
         assert_eq!(bytes, b"\x00\x03dev\xac\x02");
-        assert_eq!(bytes, postcard::to_allocvec(&Versions::V1(pair)).expect("an enum"));
+        assert_eq!(
+            bytes,
+            postcard::to_allocvec(&Versions::V1(pair)).expect("an enum")
+        );
     }
 
     #[test]

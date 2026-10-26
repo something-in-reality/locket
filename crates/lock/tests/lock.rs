@@ -337,7 +337,9 @@ fn uncovered_copies() -> Vec<Case> {
         ),
         (
             "the lock",
-            Box::new(|dir| fs::remove_file(dir.join("clusters/dev/cluster.lock")).expect("the lock")),
+            Box::new(|dir| {
+                fs::remove_file(dir.join("clusters/dev/cluster.lock")).expect("the lock")
+            }),
             |error| matches!(error, Error::NoLock { .. }),
             "clusters/dev/cluster.lock, found none; run `belmont lock`",
         ),
@@ -447,9 +449,7 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
 fn credential_is_minted_under_the_lock_root() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let root = known_root();
-    let host = declaration
-        .host(&name("local-server"))
-        .expect("the host");
+    let host = declaration.host(&name("local-server")).expect("the host");
     let credential = declaration.credential(&root, host).expect("a credential");
     assert_eq!(credential.root(), root.id());
     assert_eq!(credential.cluster(), declaration.id());

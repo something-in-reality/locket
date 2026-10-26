@@ -24,9 +24,12 @@ impl FlakeRef {
     /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails, and
     /// [`Error::Json`](crate::Error::Json) when it answers in another shape.
     pub async fn prefetch(&self) -> Result<Prefetched> {
-        run(nix().args(["flake", "prefetch", "--json"]).arg(&self.0), &[])
-            .await?
-            .json()
+        run(
+            nix().args(["flake", "prefetch", "--json"]).arg(&self.0),
+            &[],
+        )
+        .await?
+        .json()
     }
 }
 
