@@ -1,7 +1,9 @@
-//! [`Repository`]: a local git repository of the data repository. The operator's checkout seals
-//! intakes into its working tree, commits it signed and pushes it; the builder's bare copy fetches
+//! [`Repository`]: a local git repository of the data repository. The operator's checkout holds
+//! intakes in its working tree, commits it signed and pushes it; the builder's bare copy fetches
 //! and verifies.
 
+use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gix::ObjectId;
@@ -13,9 +15,9 @@ use identity::{Id, ReadKey, Root, Seed};
 use ssh_key::PrivateKey;
 
 use crate::error::{Error, Result};
-use crate::git::{commit, export, fetch, push, ssh};
+use crate::git::commit::{self, Commit};
+use crate::git::{fetch, push, ssh};
 use crate::remote::Remote;
-use crate::tree;
 
 /// What a fetch asks a remote for: a branch's tip, or one commit.
 ///
@@ -28,6 +30,16 @@ pub enum Revision {
     Branch(FullName),
     /// One commit, by its id.
     Commit(ObjectId),
+}
+
+impl fmt::Display for Revision {
+    /// Writes the branch's full name, or the commit's id.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Revision::Branch(branch) => fmt::Display::fmt(branch, f),
+            Revision::Commit(id) => fmt::Display::fmt(id, f),
+        }
+    }
 }
 
 impl Revision {
@@ -47,7 +59,7 @@ impl Revision {
 ///
 /// [`Repository::discover`] opens a checkout as git does, with the user's configuration;
 /// [`Repository::init_bare`] creates a bare copy, or opens the one already there, isolated from
-/// any configuration around it.
+/// any configuration around it. Its methods are git's verbs.
 ///
 /// # Examples
 ///
@@ -57,11 +69,11 @@ impl Revision {
 /// use identity::{Id, ReadKey, Root};
 /// use lock::{Remote, Repository, Revision};
 ///
-/// # async fn follow(remote: Remote, key: ReadKey, root: Id<Root>, base: Option<lock::ObjectId>) -> lock::Result<()> {
+/// # async fn follow(remote: Remote, key: ReadKey, root: Id<Root>, deployed: Option<lock::ObjectId>) -> lock::Result<()> {
 /// let infra = Repository::init_bare("/var/lib/belmont-builder/infra.git")?;
 /// let head = infra.fetch(&remote, &key, &Revision::branch("main")?).await?;
-/// infra.verify(head, root, base)?;
-/// // `head` is the commit nix builds, by its id, from `refs/remotes/origin/main`.
+/// let commit = infra.verify(head, root, deployed)?;
+/// commit.export("/var/lib/belmont-builder/infra")?;
 /// # Ok(())
 /// # }
 /// ```
@@ -86,62 +98,29 @@ impl Repository {
         })
     }
 
-    /// Creates a bare repository at `path`, or opens the one already there, as `git init --bare`
-    /// does.
+    /// Creates a bare repository at `path`, absent or an empty directory, or opens the one already
+    /// there, as `git init --bare` does.
     ///
     /// # Errors
     ///
-    /// [`Error::Git`] when `path` holds something other than a repository, or the repository
-    /// fails to create.
+    /// [`Error::Io`] when `path` fails to read, and [`Error::Git`] when it holds something other
+    /// than a repository, or the repository fails to create.
     pub fn init_bare(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
+        let empty = match fs_err::read_dir(path) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(error) => return Err(error.into()),
+        };
+        if empty {
+            gix::init_bare(path)?;
+        }
         let repository = Repository {
             path: path.to_owned(),
             isolated: true,
         };
-        if !path.exists() {
-            gix::init_bare(path)?;
-        }
         repository.open()?;
         Ok(repository)
-    }
-
-    /// Seals `plaintext` under `root` as the intake file at `source`, a path relative to the
-    /// working tree, with the source as associated data.
-    ///
-    /// The source is a sealed placement: `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when `source` is no sealed placement, [`Error::Bare`] when the repository
-    /// has no working tree, and [`Error::Io`] when the file fails to write.
-    pub fn secret(
-        &self,
-        root: &Seed<Root>,
-        source: impl AsRef<Path>,
-        plaintext: &[u8],
-    ) -> Result<()> {
-        let source = source.as_ref();
-        let relative = source
-            .components()
-            .all(|component| matches!(component, std::path::Component::Normal(_)));
-        let text = source
-            .to_str()
-            .filter(|_| relative && tree::sealed_source(source).is_some())
-            .ok_or_else(|| {
-                Error::value(
-                    "a sealed placement: `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`",
-                    source.display().to_string(),
-                )
-            })?;
-        let workdir = self.workdir()?;
-        let sealed = root.seal(&[text.as_bytes()], plaintext);
-        let path = workdir.join(source);
-        if let Some(parent) = path.parent() {
-            fs_err::create_dir_all(parent)?;
-        }
-        fs_err::write(path, sealed.to_bytes())?;
-        Ok(())
     }
 
     /// Commits the working tree on HEAD's branch as `git add -A` would stage it, signed by `root`
@@ -209,10 +188,9 @@ impl Repository {
     /// # Errors
     ///
     /// [`Error::Detached`] when HEAD names no branch, [`Error::Unborn`] when the branch holds no
-    /// commit, [`Error::Unsigned`] and [`Error::Signature`] when the root did not sign it,
-    /// [`Error::Diverged`] when the remote's branch is ahead, [`Error::Rejected`] when the remote
-    /// refuses the update, and [`Error::HostKey`], [`Error::Ssh`], [`Error::Authentication`],
-    /// [`Error::Remote`] and [`Error::Timeout`] when the session fails.
+    /// commit, [`Error::Unsigned`] and [`Error::Signature`] when the root did not sign it, and
+    /// [`Error::Remote`] when the remote's branch is ahead, the remote refuses the update, or the
+    /// session fails.
     pub async fn push(&self, remote: &Remote, root: &Seed<Root>) -> Result<ObjectId> {
         let repo = self.open()?;
         let (branch, tip) = branch(&repo)?;
@@ -221,27 +199,26 @@ impl Repository {
         })?;
         commit::signed_by(&repo, tip, root.id())?;
         let repository = self.clone();
-        let url = remote.to_string();
+        let pushed = remote.clone();
         ssh::run(
             remote,
-            root.ssh_key(),
+            PrivateKey::from(root),
             Service::ReceivePack,
-            move |transport| push::push(transport, &repository.open()?, &branch, tip, &url),
+            move |transport| push::push(transport, &repository.open()?, &branch, tip, &pushed),
         )
         .await?;
         Ok(tip)
     }
 
     /// Fetches `revision` from `remote`, authenticated by `key`, and returns the commit it names: a
-    /// branch's tip or the commit. What a fetch brings is fetched state, kept where
-    /// [`Revision`] says; it moves no local branch, and [`Repository::verify`] decides whether a
-    /// fetched head deploys.
+    /// branch's tip or the commit. What a fetch brings is fetched state, kept under the references
+    /// [`Revision`] names, with the local branches as they were; [`Repository::verify`] decides
+    /// whether a fetched head deploys.
     ///
     /// # Errors
     ///
-    /// [`Error::Missing`] when the remote holds no such branch or commit, and [`Error::HostKey`],
-    /// [`Error::Ssh`], [`Error::Authentication`], [`Error::Remote`] and [`Error::Timeout`] when
-    /// the session or the exchange fails.
+    /// [`Error::Remote`] when the remote holds no such branch or commit, or the session or the
+    /// exchange fails.
     pub async fn fetch(
         &self,
         remote: &Remote,
@@ -249,65 +226,64 @@ impl Repository {
         revision: &Revision,
     ) -> Result<ObjectId> {
         let repository = self.clone();
-        let url = remote.url().clone();
+        let fetched = remote.clone();
         let revision = revision.clone();
         ssh::run(
             remote,
             PrivateKey::from(key),
             Service::UploadPack,
-            move |transport| fetch::fetch(transport, &repository.open()?, &url, &revision),
+            move |transport| fetch::fetch(transport, &repository.open()?, &fetched, &revision),
         )
         .await
     }
 
-    /// Accepts `head` only if the root signed it and it descends from `base`, the revision last
-    /// deployed, when there is one.
+    /// Accepts `head` when the root signed it and it descends from `deployed`, the commit last
+    /// deployed, when there is one, and returns it as a [`Commit`].
     ///
     /// # Errors
     ///
     /// [`Error::Unsigned`] when the commit carries no signature, [`Error::Signature`] when its
-    /// signature is not the root's over its bytes, [`Error::Ancestry`] when it does not descend
-    /// from `base`, and [`Error::Git`] when either commit is absent.
-    pub fn verify(&self, head: ObjectId, root: Id<Root>, base: Option<ObjectId>) -> Result<()> {
+    /// signature is other than the root's over its bytes, [`Error::Ancestry`] when it descends
+    /// from elsewhere than `deployed`, and [`Error::Git`] when either commit is absent.
+    pub fn verify(
+        &self,
+        head: ObjectId,
+        root: Id<Root>,
+        deployed: Option<ObjectId>,
+    ) -> Result<Commit<'_>> {
         let repo = self.open()?;
         commit::signed_by(&repo, head, root)?;
-        match base {
-            Some(base) if !commit::descends(&repo, head, base)? => {
-                Err(Error::Ancestry { head, base })
+        match deployed {
+            Some(deployed) if !commit::descends(&repo, head, deployed)? => {
+                Err(Error::Ancestry { head, deployed })
             }
-            _ => Ok(()),
+            _ => Ok(Commit::new(self, head)),
         }
     }
 
-    /// Writes the tree of `commit` into `dir`, created when absent, byte for byte as its blobs
-    /// hold it: the tree nix's own git fetch of the commit reads.
+    /// Returns the working tree, where intakes are written.
     ///
     /// # Errors
     ///
-    /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
-    /// submodule, and [`Error::Io`] when a file fails to write.
-    pub fn export(&self, commit: ObjectId, dir: impl AsRef<Path>) -> Result<()> {
-        export::export(&self.open()?, commit, dir.as_ref())
-    }
-
-    /// Opens the repository, isolated from configuration around it when it is a builder's copy.
-    fn open(&self) -> Result<gix::Repository> {
-        let options = if self.isolated {
-            gix::open::Options::isolated()
-        } else {
-            gix::open::Options::default()
-        };
-        Ok(gix::open_opts(&self.path, options)?)
-    }
-
-    /// Returns the working tree.
-    fn workdir(&self) -> Result<PathBuf> {
+    /// [`Error::Bare`] when the repository has no working tree, and [`Error::Git`] when it fails to
+    /// open.
+    pub fn workdir(&self) -> Result<PathBuf> {
         self.open()?
             .workdir()
             .map(Path::to_owned)
             .ok_or_else(|| Error::Bare {
                 path: self.path.clone(),
             })
+    }
+
+    /// Opens the repository, isolated from configuration around it when it is a builder's copy.
+    pub(crate) fn open(&self) -> Result<gix::Repository> {
+        let options = if self.isolated {
+            gix::open::Options::isolated()
+        } else {
+            gix::open::Options::default()
+        };
+        Ok(gix::open_opts(&self.path, options)?)
     }
 }
 

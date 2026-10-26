@@ -1,9 +1,10 @@
-//! Commit assembly, signing and verification. The tree is built from the working tree as
-//! `git add -A` stages it, with gix's directory walk and its worktree-to-object conversion; the commit
-//! carries git's SSH signature (SSHSIG, namespace `git`) in a `gpgsig` header, placed where git
-//! places it, over the commit as written without it.
+//! [`Commit`]: a commit the builder may build from, and the commit's assembly, signing and
+//! verification. The tree is built from the working tree as `git add -A` stages it, with gix's
+//! directory walk and its worktree-to-object conversion; the commit carries git's SSH signature
+//! (SSHSIG, namespace `git`) in a `gpgsig` header, placed where git places it, over the commit as
+//! written without it.
 
-use std::sync::atomic::AtomicBool;
+use std::path::Path;
 
 use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
@@ -11,16 +12,116 @@ use gix::dir::entry::{Kind, Status};
 use gix::dir::walk::EmissionMode;
 use gix::objs::WriteTo as _;
 use gix::objs::commit::SIGNATURE_FIELD_NAME;
-use identity::{Id, Root, Seed, SshSig};
+use identity::{Id, Name, Root, Seed, SshSig};
 use ssh_key::LineEnding;
 
 use crate::error::{Error, Result};
+use crate::git::{Repository, UNINTERRUPTED, export};
+use crate::manifest::CLUSTERS;
+use crate::resolution::{LOCK, Lock};
 
 /// The namespace git signs commits under.
 pub(crate) const NAMESPACE: &str = "git";
 
-/// The interrupt flag a directory walk polls, which stays clear.
-static UNINTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// A commit the builder may build from, borrowing the repository that holds it, as
+/// `gix::Commit<'repo>` does.
+///
+/// Two paths make one. [`Repository::verify`] accepts infra's head when the root signed it and it
+/// descends from the commit last deployed; [`Commit::belmont`] follows such a commit's lock to the
+/// belmont commit it pins. A commit's tree reaches nix only through [`Commit::export`].
+///
+/// # Examples
+///
+/// The builder's pass over a fetched head: infra's tree, its declaration, and belmont at the pin.
+///
+/// ```no_run
+/// use identity::{Id, ReadKey, Root};
+/// use lock::{Declaration, ObjectId, Repository, Revision};
+///
+/// # async fn pass(
+/// #     infra: &Repository,
+/// #     belmont: &Repository,
+/// #     key: &ReadKey,
+/// #     root: Id<Root>,
+/// #     head: ObjectId,
+/// #     deployed: Option<ObjectId>,
+/// # ) -> lock::Result<()> {
+/// let commit = infra.verify(head, root, deployed)?;
+/// commit.export("/var/lib/belmont-builder/infra")?;
+/// let declaration = Declaration::open("/var/lib/belmont-builder/infra/clusters/dev")?;
+/// let pin = Revision::Commit(declaration.belmont());
+/// belmont.fetch(&declaration.repositories().belmont, key, &pin).await?;
+/// let pinned = commit.belmont(declaration.name(), belmont)?;
+/// pinned.export("/var/lib/belmont-builder/belmont")?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Commit<'repo> {
+    repository: &'repo Repository,
+    id: ObjectId,
+}
+
+impl<'repo> Commit<'repo> {
+    /// Returns the commit `id` of `repository`.
+    pub(crate) fn new(repository: &'repo Repository, id: ObjectId) -> Self {
+        Commit { repository, id }
+    }
+
+    /// Returns the commit's id.
+    #[must_use]
+    pub fn id(&self) -> ObjectId {
+        self.id
+    }
+
+    /// Writes the commit's tree into `dir`, created when absent, byte for byte as its blobs hold
+    /// it: the tree nix's own git fetch of the commit reads.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
+    /// submodule, and [`Error::Io`] when a file fails to write.
+    pub fn export(&self, dir: impl AsRef<Path>) -> Result<()> {
+        export::export(&self.repository.open()?, self.id, dir.as_ref())
+    }
+
+    /// Returns the belmont commit that the lock of the cluster `cluster` pins at this commit, from
+    /// `belmont`, which holds it once fetched.
+    ///
+    /// The pin is read from this commit's own tree, so the belmont commit is the one the verified
+    /// commit names.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Declared`] when the commit's tree holds no `clusters/<cluster>/cluster.lock`,
+    /// whatever [`Lock::from_str`](std::str::FromStr::from_str) refuses of it, and [`Error::Git`]
+    /// when `belmont` lacks the pinned commit.
+    pub fn belmont<'b>(&self, cluster: &Name, belmont: &'b Repository) -> Result<Commit<'b>> {
+        let path = Path::new(CLUSTERS).join(cluster.as_str()).join(LOCK);
+        let repo = self.repository.open()?;
+        let entry = repo
+            .find_commit(self.id)?
+            .tree()?
+            .lookup_entry_by_path(&path)?
+            .ok_or_else(|| {
+                Error::declared(format!(
+                    "expected {} in commit {}, found none",
+                    path.display(),
+                    self.id
+                ))
+            })?;
+        let text = String::from_utf8(entry.object()?.detach().data).map_err(|_| {
+            Error::declared(format!(
+                "expected {} in commit {} to be UTF-8, found other bytes",
+                path.display(),
+                self.id
+            ))
+        })?;
+        let pin = text.parse::<Lock>()?.belmont();
+        belmont.open()?.find_commit(pin)?;
+        Ok(Commit::new(belmont, pin))
+    }
+}
 
 /// Returns the tree the working tree's files make, as `git add -A` stages them: every tracked and
 /// untracked file, ignored ones left out, each converted through the repository's filters, with
@@ -83,24 +184,16 @@ pub(crate) fn sign(root: &Seed<Root>, mut commit: gix::objs::Commit) -> gix::obj
 
 /// Checks `commit` carries the root's SSH signature over its own bytes.
 pub(crate) fn signed_by(repo: &gix::Repository, commit: ObjectId, root: Id<Root>) -> Result<()> {
+    let refused = |source: Box<dyn std::error::Error + Send + Sync>| Error::Signature { commit, source };
     let found = repo.find_commit(commit)?;
     let (armor, signed) = found.signature()?.ok_or(Error::Unsigned { commit })?;
     let signature: SshSig = armor
         .to_str()
-        .map_err(|source| Error::Signature {
-            commit,
-            source: Box::new(source),
-        })?
+        .map_err(|source| refused(Box::new(source)))?
         .parse()
-        .map_err(|source: ssh_key::Error| Error::Signature {
-            commit,
-            source: Box::new(source),
-        })?;
+        .map_err(|source: ssh_key::Error| refused(Box::new(source)))?;
     root.verify(NAMESPACE, &signed.to_bstring(), &signature)
-        .map_err(|source| Error::Signature {
-            commit,
-            source: Box::new(source),
-        })
+        .map_err(|source| refused(Box::new(source)))
 }
 
 /// Returns whether `head` is `base` or descends from it.

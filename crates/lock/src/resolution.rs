@@ -1,9 +1,10 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: the belmont revision
 //! that authored it, the nixpkgs pin, and the ids of the cluster, its hosts and their services.
-//! TOML, with a `version` read first and an unknown one refused by name.
+//! TOML, with a `version` read first and an unknown one refused by number.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -96,20 +97,37 @@ struct Versioned {
 }
 
 impl Lock {
-    /// Reads the resolutions of the cluster at `dir`: its `cluster.lock`.
+    /// Reads the resolutions of the cluster at `dir`, its `cluster.lock`, or `None` when the
+    /// cluster has none yet.
     ///
     /// # Errors
     ///
     /// [`Error::Io`] when the file fails to read, and whatever [`Lock::from_str`] refuses.
-    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+    pub fn read(dir: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = dir.as_ref().join(LOCK);
-        let text = fs_err::read_to_string(&path)?;
-        text.parse().map_err(|error| {
+        let text = match fs_err::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        text.parse().map(Some).map_err(|error| {
             if let Error::Toml { source, .. } = error {
                 Error::Toml { path, source }
             } else {
                 error
             }
+        })
+    }
+
+    /// Reads the resolutions of the cluster at `dir`: its `cluster.lock`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoLock`] when the cluster has none, and whatever [`Lock::read`] refuses.
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref();
+        Lock::read(dir)?.ok_or_else(|| Error::NoLock {
+            path: dir.join(LOCK),
         })
     }
 
@@ -183,6 +201,19 @@ impl fmt::Display for Lock {
     }
 }
 
+/// Holds the cluster id `locked` records to `derived`, the id a root derives for the cluster.
+///
+/// # Errors
+///
+/// [`Error::Root`] when the two differ: the cluster was locked under another root.
+pub(crate) fn check_root(locked: Id<Cluster>, derived: Id<Cluster>) -> Result<()> {
+    if locked == derived {
+        Ok(())
+    } else {
+        Err(Error::Root { locked, derived })
+    }
+}
+
 impl Nixpkgs {
     /// Resolves `branch` of nixpkgs on GitHub to its newest revision and that tree's NAR hash, with
     /// one `nix flake prefetch`. The branch is the one a [`Manifest`](crate::Manifest) declares.
@@ -205,7 +236,7 @@ impl Nixpkgs {
         Ok(Nixpkgs {
             branch: branch.to_owned(),
             revision,
-            hash: prefetched.hash,
+            hash: *prefetched.tree.nar_hash(),
         })
     }
 }

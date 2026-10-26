@@ -4,7 +4,6 @@
 //! base entries from gix-pack, and report-status read back.
 
 use std::io::Write as _;
-use std::sync::atomic::AtomicBool;
 
 use gix::ObjectId;
 use gix::bstr::ByteSlice as _;
@@ -16,14 +15,15 @@ use gix_pack::FindExt as _;
 use gix_pack::data::output;
 use gix_pack::data::output::count::objects::ObjectExpansion;
 
-use crate::error::{Error, Result};
-use crate::git::commit;
+use crate::error::{RemoteError, Result};
+use crate::git::{UNINTERRUPTED, commit};
+use crate::remote::Remote;
 
 /// The agent belmont names itself to a git server as.
 const AGENT: &str = concat!("belmont/", env!("CARGO_PKG_VERSION"));
 
-/// Updates `reference` on the remote at `url` from its advertised tip to `new`, sending what
-/// `repo` holds that the remote's tip lacks.
+/// Updates `reference` on `remote` from its advertised tip to `new`, sending what `repo` holds
+/// that the remote's tip lacks.
 ///
 /// The update is a compare-and-swap: the command names the tip the remote advertised, and the
 /// remote refuses it when the reference has moved since.
@@ -32,7 +32,7 @@ pub(crate) fn push<T: Transport>(
     repo: &gix::Repository,
     reference: &FullName,
     new: ObjectId,
-    url: &str,
+    remote: &Remote,
 ) -> Result<()> {
     let handshake = gix::protocol::handshake(
         &mut transport,
@@ -59,19 +59,19 @@ pub(crate) fn push<T: Transport>(
     }
     let forward = old.is_null() || (repo.has_object(old) && commit::descends(repo, new, old)?);
     if !forward {
-        return Err(Error::Diverged {
-            url: url.to_owned(),
+        return Err(RemoteError::Diverged {
             reference: reference.to_string(),
             remote: old,
             local: new,
-        });
+        }
+        .at(remote));
     }
     if !handshake.capabilities.contains("report-status") {
-        return Err(Error::Rejected {
-            url: url.to_owned(),
+        return Err(RemoteError::Rejected {
             reference: reference.to_string(),
             reason: "the remote offers no report-status".to_owned(),
-        });
+        }
+        .at(remote));
     }
 
     let mut request = transport
@@ -85,7 +85,7 @@ pub(crate) fn push<T: Transport>(
     out.flush()?;
     drop(out);
     reply.reset(Protocol::V1);
-    report(&mut *reply, reference, url)
+    report(&mut *reply, reference, remote)
 }
 
 /// Writes the pack of every object `new` reaches that `old` does not: each commit between them,
@@ -112,7 +112,7 @@ pub(crate) fn pack(
         db,
         &mut commits.into_iter().map(Ok),
         &gix::progress::Discard,
-        &AtomicBool::new(false),
+        &UNINTERRUPTED,
         ObjectExpansion::TreeAdditionsComparedToAncestor,
     )?;
     let mut buf = Vec::new();
@@ -137,11 +137,13 @@ pub(crate) fn pack(
 }
 
 /// Reads report-status: `unpack ok`, then `ok <reference>` or `ng <reference> <reason>`.
-fn report(reply: &mut dyn ReadlineBufRead, reference: &FullName, url: &str) -> Result<()> {
-    let rejected = |reason: String| Error::Rejected {
-        url: url.to_owned(),
-        reference: reference.to_string(),
-        reason,
+fn report(reply: &mut dyn ReadlineBufRead, reference: &FullName, remote: &Remote) -> Result<()> {
+    let rejected = |reason: String| {
+        RemoteError::Rejected {
+            reference: reference.to_string(),
+            reason,
+        }
+        .at(remote)
     };
     let mut lines = Vec::new();
     while let Some(line) = reply.readline() {
@@ -181,6 +183,16 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::error::Error;
+
+    /// The remote the tests push to.
+    fn remote() -> Remote {
+        Remote::new(
+            "ssh://git@localhost/infra.git",
+            "localhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        )
+        .expect("a remote")
+    }
 
     /// What `git receive-pack` wrote to a client, recorded once in `tests/push/exchange.toml`.
     #[derive(Deserialize)]
@@ -271,7 +283,7 @@ mod tests {
             &mut std::io::BufReader::new(pack),
             Some(&objects),
             &mut gix::progress::Discard,
-            &AtomicBool::new(false),
+            &UNINTERRUPTED,
             None::<gix::odb::Handle>,
             gix::hash::Kind::Sha1,
             gix_pack::bundle::write::Options::default(),
@@ -306,7 +318,7 @@ mod tests {
         let exchange = exchange();
         let mut connection = transport(&(exchange.empty + &exchange.accepted));
         let main: FullName = "refs/heads/main".try_into().expect("a reference");
-        push(&mut connection, &repo, &main, second, "ssh://infra").expect("the push");
+        push(&mut connection, &repo, &main, second, &remote()).expect("the push");
         let (_, written) = connection.into_inner();
         let (lines, pack) = request(&written);
         assert_eq!(
@@ -331,10 +343,14 @@ mod tests {
         let exchange = exchange();
         let mut connection = transport(&(exchange.empty + &exchange.declined));
         let main: FullName = "refs/heads/main".try_into().expect("a reference");
-        let refusal = push(&mut connection, &repo, &main, second, "ssh://infra")
+        let refusal = push(&mut connection, &repo, &main, second, &remote())
             .expect_err("a declined update");
         assert!(
-            matches!(&refusal, Error::Rejected { reason, .. } if reason == "pre-receive hook declined"),
+            matches!(
+                &refusal,
+                Error::Remote { source: RemoteError::Rejected { reason, .. }, .. }
+                    if reason == "pre-receive hook declined"
+            ),
             "{refusal}"
         );
     }
@@ -344,9 +360,18 @@ mod tests {
         let (_dir, repo, _, second) = repository();
         let mut connection = transport(&exchange().ahead);
         let main: FullName = "refs/heads/main".try_into().expect("a reference");
-        let refusal = push(&mut connection, &repo, &main, second, "ssh://infra")
+        let refusal = push(&mut connection, &repo, &main, second, &remote())
             .expect_err("the remote is ahead");
-        assert!(matches!(refusal, Error::Diverged { .. }), "{refusal}");
+        assert!(
+            matches!(
+                refusal,
+                Error::Remote {
+                    source: RemoteError::Diverged { .. },
+                    ..
+                }
+            ),
+            "{refusal}"
+        );
         let (_, written) = connection.into_inner();
         assert!(written.is_empty(), "a diverged push sends nothing");
     }

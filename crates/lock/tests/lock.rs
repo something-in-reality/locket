@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
 use lock::placement::{Content, SealedCopy};
-use lock::{Declaration, Error, Manifest, Nixpkgs, ObjectId, Repositories, Repository};
+use lock::role::{Inputs, Role};
+use lock::{Declaration, Error, Intake, Manifest, Nixpkgs, ObjectId, Repositories, Repository};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -53,10 +54,10 @@ fn belmont() -> ObjectId {
 fn nixpkgs() -> Nixpkgs {
     Nixpkgs {
         branch: "nixos-unstable".into(),
-        revision: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f"
+        revision: "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504"
             .parse()
             .expect("an object id"),
-        hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+        hash: "sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
             .parse()
             .expect("a NAR hash"),
     }
@@ -125,10 +126,15 @@ fn declared() -> tempfile::TempDir {
 
 /// Authors the cluster in `dir` under `root`: seals the intakes, then locks.
 fn author(root: &Seed<Root>, dir: &Path) -> Declaration {
-    let repository = Repository::discover(dir).expect("the repository");
+    let workdir = Repository::discover(dir)
+        .expect("the repository")
+        .workdir()
+        .expect("a working tree");
     for (source, plaintext) in INTAKES {
-        repository
-            .secret(root, source, plaintext)
+        source
+            .parse::<Intake>()
+            .expect("an intake's source")
+            .write(root, &workdir, plaintext)
             .expect("an intake");
     }
     Manifest::open(dir.join("clusters/dev"))
@@ -202,9 +208,14 @@ fn refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     Declaration::open(dir.path().join("clusters/dev")).expect_err(case)
 }
 
-/// One edit that leaves a resolution uncovered: what it removes, the edit, and what the refusal
-/// names.
-type Case = (&'static str, Box<dyn FnOnce(&Path)>, &'static str);
+/// One edit that leaves a resolution uncovered: what it removes, the edit, the refusal it meets,
+/// and what the refusal names.
+type Case = (
+    &'static str,
+    Box<dyn FnOnce(&Path)>,
+    fn(&Error) -> bool,
+    &'static str,
+);
 
 /// Rewrites one file of a copy.
 fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
@@ -213,7 +224,7 @@ fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
     fs::write(&path, change(text)).expect("the file");
 }
 
-/// The edits that leave a resolution uncovered, one per resolution.
+/// The edits that leave an id or a pin uncovered, one per resolution.
 fn uncovered() -> Vec<Case> {
     let lock = "clusters/dev/cluster.lock";
     vec![
@@ -226,7 +237,8 @@ fn uncovered() -> Vec<Case> {
                     format!("{}{}", &text[..start], &text[end..])
                 });
             }),
-            "no id for host `dev-3`",
+            |error| matches!(error, Error::MissingId { role: None, .. }),
+            "an id for host `dev-3`; run `belmont lock`",
         ),
         (
             "a service's id",
@@ -238,7 +250,16 @@ fn uncovered() -> Vec<Case> {
                         .join("\n")
                 });
             }),
-            "no id for the log service on `dev-3`",
+            |error| {
+                matches!(
+                    error,
+                    Error::MissingId {
+                        role: Some(Role::Log),
+                        ..
+                    }
+                )
+            },
+            "an id for the log service on `dev-3`; run `belmont lock`",
         ),
         (
             "a host the declaration lacks",
@@ -248,19 +269,19 @@ fn uncovered() -> Vec<Case> {
                         .replace("[\"local-server\"]", "[\"retired\"]")
                 });
             }),
-            "resolves no id for host `retired`",
+            |error| matches!(error, Error::MissingId { role: None, .. }),
+            "an id for host `retired`; run `belmont lock`",
         ),
         (
             "a role moved to another host",
             Box::new(|dir| {
                 rewrite(dir, "clusters/dev/cluster.toml", |text| {
-                    text.replace(
-                        "log     = { hosts = [\"dev-3\"] }",
-                        "log     = { hosts = [\"local-server\"] }",
-                    )
+                    text.replace("log     = [\"dev-3\"]", "log     = [\"local-server\"]")
                 });
             }),
-            "resolves a log service on `dev-3`, which cluster.toml does not place there",
+            |error| matches!(error, Error::Coverage(_)),
+            "the services cluster.toml places on `dev-3`, found a log service beyond them; run \
+             `belmont lock`",
         ),
         (
             "the declared nixpkgs branch",
@@ -269,8 +290,17 @@ fn uncovered() -> Vec<Case> {
                     text.replace("nixos-unstable", "nixos-26.05")
                 });
             }),
-            "cluster.lock pins nixpkgs `nixos-unstable` and cluster.toml declares `nixos-26.05`",
+            |error| matches!(error, Error::Coverage(_)),
+            "expected cluster.lock to pin nixpkgs `nixos-26.05`, as cluster.toml declares, found \
+             `nixos-unstable`; run `belmont lock`",
         ),
+    ]
+}
+
+/// The edits that leave a sealed copy uncovered, one per kind of copy, and the edit that removes
+/// the lock.
+fn uncovered_copies() -> Vec<Case> {
+    vec![
         (
             "a sealed copy of an intake",
             Box::new(|dir| {
@@ -279,7 +309,9 @@ fn uncovered() -> Vec<Case> {
                 ))
                 .expect("the copy");
             }),
-            "expected a sealed copy of `users/dyl/home/.config/git/credentials.secret` for `dev-3`",
+            |error| matches!(error, Error::MissingCopy { .. }),
+            "secrets/dev-3/users/dyl/home/.config/git/credentials.secret, found none; run \
+             `belmont lock`",
         ),
         (
             "a sealed copy of a read key",
@@ -287,31 +319,39 @@ fn uncovered() -> Vec<Case> {
                 fs::remove_file(dir.join("clusters/dev/secrets/local-server/infra"))
                     .expect("the copy");
             }),
-            "expected a sealed copy of `infra` for `local-server`",
+            |error| matches!(error, Error::MissingCopy { .. }),
+            "secrets/local-server/infra, found none; run `belmont lock`",
         ),
         (
             "a sealed copy that is no sealed bytes",
             Box::new(|dir| {
+                // Version 1, then a length past the bytes that follow it.
                 fs::write(
                     dir.join("clusters/dev/secrets/local-server/belmont"),
-                    b"plaintext",
+                    b"\x00plaintext",
                 )
                 .expect("the copy");
             }),
-            "found bytes that do not decode",
+            |error| matches!(error, Error::Sealed { .. }),
+            "secrets/local-server/belmont: expected sealed bytes, found bytes that do not decode",
+        ),
+        (
+            "the lock",
+            Box::new(|dir| fs::remove_file(dir.join("clusters/dev/cluster.lock")).expect("the lock")),
+            |error| matches!(error, Error::NoLock { .. }),
+            "clusters/dev/cluster.lock, found none; run `belmont lock`",
         ),
     ]
 }
 
-// Each id the lock resolves, and each sealed copy, is covered or refused by name.
+// Each id the lock resolves, each sealed copy, and the lock itself is covered or refused by name.
 #[test]
 fn coverage_refuses_each_missing_resolution() {
-    for (case, edit, named) in uncovered() {
+    for (case, edit, refuses, named) in uncovered().into_iter().chain(uncovered_copies()) {
         let refusal = refused(case, edit);
-        assert!(matches!(refusal, Error::Coverage(_)), "{case}: {refusal}");
+        assert!(refuses(&refusal), "{case}: {refusal}");
         let said = chain(&refusal);
         assert!(said.contains(named), "{case}: {said}");
-        assert!(said.ends_with("run `belmont lock`"), "{case}: {said}");
     }
     let refusal = refused("version 2", |dir| {
         rewrite(dir, "clusters/dev/cluster.lock", |text| {
@@ -327,15 +367,19 @@ fn coverage_refuses_each_missing_resolution() {
 /// Every sealed copy the fixture's hosts receive: each sealed file's and each read key's.
 fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy)> {
     let mut copies = Vec::new();
-    for (name, host) in declaration.hosts() {
-        for file in &host.composition().files {
+    for host in declaration.hosts() {
+        for file in host.files() {
             if let Content::Copy(copy) = &file.content {
-                copies.push((name.clone(), copy.clone()));
+                copies.push((host.name().clone(), copy.clone()));
             }
         }
-        if let Some(builder) = &host.composition().roles.builder {
+        if let Some(Inputs::Builder(builder)) = host
+            .roles()
+            .get(&Role::Builder)
+            .map(|service| &service.inputs)
+        {
             for (_, copy) in builder.read_keys.iter() {
-                copies.push((name.clone(), copy.clone()));
+                copies.push((host.name().clone(), copy.clone()));
             }
         }
     }
@@ -403,13 +447,14 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
 fn credential_is_minted_under_the_lock_root() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let root = known_root();
-    let credential = declaration
-        .credential(&root, &name("local-server"))
-        .expect("a credential");
+    let host = declaration
+        .host(&name("local-server"))
+        .expect("the host");
+    let credential = declaration.credential(&root, host).expect("a credential");
     assert_eq!(credential.root(), root.id());
     assert_eq!(credential.cluster(), declaration.id());
-    let host = root.child(&name("dev")).child(&name("local-server"));
-    assert_eq!(credential.seed().id(), host.id());
+    let seed = root.child(&name("dev")).child(&name("local-server"));
+    assert_eq!(credential.seed().id(), seed.id());
     let log = root
         .child(&name("dev"))
         .child(&name("dev-3"))
@@ -417,30 +462,11 @@ fn credential_is_minted_under_the_lock_root() {
         .id();
     assert_eq!(credential.bootstrap().log, log);
     let refusal = declaration
-        .credential(&Seed::<Root>::generate(), &name("local-server"))
+        .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");
     assert!(matches!(refusal, Error::Root { .. }), "{refusal}");
-}
-
-// A secret is sealed only at a path the lock places.
-#[test]
-fn secret_is_sealed_at_a_placement_alone() {
-    let dir = declared();
-    let repository = Repository::discover(dir.path()).expect("the repository");
-    let root = Seed::<Root>::generate();
-    for source in [
-        "users/dyl/home/.netrc",
-        "users/dyl/.netrc.secret",
-        "clusters/dev/token.secret",
-        "/users/dyl/home/.netrc.secret",
-        "users/dyl/home/../home/.netrc.secret",
-    ] {
-        let refusal = repository
-            .secret(&root, source, b"hunter2")
-            .expect_err(source);
-        assert!(
-            matches!(refusal, Error::Value { .. }),
-            "{source}: {refusal}"
-        );
-    }
+    let refusal = declaration
+        .host(&name("ghost"))
+        .expect_err("an undeclared host");
+    assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }

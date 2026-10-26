@@ -1,13 +1,13 @@
 //! The cycle's behaviour, in process: an operator authors the fixture cluster under a generated
 //! root and commits it; the builder accepts the commit only signed by that root and descending
-//! from the revision last deployed, exports the commit's tree, and reads the same declaration back
-//! from it.
+//! from the commit last deployed, exports the commit's tree, reads the same declaration back from
+//! it, and follows its lock to the belmont commit it pins.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use identity::{Root, Seed};
-use lock::{Declaration, Error, Manifest, Nixpkgs, ObjectId, Repository};
+use lock::{Declaration, Error, Intake, Manifest, Nixpkgs, ObjectId, Repository};
 
 /// The fixture's intakes and their plaintexts.
 const INTAKES: [(&str, &[u8]); 2] = [
@@ -30,10 +30,10 @@ fn fixture() -> PathBuf {
 fn nixpkgs() -> Nixpkgs {
     Nixpkgs {
         branch: "nixos-unstable".into(),
-        revision: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f"
+        revision: "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504"
             .parse()
             .expect("an object id"),
-        hash: "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+        hash: "sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
             .parse()
             .expect("a NAR hash"),
     }
@@ -70,38 +70,72 @@ fn checkout() -> tempfile::TempDir {
     dir
 }
 
-/// Seals the intakes and locks the cluster in `dir` under `root`.
-fn author(root: &Seed<Root>, dir: &Path) -> Declaration {
-    let repository = Repository::discover(dir).expect("the repository");
+/// Seals the intakes and locks the cluster in `dir` under `root`, pinning `belmont`.
+fn author(root: &Seed<Root>, dir: &Path, belmont: ObjectId) -> Declaration {
+    let workdir = Repository::discover(dir)
+        .expect("the repository")
+        .workdir()
+        .expect("a working tree");
     for (source, plaintext) in INTAKES {
-        repository
-            .secret(root, source, plaintext)
+        source
+            .parse::<Intake>()
+            .expect("an intake's source")
+            .write(root, &workdir, plaintext)
             .expect("an intake");
     }
     Manifest::open(dir.join("clusters/dev"))
         .expect("the manifest")
-        .lock(root, ObjectId::null(gix::hash::Kind::Sha1), nixpkgs())
+        .lock(root, belmont, nixpkgs())
         .expect("the lock")
+}
+
+/// A bare belmont repository holding one commit, and that commit.
+fn belmont() -> (tempfile::TempDir, Repository, ObjectId) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let repository = Repository::init_bare(dir.path()).expect("a repository");
+    let repo = gix::open_opts(
+        dir.path(),
+        gix::open::Options::isolated()
+            .config_overrides(["user.name=belmont", "user.email=belmont@belmont"]),
+    )
+    .expect("the repository");
+    let tree = ObjectId::empty_tree(repo.object_hash());
+    let commit = repo
+        .commit("refs/heads/main", "belmont", tree, None::<ObjectId>)
+        .expect("a commit")
+        .detach();
+    (dir, repository, commit)
 }
 
 #[test]
 fn committed_cluster_verifies_and_reads_back_as_authored() {
     let root = Seed::<Root>::generate();
     let dir = checkout();
-    let authored = author(&root, dir.path());
+    let (_belmont_dir, belmont, pin) = belmont();
+    let authored = author(&root, dir.path(), pin);
     let repository = Repository::discover(dir.path()).expect("the repository");
     let head = repository.commit(&root, "lock").expect("the commit");
 
-    repository
+    let commit = repository
         .verify(head, root.id(), None)
         .expect("the builder accepts the root's commit");
+    assert_eq!(commit.id(), head);
 
     let tree = tempfile::tempdir().expect("a directory");
-    repository
-        .export(head, tree.path())
-        .expect("the commit's tree");
+    commit.export(tree.path()).expect("the commit's tree");
     let read = Declaration::open(tree.path().join("clusters/dev")).expect("the committed tree");
     assert_eq!(read, authored);
+
+    // The commit's lock pins belmont, which the belmont repository holds.
+    let dev = "dev".parse().expect("a name");
+    let pinned = commit.belmont(&dev, &belmont).expect("the pinned commit");
+    assert_eq!(pinned.id(), pin);
+    let unfetched_dir = tempfile::tempdir().expect("a directory");
+    let unfetched = Repository::init_bare(unfetched_dir.path()).expect("a repository");
+    let refusal = commit
+        .belmont(&dev, &unfetched)
+        .expect_err("a repository lacking the pin");
+    assert!(matches!(refusal, Error::Git(_)), "{refusal}");
 
     // The worktree is the commit's tree, which the root signed: committing again is the head.
     assert_eq!(repository.commit(&root, "lock").expect("the commit"), head);
@@ -111,7 +145,7 @@ fn committed_cluster_verifies_and_reads_back_as_authored() {
 fn builder_refuses_a_head_that_rolls_back_or_another_signer() {
     let root = Seed::<Root>::generate();
     let dir = checkout();
-    author(&root, dir.path());
+    author(&root, dir.path(), ObjectId::null(gix::hash::Kind::Sha1));
     let repository = Repository::discover(dir.path()).expect("the repository");
     let first = repository.commit(&root, "lock").expect("the first commit");
 
@@ -130,7 +164,7 @@ fn builder_refuses_a_head_that_rolls_back_or_another_signer() {
         .verify(first, root.id(), Some(second))
         .expect_err("a rollback");
     assert!(
-        matches!(refusal, Error::Ancestry { head, base } if head == first && base == second),
+        matches!(refusal, Error::Ancestry { head, deployed } if head == first && deployed == second),
         "{refusal}"
     );
 

@@ -2,11 +2,12 @@
 # fragment, an empty fragment naming a package and a leaf subtree with a home placement; a
 # settings selection carrying a root-owned sealed file; a user with a home tree and a sealed file
 # of their own; every role; and both locations, on two hosts, one carrying a user and one carrying
-# none. tests/lock.rs holds cluster.lock, secrets/ and ../../input/<host>.json to be what authoring
-# writes from this tree under the known-answer root (BLESS=1 re-authors them).
+# none. tests/lock.rs holds cluster.lock and secrets/ to be what authoring writes from this tree
+# under the known-answer root (BLESS=1 re-authors them).
 
 [cluster]
-nixpkgs = "nixos-unstable"
+nixpkgs       = "nixos-unstable"
+state-version = "26.11"
 
 [repositories.infra]
 url      = "git@github.com:012-dev/infra.git"
@@ -17,9 +18,9 @@ url      = "git@github.com:012-dev/belmont.git"
 host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 [roles]
-log     = { hosts = ["dev-3"] }
-object  = { hosts = ["local-server"], grace-days = 30 }
-builder = { hosts = ["local-server"], jobs = 2, cores = 4 }
+log     = ["dev-3"]
+object  = ["local-server"]
+builder = ["local-server"]
 
 [nixos.hosts]
 dev-3 = {

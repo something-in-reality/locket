@@ -1,22 +1,20 @@
 //! Fetch: gix's own fetch, over a transport this crate opens.
 
-use std::sync::atomic::AtomicBool;
-
 use gix::ObjectId;
 use gix::protocol::transport::client::blocking_io::Transport;
 use gix::remote::Direction;
 use gix::remote::fetch::Tags;
 
-use crate::error::{Error, Result};
-use crate::git::Revision;
+use crate::error::{RemoteError, Result};
+use crate::git::{Revision, UNINTERRUPTED};
+use crate::remote::Remote;
 
-/// Fetches `revision` from the remote at `url` into `repo` and returns the commit it names: a
-/// branch's tip, kept at `refs/remotes/origin/<branch>`, or the commit itself, kept at
-/// `refs/commit/<id>`.
+/// Fetches `revision` from `remote` into `repo` and returns the commit it names: a branch's tip,
+/// kept at `refs/remotes/origin/<branch>`, or the commit itself, kept at `refs/commit/<id>`.
 pub(crate) fn fetch<T: Transport>(
     transport: T,
     repo: &gix::Repository,
-    url: &gix::Url,
+    remote: &Remote,
     revision: &Revision,
 ) -> Result<ObjectId> {
     let refspec = match revision {
@@ -25,22 +23,21 @@ pub(crate) fn fetch<T: Transport>(
         }
         Revision::Commit(id) => format!("+{id}:refs/commit/{id}"),
     };
-    let remote = repo
-        .remote_at(url.clone())?
+    let fetching = repo
+        .remote_at(remote.url().clone())?
         .with_fetch_tags(Tags::None)
         .with_refspecs([refspec.as_str()], Direction::Fetch)?;
-    let prepared = remote
+    let prepared = fetching
         .to_connection_with_transport(transport)
         .prepare_fetch(
             gix::progress::Discard,
             gix::remote::ref_map::Options::default(),
         )?;
-    let missing = || Error::Missing {
-        url: url.to_bstring().to_string(),
-        reference: match revision {
-            Revision::Branch(branch) => branch.to_string(),
-            Revision::Commit(id) => id.to_string(),
-        },
+    let missing = || {
+        RemoteError::Missing {
+            reference: revision.to_string(),
+        }
+        .at(remote)
     };
     let tip = match revision {
         Revision::Branch(branch) => prepared
@@ -53,7 +50,7 @@ pub(crate) fn fetch<T: Transport>(
             .ok_or_else(missing)?,
         Revision::Commit(id) => *id,
     };
-    prepared.receive(gix::progress::Discard, &AtomicBool::new(false))?;
+    prepared.receive(gix::progress::Discard, &UNINTERRUPTED)?;
     if repo.has_object(tip) {
         Ok(tip)
     } else {
