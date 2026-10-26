@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
 
 use crate::error::{Error, Result};
 
@@ -14,7 +14,7 @@ const SHA256: &str = "sha256-";
 
 /// The SHA-256 hash of a NAR serialisation, nix's `narHash`: what pins a tree a fetch returns.
 ///
-/// Its text is SRI, `sha256-` and standard base64, as nix prints it.
+/// Its text is SRI, `sha256-` and standard base64, as nix prints it, and serde writes the text.
 ///
 /// # Examples
 ///
@@ -25,7 +25,7 @@ const SHA256: &str = "sha256-";
 /// assert_eq!(hash.to_string(), "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=");
 /// # Ok::<(), nix::Error>(())
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr)]
 pub struct NarHash([u8; 32]);
 
 impl NarHash {
@@ -68,20 +68,5 @@ impl fmt::Display for NarHash {
 impl fmt::Debug for NarHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "NarHash({self})")
-    }
-}
-
-impl Serialize for NarHash {
-    /// Writes SRI.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for NarHash {
-    /// Reads SRI.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
     }
 }

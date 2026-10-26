@@ -11,6 +11,7 @@ use std::io;
 use std::str::FromStr;
 
 use serde::Deserialize;
+use strum::{FromRepr, IntoStaticStr};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tracing::{Span, debug, info, trace};
 
@@ -18,10 +19,6 @@ use crate::error::{Error, Result};
 
 /// The prefix of every event line.
 const PREFIX: &str = "@nix ";
-
-/// The result types whose one field is a line a builder wrote.
-const BUILD_LOG_LINE: u64 = 101;
-const POST_BUILD_LOG_LINE: u64 = 107;
 
 /// One event of nix's structured log.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -34,7 +31,7 @@ pub(crate) enum Event {
         parent: u64,
         level: u8,
         #[serde(rename = "type")]
-        kind: u64,
+        kind: ActivityType,
         text: String,
     },
     /// An activity ended.
@@ -43,7 +40,7 @@ pub(crate) enum Event {
     Result {
         id: u64,
         #[serde(rename = "type")]
-        kind: u64,
+        kind: ResultType,
         #[serde(default)]
         fields: Vec<Field>,
     },
@@ -52,6 +49,60 @@ pub(crate) enum Event {
     /// Any other action.
     #[serde(other)]
     Unknown,
+}
+
+/// nix's `ActivityType`, by the number nix writes and the name it gives each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, FromRepr, IntoStaticStr)]
+#[serde(from = "u64")]
+#[strum(serialize_all = "kebab-case")]
+#[repr(u64)]
+pub(crate) enum ActivityType {
+    Unknown = 0,
+    CopyPath = 100,
+    FileTransfer = 101,
+    Realise = 102,
+    CopyPaths = 103,
+    Builds = 104,
+    Build = 105,
+    OptimiseStore = 106,
+    VerifyPaths = 107,
+    Substitute = 108,
+    QueryPathInfo = 109,
+    PostBuildHook = 110,
+    BuildWaiting = 111,
+    FetchTree = 112,
+}
+
+impl From<u64> for ActivityType {
+    /// Returns the activity type nix writes as `number`, or [`ActivityType::Unknown`].
+    fn from(number: u64) -> Self {
+        ActivityType::from_repr(number).unwrap_or(ActivityType::Unknown)
+    }
+}
+
+/// nix's `ResultType`, by the number nix writes and the name it gives each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, FromRepr, IntoStaticStr)]
+#[serde(from = "u64")]
+#[strum(serialize_all = "kebab-case")]
+#[repr(u64)]
+pub(crate) enum ResultType {
+    Unknown = 0,
+    FileLinked = 100,
+    BuildLogLine = 101,
+    UntrustedPath = 102,
+    CorruptedPath = 103,
+    SetPhase = 104,
+    Progress = 105,
+    SetExpected = 106,
+    PostBuildLogLine = 107,
+    FetchStatus = 108,
+}
+
+impl From<u64> for ResultType {
+    /// Returns the result type nix writes as `number`, or [`ResultType::Unknown`].
+    fn from(number: u64) -> Self {
+        ResultType::from_repr(number).unwrap_or(ResultType::Unknown)
+    }
 }
 
 /// A field of a result: nix writes integers and strings.
@@ -80,42 +131,6 @@ impl FromStr for Event {
         line.strip_prefix(PREFIX)
             .and_then(|json| serde_json::from_str(json).ok())
             .ok_or_else(|| Error::value("an `@nix` event", line))
-    }
-}
-
-/// Returns nix's name for an activity type.
-fn activity(kind: u64) -> &'static str {
-    match kind {
-        100 => "copy-path",
-        101 => "file-transfer",
-        102 => "realise",
-        103 => "copy-paths",
-        104 => "builds",
-        105 => "build",
-        106 => "optimise-store",
-        107 => "verify-paths",
-        108 => "substitute",
-        109 => "query-path-info",
-        110 => "post-build-hook",
-        111 => "build-waiting",
-        112 => "fetch-tree",
-        _ => "unknown",
-    }
-}
-
-/// Returns nix's name for a result type.
-fn result(kind: u64) -> &'static str {
-    match kind {
-        100 => "file-linked",
-        101 => "build-log-line",
-        102 => "untrusted-path",
-        103 => "corrupted-path",
-        104 => "set-phase",
-        105 => "progress",
-        106 => "set-expected",
-        107 => "post-build-log-line",
-        108 => "fetch-status",
-        _ => "unknown",
     }
 }
 
@@ -150,10 +165,11 @@ macro_rules! span_at {
 pub(crate) struct Log {
     /// The span the command runs in, which holds the activities nix starts at its root.
     root: Span,
-    /// The span of each activity started and not yet stopped.
+    /// The span of each running activity: started, and awaiting its stop.
     activities: HashMap<u64, Span>,
-    /// The error messages nix wrote, without their styling.
-    errors: Vec<String>,
+    /// The error messages nix wrote, stripped of their styling, and the lines other programs
+    /// wrote, in the order they arrived.
+    reported: Vec<String>,
 }
 
 impl Log {
@@ -162,7 +178,7 @@ impl Log {
         Log {
             root: Span::current(),
             activities: HashMap::new(),
-            errors: Vec::new(),
+            reported: Vec::new(),
         }
     }
 
@@ -175,15 +191,17 @@ impl Log {
         Ok(())
     }
 
-    /// Returns the error messages nix wrote, one per line.
-    pub(crate) fn errors(&self) -> String {
-        self.errors.join("\n")
+    /// Returns what a failure reports: the error messages nix wrote and the lines other programs
+    /// wrote, one per line.
+    pub(crate) fn message(&self) -> String {
+        self.reported.join("\n")
     }
 
     /// Maps one line onto `tracing`.
     fn line(&mut self, line: &str) {
         let Ok(event) = line.parse::<Event>() else {
             info!(parent: &self.root, "{line}");
+            self.reported.push(line.to_owned());
             return;
         };
         match event {
@@ -195,7 +213,8 @@ impl Log {
                 text,
             } => {
                 let parent = self.activities.get(&parent).unwrap_or(&self.root);
-                let span = span_at!(level, parent: parent, "nix", activity = activity(kind), text);
+                let activity: &'static str = kind.into();
+                let span = span_at!(level, parent: parent, "nix", activity, text);
                 self.activities.insert(id, span);
             }
             Event::Stop { id } => {
@@ -203,19 +222,20 @@ impl Log {
             }
             Event::Result { id, kind, fields } => {
                 let span = self.activities.get(&id).unwrap_or(&self.root);
-                if let (BUILD_LOG_LINE | POST_BUILD_LOG_LINE, [Field::Text(line)]) =
+                if let (ResultType::BuildLogLine | ResultType::PostBuildLogLine, [Field::Text(line)]) =
                     (kind, fields.as_slice())
                 {
                     debug!(parent: span, "{line}");
                 } else {
-                    trace!(parent: span, result = result(kind), ?fields);
+                    let result: &'static str = kind.into();
+                    trace!(parent: span, result, ?fields);
                 }
             }
             Event::Msg { level, msg } => {
                 let text = anstream::adapter::strip_str(&msg).to_string();
                 event_at!(level, parent: &self.root, "{text}");
                 if level == 0 {
-                    self.errors.push(text);
+                    self.reported.push(text);
                 }
             }
             Event::Unknown => trace!(parent: &self.root, "{line}"),
@@ -257,13 +277,13 @@ mod tests {
             id: BUILD,
             parent: 0,
             level: 3,
-            kind: 105,
+            kind: ActivityType::Build,
             text:
                 "building '/nix/store/7ivs6pay5p8878wmv7m9y1qxlap9jxxx-belmont-capture.drv'".into(),
         })));
         assert!(events.contains(&Some(Event::Result {
             id: BUILD,
-            kind: BUILD_LOG_LINE,
+            kind: ResultType::BuildLogLine,
             fields: vec![Field::Text("building 1790850874597165000".into())],
         })));
         let Some(Some(Event::Msg { level: 0, msg })) = events.last() else {
@@ -276,5 +296,18 @@ mod tests {
             ),
             "{message}"
         );
+    }
+
+    // A failure reports the line another program wrote, then the error nix logged.
+    #[test]
+    fn failure_reports_other_programs_lines_and_errors() {
+        let mut log = Log::new();
+        for line in CAPTURED.lines() {
+            log.line(line);
+        }
+        let message = log.message();
+        let (other, error) = message.split_once('\n').expect("two reports");
+        assert_eq!(other, "remote: Enumerating objects: 3, done.");
+        assert!(error.starts_with("error: Cannot build"), "{error}");
     }
 }
