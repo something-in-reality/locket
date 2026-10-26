@@ -1,6 +1,5 @@
 //! [`Sealed`]: bytes sealed under a seed. AES-256-SIV (RFC 5297) in its deterministic mode, each
-//! part of the associated data one S2V header, persisted as a postcard enum whose variant is the
-//! version.
+//! part of the associated data one S2V header, persisted as a [`Format`].
 
 use std::fmt;
 
@@ -11,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
-use crate::encoding::{self, Format};
+use crate::encoding::Format;
 use crate::error::{Error, Result};
 
 /// Bytes sealed under a seed: AES-256-SIV ciphertext bound to a list of associated data parts.
@@ -37,16 +36,13 @@ use crate::error::{Error, Result};
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Sealed(Persisted);
 
-/// Sealed bytes as written; the variant is the version.
+/// Sealed bytes as their format writes them: the RFC 5297 output, the 16-byte synthetic IV and
+/// then the ciphertext.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-enum Persisted {
-    /// The RFC 5297 output: the 16-byte synthetic IV, then the ciphertext.
-    V1(Vec<u8>),
-}
+struct Persisted(Vec<u8>);
 
 impl Format for Persisted {
     const NAME: &'static str = "sealed bytes";
-    const LATEST: u32 = 1;
 }
 
 impl Sealed {
@@ -55,13 +51,13 @@ impl Sealed {
         let ciphertext = Aes256Siv::new(key.into())
             .encrypt(aad, plaintext)
             .expect("RFC 5297's S2V takes at most 126 associated data parts");
-        Sealed(Persisted::V1(ciphertext))
+        Sealed(Persisted(ciphertext))
     }
 
     /// Returns the plaintext sealed under `key` with `aad`, decrypted in place inside the returned
     /// buffer.
     pub(crate) fn open(&self, key: &[u8; 64], aad: &[&[u8]]) -> Result<Zeroizing<Vec<u8>>> {
-        let Sealed(Persisted::V1(ciphertext)) = self;
+        let Sealed(Persisted(ciphertext)) = self;
         let mut plaintext = Zeroizing::new(ciphertext.clone());
         Aes256Siv::new(key.into())
             .decrypt_in_place(aad, &mut *plaintext)
@@ -72,7 +68,7 @@ impl Sealed {
     /// Returns the persisted form: the version, then the RFC 5297 output.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        encoding::encode(&self.0)
+        self.0.encode()
     }
 }
 
@@ -87,7 +83,7 @@ impl TryFrom<&[u8]> for Sealed {
     /// [`Error::Decode`] when they fail to decode or differ from the encoding of the value they
     /// decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        encoding::decode(bytes).map(Sealed)
+        Persisted::decode(bytes).map(Sealed)
     }
 }
 
@@ -112,7 +108,7 @@ impl<'de> Deserialize<'de> for Sealed {
 impl fmt::Debug for Sealed {
     /// Writes the ciphertext's length and elides its bytes: `Sealed { len: 52, .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Sealed(Persisted::V1(ciphertext)) = self;
+        let Sealed(Persisted(ciphertext)) = self;
         f.debug_struct("Sealed")
             .field("len", &ciphertext.len())
             .finish_non_exhaustive()
@@ -152,7 +148,8 @@ mod tests {
     }
 
     // The vectors are computed with independent BLAKE3 and AES-SIV implementations (Python's
-    // `blake3` and `cryptography`) and framed as `Persisted::V1` by hand.
+    // `blake3` and `cryptography`) and framed by hand: the version, the length, then the RFC 5297
+    // output.
     #[test]
     fn sealed_bytes_match_the_known_answer() {
         let host = known_host();
@@ -174,42 +171,6 @@ mod tests {
             .open(&[SOURCE, DESTINATION], &two)
             .expect("two parts open");
         assert_eq!(*opened, PLAINTEXT);
-    }
-
-    #[test]
-    fn unknown_version_is_refused_by_number() {
-        let bytes = fixture::seed::<Root>([7; 32])
-            .seal(&[SOURCE], PLAINTEXT)
-            .to_bytes();
-        let newer = [&[0x01], &bytes[1..]].concat();
-        let refusal = Sealed::try_from(newer.as_slice()).expect_err("version 2");
-        assert!(
-            matches!(
-                refusal,
-                Error::Version {
-                    found: 2,
-                    latest: 1,
-                    ..
-                }
-            ),
-            "{refusal}"
-        );
-        assert_eq!(
-            refusal.to_string(),
-            "expected sealed bytes of version 1 or older, found version 2"
-        );
-    }
-
-    // The variant index 0 as a two-byte varint decodes to the same value; only the shortest
-    // encoding, which `to_bytes` writes, is accepted.
-    #[test]
-    fn overlong_encoding_is_refused() {
-        let bytes = fixture::seed::<Root>([7; 32])
-            .seal(&[SOURCE], PLAINTEXT)
-            .to_bytes();
-        let overlong = [&[0x80, 0x00], &bytes[1..]].concat();
-        let refusal = Sealed::try_from(overlong.as_slice()).expect_err("an overlong varint");
-        assert!(matches!(refusal, Error::Decode { .. }), "{refusal}");
     }
 
     #[test]

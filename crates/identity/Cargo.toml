@@ -29,5 +29,7 @@ aes.workspace = true
 cmac.workspace = true
 
 [dev-dependencies]
+# `to_allocvec`: the bare encoding of a value a test compares.
+postcard = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 tempfile.workspace = true
