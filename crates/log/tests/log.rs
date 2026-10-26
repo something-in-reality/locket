@@ -2,8 +2,9 @@
 //! clients on others, every endpoint on loopback with relays disabled.
 
 use std::collections::BTreeMap;
+use std::pin::pin;
 
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use identity::{Format, SecretKey};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
@@ -46,7 +47,8 @@ fn texts(notes: &[Record<Note>]) -> Vec<&str> {
 }
 
 // A writer appends; a fold catches up on the history and then sees a live record; a subscription
-// yields the records; and a writer outside the topic's writers is refused.
+// yields the records; an append dropped once its payload is sent leaves the next append's answer
+// its own; and a writer outside the topic's writers is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn writer_appends_and_readers_follow() {
     let key = |seed: u8| SecretKey::from_bytes(&[seed; 32]);
@@ -70,7 +72,7 @@ async fn writer_appends_and_readers_follow() {
     let server = Server::open(store.path(), access).expect("the store");
     let router = Router::builder(host).accept(log::ALPN, server).spawn();
 
-    let appending = Log::new(endpoint(writer, &lookup).await, id)
+    let mut appending = Log::new(endpoint(writer, &lookup).await, id)
         .writer::<Note>()
         .await
         .expect("a writer");
@@ -121,6 +123,22 @@ async fn writer_appends_and_readers_follow() {
         .collect()
         .await;
     assert_eq!(texts(&resumed), ["two", "three"]);
+
+    let dropped = appending.append(&Note("dropped".into())).now_or_never();
+    assert!(
+        dropped.is_none(),
+        "an append answered within its first poll"
+    );
+    let four = appending
+        .append(&Note("four".into()))
+        .await
+        .expect("an append");
+    let stored = pin!(reading.subscribe::<Note>(four))
+        .next()
+        .await
+        .expect("a record")
+        .expect("a record");
+    assert_eq!((stored.offset, stored.payload), (four, Note("four".into())));
 
     let refusal = reading
         .writer::<Note>()

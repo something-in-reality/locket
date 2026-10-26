@@ -4,16 +4,16 @@
 //! The client reconnects on its own: a writer reopens and is authorized again, a subscription
 //! resumes after the last record it yielded, and both wait between attempts, doubling the wait.
 
+use std::convert::Infallible;
 use std::iter;
 use std::marker::PhantomData;
-use std::pin::pin;
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt as _, future};
+use futures_util::{Stream, stream};
 use identity::EndpointId;
 use iroh::Endpoint;
 use irpc::channel::mpsc;
-use tokio::sync::{Mutex, oneshot, watch};
+use tokio::sync::watch;
 use tracing::{debug, warn};
 
 use crate::ALPN;
@@ -79,17 +79,18 @@ impl Log {
 
     /// Opens a writer of `T`'s topic, which the log authorizes once, as it opens.
     ///
-    /// The client reconnects until the log answers.
+    /// The client reconnects until the log answers. The log answers an endpoint it admits, and
+    /// closes the connection of any other.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
-    /// writers or the log's members.
+    /// writers, or the topic is outside the log's table.
     pub async fn writer<T: Payload>(&self) -> Result<Writer<T>> {
         let opened = open(&self.client, T::TOPIC).await?;
         Ok(Writer {
             client: self.client.clone(),
-            opened: Mutex::new(Some(opened)),
+            opened: Some(opened),
             payload: PhantomData,
         })
     }
@@ -97,57 +98,58 @@ impl Log {
     /// Returns `T`'s topic from `from`: every record already stored, then each live record as it
     /// is stored.
     ///
-    /// The stream resumes after its last record across reconnects. It ends after an error: the log
-    /// refusing the subscription, a payload failing to decode, or [`Error::Wiped`] when the log was
-    /// wiped.
+    /// The stream resumes after its last record across reconnects. It ends with its first error:
+    /// the log refusing the subscription, a payload failing to decode, or [`Error::Wiped`] when
+    /// the log was wiped.
     pub fn subscribe<T: Payload>(
         &self,
         from: Offset,
     ) -> impl Stream<Item = Result<Record<T>>> + Send + 'static {
-        follow(self.client.clone(), T::TOPIC, from)
-            .filter_map(|event| {
-                future::ready(match event {
-                    Ok(Event::Record(record)) => Some(record.decode::<T>()),
-                    Ok(Event::CaughtUp) => None,
-                    Ok(Event::Wiped) => Some(Err(Error::Wiped)),
-                    Err(error) => Some(Err(error)),
-                })
-            })
-            .scan(false, |ended, item| {
-                let yielded = (!*ended).then(|| {
-                    *ended = item.is_err();
-                    item
-                });
-                future::ready(yielded)
-            })
+        let subscription = Subscription::new(self.client.clone(), T::TOPIC, from);
+        stream::unfold(Some(subscription), |subscription| async move {
+            let mut subscription = subscription?;
+            let record = loop {
+                match subscription.recv().await {
+                    Ok(Event::Record(record)) => break record.decode::<T>(),
+                    Ok(Event::CaughtUp) => {}
+                    Ok(Event::Wiped) => break Err(Error::Wiped),
+                    Err(error) => break Err(error),
+                }
+            };
+            let subscription = record.is_ok().then_some(subscription);
+            Some((record, subscription))
+        })
     }
 
     /// Folds `T`'s topic into an `S`, from its first record, and returns the folded value, which
     /// live records then extend.
     ///
-    /// The returned receiver holds only complete values: it exists once every record already
-    /// stored is folded. When the log was wiped, the topic is folded again from `S::default()` and
-    /// replaces the value once complete. The fold runs until every receiver is dropped.
+    /// The returned receiver holds only complete values: it exists once every record stored as
+    /// the fold subscribes is folded, and dropping the future before then stops the fold. When
+    /// the log was wiped, the topic is folded again from `S::default()` and replaces the value
+    /// once complete. A task extends the value until every receiver is dropped.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
     /// stored record fails to decode as `T`.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the fold's task panics.
     pub async fn fold<T, S>(&self) -> Result<watch::Receiver<S>>
     where
         T: Payload,
         S: Default + Extend<Record<T>> + Send + Sync + 'static,
     {
-        let (ready, folded) = oneshot::channel();
-        let events = follow(self.client.clone(), T::TOPIC, Offset::ZERO);
-        tokio::spawn(fold(events, ready));
-        folded
-            .await
-            .expect("a fold reports whether its history folded")
+        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, Offset::ZERO);
+        let folded = subscription.history::<T, S>().await?;
+        let (sender, receiver) = watch::channel(folded);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = sender.closed() => {}
+                Err(error) = extend::<T, S>(&mut subscription, &sender) => {
+                    warn!(topic = T::TOPIC, %error, "the fold ends");
+                }
+            }
+        });
+        Ok(receiver)
     }
 }
 
@@ -155,7 +157,7 @@ impl Log {
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
-    opened: Mutex<Option<Opened>>,
+    opened: Option<Opened>,
     payload: PhantomData<fn(&T)>,
 }
 
@@ -170,40 +172,48 @@ impl<T: Payload> Writer<T> {
     /// Appends `payload` and returns its offset.
     ///
     /// An append whose answer is lost is sent again once the writer reopens, so a payload is stored
-    /// at least once.
+    /// at least once. The open writer leaves its slot while an append awaits its answer, so a
+    /// dropped append leaves the next append to reopen it.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the writer as it reopens, or refuses to store the
-    /// payload.
-    pub async fn append(&self, payload: &T) -> Result<Offset> {
+    /// [`Error::Refused`] when the log refuses the writer as it reopens, and [`Error::Protocol`]
+    /// when the log answers outside its protocol.
+    pub async fn append(&mut self, payload: &T) -> Result<Offset> {
         let bytes = payload.encode();
-        let mut opened = self.opened.lock().await;
         let mut backoff = Backoff::default();
         loop {
-            let Opened { payloads, answers } = match opened.as_mut() {
-                Some(open) => open,
-                None => opened.insert(open(&self.client, T::TOPIC).await?),
+            let Opened {
+                payloads,
+                mut answers,
+            } = match self.opened.take() {
+                Some(opened) => opened,
+                None => open(&self.client, T::TOPIC).await?,
             };
             let answer = match payloads.send(bytes.clone()).await {
                 Ok(()) => answers.recv().await.ok().flatten(),
                 Err(_) => None,
             };
+            let expected = "the offset of the payload appended";
             match answer {
-                Some(Answer::Appended(offset)) => return Ok(offset),
-                Some(Answer::Refused(reason)) => return Err(Error::Refused { reason }),
+                Some(Answer::Appended(offset)) => {
+                    self.opened = Some(Opened { payloads, answers });
+                    return Ok(offset);
+                }
                 Some(Answer::Opened) => {
                     return Err(Error::Protocol {
-                        expected: "the offset of the payload appended",
+                        expected,
                         found: "a second opening".to_owned(),
                     });
                 }
+                Some(Answer::Refused(reason)) => {
+                    return Err(Error::Protocol {
+                        expected,
+                        found: format!("a refusal: {reason}"),
+                    });
+                }
                 None => {
-                    debug!(
-                        topic = T::TOPIC,
-                        "the writer's connection ended; reopening it"
-                    );
-                    *opened = None;
+                    debug!(topic = T::TOPIC, "the writer's stream ended; reopening it");
                     backoff.wait().await;
                 }
             }
@@ -247,136 +257,123 @@ enum Event {
     Wiped,
 }
 
-/// Follows `topic` from `from` on a task of its own, resubscribing after the last record across
-/// reconnects. The task ends when the stream is dropped, or after the log refuses.
-fn follow(
+/// A subscription to one topic across reconnects: the log it follows, the offset it resumes
+/// from, and the stream of the log's items while one is open.
+#[derive(Debug)]
+struct Subscription {
     client: irpc::Client<Protocol>,
     topic: &'static str,
     from: Offset,
-) -> impl Stream<Item = Result<Event>> + Send + 'static {
-    let (events, mut received) = tokio::sync::mpsc::channel(BUFFER);
-    tokio::spawn(following(client, topic, from, events));
-    futures_util::stream::poll_fn(move |context| received.poll_recv(context))
+    log: Option<u128>,
+    items: Option<mpsc::Receiver<Item>>,
+    backoff: Backoff,
 }
 
-/// Sends `topic`'s events from `from` to `events`, across reconnects.
-async fn following(
-    client: irpc::Client<Protocol>,
-    topic: &'static str,
-    mut from: Offset,
-    events: tokio::sync::mpsc::Sender<Result<Event>>,
-) {
-    let mut log = None;
-    let mut backoff = Backoff::default();
-    loop {
-        let request = Subscribe {
-            topic: topic.to_owned(),
+impl Subscription {
+    /// Returns the subscription to `topic` from `from`, which subscribes on its first receive.
+    fn new(client: irpc::Client<Protocol>, topic: &'static str, from: Offset) -> Self {
+        Subscription {
+            client,
+            topic,
             from,
-            log,
-        };
-        match client.server_streaming(request, BUFFER).await {
-            Ok(mut items) => loop {
-                let item = tokio::select! {
-                    () = events.closed() => return,
-                    item = items.recv() => item,
+            log: None,
+            items: None,
+            backoff: Backoff::default(),
+        }
+    }
+
+    /// Receives the next event, subscribing again after the last record when the stream ends.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when the log refuses the subscription.
+    async fn recv(&mut self) -> Result<Event> {
+        loop {
+            let items = if let Some(items) = &mut self.items {
+                items
+            } else {
+                let request = Subscribe {
+                    topic: self.topic.to_owned(),
+                    from: self.from,
+                    log: self.log,
                 };
-                let event = match item {
-                    Ok(Some(Item::Opened(id))) => {
-                        log = Some(id);
-                        backoff = Backoff::default();
+                match self.client.server_streaming(request, BUFFER).await {
+                    Ok(items) => self.items.insert(items),
+                    Err(error) => {
+                        debug!(topic = self.topic, %error, "subscribing");
+                        self.backoff.wait().await;
                         continue;
                     }
-                    Ok(Some(Item::Wiped(id))) => {
-                        log = Some(id);
-                        from = Offset::ZERO;
-                        Ok(Event::Wiped)
-                    }
-                    Ok(Some(Item::Record(record))) => {
-                        from = record.offset.next();
-                        Ok(Event::Record(record))
-                    }
-                    Ok(Some(Item::CaughtUp)) => Ok(Event::CaughtUp),
-                    Ok(Some(Item::Refused(reason))) => {
-                        events.send(Err(Error::Refused { reason })).await.ok();
-                        return;
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        debug!(topic, %error, "the subscription's connection ended");
-                        break;
-                    }
-                };
-                if events.send(event).await.is_err() {
-                    return;
                 }
-            },
-            Err(error) => debug!(topic, %error, "subscribing"),
+            };
+            match items.recv().await {
+                Ok(Some(Item::Opened(id))) => {
+                    self.log = Some(id);
+                    self.backoff = Backoff::default();
+                }
+                Ok(Some(Item::Wiped(id))) => {
+                    self.log = Some(id);
+                    self.from = Offset::ZERO;
+                    self.backoff = Backoff::default();
+                    return Ok(Event::Wiped);
+                }
+                Ok(Some(Item::Record(record))) => {
+                    self.from = record.offset.next();
+                    return Ok(Event::Record(record));
+                }
+                Ok(Some(Item::CaughtUp)) => return Ok(Event::CaughtUp),
+                Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
+                Ok(None) | Err(_) => {
+                    debug!(topic = self.topic, "the subscription's stream ended");
+                    self.items = None;
+                    self.backoff.wait().await;
+                }
+            }
         }
-        if events.is_closed() {
-            return;
+    }
+
+    /// Folds the records up to the next catch-up marker into a fresh `S`, which a wipe starts
+    /// again from `S::default()`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
+    /// record fails to decode as `T`.
+    async fn history<T, S>(&mut self) -> Result<S>
+    where
+        T: Payload,
+        S: Default + Extend<Record<T>>,
+    {
+        let mut folded = S::default();
+        loop {
+            match self.recv().await? {
+                Event::Record(record) => folded.extend(iter::once(record.decode()?)),
+                Event::CaughtUp => return Ok(folded),
+                Event::Wiped => folded = S::default(),
+            }
         }
-        backoff.wait().await;
     }
 }
 
-/// Folds `events` into an `S`, and reports the receiver to `ready` once the history is folded.
-async fn fold<T, S>(
-    events: impl Stream<Item = Result<Event>>,
-    ready: oneshot::Sender<Result<watch::Receiver<S>>>,
-) where
+/// Extends `sender`'s value with each live record, and replaces it with the new log's history
+/// once the log was wiped, until an error, which it returns.
+async fn extend<T, S>(
+    subscription: &mut Subscription,
+    sender: &watch::Sender<S>,
+) -> Result<Infallible>
+where
     T: Payload,
-    S: Default + Extend<Record<T>> + Send + Sync + 'static,
+    S: Default + Extend<Record<T>>,
 {
-    let mut events = pin!(events);
-    let mut ready = Some(ready);
-    let mut sender: Option<watch::Sender<S>> = None;
-    let mut history = Some(S::default());
     loop {
-        let event = match &sender {
-            Some(sender) => tokio::select! {
-                () = sender.closed() => return,
-                event = events.next() => event,
-            },
-            None => events.next().await,
-        };
-        let Some(event) = event else { return };
-        let record = match event {
-            Ok(Event::Record(record)) => record.decode::<T>(),
-            Ok(Event::CaughtUp) => {
-                if let Some(folded) = history.take() {
-                    if let Some(sender) = &sender {
-                        sender.send_replace(folded);
-                    } else {
-                        let (folding, receiver) = watch::channel(folded);
-                        sender = Some(folding);
-                        if let Some(ready) = ready.take() {
-                            ready.send(Ok(receiver)).ok();
-                        }
-                    }
-                }
-                continue;
+        match subscription.recv().await? {
+            Event::Record(record) => {
+                let record = record.decode::<T>()?;
+                sender.send_modify(|folded| folded.extend(iter::once(record)));
             }
-            Ok(Event::Wiped) => {
-                history = Some(S::default());
-                continue;
-            }
-            Err(error) => Err(error),
-        };
-        match record {
-            Ok(record) => {
-                if let Some(history) = &mut history {
-                    history.extend(iter::once(record));
-                } else if let Some(sender) = &sender {
-                    sender.send_modify(|folded| folded.extend(iter::once(record)));
-                }
-            }
-            Err(error) => {
-                if let Some(ready) = ready.take() {
-                    ready.send(Err(error)).ok();
-                } else {
-                    warn!(topic = T::TOPIC, %error, "the fold ends");
-                }
-                return;
+            Event::CaughtUp => {}
+            Event::Wiped => {
+                sender.send_replace(subscription.history::<T, S>().await?);
             }
         }
     }
