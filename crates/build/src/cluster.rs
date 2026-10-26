@@ -83,8 +83,8 @@ impl Cluster {
     ///
     /// # Panics
     ///
-    /// Panics on tokio's current-thread runtime, where `block_in_place` has no other worker to
-    /// hand its tasks to.
+    /// Panics on tokio's current-thread runtime: `block_in_place` hands the thread's other tasks
+    /// to the multi-thread runtime's other workers.
     pub async fn new(
         commit: Commit<'_>,
         name: &Name,

@@ -269,7 +269,7 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// [`Error::Bare`] when the repository has no working tree.
+    /// [`Error::Bare`] when the repository is bare.
     pub fn workdir(&self) -> Result<&Path> {
         self.0.work_dir().ok_or_else(|| Error::Bare {
             path: self.0.git_dir().to_owned(),

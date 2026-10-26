@@ -65,7 +65,7 @@ impl From<Role> for Name {
     }
 }
 
-/// Returns the refusal of `text`, which names no role.
+/// Returns the refusal of `text`, an unknown role's spelling.
 fn refused(text: &str) -> Error {
     Error::value("a role: `log`, `object` or `builder`", text)
 }

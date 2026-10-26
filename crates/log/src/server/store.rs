@@ -147,7 +147,7 @@ impl Store {
     }
 
     /// Returns up to [`READ`] of `keyspace`'s records from `from`, in order, below `end` when one
-    /// is given. An end at or below `from` reads none.
+    /// is given. An end at or below `from` gives an empty range.
     pub(crate) async fn read(
         &self,
         keyspace: &Keyspace,
