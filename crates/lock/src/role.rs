@@ -1,43 +1,51 @@
 //! [`Role`]: a responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, and the
 //! hosts that hold it. On each host holding a role, a [`Service`] carries it out, with its own
 //! `Id<Service>` derived from the host seed by the role's name and the [`Inputs`] lock resolves
-//! for it. [`Topology`] is where every role's services are.
+//! for it. strum derives `Role` from `Inputs`, one variant for each. [`Topology`] is where every
+//! role's services are.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Id, Name};
 use nix::Platform;
-use serde::{Deserialize, Serialize};
-use strum::{Display, IntoStaticStr};
+use serde::Serialize;
+use serde_with::{DeserializeFromStr, SerializeDisplay};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr};
 
+use crate::error::Error;
 use crate::placement::SealedCopy;
 use crate::remote::{Remote, Repositories};
 
-/// A responsibility a cluster declares in `[roles]`. Every structure past the declaration maps
-/// from it.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    Display,
-    IntoStaticStr,
+/// The inputs lock resolves for a role's service, one variant per role. Its variant is the
+/// service's [`Role`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, EnumDiscriminants)]
+#[serde(untagged)]
+#[strum_discriminants(
+    name(Role),
+    derive(
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        EnumString,
+        IntoStaticStr,
+        SerializeDisplay,
+        DeserializeFromStr
+    ),
+    strum(serialize_all = "lowercase", parse_err_ty = Error, parse_err_fn = refused),
+    doc = "A responsibility a cluster declares in `[roles]`, spelled in lowercase: the variant of \
+           [`Inputs`] its service reads. Every structure past the declaration maps from it."
 )]
-#[serde(rename_all = "lowercase")]
-#[strum(serialize_all = "lowercase")]
-pub enum Role {
-    /// The log: the one totally ordered store of records.
+pub enum Inputs {
+    /// The log, the one totally ordered store of records, whose service reads what build resolves
+    /// from the topology.
     Log,
-    /// The object store: the durable store of blobs, replicated.
+    /// The object store, the durable store of blobs, replicated, whose service reads the topology
+    /// alone.
     Object,
-    /// The builder: follows the infra repository and builds each revision.
-    Builder,
+    /// The builder, which follows the infra repository and builds each revision, from what
+    /// [`Builder`] holds.
+    Builder(Box<Builder>),
 }
 
 impl Role {
@@ -57,6 +65,11 @@ impl From<Role> for Name {
     }
 }
 
+/// Returns the refusal of `text`, which names no role.
+fn refused(text: &str) -> Error {
+    Error::value("a role: `log`, `object` or `builder`", text)
+}
+
 /// A service a host runs for a role it holds: its id, and the inputs lock resolves for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Service {
@@ -65,18 +78,6 @@ pub struct Service {
     /// What the service reads.
     #[serde(flatten)]
     pub inputs: Inputs,
-}
-
-/// The inputs lock resolves for a role's service, one variant per role.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum Inputs {
-    /// The log's: its service reads what build resolves from the topology.
-    Log,
-    /// The object store's: its service reads the topology alone.
-    Object,
-    /// The builder's.
-    Builder(Box<Builder>),
 }
 
 /// The builder's inputs: the platforms the cluster's hosts build for, and the repositories it

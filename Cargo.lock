@@ -3706,6 +3706,7 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
+ "serde_with",
  "ssh-key",
  "strum",
  "tempfile",

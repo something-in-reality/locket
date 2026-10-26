@@ -19,6 +19,8 @@ identity.workspace = true
 # The SSH session gix's transport runs over, with keys held in memory.
 russh.workspace = true
 serde.workspace = true
+# A role's serde form through its strum spelling.
+serde_with.workspace = true
 # The pinned host key, as a known_hosts line, and the keys russh authenticates with.
 ssh-key.workspace = true
 strum.workspace = true

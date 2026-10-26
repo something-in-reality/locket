@@ -229,7 +229,7 @@ impl Host {
             .into_iter()
             .map(|(role, id)| {
                 let inputs = inputs(role, document, &copies);
-                (role, Service { id, inputs })
+                (Role::from(&inputs), Service { id, inputs })
             })
             .collect();
         let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());

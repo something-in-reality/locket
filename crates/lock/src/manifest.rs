@@ -301,7 +301,10 @@ mod tests {
                 "expected each host once, found `a` twice",
             ),
             (r#"builder = ["ghost"]"#, "names host `ghost`"),
-            (r#"provisioner = ["a"]"#, "unknown variant `provisioner`"),
+            (
+                r#"provisioner = ["a"]"#,
+                "expected a role: `log`, `object` or `builder`, found `provisioner`",
+            ),
             (
                 r#"log = { hosts = ["a"] }"#,
                 "invalid type: map, expected a sequence",
