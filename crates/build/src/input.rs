@@ -1,6 +1,7 @@
 //! [`Input`]: everything nix reads of one host, rendered as TOML. Evaluation passes it on
 //! standard input, and `lib.compose` reads it with `builtins.fromTOML`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::{EndpointId, Name};
@@ -11,12 +12,6 @@ use log::{Access, Payload as _, Topic};
 use nix::{FlakeRef, Platform};
 use protocol::{Deploy, Status};
 use serde::Serialize;
-
-/// The generic system's packages: it composes no host's selections.
-static PACKAGES: BTreeSet<String> = BTreeSet::new();
-
-/// The generic system's roles: it holds none.
-static ROLES: BTreeMap<Role, Service> = BTreeMap::new();
 
 /// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its state
 /// follows, its modules, packages, users and files, the service it runs for each role, and on the
@@ -34,12 +29,12 @@ pub(crate) struct Input<'a> {
     nixpkgs: FlakeRef,
     state_version: &'a str,
     modules: &'a [String],
-    packages: &'a BTreeSet<String>,
+    packages: Cow<'a, BTreeSet<String>>,
     users: &'a [UserName],
     files: &'a [File],
-    roles: &'a BTreeMap<Role, Service>,
+    roles: Cow<'a, BTreeMap<Role, Service>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    log: Option<Access>,
+    access: Option<Access>,
 }
 
 impl<'a> Input<'a> {
@@ -51,11 +46,11 @@ impl<'a> Input<'a> {
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
             state_version: declaration.state_version(),
             modules: host.modules(),
-            packages: host.packages(),
+            packages: Cow::Borrowed(host.packages()),
             users: host.users(),
             files: host.files(),
-            roles: host.roles(),
-            log: host
+            roles: Cow::Borrowed(host.roles()),
+            access: host
                 .roles()
                 .contains_key(&Role::Log)
                 .then(|| access(declaration)),
@@ -71,11 +66,11 @@ impl<'a> Input<'a> {
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
             state_version: declaration.state_version(),
             modules: &[],
-            packages: &PACKAGES,
+            packages: Cow::default(),
             users: &[],
             files: &[],
-            roles: &ROLES,
-            log: None,
+            roles: Cow::default(),
+            access: None,
         }
     }
 
