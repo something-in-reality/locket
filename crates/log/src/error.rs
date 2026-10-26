@@ -1,83 +1,73 @@
-//! The crate's one refusal: the broker, the records it carries, and the fold
-//! that reads them.
+//! The crate's error: the log refusing, the log wiped under a reader, a payload that fails to
+//! decode, and the store failing beneath the service.
 
-use iggy::prelude::IggyError;
+use crate::offset::Offset;
 
-/// The result of a `belmont-log` verb.
+/// The result of a `log` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What `belmont-log` refuses.
+/// What `log` refuses.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The broker refused, or did not answer inside the exchange deadline.
-    #[error(transparent)]
-    Broker(#[from] IggyError),
-    /// The log does not carry what a read expected of it.
-    ///
-    /// A record under a content type its topic does not carry, an append with
-    /// no record behind it, a tail that stopped arriving.
-    #[error("{0}")]
-    Record(String),
-    /// A record's payload is not the message its content type names.
-    #[error(transparent)]
-    Decode(#[from] prost::DecodeError),
-    /// A record's payload decoded, and carries a field this belmont does not
-    /// read.
-    #[error(transparent)]
-    Protocol(#[from] protocol::Error),
-    /// A fold no read can run.
-    #[error("{0}")]
-    Fold(String),
-    /// The broker's socket did not answer.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// A stream accepted on the mesh opened and said nothing.
-    ///
-    /// Reading the client's opening command is what spends a broker session,
-    /// so a stream that never sends one is dropped holding none.
-    #[error("expected a command on an accepted stream within {after:?}, found none")]
-    Silent {
-        /// How long the stream was held open in silence.
-        after: std::time::Duration,
+    /// The log refused a writer or a subscription: an author outside a topic's writers, or a topic
+    /// outside its table.
+    #[error("expected the log to accept the request, found it refused: {reason}")]
+    Refused {
+        /// The log's reason.
+        reason: String,
     },
-    /// The environment does not name the broker's account.
-    #[error("expected ${name} in the environment, found none")]
-    Env {
-        /// The variable the broker's unit writes.
-        name: &'static str,
+    /// The log answering is another than the one the subscription followed: it was wiped.
+    #[error(
+        "expected the log the subscription followed, found another; the log was wiped, so read it \
+         again from the first offset"
+    )]
+    Wiped,
+    /// A record's payload fails to decode as its topic's type.
+    #[error("reading the payload of the record at offset {offset}")]
+    Payload {
+        /// The record's offset.
+        offset: Offset,
+        /// What the decoding refused.
+        source: identity::Error,
     },
-    /// The broker holds a topic under a configuration other than the one
-    /// this belmont creates.
-    ///
-    /// Retention is the one that breaks the cluster: expiring `path-info` and
-    /// not `event` turns the object sweep permanently off, and expiring
-    /// `event` and not `path-info` collects every blob past its grace window.
-    #[error("expected `{topic}` with {expected}, found {found}")]
-    Topic {
-        /// The topic the broker answered for.
-        topic: protocol::Topic,
-        /// The configuration a topic is created with.
-        expected: String,
-        /// The configuration the broker holds this one under.
+    /// The log answered outside its protocol.
+    #[error("expected the log to answer {expected}, found {found}")]
+    Protocol {
+        /// What the protocol answers at this point.
+        expected: &'static str,
+        /// What the log answered.
         found: String,
     },
-    /// The broker refused the front's login.
-    #[error("expected the broker to accept the login, found status {status}")]
-    Login {
-        /// The status the broker answered with.
-        status: u32,
+    /// The store failed. Every append of a batch that fails to store shares the failure, and
+    /// every later append fails as fjall's `Poisoned`.
+    #[cfg(feature = "server")]
+    #[error(transparent)]
+    Store(std::sync::Arc<fjall::Error>),
+    /// The store departs from the layout it writes: a key other than an offset, or a malformed
+    /// id.
+    #[cfg(feature = "server")]
+    #[error("expected {expected} in the store, found {found}")]
+    Layout {
+        /// What the store writes at this place.
+        expected: &'static str,
+        /// What it holds.
+        found: String,
+    },
+    /// A stored entry fails to decode.
+    #[cfg(feature = "server")]
+    #[error("reading the stored record at offset {offset}")]
+    Entry {
+        /// The record's offset.
+        offset: Offset,
+        /// What the decoding refused.
+        source: identity::Error,
     },
 }
 
-impl Error {
-    /// Returns the refusal `statement` is, in [`Error::Record`].
-    pub(crate) fn record(statement: impl Into<String>) -> Self {
-        Error::Record(statement.into())
-    }
-
-    /// Returns the refusal `statement` is, in [`Error::Fold`].
-    pub(crate) fn fold(statement: impl Into<String>) -> Self {
-        Error::Fold(statement.into())
+#[cfg(feature = "server")]
+impl From<fjall::Error> for Error {
+    fn from(error: fjall::Error) -> Self {
+        Error::Store(std::sync::Arc::new(error))
     }
 }

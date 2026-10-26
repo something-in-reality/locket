@@ -1,8 +1,8 @@
 //! Commit assembly against stock git: `tests/commit/signed.toml` holds the commit git and
 //! ssh-keygen made of `tests/commit/tree/` under the known-answer root's key, once, offline, and
 //! `Repository::commit` reproduces it byte for byte. What belmont publishes is what stock git
-//! writes and verifies, and `Repository::export` writes the commit's tree as nix's own git fetch
-//! reads it.
+//! writes and verifies, and `Commit::export` writes the commit's tree as nix's own git fetch reads
+//! it.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -54,8 +54,8 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-#[test]
-fn commit_is_byte_for_byte_what_git_writes() {
+#[tokio::test]
+async fn commit_is_byte_for_byte_what_git_writes() {
     let signed: Signed =
         toml::from_str(&fs::read_to_string(here().join("signed.toml")).expect("the fixture"))
             .expect("the fixture's grammar");
@@ -99,13 +99,14 @@ fn commit_is_byte_for_byte_what_git_writes() {
     );
     assert_eq!(id, signed.commit.parse::<ObjectId>().expect("an object id"));
     let repository = Repository::discover(dir.path()).expect("the repository");
-    repository
+    let verified = repository
         .verify(id, root.id(), None)
         .expect("the commit verifies");
 
     let tree = tempfile::tempdir().expect("a directory");
-    repository
-        .export(id, tree.path())
+    verified
+        .export(tree.path())
+        .await
         .expect("the commit's tree");
     let hashed = Command::new("nix")
         .args(["hash", "path"])

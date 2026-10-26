@@ -24,7 +24,9 @@ pub enum Error {
         found: String,
     },
     /// The text fails to parse as an endpoint id.
-    #[error("expected an endpoint id as 64 hex characters, found `{found}`")]
+    #[error(
+        "expected an endpoint id as 64 hex characters or 52 base32 characters, found `{found}`"
+    )]
     Id {
         /// The text offered as an id.
         found: String,
@@ -33,7 +35,7 @@ pub enum Error {
     },
     /// The root seed file holds something other than 64 hex characters.
     ///
-    /// The message names the file and omits its contents.
+    /// The message names the file alone.
     #[error("expected a root seed of 64 hex characters at {}", path.display())]
     Seed {
         /// The file the seed was read from.

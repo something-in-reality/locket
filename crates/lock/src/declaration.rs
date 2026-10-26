@@ -1,23 +1,24 @@
 //! [`Declaration`]: a cluster's declaration and its resolutions, read together, held to each other,
-//! and resolved onto every host. Opening one checks coverage; authoring one is a seed moment.
+//! and resolved onto every host. Opening one checks coverage; [`Manifest::lock`] writes the
+//! resolutions it opens.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gix::ObjectId;
-use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
-use nix::System;
+use identity::{Bootstrap, Credential, Id, Name, Names, Root, Sealed, Seed};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::{Composition, Host};
+use crate::host::Host;
+use crate::intake::Intake;
 use crate::manifest::{Document, Manifest};
 use crate::placement::{self, Placement, SealedCopy};
 use crate::remote::{Remote, Repositories};
-use crate::resolution::{LOCK, Lock, Nixpkgs, Resolved};
-use crate::role::{Builder, Log, Object, Role, Roles, Topology};
-use crate::tree::{self, Selections};
+use crate::resolution::{self, LOCK, Lock, Nixpkgs, Resolved};
+use crate::role::{Builder, Inputs, Role, Service, Topology};
+use crate::tree::Selections;
 
 /// The directory below a cluster's directory that holds its sealed copies, one directory per host.
 const SECRETS: &str = "secrets";
@@ -36,17 +37,18 @@ const SECRETS: &str = "secrets";
 /// use lock::Declaration;
 ///
 /// let declaration = Declaration::open("infra/clusters/dev")?;
-/// for (name, host) in declaration.hosts() {
-///     println!("{name} ({}): {} files", host.system(), host.composition().files.len());
+/// for host in declaration.hosts() {
+///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     name: Name,
+    id: Id<identity::Cluster>,
     belmont: ObjectId,
     nixpkgs: Nixpkgs,
-    id: Id<identity::Cluster>,
+    state_version: String,
     repositories: Repositories<Remote>,
     hosts: BTreeMap<Name, Host>,
 }
@@ -58,86 +60,47 @@ impl Declaration {
     /// # Errors
     ///
     /// Whatever [`Manifest::open`] and [`Lock::open`] refuse, [`Error::Declared`] when a selection
-    /// fails to walk or a host's placements fail to compose, and [`Error::Coverage`] when the
-    /// resolutions fail to cover the declaration.
+    /// fails to walk or a host's placements fail to compose, and [`Error::MissingId`],
+    /// [`Error::MissingCopy`], [`Error::Sealed`] and [`Error::Coverage`] when the resolutions fail
+    /// to cover the declaration.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let manifest = Manifest::open(dir)?;
         let mut lock = Lock::open(&manifest.dir)?;
         if lock.nixpkgs.branch != manifest.nixpkgs() {
             return Err(Error::coverage(format!(
-                "cluster.lock pins nixpkgs `{}` and cluster.toml declares `{}`",
-                lock.nixpkgs.branch,
-                manifest.nixpkgs()
+                "expected cluster.lock to pin nixpkgs `{}`, as cluster.toml declares, found `{}`",
+                manifest.nixpkgs(),
+                lock.nixpkgs.branch
             )));
         }
-        let selections = walk(&manifest)?;
-        let secrets = manifest.dir.join(SECRETS);
-        let Manifest { name, document, .. } = manifest;
-        let systems: BTreeSet<System> = document
+        let selections = manifest.walk()?;
+        let hosts = manifest
+            .document
             .nixos
             .hosts
-            .values()
-            .map(|declared| declared.architecture.system())
-            .collect();
-        let mut hosts = BTreeMap::new();
-        for (host, declared) in &document.nixos.hosts {
-            let resolved = lock.hosts.remove(host).ok_or_else(|| {
-                Error::coverage(format!("cluster.lock resolves no id for host `{host}`"))
-            })?;
-            let services = services(&document, host, resolved.services)?;
-            let placements = placement::placements(host, declared, &selections)?;
-            let copies = copies(&document, host, &placements)
-                .into_iter()
-                .map(|(source, data)| {
-                    let sealed = read_copy(&secrets, host, source)?;
-                    let associated_data = data.map(str::to_owned);
-                    Ok((
-                        source,
-                        SealedCopy {
-                            sealed,
-                            associated_data,
-                        },
-                    ))
-                })
-                .collect::<Result<BTreeMap<_, _>>>()?;
-            let mut composition = Composition {
-                users: declared.users.iter().map(ToString::to_string).collect(),
-                files: placements
-                    .iter()
-                    .map(|placement| placement.file(&copies))
-                    .collect(),
-                roles: roles(&document, &services, &systems, &copies),
-                ..Composition::default()
-            };
-            for selected in declared.selected() {
-                let selection = &selections[&(selected.root, selected.name.clone())];
-                composition
-                    .modules
-                    .extend(selection.modules.iter().cloned());
-                composition
-                    .packages
-                    .extend(selection.packages.iter().cloned());
-            }
-            hosts.insert(
-                host.clone(),
-                Host {
-                    declared: declared.clone(),
-                    id: resolved.id,
-                    services,
-                    composition,
-                },
-            );
-        }
+            .keys()
+            .map(|name| {
+                let resolved = lock.hosts.remove(name).ok_or_else(|| Error::MissingId {
+                    host: name.clone(),
+                    role: None,
+                })?;
+                let host = Host::resolve(&manifest, &selections, name, resolved)?;
+                Ok((name.clone(), host))
+            })
+            .collect::<Result<_>>()?;
         if let Some(host) = lock.hosts.keys().next() {
             return Err(Error::coverage(format!(
-                "cluster.lock resolves host `{host}`, which cluster.toml does not declare"
+                "expected cluster.lock to resolve the hosts cluster.toml declares, found `{host}` \
+                 beyond them"
             )));
         }
+        let Manifest { name, document, .. } = manifest;
         Ok(Declaration {
             name,
+            id: lock.cluster,
             belmont: lock.belmont,
             nixpkgs: lock.nixpkgs,
-            id: lock.cluster,
+            state_version: document.cluster.state_version,
             repositories: document.repositories,
             hosts,
         })
@@ -155,7 +118,7 @@ impl Declaration {
         self.id
     }
 
-    /// Returns the revision of the belmont that authored the lock, which every build evaluates.
+    /// Returns the commit of the belmont that authored the lock, which every build evaluates.
     #[must_use]
     pub fn belmont(&self) -> ObjectId {
         self.belmont
@@ -167,87 +130,128 @@ impl Declaration {
         &self.nixpkgs
     }
 
+    /// Returns the NixOS release the hosts' state follows, their `system.stateVersion`.
+    #[must_use]
+    pub fn state_version(&self) -> &str {
+        &self.state_version
+    }
+
     /// Returns the repositories the cluster depends on.
     #[must_use]
     pub fn repositories(&self) -> &Repositories<Remote> {
         &self.repositories
     }
 
-    /// Returns every host, by name.
-    pub fn hosts(&self) -> impl Iterator<Item = (&Name, &Host)> {
-        self.hosts.iter()
+    /// Returns every host, in the order of their names.
+    pub fn hosts(&self) -> impl Iterator<Item = &Host> {
+        self.hosts.values()
     }
 
     /// Returns the host `name`.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when the cluster declares no such host.
+    /// [`Error::UnknownHost`] when the cluster declares no such host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
-        self.hosts.get(name).ok_or_else(|| {
-            Error::declared(format!("cluster `{}` declares no host `{name}`", self.name))
+        self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
+            cluster: self.name.clone(),
+            host: name.clone(),
         })
     }
 
     /// Returns where the cluster's services are, and its members.
     #[must_use]
     pub fn topology(&self) -> Topology {
-        let holding = |role| -> Vec<Id<identity::Service>> {
-            self.hosts
-                .values()
-                .filter_map(|host| host.services.get(&role).copied())
-                .collect()
-        };
-        let members: BTreeSet<EndpointId> = self
-            .hosts
-            .values()
-            .flat_map(|host| {
-                std::iter::once(host.id.endpoint_id())
-                    .chain(host.services.values().map(|id| id.endpoint_id()))
-            })
-            .collect();
-        Topology {
-            log: holding(Role::Log),
-            object: holding(Role::Object),
-            builder: holding(Role::Builder),
-            members: members.into_iter().collect(),
+        let mut topology = Topology::default();
+        for host in self.hosts.values() {
+            topology.members.insert(host.id.into());
+            for (role, service) in &host.roles {
+                topology.services.entry(*role).or_default().push(service.id);
+                topology.members.insert(service.id.into());
+            }
         }
+        topology
     }
 
     /// Mints the credential `host` boots with, under `root`.
     ///
     /// # Errors
     ///
-    /// [`Error::Declared`] when the cluster declares no such host or no log, and [`Error::Root`]
-    /// when `root` is not the root the cluster was locked under.
-    pub fn credential(&self, root: &Seed<Root>, host: &Name) -> Result<Credential> {
-        self.host(host)?;
-        let derived = root.child(&self.name).id();
-        if derived != self.id {
-            return Err(Error::Root {
-                locked: self.id,
-                derived,
-            });
-        }
-        let topology = self.topology();
-        let log = topology.log.first().copied().ok_or_else(|| {
-            Error::declared(format!(
-                "expected a log host in cluster `{}`, found none; a credential bootstraps from it",
-                self.name
-            ))
-        })?;
+    /// [`Error::Root`] when `root` is other than the root the cluster was locked under, and
+    /// [`Error::Declared`] when the cluster declares no log.
+    pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
+        resolution::check_root(self.id, root.child(&self.name).id())?;
+        let Topology { mut services, .. } = self.topology();
+        let log = services
+            .get(&Role::Log)
+            .and_then(|log| log.first())
+            .copied()
+            .ok_or_else(|| {
+                Error::declared(format!(
+                    "expected a log host in cluster `{}`, found none; a credential bootstraps \
+                     from it",
+                    self.name
+                ))
+            })?;
         let names = Names {
             cluster: self.name.clone(),
-            host: host.clone(),
+            host: host.name.clone(),
         };
-        Ok(Credential::new(
-            root,
-            names,
-            Bootstrap {
-                log,
-                object: topology.object,
-            },
-        ))
+        let object = services.remove(&Role::Object).unwrap_or_default();
+        Ok(Credential::new(root, names, Bootstrap { log, object }))
+    }
+}
+
+impl Host {
+    /// Resolves the host `name` that `manifest` declares, with its ids from `resolved`: its
+    /// services, their inputs, the copies sealed for it, and what its selections compose.
+    fn resolve(
+        manifest: &Manifest,
+        selections: &Selections,
+        name: &Name,
+        resolved: Resolved,
+    ) -> Result<Host> {
+        let document = &manifest.document;
+        let declared = &document.nixos.hosts[name];
+        let placements = placement::placements(name, declared, selections)?;
+        let secrets = manifest.dir.join(SECRETS);
+        let copies = copies(document, name, &placements)
+            .into_iter()
+            .map(|(source, associated_data)| {
+                let copy = SealedCopy {
+                    sealed: read_copy(&copy_path(&secrets, name, source))?,
+                    associated_data: associated_data.map(str::to_owned),
+                };
+                Ok((source, copy))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let roles = services(document, name, resolved.services)?
+            .into_iter()
+            .map(|(role, id)| {
+                let inputs = inputs(role, document, &copies);
+                (Role::from(&inputs), Service { id, inputs })
+            })
+            .collect();
+        let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
+        for selected in declared.selected() {
+            let selection = &selections[(selected.root, selected.name)];
+            modules.extend(selection.modules.iter().cloned());
+            packages.extend(selection.packages.iter().cloned());
+        }
+        Ok(Host {
+            name: name.clone(),
+            id: resolved.id,
+            location: declared.location.clone(),
+            platform: declared.architecture.platform(),
+            roles,
+            modules,
+            packages,
+            users: declared.users.clone(),
+            files: placements
+                .iter()
+                .map(|placement| placement.file(&copies))
+                .collect(),
+        })
     }
 }
 
@@ -269,7 +273,7 @@ impl Manifest {
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
     /// [`Error::Declared`] when `nixpkgs` pins another branch, a selection fails to walk, a host
     /// fails to compose or an intake fails to open under `root` at its path, [`Error::Io`] when a
-    /// file fails to read or write, and whatever [`Lock::open`] and [`Declaration::open`] refuse.
+    /// file fails to read or write, and whatever [`Lock::read`] and [`Declaration::open`] refuse.
     pub fn lock(
         self,
         root: &Seed<Root>,
@@ -284,70 +288,108 @@ impl Manifest {
             )));
         }
         let cluster = root.child(&self.name);
-        let derived = cluster.id();
-        match Lock::open(&self.dir) {
-            Ok(locked) if locked.cluster != derived => {
-                return Err(Error::Root {
-                    locked: locked.cluster,
-                    derived,
-                });
-            }
-            Ok(_) => {}
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if let Some(locked) = Lock::read(&self.dir)? {
+            resolution::check_root(locked.cluster, cluster.id())?;
         }
-        let selections = walk(&self)?;
-        let hosts = &self.document.nixos.hosts;
+        let seeds: BTreeMap<&Name, Seed<identity::Host>> = self
+            .document
+            .nixos
+            .hosts
+            .keys()
+            .map(|host| (host, cluster.child(host)))
+            .collect();
+        let copies = self.seal(root, &seeds)?;
+        let lock = self.resolve(cluster.id(), &seeds, belmont, nixpkgs);
+        self.write(&copies, &lock)?;
+        Declaration::open(&self.dir)
+    }
 
+    /// Returns every copy the hosts receive, sealed under each host's seed in `seeds`, with the
+    /// path it is written to.
+    fn seal(
+        &self,
+        root: &Seed<Root>,
+        seeds: &BTreeMap<&Name, Seed<identity::Host>>,
+    ) -> Result<Vec<(PathBuf, Sealed)>> {
+        let selections = self.walk()?;
         let secrets = self.dir.join(SECRETS);
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = Repositories::read_keys(root)
             .iter()
             .map(|(name, key)| (name.to_owned(), key.to_bytes()))
             .collect();
         let mut sealed = Vec::new();
-        for (host, declared) in hosts {
-            let seed = cluster.child(host);
+        for (host, seed) in seeds {
+            let declared = &self.document.nixos.hosts[*host];
             let placements = placement::placements(host, declared, &selections)?;
-            for (source, data) in copies(&self.document, host, &placements) {
+            for (source, associated_data) in copies(&self.document, host, &placements) {
                 if !plaintexts.contains_key(source) {
-                    let opened = open_intake(root, &self.repository, source)?;
+                    let opened = source.parse::<Intake>()?.open(root, &self.repository)?;
                     plaintexts.insert(source.to_owned(), opened);
                 }
-                let copy = seed.seal(&data.map(str::as_bytes), &plaintexts[source]);
+                let copy = seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]);
                 sealed.push((copy_path(&secrets, host, source), copy));
             }
         }
-        let lock = Lock {
+        Ok(sealed)
+    }
+
+    /// Returns the resolutions of the cluster `cluster`: the pins, and the id of every host in
+    /// `seeds` and of every service the declaration places on it.
+    fn resolve(
+        &self,
+        cluster: Id<identity::Cluster>,
+        seeds: &BTreeMap<&Name, Seed<identity::Host>>,
+        belmont: ObjectId,
+        nixpkgs: Nixpkgs,
+    ) -> Lock {
+        let hosts = seeds
+            .iter()
+            .map(|(host, seed)| {
+                let services = self
+                    .document
+                    .held(host)
+                    .map(|role| (role, seed.child(&Name::from(role)).id()))
+                    .collect();
+                let resolved = Resolved {
+                    id: seed.id(),
+                    services,
+                };
+                ((*host).clone(), resolved)
+            })
+            .collect();
+        Lock {
             belmont,
             nixpkgs,
-            cluster: derived,
-            hosts: hosts
-                .keys()
-                .map(|host| {
-                    let seed = cluster.child(host);
-                    let services = self
-                        .document
-                        .roles
-                        .held(host)
-                        .map(|role| (role, seed.child(&role.name()).id()))
-                        .collect();
-                    let id = seed.id();
-                    (host.clone(), Resolved { id, services })
-                })
-                .collect(),
-        };
+            cluster,
+            hosts,
+        }
+    }
 
+    /// Replaces the cluster's sealed copies with `copies`, and writes `lock` as `cluster.lock`.
+    fn write(&self, copies: &[(PathBuf, Sealed)], lock: &Lock) -> Result<()> {
+        let secrets = self.dir.join(SECRETS);
         if secrets.exists() {
             fs_err::remove_dir_all(&secrets)?;
         }
-        for (path, copy) in sealed {
+        for (path, copy) in copies {
             if let Some(parent) = path.parent() {
                 fs_err::create_dir_all(parent)?;
             }
             fs_err::write(path, copy.to_bytes())?;
         }
         fs_err::write(self.dir.join(LOCK), lock.to_string())?;
-        Declaration::open(&self.dir)
+        Ok(())
+    }
+
+    /// Walks every selection the manifest's hosts name, once.
+    pub(crate) fn walk(&self) -> Result<Selections> {
+        let mut selections = Selections::default();
+        for (host, declared) in &self.document.nixos.hosts {
+            selections
+                .walk(&self.repository, declared.selected())
+                .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
+        }
+        Ok(selections)
     }
 }
 
@@ -359,23 +401,37 @@ fn services(
     mut resolved: BTreeMap<Role, Id<identity::Service>>,
 ) -> Result<BTreeMap<Role, Id<identity::Service>>> {
     let held = document
-        .roles
         .held(host)
         .map(|role| {
-            resolved.remove(&role).map(|id| (role, id)).ok_or_else(|| {
-                Error::coverage(format!(
-                    "cluster.lock resolves no id for the {role} service on `{host}`"
-                ))
-            })
+            resolved
+                .remove(&role)
+                .map(|id| (role, id))
+                .ok_or_else(|| Error::MissingId {
+                    host: host.clone(),
+                    role: Some(role),
+                })
         })
         .collect::<Result<_>>()?;
     if let Some(role) = resolved.keys().next() {
         return Err(Error::coverage(format!(
-            "cluster.lock resolves a {role} service on `{host}`, which cluster.toml does not place \
-             there"
+            "expected cluster.lock to resolve the services cluster.toml places on `{host}`, found \
+             a {role} service beyond them"
         )));
     }
     Ok(held)
+}
+
+/// Returns the inputs of `role`'s service, a builder's read keys taken from `copies`.
+fn inputs(role: Role, document: &Document, copies: &BTreeMap<&str, SealedCopy>) -> Inputs {
+    match role {
+        Role::Log => Inputs::Log,
+        Role::Object => Inputs::Object,
+        Role::Builder => Inputs::Builder(Box::new(Builder {
+            platforms: document.platforms(),
+            repositories: document.repositories.clone(),
+            read_keys: document.repositories.map(|name, _| copies[name].clone()),
+        })),
+    }
 }
 
 /// Returns each copy sealed for `host`, by source, with the associated data it is sealed with:
@@ -390,7 +446,7 @@ fn copies<'a>(
         .iter()
         .filter_map(|placement| Some((placement.source, placement.associated_data()?)))
         .collect();
-    if document.roles.held(host).any(|role| role == Role::Builder) {
+    if document.held(host).any(|role| role == Role::Builder) {
         copies.extend(
             document
                 .repositories
@@ -401,92 +457,24 @@ fn copies<'a>(
     copies
 }
 
-/// Returns the roles a host holds by `services`, each with the settings `cluster.toml` declares,
-/// and a builder's read keys from `copies`.
-fn roles(
-    document: &Document,
-    services: &BTreeMap<Role, Id<identity::Service>>,
-    systems: &BTreeSet<System>,
-    copies: &BTreeMap<&str, SealedCopy>,
-) -> Roles {
-    let held = |role| services.contains_key(&role);
-    Roles {
-        log: document
-            .roles
-            .log
-            .as_ref()
-            .filter(|_| held(Role::Log))
-            .map(|_| Log {}),
-        object: document
-            .roles
-            .object
-            .as_ref()
-            .filter(|_| held(Role::Object))
-            .map(|object| Object {
-                grace_days: object.grace_days,
-            }),
-        builder: document
-            .roles
-            .builder
-            .as_ref()
-            .filter(|_| held(Role::Builder))
-            .map(|builder| Builder {
-                jobs: builder.jobs,
-                cores: builder.cores,
-                systems: systems.clone(),
-                repositories: document.repositories.clone(),
-                read_keys: document.repositories.map(|name, _| copies[name].clone()),
-            }),
-    }
-}
-
 /// Returns where `host`'s copy of `source` sits below `secrets`.
 fn copy_path(secrets: &Path, host: &Name, source: &str) -> PathBuf {
     secrets.join(host.as_str()).join(source)
 }
 
-/// Reads `host`'s sealed copy of `source` below `secrets`.
-fn read_copy(secrets: &Path, host: &Name, source: &str) -> Result<Sealed> {
-    let path = copy_path(secrets, host, source);
-    let bytes = fs_err::read(&path).map_err(|_| {
-        Error::coverage(format!(
-            "expected a sealed copy of `{source}` for `{host}` at {}, found none",
-            path.display()
-        ))
-    })?;
-    Sealed::try_from(bytes.as_slice()).map_err(|source| {
-        Error::coverage(format!(
-            "expected a sealed copy at {}, found bytes that do not decode: {source}",
-            path.display()
-        ))
-    })
-}
-
-/// Opens the intake at `source` under `root`, with the source as associated data.
-fn open_intake(root: &Seed<Root>, repository: &Path, source: &str) -> Result<Zeroizing<Vec<u8>>> {
-    let bytes = fs_err::read(repository.join(source))?;
-    let sealed = Sealed::try_from(bytes.as_slice())?;
-    root.open(&[source.as_bytes()], &sealed).map_err(|_| {
-        Error::declared(format!(
-            "expected `{source}` sealed under this root for this path, found bytes that do not \
-             open; seal it again with `belmont secret`"
-        ))
-    })
-}
-
-/// Walks every selection the manifest's hosts name, once.
-fn walk(manifest: &Manifest) -> Result<Selections> {
-    let mut selections = Selections::new();
-    for (host, declared) in &manifest.document.nixos.hosts {
-        for selected in declared.selected() {
-            let key = (selected.root, selected.name.clone());
-            if selections.contains_key(&key) {
-                continue;
-            }
-            let selection = tree::selection(&manifest.repository, selected.root, selected.name)
-                .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
-            selections.insert(key, selection);
+/// Reads the sealed copy at `path`.
+fn read_copy(path: &Path) -> Result<Sealed> {
+    let bytes = match fs_err::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::MissingCopy {
+                path: path.to_owned(),
+            });
         }
-    }
-    Ok(selections)
+        Err(error) => return Err(error.into()),
+    };
+    Sealed::try_from(bytes.as_slice()).map_err(|source| Error::Sealed {
+        path: path.to_owned(),
+        source,
+    })
 }

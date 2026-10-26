@@ -7,19 +7,11 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-# The content address every message on the wire names a blob by.
-blake3.workspace = true
-# `Hash` and `Rev` render as hex.
-hex.workspace = true
+gix-hash.workspace = true
 identity.workspace = true
-iroh-base.workspace = true
-# The store path a `Deploy` names and a closure's paths.
+log.workspace = true
 nix.workspace = true
-prost.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 
-[build-dependencies]
-prost-build = "0.14"
-protox.workspace = true
+[dev-dependencies]
+hex.workspace = true

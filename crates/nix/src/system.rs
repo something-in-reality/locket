@@ -1,55 +1,61 @@
-//! [`System`]: the nix system a host builds for.
+//! [`System`]: a NixOS system, by the store path of its toplevel.
 
 use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::derivation::Output;
 use crate::error::{Error, Result};
+use crate::store_path::StorePath;
 
-/// A nix system belmont builds for: an architecture on Linux, as nix spells the pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum System {
-    /// 64-bit x86 Linux, `x86_64-linux`.
-    #[serde(rename = "x86_64-linux")]
-    X86_64Linux,
-    /// 64-bit ARM Linux, `aarch64-linux`.
-    #[serde(rename = "aarch64-linux")]
-    Aarch64Linux,
-}
+/// A NixOS system: the store path of its toplevel, `config.system.build.toplevel`, which switching
+/// activates.
+///
+/// [`Derivation::build`](crate::Derivation::build) returns one, and records carry one. `From`
+/// takes the toplevel's store path, and `Display` and serde write it.
+///
+/// # Examples
+///
+/// ```
+/// use nix::{StorePath, System};
+///
+/// let toplevel: StorePath =
+///     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
+/// let system = System::from(toplevel);
+/// assert_eq!(system.store_path().name(), "nixos-system-dev-3-26.11");
+/// # Ok::<(), nix::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct System(StorePath);
 
 impl System {
-    /// Every system belmont builds for.
-    pub const ALL: [System; 2] = [System::X86_64Linux, System::Aarch64Linux];
-
-    /// Returns the system as nix spells it.
+    /// Returns the toplevel's store path.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            System::X86_64Linux => "x86_64-linux",
-            System::Aarch64Linux => "aarch64-linux",
-        }
+    pub fn store_path(&self) -> &StorePath {
+        &self.0
     }
 }
 
-impl FromStr for System {
-    type Err = Error;
+impl From<StorePath> for System {
+    /// Returns the system whose toplevel is `store_path`.
+    fn from(store_path: StorePath) -> Self {
+        System(store_path)
+    }
+}
 
-    /// Parses `x86_64-linux` or `aarch64-linux`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the text names any other system.
-    fn from_str(text: &str) -> Result<Self> {
-        System::ALL
-            .into_iter()
-            .find(|system| system.as_str() == text)
-            .ok_or_else(|| Error::value("`x86_64-linux` or `aarch64-linux`", text))
+impl Output for System {
+    type Error = Error;
+
+    /// Returns the system whose toplevel nix built at `out_path`.
+    fn from_out_path(out_path: StorePath) -> Result<Self> {
+        Ok(System::from(out_path))
     }
 }
 
 impl fmt::Display for System {
+    /// Writes the toplevel's store path.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
+        fmt::Display::fmt(&self.0, f)
     }
 }

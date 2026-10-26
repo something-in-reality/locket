@@ -1,6 +1,6 @@
 //! [`ReadKey`]: the ed25519 key the root derives per repository name, which a repository registers
-//! for read access. A unit holds the key alone, apart from the seed above it, so the key travels in its
-//! own persisted form: a postcard enum whose variant is the version.
+//! for read access. A unit holds the key alone, apart from the seed above it, so the key travels as
+//! its own [`Format`].
 
 use std::fmt;
 
@@ -9,7 +9,7 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
-use crate::encoding::{self, Format};
+use crate::encoding::Format;
 use crate::error::{Error, Result};
 
 /// An ed25519 key derived from the root by a repository's name, for reading that repository over
@@ -48,15 +48,12 @@ pub struct ReadKey {
     bytes: Zeroizing<[u8; 32]>,
 }
 
-/// A read key as written; the variant is the version.
+/// A read key as its format writes it: the ed25519 secret key.
 #[derive(Serialize, Deserialize)]
-enum Persisted {
-    V1(Zeroizing<[u8; 32]>),
-}
+struct Persisted(Zeroizing<[u8; 32]>);
 
 impl Format for Persisted {
     const NAME: &'static str = "a read key";
-    const LATEST: u32 = 1;
 }
 
 impl ReadKey {
@@ -74,7 +71,7 @@ impl ReadKey {
     /// Returns the key's persisted form, in a buffer zeroized on drop.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(encoding::encode(&Persisted::V1(self.bytes.clone())))
+        Zeroizing::new(Persisted(self.bytes.clone()).encode())
     }
 }
 
@@ -89,7 +86,7 @@ impl TryFrom<&[u8]> for ReadKey {
     /// [`Error::Decode`] when they fail to decode or differ from the encoding of the key they
     /// decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let Persisted::V1(bytes) = encoding::decode(bytes)?;
+        let Persisted(bytes) = Persisted::decode(bytes)?;
         Ok(ReadKey::new(bytes))
     }
 }
@@ -145,20 +142,6 @@ mod tests {
     fn private_key_is_the_public_keys_pair() {
         let key = fixture::known_root().read_key(&"infra".parse().expect("a name"));
         assert_eq!(PrivateKey::from(&key).public_key(), &key.public_key());
-    }
-
-    #[test]
-    fn unknown_version_is_refused_by_number() {
-        let key = fixture::known_root().read_key(&"infra".parse().expect("a name"));
-        let bytes = key.to_bytes();
-        let newer = Zeroizing::new([&[0x01], &bytes[1..]].concat());
-        let refusal = ReadKey::try_from(newer.as_slice()).expect_err("version 2");
-        assert_eq!(
-            refusal.to_string(),
-            "expected a read key of version 1 or older, found version 2"
-        );
-        let short = ReadKey::try_from(&bytes[..bytes.len() - 1]).expect_err("truncated");
-        assert!(matches!(short, Error::Decode { .. }), "{short}");
     }
 
     #[test]

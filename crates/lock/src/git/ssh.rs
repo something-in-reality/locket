@@ -14,11 +14,11 @@ use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Preferred};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _, ReadHalf, SimplexStream};
-use tokio::task::JoinError;
 use tokio::time::{Instant, timeout_at};
 use tokio_util::io::SyncIoBridge;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, RemoteError, Result};
+use crate::git::joined;
 use crate::remote::Remote;
 
 /// How long one exchange with a remote may take: connecting, authenticating, the transfer, and
@@ -98,10 +98,7 @@ where
     F: FnOnce(Transport) -> Result<T> + Send + 'static,
 {
     let deadline = Instant::now() + DEADLINE;
-    let timeout = |_| Error::Timeout {
-        url: remote.to_string(),
-        deadline: DEADLINE,
-    };
+    let timeout = |_| RemoteError::Timeout { deadline: DEADLINE }.at(remote);
     let handle = timeout_at(deadline, connect(remote, key))
         .await
         .map_err(timeout)??;
@@ -126,12 +123,8 @@ where
     T: Send + 'static,
     F: FnOnce(Transport) -> Result<T> + Send + 'static,
 {
-    let url = remote.to_string();
     let command = remote.command(service);
-    let ssh = |source| Error::Ssh {
-        url: url.clone(),
-        source,
-    };
+    let ssh = |source| RemoteError::Ssh(source).at(remote);
     let channel = handle.channel_open_session().await.map_err(ssh)?;
     let version = match service {
         Service::UploadPack => {
@@ -149,18 +142,24 @@ where
     let exited = tokio::spawn(async move {
         let mut exit = Exit::default();
         while let Some(message) = read.wait().await {
-            if let ChannelMsg::Data { data } = &message {
-                if pipe.write_all(data).await.is_err() {
-                    break;
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "a git service's channel carries data, its standard error, its exit status, \
+                          an EOF and a close; russh's other messages concern other channel kinds"
+            )]
+            match message {
+                ChannelMsg::Data { data } => {
+                    if pipe.write_all(&data).await.is_err() {
+                        break;
+                    }
                 }
-            } else if let ChannelMsg::ExtendedData { data, ext: 1 } = &message {
-                exit.stderr.extend_from_slice(data);
-            } else if let ChannelMsg::ExitStatus { exit_status } = message {
-                exit.status = Some(exit_status);
-            } else if matches!(message, ChannelMsg::Eof) {
-                pipe.shutdown().await.ok();
-            } else if matches!(message, ChannelMsg::Close) {
-                break;
+                ChannelMsg::ExtendedData { data, ext: 1 } => exit.stderr.extend_from_slice(&data),
+                ChannelMsg::ExitStatus { exit_status } => exit.status = Some(exit_status),
+                ChannelMsg::Eof => {
+                    pipe.shutdown().await.ok();
+                }
+                ChannelMsg::Close => break,
+                _ => {}
             }
         }
         pipe.shutdown().await.ok();
@@ -180,11 +179,13 @@ where
     let worked = joined(tokio::task::spawn_blocking(move || work(transport)).await);
     write.eof().await.ok();
     let exit = joined(exited.await);
-    let failed = |source| Error::Remote {
-        url: url.clone(),
-        command: command.clone(),
-        stderr: describe(&exit),
-        source,
+    let failed = |source| {
+        RemoteError::Exit {
+            command: command.clone(),
+            stderr: describe(&exit),
+            source,
+        }
+        .at(remote)
     };
     match worked {
         Err(Error::Git(source)) => Err(failed(Some(source))),
@@ -197,7 +198,6 @@ where
 /// Opens a session to `remote`, holding it to its pinned host key, and authenticates with `key` as
 /// the url's user.
 async fn connect(remote: &Remote, key: PrivateKey) -> Result<Handle<Pinned>> {
-    let url = remote.to_string();
     let config = Arc::new(client::Config {
         preferred: Preferred {
             key: Cow::Owned(vec![Algorithm::Ed25519]),
@@ -209,28 +209,22 @@ async fn connect(remote: &Remote, key: PrivateKey) -> Result<Handle<Pinned>> {
     let mut handle = client::connect(config, (remote.host(), remote.port()), pinned)
         .await
         .map_err(|refused| match refused {
-            Refused::Ssh(source) => Error::Ssh {
-                url: url.clone(),
-                source,
-            },
-            Refused::HostKey(found) => Error::HostKey {
-                url: url.clone(),
+            Refused::Ssh(source) => RemoteError::Ssh(source).at(remote),
+            Refused::HostKey(found) => RemoteError::HostKey {
                 pinned: openssh(remote.host_key()),
                 found: openssh(&found),
-            },
+            }
+            .at(remote),
         })?;
     let offered = openssh(key.public_key());
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
     let authenticated = handle
         .authenticate_publickey(remote.user(), key)
         .await
-        .map_err(|source| Error::Ssh {
-            url: url.clone(),
-            source,
-        })?;
+        .map_err(|source| RemoteError::Ssh(source).at(remote))?;
     match authenticated {
         AuthResult::Success => Ok(handle),
-        AuthResult::Failure { .. } => Err(Error::Authentication { url, key: offered }),
+        AuthResult::Failure { .. } => Err(RemoteError::Authentication { key: offered }.at(remote)),
     }
 }
 
@@ -238,11 +232,6 @@ async fn connect(remote: &Remote, key: PrivateKey) -> Result<Handle<Pinned>> {
 fn openssh(key: &PublicKey) -> String {
     key.to_openssh()
         .expect("an ed25519 public key encodes in OpenSSH's form")
-}
-
-/// Returns a task's output, resuming the task's panic as its own.
-fn joined<T>(result: std::result::Result<T, JoinError>) -> T {
-    result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
 }
 
 /// Returns what the remote wrote to standard error, and its exit status.
@@ -461,9 +450,10 @@ mod tests {
         .await;
         let path = dir.path().to_owned();
         let main: gix::refs::FullName = "refs/heads/main".try_into().expect("a reference");
+        let pushed = remote.clone();
         run(&remote, client, Service::ReceivePack, move |transport| {
             let repo = gix::open(path)?;
-            push::push(transport, &repo, &main, tip, "ssh://infra")
+            push::push(transport, &repo, &main, tip, &pushed)
         })
         .await
         .expect("an exchange with nothing to push");
@@ -504,8 +494,20 @@ mod tests {
         })
         .await
         .expect_err("a failing remote");
-        let said = refusal.to_string();
-        assert!(matches!(refusal, Error::Remote { .. }), "{said}");
+        let said = std::iter::successors(Some(&refusal as &dyn std::error::Error), |e| e.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        assert!(
+            matches!(
+                refusal,
+                Error::Remote {
+                    source: RemoteError::Exit { .. },
+                    ..
+                }
+            ),
+            "{said}"
+        );
         assert!(
             said.contains("does not appear to be a git repository"),
             "{said}"
@@ -535,7 +537,16 @@ mod tests {
         let refusal = run(&remote, client, Service::UploadPack, |_| Ok(()))
             .await
             .expect_err("another host key");
-        assert!(matches!(refusal, Error::HostKey { .. }), "{refusal}");
+        assert!(
+            matches!(
+                refusal,
+                Error::Remote {
+                    source: RemoteError::HostKey { .. },
+                    ..
+                }
+            ),
+            "{refusal}"
+        );
         assert!(seen.lock().expect("the record").command.is_none());
     }
 
@@ -547,7 +558,16 @@ mod tests {
         let refusal = run(&remote, key(4), Service::UploadPack, |_| Ok(()))
             .await
             .expect_err("an unregistered key");
-        assert!(matches!(refusal, Error::Authentication { .. }), "{refusal}");
+        assert!(
+            matches!(
+                refusal,
+                Error::Remote {
+                    source: RemoteError::Authentication { .. },
+                    ..
+                }
+            ),
+            "{refusal}"
+        );
         assert!(seen.lock().expect("the record").command.is_none());
     }
 }

@@ -2,14 +2,15 @@
 //! of levels, and [`Parent`] orders them, naming each level's child and the BLAKE3 context its
 //! children derive under.
 
-use std::any::type_name;
-
 /// A level of the seed hierarchy: [`Root`], [`Cluster`], [`Host`] or [`Service`].
 ///
 /// The trait is sealed, so these four types are its only implementors. A [`Seed`](crate::Seed)
 /// and an [`Id`](crate::Id) carry their level as a type parameter, and every method shared by all
 /// levels is written once over `L: Level`.
-pub trait Level: private::Sealed {}
+pub trait Level: private::Sealed {
+    /// The level's name, as `Debug` writes it: `Host`.
+    const NAME: &'static str;
+}
 
 /// A level whose seeds derive the seeds of the next level, [`Parent::Child`].
 ///
@@ -62,10 +63,21 @@ pub enum Host {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Service {}
 
-impl Level for Root {}
-impl Level for Cluster {}
-impl Level for Host {}
-impl Level for Service {}
+impl Level for Root {
+    const NAME: &'static str = "Root";
+}
+
+impl Level for Cluster {
+    const NAME: &'static str = "Cluster";
+}
+
+impl Level for Host {
+    const NAME: &'static str = "Host";
+}
+
+impl Level for Service {
+    const NAME: &'static str = "Service";
+}
 
 impl Parent for Root {
     type Child = Cluster;
@@ -80,11 +92,6 @@ impl Parent for Cluster {
 impl Parent for Host {
     type Child = Service;
     const CONTEXT: &'static str = "belmont 2026-10-01 service seed";
-}
-
-/// Returns the level's bare type name, as `Debug` output writes it: `Host`.
-pub(crate) fn name<L: Level>() -> &'static str {
-    type_name::<L>().rsplit("::").next().unwrap_or_default()
 }
 
 mod private {

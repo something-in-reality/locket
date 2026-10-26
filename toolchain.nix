@@ -33,16 +33,13 @@ let
       commonArgs = {
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
-          # filterCargoSources drops non-Rust files; the sets the build reads must survive it:
-          # the `.proto` schemas protocol's build script compiles, the fixtures under each crate's
-          # tests/, and protocol/machine.json, which a pinning test holds its type to.
+          # filterCargoSources drops non-Rust files; the fixtures under each crate's tests/ must
+          # survive it, since the tests read them.
           filter =
             path: type:
-            (lib.hasSuffix ".proto" path)
-            || (lib.hasInfix "/crates/nix/tests/" path)
+            (lib.hasInfix "/crates/nix/tests/" path)
             || (lib.hasInfix "/crates/build/tests/" path)
             || (lib.hasInfix "/crates/lock/tests/" path)
-            || (lib.hasSuffix "/crates/protocol/machine.json" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;

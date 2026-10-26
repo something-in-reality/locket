@@ -4,8 +4,8 @@ belmont = "8d70653a2305f76bba65abd233e9fd2c9d0a5519"
 
 [nixpkgs]
 branch = "nixos-unstable"
-revision = "e4bae1bd10c9c57b2cf517953ab70060a828ee6f"
-hash = "sha256-Kell/SpJYVkHWMvnhqJz/8DqQg2b6PguxVWOuadbHCc="
+revision = "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504"
+hash = "sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
 
 [cluster]
 id = "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"

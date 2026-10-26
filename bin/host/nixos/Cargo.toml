@@ -8,7 +8,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-belmont-log = { path = "../../../crates/log" }
+log.workspace = true
 # The three runs a converge makes: register the shipped closure, realise the
 # generation, set the system profile.
 nix.workspace = true
@@ -37,9 +37,6 @@ tracing-subscriber.workspace = true
 uzers.workspace = true
 
 [dev-dependencies]
-# The tests stand the daemon's pieces against a scratch broker and relayless
-# loopback endpoints.
-belmont-log = { path = "../../../crates/log", features = ["fixture"] }
 tempfile.workspace = true
 
 [[bin]]

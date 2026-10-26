@@ -1,41 +1,34 @@
-//! The log service, durable truth: the client that reaches the broker, the
-//! fold every reader of the log is, and (in `nix/`) the module that runs the
-//! broker. Payloads are `belmont.v1` messages, each on the one topic its type
-//! binds.
+//! log: one totally ordered store of records on one host, reached over iroh.
 //!
-//! The broker is adapted on the host that runs it: a log host's own daemon
-//! uses the loopback socket ([`LOCAL`]) under the [`Account`] that host's
-//! units share; every other host uses the same wire over the mesh on
-//! [`ALPN`], which [`Bridge`] carries to that socket.
+//! Each record sits on one topic at an [`Offset`] of one sequence across every topic. The log
+//! stamps each [`Record`] with its author, the endpoint whose writer appended it, and its time, the
+//! log's clock, which holds or advances from each offset to the next. A topic's records have one
+//! type, a [`Payload`], which names the topic and encodes through `identity`'s `Format`.
 //!
-//! # Examples
+//! [`Log`] is the client. [`Log::writer`] opens a [`Writer`], the capability to append to one
+//! topic, which the log authorizes once, as it opens; [`Writer::append`] stores a payload at least
+//! once and returns its offset. [`Log::subscribe`] yields a topic's records from an offset, the
+//! history then live records, and [`Log::fold`] keeps a value of a topic current.
 //!
-//! ```no_run
-//! use belmont_log::{At, Fold, Log};
-//! use protocol::Event;
-//!
-//! # async fn read(at: At) -> belmont_log::Result<()> {
-//! let log = Log::open(at).await?;
-//! let seen = Fold::new(Vec::new())
-//!     .on::<Event>(|seen: &mut Vec<Event>, record| seen.push(record.payload))
-//!     .replay(&log)
-//!     .await?;
-//! println!("{} events", seen.len());
-//! # Ok(())
-//! # }
-//! ```
+//! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that
+//! admits the endpoints an [`Access`] table names and closes every other connection, lets every
+//! admitted endpoint read every topic, and opens a writer only for a topic's writers. It stores
+//! each topic in a fjall keyspace and holds every record.
 
-mod bridge;
+mod access;
 mod client;
-mod dial;
 mod error;
-#[cfg(feature = "fixture")]
-pub mod fixture;
-mod fold;
-mod mesh;
+mod offset;
+mod protocol;
+mod record;
+#[cfg(feature = "server")]
+pub mod server;
 
-pub use bridge::Bridge;
-pub use client::{ALPN, Account, At, LOCAL, Log, Published, Record, STREAM};
-pub use dial::{Dial, rounds};
+pub use access::{Access, Topic};
+pub use client::{Log, Writer};
 pub use error::{Error, Result};
-pub use fold::{Fold, Latest, Position};
+pub use offset::Offset;
+pub use record::{Payload, Record};
+
+/// The ALPN the log's protocol runs on.
+pub const ALPN: &[u8] = b"belmont/log/1";

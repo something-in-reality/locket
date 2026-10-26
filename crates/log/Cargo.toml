@@ -1,44 +1,33 @@
 [package]
-name = "belmont-log"
+name = "log"
 version.workspace = true
 edition.workspace = true
 
 [lints]
 workspace = true
 
-[dependencies]
-# The events channel iggy's `Client::subscribe_events` is typed with.
-async-broadcast = "0.7"
-async-stream = "0.3"
-# iggy's client traits are async_trait traits; implementing them needs the macro.
-async-trait = "0.1"
-bytes.workspace = true
-futures-util.workspace = true
-identity.workspace = true
-iggy.workspace = true
-# The wire the front speaks on the broker's behalf: the login command and its
-# encoding, the same ones iggy's own client surface is built from.
-iggy_binary_protocol.workspace = true
-# The client trait surface (BinaryTransport, Client, ClientState) that the
-# sdk crate consumes but does not re-export.
-iggy_common.workspace = true
-iroh.workspace = true
-prost.workspace = true
-protocol.workspace = true
-tempfile = { workspace = true, optional = true }
-thiserror.workspace = true
-# The bridge carries an accepted mesh stream to the broker's loopback socket:
-# `tokio::net` for the socket, `tokio::io` for the copy between the two.
-tokio = { workspace = true, features = ["io-util", "net"] }
-tracing.workspace = true
-zeroize.workspace = true
-
-# The scratch broker every cross-machine test in the workspace starts
-# (src/fixture.rs). Off for the platform's binaries, on for anyone's tests.
 [features]
-fixture = ["dep:tempfile"]
+# The log's service: the access table enforced over iroh, and the store in fjall.
+server = ["dep:fjall", "dep:getrandom"]
 
-# This crate's own tests need the fixture the crate gates behind a feature.
+[dependencies]
+fjall = { workspace = true, optional = true }
+futures-util.workspace = true
+# The log's id, minted when its store is created.
+getrandom = { workspace = true, optional = true }
+identity.workspace = true
+iroh.workspace = true
+irpc.workspace = true
+irpc-iroh.workspace = true
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+tracing.workspace = true
+
 [dev-dependencies]
-belmont-log = { path = ".", features = ["fixture"] }
+# The integration test serves the log in process.
+log = { path = ".", features = ["server"] }
 tempfile.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

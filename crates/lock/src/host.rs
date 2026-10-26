@@ -1,40 +1,41 @@
-//! A host: what `cluster.toml` declares of it (where it exists, what it builds for, what it
-//! selects from the three roots), the ids `cluster.lock` resolves for it, and what it composes from
-//! them. `location` is the one grammar that departs serde's defaults: a bare `"metal"` or a
-//! provider's own table, tagged by `cloud`.
+//! A host: what `cluster.toml` declares of it (where it exists, its architecture, what it selects
+//! from the three roots), and [`Host`], what it resolves to with the ids `cluster.lock` records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use identity::{Id, Service};
-use nix::System;
+use identity::{Id, Name};
+use nix::Platform;
+use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::placement::File;
-use crate::role::{Role, Roles};
+use crate::role::{Role, Service};
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
 pub(crate) const ROOT: &str = "root";
 
+/// The longest user name, the limit of Linux's shadow utilities.
+const USER_NAME_MAX: usize = 32;
+
 /// A machine architecture a NixOS host declares; the host category supplies the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Architecture {
     /// 64-bit x86.
-    #[serde(rename = "x86_64")]
     X86_64,
     /// 64-bit ARM.
-    #[serde(rename = "aarch64")]
     Aarch64,
 }
 
 impl Architecture {
-    /// Returns the nix system a NixOS host builds for: the architecture on Linux.
-    pub(crate) fn system(self) -> System {
+    /// Returns the platform a NixOS host builds for: the architecture on Linux.
+    pub(crate) fn platform(self) -> Platform {
         match self {
-            Architecture::X86_64 => System::X86_64Linux,
-            Architecture::Aarch64 => System::Aarch64Linux,
+            Architecture::X86_64 => Platform::X86_64Linux,
+            Architecture::Aarch64 => Platform::Aarch64Linux,
         }
     }
 }
@@ -56,83 +57,62 @@ pub(crate) struct Declared {
 /// One of a host's selections: the root that names it, its name, and the users that carry its
 /// home placements. A `users/` selection is carried by its own user, every other by every user
 /// the host declares.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Selected<'a> {
     pub(crate) root: Root,
-    pub(crate) name: &'a RootName,
+    pub(crate) name: &'a str,
     pub(crate) carriers: &'a [UserName],
 }
 
 impl Declared {
     /// Returns every selection, with its root and its carriers, in placement order.
     pub(crate) fn selected(&self) -> impl Iterator<Item = Selected<'_>> {
-        let carriers: &[UserName] = &self.users;
-        let features = self.features.iter().map(move |name| Selected {
-            root: Root::Features,
-            name,
-            carriers,
-        });
-        let settings = self.settings.iter().map(move |name| Selected {
-            root: Root::Settings,
-            name,
-            carriers,
-        });
         let users = self.users.iter().map(|user| Selected {
             root: Root::Users,
-            name: &user.0,
+            name: user.as_str(),
             carriers: std::slice::from_ref(user),
         });
-        features.chain(settings).chain(users)
-    }
-
-    /// Returns the names the host selects from `root`.
-    pub(crate) fn names(&self, root: Root) -> Box<dyn Iterator<Item = &RootName> + '_> {
-        match root {
-            Root::Features => Box::new(self.features.iter()),
-            Root::Settings => Box::new(self.settings.iter()),
-            Root::Users => Box::new(self.users.iter().map(|user| &user.0)),
-        }
+        carried(Root::Features, &self.features, &self.users)
+            .chain(carried(Root::Settings, &self.settings, &self.users))
+            .chain(users)
     }
 }
 
-/// A host of the cluster: its declaration, its ids, and its [`Composition`].
+/// Returns each of `names` under `root` as a selection `carriers` carry.
+fn carried<'a>(
+    root: Root,
+    names: &'a [RootName],
+    carriers: &'a [UserName],
+) -> impl Iterator<Item = Selected<'a>> {
+    names.iter().map(move |name| Selected {
+        root,
+        name: name.as_str(),
+        carriers,
+    })
+}
+
+/// A host of the cluster, resolved: its name and id, where it exists and what it builds for, the
+/// services it runs by role, and what its selections compose.
 ///
-/// [`Declaration::hosts`](crate::Declaration::hosts) returns every host by name.
+/// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
-    pub(crate) declared: Declared,
+    pub(crate) name: Name,
     pub(crate) id: Id<identity::Host>,
-    pub(crate) services: BTreeMap<Role, Id<Service>>,
-    pub(crate) composition: Composition,
-}
-
-/// What a host composes: the modules and packages its selections name, the users it carries, the
-/// files its selections place, and the roles it holds with their settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct Composition {
-    /// The `.nix` fragments, repository-relative, in placement order.
-    pub modules: Vec<String>,
-    /// The packages its `features/` selections name, each an attribute of nixpkgs.
-    pub packages: BTreeSet<String>,
-    /// The users it carries.
-    pub users: Vec<String>,
-    /// The files its selections place, in placement order.
-    pub files: Vec<File>,
-    /// The roles it holds.
-    pub roles: Roles,
+    pub(crate) location: Location,
+    pub(crate) platform: Platform,
+    pub(crate) roles: BTreeMap<Role, Service>,
+    pub(crate) modules: Vec<String>,
+    pub(crate) packages: BTreeSet<String>,
+    pub(crate) users: Vec<UserName>,
+    pub(crate) files: Vec<File>,
 }
 
 impl Host {
-    /// Returns where the host exists.
+    /// Returns the host's name, its `networking.hostName`.
     #[must_use]
-    pub fn location(&self) -> &Location {
-        &self.declared.location
-    }
-
-    /// Returns the nix system the host builds for.
-    #[must_use]
-    pub fn system(&self) -> System {
-        self.declared.architecture.system()
+    pub fn name(&self) -> &Name {
+        &self.name
     }
 
     /// Returns the host's id.
@@ -141,156 +121,137 @@ impl Host {
         self.id
     }
 
-    /// Returns each role the host holds, with the id of the service that carries it out.
-    pub fn services(&self) -> impl Iterator<Item = (Role, Id<Service>)> + '_ {
-        self.services.iter().map(|(role, id)| (*role, *id))
+    /// Returns where the host exists.
+    #[must_use]
+    pub fn location(&self) -> &Location {
+        &self.location
     }
 
-    /// Returns what the host composes.
+    /// Returns the platform the host builds for.
     #[must_use]
-    pub fn composition(&self) -> &Composition {
-        &self.composition
+    pub fn platform(&self) -> Platform {
+        self.platform
+    }
+
+    /// Returns each role the host holds, with the service that carries it out.
+    #[must_use]
+    pub fn roles(&self) -> &BTreeMap<Role, Service> {
+        &self.roles
+    }
+
+    /// Returns the `.nix` fragments its selections name, repository-relative, in placement order.
+    #[must_use]
+    pub fn modules(&self) -> &[String] {
+        &self.modules
+    }
+
+    /// Returns the packages its `features/` selections name, each an attribute of nixpkgs.
+    #[must_use]
+    pub fn packages(&self) -> &BTreeSet<String> {
+        &self.packages
+    }
+
+    /// Returns the users it carries.
+    #[must_use]
+    pub fn users(&self) -> &[UserName] {
+        &self.users
+    }
+
+    /// Returns the files its selections place, in placement order.
+    #[must_use]
+    pub fn files(&self) -> &[File] {
+        &self.files
     }
 }
 
-/// A user a host declares: a selection into `users/`, under a selection name's grammar. The
+/// A user a host declares: a selection into `users/`, and the NixOS user it becomes.
+///
+/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
 /// superuser's files are placed by absolute path, so `root` is refused.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct UserName(RootName);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct UserName(String);
 
 impl UserName {
-    /// Returns the name as the declaration spells it.
-    pub(crate) fn as_str(&self) -> &str {
-        self.0.as_str()
+    /// Returns the name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
 impl TryFrom<String> for UserName {
     type Error = Error;
 
+    /// Parses a user name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Value`] when the text breaks the grammar or names the superuser.
     fn try_from(text: String) -> Result<Self> {
-        let name = RootName::try_from(text)?;
-        if name.as_str() == ROOT {
-            return Err(Error::value("a user name", ROOT));
+        let portable = text.len() <= USER_NAME_MAX
+            && text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if !portable || text == ROOT {
+            return Err(Error::value(
+                "a user name of a lowercase letter or `_`, then lowercase letters, digits, `_` and \
+                 `-`, at most 32 characters, other than `root`",
+                text,
+            ));
         }
-        Ok(UserName(name))
+        Ok(UserName(text))
+    }
+}
+
+impl From<UserName> for String {
+    fn from(user: UserName) -> Self {
+        user.0
     }
 }
 
 impl fmt::Display for UserName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
+        f.pad(&self.0)
     }
 }
 
-/// Where a host exists: a machine whose disk belmont writes, or an instance under a provider.
-///
-/// A cloud location's fields are the provider's own, each carried as the string it renders to;
-/// the provider's reader gives a field its type.
+/// Where a host exists: a machine whose disk belmont writes, `"metal"`, or an instance under a
+/// provider, a table tagged by `cloud`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     /// A machine whose disk belmont writes.
     Metal,
     /// An instance under a provider.
-    Cloud {
-        /// The provider that runs the instance.
-        provider: Provider,
-        /// The provider's own fields, each as the string it renders to.
-        fields: BTreeMap<String, String>,
-    },
+    Cloud(Cloud),
 }
 
-/// The cloud providers belmont names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Provider {
-    /// Google Cloud.
-    Gcp,
+/// A cloud instance, by its provider, which `cloud` names.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "cloud", rename_all = "lowercase")]
+pub enum Cloud {
+    /// A Google Compute Engine instance.
+    Gcp(Gcp),
 }
 
-/// The name the `cloud` key spells Google Cloud as.
-const GCP: &str = "gcp";
+/// A Google Compute Engine instance.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Gcp {
+    /// The machine type, as `e2-small`.
+    pub machine_type: String,
+    /// The zone, as `us-central1-a`.
+    pub zone: String,
+    /// The boot disk's size, in GB.
+    pub disk_gb: u32,
+}
 
 /// The bare location of a machine belmont writes.
 const METAL: &str = "metal";
 
-/// The key that tags a cloud table and names its provider.
-const CLOUD: &str = "cloud";
-
-impl std::str::FromStr for Provider {
-    type Err = Error;
-
-    fn from_str(name: &str) -> Result<Self> {
-        match name {
-            GCP => Ok(Provider::Gcp),
-            other => Err(Error::value("cloud `gcp`", other)),
-        }
-    }
-}
-
-impl fmt::Display for Provider {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(match self {
-            Provider::Gcp => GCP,
-        })
-    }
-}
-
-impl Serialize for Location {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap as _;
-
-        match self {
-            Location::Metal => serializer.serialize_str(METAL),
-            Location::Cloud { provider, fields } => {
-                let mut map = serializer.serialize_map(Some(fields.len() + 1))?;
-                map.serialize_entry(CLOUD, &provider.to_string())?;
-                for (key, value) in fields {
-                    map.serialize_entry(key, value)?;
-                }
-                map.end()
-            }
-        }
-    }
-}
-
-/// One location field's value: a string, an integer or a boolean, each carried as the string the
-/// provider's reader parses.
-struct Field(String);
-
-impl<'de> Deserialize<'de> for Field {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = Field;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string, an integer or a boolean")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Field, E> {
-                Ok(Field(value.to_owned()))
-            }
-
-            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Field, E> {
-                Ok(Field(value.to_string()))
-            }
-
-            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Field, E> {
-                Ok(Field(value.to_string()))
-            }
-
-            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Field, E> {
-                Ok(Field(value.to_string()))
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
 impl<'de> Deserialize<'de> for Location {
+    /// Reads `"metal"`, or a table tagged by `cloud` as [`Cloud`].
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
 
@@ -298,38 +259,19 @@ impl<'de> Deserialize<'de> for Location {
             type Value = Location;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "\"{METAL}\" or a table tagged `{CLOUD}`")
+                write!(f, "\"{METAL}\" or a table tagged `cloud`")
             }
 
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Location, E> {
                 if value == METAL {
-                    return Ok(Location::Metal);
+                    Ok(Location::Metal)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
                 }
-                Err(E::custom(format!(
-                    "expected the bare location \"{METAL}\" or a table tagged `{CLOUD}`, found \
-                     \"{value}\""
-                )))
             }
 
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> Result<Location, M::Error> {
-                let mut provider = None;
-                let mut fields = BTreeMap::new();
-                while let Some((key, Field(value))) = map.next_entry::<String, Field>()? {
-                    if key == CLOUD {
-                        provider = Some(value.parse().map_err(serde::de::Error::custom)?);
-                    } else {
-                        fields.insert(key, value);
-                    }
-                }
-                let provider = provider.ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        "expected `{CLOUD} = \"<provider>\"` in a location table, found none"
-                    ))
-                })?;
-                Ok(Location::Cloud { provider, fields })
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Location, M::Error> {
+                Cloud::deserialize(MapAccessDeserializer::new(map)).map(Location::Cloud)
             }
         }
 
@@ -341,8 +283,7 @@ impl<'de> Deserialize<'de> for Location {
 mod tests {
     use super::*;
 
-    // A location field is written as the provider spells it and carried as the string its reader
-    // parses.
+    // A location is the bare `"metal"` or a provider's typed table.
     #[test]
     fn location_is_metal_or_a_tagged_table() {
         let read = |text: &str| {
@@ -350,20 +291,51 @@ mod tests {
                 .map(|mut table| table.remove("l").expect("the value"))
         };
         assert_eq!(read("\"metal\"").expect("metal"), Location::Metal);
-        let cloud = read("{ cloud = \"gcp\", disk-gb = 40 }").expect("a cloud");
-        let Location::Cloud { provider, fields } = &cloud else {
-            panic!("parsed {cloud:?}")
-        };
-        assert_eq!(*provider, Provider::Gcp);
-        assert_eq!(fields["disk-gb"], "40");
+        let cloud = read(
+            "{ cloud = \"gcp\", machine-type = \"e2-small\", zone = \"us-central1-a\", disk-gb = 40 }",
+        )
+        .expect("a cloud");
+        assert_eq!(
+            cloud,
+            Location::Cloud(Cloud::Gcp(Gcp {
+                machine_type: "e2-small".into(),
+                zone: "us-central1-a".into(),
+                disk_gb: 40,
+            }))
+        );
         for (bad, named) in [
-            ("\"embedded\"", "metal"),
-            ("{ zone = \"z\" }", "expected `cloud = \"<provider>\"`"),
-            ("{ cloud = \"aws\" }", "gcp"),
-            ("{ cloud = \"gcp\", zone = [\"a\"] }", "a string"),
+            ("\"embedded\"", "\"metal\" or a table tagged `cloud`"),
+            ("{ zone = \"z\" }", "missing field `cloud`"),
+            (
+                "{ cloud = \"aws\" }",
+                "unknown variant `aws`, expected `gcp`",
+            ),
+            (
+                "{ cloud = \"gcp\", machine-type = \"e2-small\", zone = [\"a\"], disk-gb = 40 }",
+                "expected a string",
+            ),
         ] {
             let refusal = read(bad).expect_err(bad).to_string();
             assert!(refusal.contains(named), "{bad}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn user_name_is_portable_and_other_than_root() {
+        for name in ["dyl", "_build", "a-b_c9"] {
+            assert!(UserName::try_from(name.to_owned()).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "root",
+            "9dyl",
+            "-dyl",
+            "Dyl",
+            "dyl.bak",
+            &"a".repeat(33),
+        ] {
+            let refusal = UserName::try_from(name.to_owned()).expect_err(name);
+            assert!(matches!(refusal, Error::Value { .. }), "{name}: {refusal}");
         }
     }
 }

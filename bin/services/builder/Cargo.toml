@@ -7,7 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-belmont-log = { path = "../../../crates/log" }
+log.workspace = true
 build.workspace = true
 # The chunk a build's words reach the blob store as.
 bytes.workspace = true
@@ -24,10 +24,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The loop's tests stand the fold against a scratch broker and the lock
-# crate's committed data repo, with a scripted edge in nix's place: the
-# object crate's fixture seam is how that edge builds a closure without nix.
-belmont-log = { path = "../../../crates/log", features = ["fixture"] }
+# The object crate's fixture seam, a closure built without nix.
 object = { path = "../../../crates/object", features = ["fixture"] }
 tempfile.workspace = true
 # `start_paused`: the runtime's own clock, which is what a monotonic wait is

@@ -7,7 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-belmont-log = { path = "../log" }
+log.workspace = true
 # The ingest's two runs: the closure's path info, and each path's NAR as the
 # stream the blob store takes.
 nix.workspace = true
@@ -36,10 +36,6 @@ tracing.workspace = true
 fixture = []
 
 [dev-dependencies]
-# The tests stand two hosts up against a scratch broker: this crate's
-# fixture-enabled log, endpoints bound without a relay, and the handler table
-# the object wire is routed on, as the daemon routes it.
-belmont-log = { path = "../log", features = ["fixture"] }
 tempfile.workspace = true
 # The tests speak HTTP to the cache and the object wire by hand.
 tokio = { workspace = true, features = ["io-util"] }

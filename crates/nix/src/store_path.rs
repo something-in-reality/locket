@@ -1,11 +1,14 @@
-//! [`StorePath`]: a path in the nix store, its [`Digest`] and its name.
+//! [`StorePath`]: a path in the nix store, its [`Digest`] and its name, and the verbs on one.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_with::{DeserializeFromStr, SerializeDisplay};
 
+use crate::command::{nix, run};
+use crate::digest::Digest;
 use crate::error::{Error, Result};
 
 /// The directory the store is mounted at.
@@ -17,47 +20,11 @@ const MAX_NAME: usize = 211;
 /// The characters a store path name holds beyond ASCII letters and digits.
 const PUNCTUATION: [char; 6] = ['+', '-', '.', '_', '?', '='];
 
-/// The twenty bytes that name a store path, written as 32 characters of nix's base32.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Digest([u8; 20]);
-
-impl Digest {
-    /// Returns the digest's bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 20] {
-        &self.0
-    }
-}
-
-impl FromStr for Digest {
-    type Err = Error;
-
-    /// Parses 32 characters of nix's base32.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the text is anything else.
-    fn from_str(text: &str) -> Result<Self> {
-        (text.len() == 32)
-            .then(|| nix_base32::from_nix_base32(text))
-            .flatten()
-            .and_then(|bytes| <[u8; 20]>::try_from(bytes).ok())
-            .map(Digest)
-            .ok_or_else(|| Error::value("a store path digest of 32 nix base32 characters", text))
-    }
-}
-
-impl fmt::Display for Digest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&nix_base32::to_nix_base32(&self.0))
-    }
-}
-
 /// A path in the store, `/nix/store/<digest>-<name>`.
 ///
-/// `Display` and `FromStr` are the absolute path, as nix prints one; [`StorePath::base_name`] and
-/// [`StorePath::from_base_name`] are `<digest>-<name>`, as a narinfo's `References` line writes
-/// one. Paths order as their text does.
+/// `Display`, `FromStr` and serde are the absolute path, as nix prints one;
+/// [`StorePath::base_name`] and [`StorePath::from_base_name`] are `<digest>-<name>`, as a
+/// narinfo's `References` line writes one. Paths order as their text does.
 ///
 /// # Examples
 ///
@@ -69,7 +36,9 @@ impl fmt::Display for Digest {
 /// assert_eq!(path.base_name(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12");
 /// # Ok::<(), nix::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, SerializeDisplay, DeserializeFromStr,
+)]
 pub struct StorePath {
     digest: Digest,
     name: String,
@@ -98,7 +67,7 @@ impl StorePath {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the digest is not 32 characters of nix's base32 or the name breaks
+    /// [`Error::Value`] when the digest breaks nix's base32 of 32 characters or the name breaks
     /// nix's grammar.
     pub fn from_base_name(text: &str) -> Result<Self> {
         let expected = "a store path's base name, `<digest>-<name>`";
@@ -120,6 +89,27 @@ impl StorePath {
             name: name.to_owned(),
         })
     }
+
+    /// Returns the closure of the path: every store path it refers to, directly or through
+    /// others, and itself.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] and [`Error::Exit`] when nix fails, including when the path is absent from
+    /// the store, and [`Error::Value`] when it prints something other than store paths.
+    pub async fn closure(&self) -> Result<BTreeSet<StorePath>> {
+        run(
+            nix()
+                .args(["path-info", "--recursive"])
+                .arg(self.to_string()),
+            &[],
+        )
+        .await?
+        .text()
+        .lines()
+        .map(str::parse)
+        .collect()
+    }
 }
 
 impl FromStr for StorePath {
@@ -129,7 +119,7 @@ impl FromStr for StorePath {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when the text is no path directly inside the store.
+    /// [`Error::Value`] when the text breaks the grammar `/nix/store/<digest>-<name>`.
     fn from_str(text: &str) -> Result<Self> {
         text.strip_prefix(STORE_DIR)
             .and_then(|rest| rest.strip_prefix('/'))
@@ -148,21 +138,6 @@ impl fmt::Display for StorePath {
 impl From<&StorePath> for PathBuf {
     fn from(path: &StorePath) -> Self {
         PathBuf::from(path.to_string())
-    }
-}
-
-impl Serialize for StorePath {
-    /// Writes the absolute path.
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for StorePath {
-    /// Reads the absolute path.
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
     }
 }
 

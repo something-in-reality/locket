@@ -117,7 +117,7 @@ pub(crate) fn placements<'a>(
     let mut placements = Vec::new();
     for selected in declared.selected() {
         let carried = !selected.carriers.is_empty();
-        let selection = &selections[&(selected.root, selected.name.clone())];
+        let selection = &selections[(selected.root, selected.name)];
         for placed in &selection.files {
             if !tree::places(selected.root, placed.destination.tree(), carried) {
                 continue;
@@ -166,6 +166,8 @@ fn place<'a>(
                 }
             })
             .collect(),
+        // The top-level directory, such as `/etc` or `/var`, is the system's own, so the
+        // directories created start below it.
         Destination::Absolute(below) => vec![Placement {
             source,
             destination: format!("/{below}"),

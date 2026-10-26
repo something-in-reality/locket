@@ -40,6 +40,9 @@ const SSH_PORT: u16 = 22;
 #[serde(try_from = "Table", into = "Table")]
 pub struct Remote {
     url: Url,
+    host: String,
+    port: u16,
+    user: String,
     host_key: Entry,
 }
 
@@ -59,17 +62,20 @@ impl Remote {
     /// [`Error::Value`] when the url is no SSH url with a host and a user, when the line is no
     /// `known_hosts` line, or when the line names another host or a key other than `ssh-ed25519`.
     pub fn new(url: &str, host_key: &str) -> Result<Self> {
+        let refused = || {
+            Error::value(
+                "an SSH url with a user and a host, as `git@github.com:org/repo.git`",
+                url,
+            )
+        };
         let parsed = Url::from_bytes(url.into())
             .ok()
-            .filter(|parsed| parsed.scheme == Scheme::Ssh && parsed.host().is_some())
-            .filter(|parsed| parsed.user().is_some())
-            .filter(|parsed| !parsed.path.starts_with(b"-"))
-            .ok_or_else(|| {
-                Error::value(
-                    "an SSH url with a user and a host, as `git@github.com:org/repo.git`",
-                    url,
-                )
-            })?;
+            .filter(|parsed| parsed.scheme == Scheme::Ssh && !parsed.path.starts_with(b"-"))
+            .ok_or_else(refused)?;
+        let (Some(host), Some(user)) = (parsed.host(), parsed.user()) else {
+            return Err(refused());
+        };
+        let (host, user) = (host.to_owned(), user.to_owned());
         let entry = Entry::from_str(host_key).map_err(|_| {
             Error::value(
                 "a known_hosts line, as `github.com ssh-ed25519 AAAA…`",
@@ -77,7 +83,10 @@ impl Remote {
             )
         })?;
         let remote = Remote {
+            port: parsed.port.unwrap_or(SSH_PORT),
             url: parsed,
+            host,
+            user,
             host_key: entry,
         };
         let host = remote.known_host();
@@ -85,7 +94,7 @@ impl Remote {
             && matches!(remote.host_key.host_patterns(), HostPatterns::Patterns(patterns) if patterns.contains(&host));
         if !named {
             return Err(Error::value(
-                "a known_hosts line naming the url's host, with no marker",
+                "an unmarked known_hosts line naming the url's host",
                 host_key,
             ));
         }
@@ -109,17 +118,17 @@ impl Remote {
 
     /// Returns the server's host name.
     pub(crate) fn host(&self) -> &str {
-        self.url.host().expect("a remote's url names a host")
+        &self.host
     }
 
     /// Returns the server's port.
     pub(crate) fn port(&self) -> u16 {
-        self.url.port.unwrap_or(SSH_PORT)
+        self.port
     }
 
     /// Returns the user the session authenticates as.
     pub(crate) fn user(&self) -> &str {
-        self.url.user().expect("a remote's url names a user")
+        &self.user
     }
 
     /// Returns the command that runs `service` on the remote's repository, as git's own SSH
@@ -132,9 +141,9 @@ impl Remote {
     /// Returns the host as a `known_hosts` line names it: bare on port 22, bracketed with the port
     /// otherwise.
     fn known_host(&self) -> String {
-        match self.port() {
-            SSH_PORT => self.host().to_owned(),
-            port => format!("[{}]:{port}", self.host()),
+        match self.port {
+            SSH_PORT => self.host.clone(),
+            port => format!("[{}]:{port}", self.host),
         }
     }
 }
@@ -209,21 +218,6 @@ impl<T> Repositories<T> {
             infra: f(NAMES.infra, &self.infra),
             belmont: f(NAMES.belmont, &self.belmont),
         }
-    }
-
-    /// Returns one value per repository, made by `f`, or the first error it returns.
-    ///
-    /// # Errors
-    ///
-    /// The first error `f` returns, in the order `infra`, then `belmont`.
-    pub fn try_map<U, E>(
-        &self,
-        mut f: impl FnMut(&'static str, &T) -> Result<U, E>,
-    ) -> Result<Repositories<U>, E> {
-        Ok(Repositories {
-            infra: f(NAMES.infra, &self.infra)?,
-            belmont: f(NAMES.belmont, &self.belmont)?,
-        })
     }
 }
 

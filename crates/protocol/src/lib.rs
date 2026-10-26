@@ -1,67 +1,66 @@
-//! The wire: every format two belmont programs must agree on, and the domain
-//! values those formats carry. The log's three messages, the names and
-//! addresses a host's units spell, and the sealed placements a generation
-//! carries. One crate owns them all, so a second copy has nowhere to live.
+//! protocol: the records the cluster's system runs on. The builder appends a [`Deploy`] per host,
+//! the system that host should run, and each host appends a [`Status`], the system it does run.
 //!
-//! Wire types are protobuf, package `belmont.v1`, compiled from `proto/` at
-//! build time. Field numbers are never reused; the schema files state the
-//! discipline and are where it is checked.
-//!
-//! The generated types are private. A protobuf message translates into a
-//! struct of public fields nothing has checked, so what leaves this crate is
-//! the parsed value: a [`Payload`] names the generated view it renders as, and
-//! [`Payload::parse`] is the one way back. Every field parses into a domain
-//! type: [`struct@Hash`] and [`Rev`] here, and `nix::StorePath`.
+//! Each record is a `log::Payload` on its topic, and encodes through `identity`'s `Format`: the
+//! version, then postcard's encoding of the value.
 //!
 //! # Examples
 //!
-//! A message, the topic it binds and the content type it travels under:
-//!
 //! ```
-//! use protocol::{Event, Head, Payload, Topic, content_type};
+//! use identity::Format;
+//! use nix::{StorePath, System};
+//! use protocol::Status;
 //!
-//! let head = Event::from(Head {
-//!     rev: "e4bae1bd10c9c57b2cf517953ab70060a828ee6f".parse()?,
-//! });
-//! assert_eq!(Event::TOPIC, Topic::Event);
-//! assert_eq!(Event::TOPIC.as_str(), "event");
-//! assert_eq!(
-//!     content_type::<Event>(),
-//!     "application/x-protobuf; type=belmont.v1.Event"
-//! );
-//! assert!(matches!(head, Event::Head(_)));
-//! # Ok::<(), protocol::Error>(())
+//! let toplevel: StorePath =
+//!     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
+//! let status = Status {
+//!     system: System::from(toplevel),
+//!     result: Ok(()),
+//! };
+//! assert_eq!(Status::decode(&status.encode())?, status);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-mod error;
-mod hash;
-mod machine;
-mod message;
-mod rev;
-mod sealed;
+use gix_hash::ObjectId;
+use identity::{Format, Host, Id};
+use log::Payload;
+use nix::System;
+use serde::{Deserialize, Serialize};
 
-/// The `belmont.v1` messages as the build compiled them from `proto/`.
-///
-/// Private: a generated struct is an unchecked view of the wire, and
-/// [`Payload`] is the boundary it never crosses.
-// prost writes this module; the lint table does not reach generated code.
-#[allow(
-    missing_docs,
-    unreachable_pub,
-    clippy::doc_markdown,
-    clippy::must_use_candidate,
-    clippy::trivially_copy_pass_by_ref
-)]
-mod wire {
-    include!(concat!(env!("OUT_DIR"), "/belmont.v1.rs"));
+/// The system one host should run: the builder's record, one per host, of the system the infra
+/// commit it built declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deploy {
+    /// The host that runs the system.
+    pub host: Id<Host>,
+    /// The infra commit that declares the system, which the root signed.
+    pub commit: ObjectId,
+    /// The system.
+    pub system: System,
 }
 
-pub use error::{Error, Report, Result};
-pub use hash::Hash;
-pub use machine::Machine;
-pub use message::{
-    App, Build, Deploy, Event, Head, PathInfo, Payload, Refusal, Status, Topic, Topology, build,
-    content_type, message_name, status,
-};
-pub use rev::Rev;
-pub use sealed::Sealed;
+impl Format for Deploy {
+    const NAME: &'static str = "a deploy";
+}
+
+impl Payload for Deploy {
+    const TOPIC: &'static str = "deploy";
+}
+
+/// The system a host runs: the host's record of the system it switched to, or the reason the
+/// switch failed. Its author is the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    /// The system the host switched to, or tried to.
+    pub system: System,
+    /// Whether the switch succeeded, or why it failed.
+    pub result: Result<(), String>,
+}
+
+impl Format for Status {
+    const NAME: &'static str = "a status";
+}
+
+impl Payload for Status {
+    const TOPIC: &'static str = "status";
+}

@@ -1,15 +1,15 @@
 //! [`Credential`]: a host's identity at boot, minted from the root seed, written into the host's
-//! image, and read back from systemd's credentials directory at every boot. It is persisted as a
-//! postcard enum whose variant is the version.
+//! image, and read back from systemd's credentials directory at every boot. Its bytes are a
+//! [`Format`]: the host seed, then the names and ids it carries.
 
+use std::borrow::Cow;
 use std::env;
-use std::ffi::OsString;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::encoding::{self, Format};
+use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Cluster, Host, Root, Service};
@@ -49,6 +49,12 @@ use crate::seed::Seed;
 #[derive(Debug)]
 pub struct Credential {
     seed: Seed<Host>,
+    contents: Contents,
+}
+
+/// What a credential carries beside the host seed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Contents {
     names: Names,
     root: Id<Root>,
     cluster: Id<Cluster>,
@@ -74,21 +80,15 @@ pub struct Bootstrap {
     pub object: Vec<Id<Service>>,
 }
 
-/// A credential as written; the variant is the version.
+/// A credential as its format writes it: the seed's bytes, then the contents, borrowed to encode.
 #[derive(Serialize, Deserialize)]
-enum Persisted {
-    V1 {
-        seed: Zeroizing<[u8; 32]>,
-        names: Names,
-        root: Id<Root>,
-        cluster: Id<Cluster>,
-        bootstrap: Bootstrap,
-    },
+struct Persisted<'a> {
+    seed: Zeroizing<[u8; 32]>,
+    contents: Cow<'a, Contents>,
 }
 
-impl Format for Persisted {
+impl Format for Persisted<'_> {
     const NAME: &'static str = "a credential";
-    const LATEST: u32 = 1;
 }
 
 impl Credential {
@@ -133,11 +133,23 @@ impl Credential {
         let cluster = root.child(&names.cluster);
         Credential {
             seed: cluster.child(&names.host),
-            root: root.id(),
-            cluster: cluster.id(),
-            names,
-            bootstrap,
+            contents: Contents {
+                root: root.id(),
+                cluster: cluster.id(),
+                names,
+                bootstrap,
+            },
         }
+    }
+
+    /// Reads the credential in the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
+        Self::try_from(bytes.as_slice())
     }
 
     /// Reads the credential systemd hands this process, at `$CREDENTIALS_DIRECTORY/belmont`.
@@ -154,30 +166,21 @@ impl Credential {
     ///
     /// # Errors
     ///
-    /// [`Error::CredentialsDirectory`] when the environment lacks `$CREDENTIALS_DIRECTORY`,
-    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
+    /// [`Error::CredentialsDirectory`] when the environment lacks `$CREDENTIALS_DIRECTORY`, and
+    /// whatever [`Credential::read`] refuses.
     pub fn from_boot() -> Result<Self> {
-        Self::from_directory(env::var_os("CREDENTIALS_DIRECTORY"))
-    }
-
-    /// Reads the credential named [`Credential::NAME`] in `directory`.
-    fn from_directory(directory: Option<OsString>) -> Result<Self> {
-        let directory = directory.ok_or(Error::CredentialsDirectory)?;
-        let bytes = Zeroizing::new(fs_err::read(Path::new(&directory).join(Self::NAME))?);
-        Self::try_from(bytes.as_slice())
+        let directory = env::var_os("CREDENTIALS_DIRECTORY").ok_or(Error::CredentialsDirectory)?;
+        Self::read(Path::new(&directory).join(Self::NAME))
     }
 
     /// Returns the credential's encoding, in a buffer zeroized on drop.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let persisted = Persisted::V1 {
+        let persisted = Persisted {
             seed: Zeroizing::new(*self.seed.as_bytes()),
-            names: self.names.clone(),
-            root: self.root,
-            cluster: self.cluster,
-            bootstrap: self.bootstrap.clone(),
+            contents: Cow::Borrowed(&self.contents),
         };
-        Zeroizing::new(encoding::encode(&persisted))
+        Zeroizing::new(persisted.encode())
     }
 
     /// Returns the host's seed.
@@ -189,25 +192,25 @@ impl Credential {
     /// Returns the cluster's and the host's names.
     #[must_use]
     pub fn names(&self) -> &Names {
-        &self.names
+        &self.contents.names
     }
 
     /// Returns the root's id, which signs every commit the cluster's builder deploys.
     #[must_use]
     pub fn root(&self) -> Id<Root> {
-        self.root
+        self.contents.root
     }
 
     /// Returns the cluster's id, which every host in the cluster admits.
     #[must_use]
     pub fn cluster(&self) -> Id<Cluster> {
-        self.cluster
+        self.contents.cluster
     }
 
     /// Returns where the log and object services are until the host's first closure.
     #[must_use]
     pub fn bootstrap(&self) -> &Bootstrap {
-        &self.bootstrap
+        &self.contents.bootstrap
     }
 }
 
@@ -222,19 +225,10 @@ impl TryFrom<&[u8]> for Credential {
     /// [`Error::Decode`] when they carry a name that breaks the DNS label grammar or an endpoint
     /// id off the ed25519 curve, or differ from the encoding of the credential they decode to.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let Persisted::V1 {
-            seed,
-            names,
-            root,
-            cluster,
-            bootstrap,
-        } = encoding::decode(bytes)?;
+        let Persisted { seed, contents } = Persisted::decode(bytes)?;
         Ok(Credential {
             seed: Seed::new(seed),
-            names,
-            root,
-            cluster,
-            bootstrap,
+            contents: contents.into_owned(),
         })
     }
 }
@@ -251,7 +245,7 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // `Persisted::V1` framed by hand over seeds and ids from independent BLAKE3 and Ed25519
+    // The credential framed by hand over seeds and ids from independent BLAKE3 and Ed25519
     // implementations: the version, the host seed, the names, the root's id, the cluster's id,
     // then the bootstrap's log id, object count and object id.
     const KNOWN: &str = "\
@@ -342,38 +336,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_version_is_refused_by_number() {
-        let bytes = known().1.to_bytes();
-        let newer = Zeroizing::new([&[0x01], &bytes[1..]].concat());
-        let refusal = Credential::try_from(newer.as_slice()).expect_err("version 2");
-        assert!(
-            matches!(
-                refusal,
-                Error::Version {
-                    found: 2,
-                    latest: 1,
-                    ..
-                }
-            ),
-            "{refusal}"
-        );
-        assert_eq!(
-            refusal.to_string(),
-            "expected a credential of version 1 or older, found version 2"
-        );
-    }
-
-    #[test]
     fn malformed_bytes_fail_to_decode() {
         let bytes = known().1.to_bytes();
         let refused =
             |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Decode { .. }));
 
-        // The version as a two-byte varint.
-        assert!(refused(&[&[0x80, 0x00], &bytes[1..]].concat()));
-        // Truncated, and extended.
-        assert!(refused(&bytes[..bytes.len() - 1]));
-        assert!(refused(&[bytes.as_slice(), &[0x00]].concat()));
         // A cluster name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
         let mut uppercase = bytes.to_vec();
@@ -386,21 +353,17 @@ mod tests {
         assert!(refused(&off_curve));
     }
 
-    // `from_boot` reads through `from_directory`, given `$CREDENTIALS_DIRECTORY`.
     #[test]
-    fn from_directory_reads_the_named_credential() {
+    fn read_returns_the_credential_in_a_file() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let refusal = Credential::from_directory(Some(dir.path().into())).expect_err("no file");
+        let path = dir.path().join(Credential::NAME);
+        let refusal = Credential::read(&path).expect_err("no file");
         assert!(matches!(refusal, Error::Io(_)), "{refusal}");
 
         let credential = known().1;
-        std::fs::write(dir.path().join(Credential::NAME), &*credential.to_bytes())
-            .expect("writing the credential");
-        let read = Credential::from_directory(Some(dir.path().into())).expect("the credential");
+        std::fs::write(&path, &*credential.to_bytes()).expect("writing the credential");
+        let read = Credential::read(&path).expect("the credential");
         assert_eq!(read.to_bytes().as_slice(), credential.to_bytes().as_slice());
-
-        let refusal = Credential::from_directory(None).expect_err("no directory");
-        assert!(matches!(refusal, Error::CredentialsDirectory), "{refusal}");
     }
 
     proptest! {

@@ -1,14 +1,19 @@
-# lib.compose: a host's NixOS system from its document and infra's tree.
+# lib.compose: a host's NixOS system from its input and infra's tree.
 #
-# The document is build::Document, resolved by Rust: each field sets its NixOS option as given.
-# The system builds from the document's nixpkgs pin, with belmont's packages from the same package
-# set. Infra is read one file at a time, so the system changes only with the files its document
-# names, and its inputs are the document and the two trees' contents.
+# The input is build's host input, read with builtins.fromTOML. Its name is the hostname, absent
+# for the generic system; its platform is nixpkgs.hostPlatform; its nixpkgs pin is the package set
+# the system builds from, with belmont's packages from the same set; its state-version is
+# system.stateVersion; its modules are imported from infra; its packages are installed; its users
+# become normal users; its files become tmpfiles rules; and its access table, on the log role's
+# host, is services.belmont-log's input. TOML has no null, so an omitted field reads as
+# `host.<field> or null`. Infra is read one file at a time, so the system changes only with the
+# files its input names.
 { self }:
-document: infra:
+host: infra:
 let
-  nixpkgs = builtins.fetchTree document.nixpkgs;
+  nixpkgs = builtins.fetchTree host.nixpkgs;
   lib = import "${nixpkgs}/lib";
+  name = host.name or null;
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a placed file's name may carry.
@@ -38,45 +43,48 @@ let
         ];
       };
 
-  # The files placed from infra as they are; the daemon places each sealed copy.
-  placed = builtins.filter (file: file ? source) document.files;
+  # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
+  # file is, and for a file placed as infra holds it, an `L+` rule linking it to its store copy.
+  # The daemon writes each sealed copy into its directory. One directory stated by two files must
+  # state one mode and owner.
+  rules =
+    file:
+    lib.listToAttrs (
+      map (
+        directory:
+        lib.nameValuePair directory.path {
+          d = {
+            inherit (directory) mode;
+            user = file.owner;
+            inherit (file) group;
+          };
+        }
+      ) file.directories
+    )
+    // lib.optionalAttrs (file ? source) {
+      ${file.destination}."L+".argument = "${source file.source}";
+    };
 
-  # The document's fields as NixOS options.
+  # The input's fields as NixOS options.
   options =
     { pkgs, ... }:
     {
-      nixpkgs.hostPlatform = document.system;
+      nixpkgs.hostPlatform = host.platform;
       nixpkgs.overlays = [ self.overlays.default ];
-      networking.hostName = lib.mkIf (document.host != null) document.host;
-      users.users = lib.genAttrs document.users (_: {
+      networking.hostName = lib.mkIf (name != null) name;
+      system.stateVersion = host.state-version;
+      users.users = lib.genAttrs host.users (_: {
         isNormalUser = true;
       });
-      environment.systemPackages = map (name: pkgs.${name}) document.packages;
-      # Each directory on the way to a file, owned as the file is, then the file, linked into the
-      # store. One directory stated twice must state one mode and owner.
-      systemd.tmpfiles.settings.belmont = lib.mkMerge (
-        map (
-          file:
-          lib.listToAttrs (
-            map (
-              directory:
-              lib.nameValuePair directory.path {
-                d = {
-                  inherit (directory) mode;
-                  user = file.owner;
-                  inherit (file) group;
-                };
-              }
-            ) file.directories
-          )
-          // {
-            ${file.destination}."L+".argument = "${source file.source}";
-          }
-        ) placed
-      );
-      # The whole document, which the system's services read: the topology, the roles and the
-      # sealed copies.
-      environment.etc."belmont/document.json".text = builtins.toJSON document;
+      environment.systemPackages = map (
+        package:
+        pkgs.${package} or (throw "infra selects the package `${package}`, which nixpkgs does not define")
+      ) host.packages;
+      systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
+      services.belmont-log = {
+        enable = host ? access;
+        input = host.access or { };
+      };
     };
 in
 import "${nixpkgs}/nixos/lib/eval-config.nix" {
@@ -85,7 +93,8 @@ import "${nixpkgs}/nixos/lib/eval-config.nix" {
     ./boot.nix
     ./filesystem.nix
     ./image.nix
+    self.nixosModules.belmont-log
     options
   ]
-  ++ map module document.modules;
+  ++ map module host.modules;
 }

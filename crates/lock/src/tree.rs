@@ -6,19 +6,23 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
+use std::ops::Index;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use strum::{Display, EnumString, IntoStaticStr};
 use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
-
-/// The suffix that marks a sealed file. It marks the source, and comes off the destination.
-pub(crate) const SECRET: &str = "secret";
+use crate::host::Selected;
+use crate::intake;
 
 /// One of the data repository's three roots. A selection names a directory at the top level of
-/// one of them, and the root decides what the selection means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// one of them, and the root decides what the selection means. Each is spelled as its directory.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Display, EnumString, IntoStaticStr,
+)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Root {
     /// `features/`: what a host does.
     Features,
@@ -29,32 +33,9 @@ pub(crate) enum Root {
 }
 
 impl Root {
-    /// Every root, in placement order.
-    pub(crate) const ALL: [Root; 3] = [Root::Features, Root::Settings, Root::Users];
-
-    /// Returns the directory the root is, at the data repository's top level.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Root::Features => "features",
-            Root::Settings => "settings",
-            Root::Users => "users",
-        }
-    }
-
-    /// Returns the root a top-level directory name is.
-    pub(crate) fn from_name(name: &str) -> Option<Root> {
-        Root::ALL.into_iter().find(|root| root.as_str() == name)
-    }
-
     /// Returns the package a leaf under this root names: `features/` leaves are packages.
     fn package(self, name: &str) -> Option<Item> {
         (self == Root::Features).then(|| Item::Package(name.to_owned()))
-    }
-}
-
-impl fmt::Display for Root {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(self.as_str())
     }
 }
 
@@ -105,8 +86,9 @@ impl fmt::Display for RootName {
 }
 
 /// A placement tree, at any depth of a selection: `home/` places below each carrying user's home,
-/// `root/` at the filesystem root.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `root/` at the filesystem root. Each is spelled as its directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum Tree {
     /// `home/`.
     Home,
@@ -116,19 +98,45 @@ pub(crate) enum Tree {
 
 impl Tree {
     /// Returns the tree a path component names.
-    fn from_name(name: &OsStr) -> Option<Tree> {
-        if name == "home" {
-            Some(Tree::Home)
-        } else if name == "root" {
-            Some(Tree::Root)
-        } else {
-            None
-        }
+    pub(crate) fn from_component(component: &OsStr) -> Option<Tree> {
+        component.to_str()?.parse().ok()
     }
 }
 
 /// Every selection a cluster's hosts name, walked once, by root and name.
-pub(crate) type Selections = BTreeMap<(Root, RootName), Selection>;
+#[derive(Debug, Default)]
+pub(crate) struct Selections(BTreeMap<Root, BTreeMap<String, Selection>>);
+
+impl Selections {
+    /// Walks each selection in `selected` below `repository` that is yet to be walked, and keeps
+    /// it.
+    pub(crate) fn walk<'a>(
+        &mut self,
+        repository: &Path,
+        selected: impl IntoIterator<Item = Selected<'a>>,
+    ) -> Result<()> {
+        for Selected { root, name, .. } in selected {
+            let walked = self.0.entry(root).or_default();
+            if !walked.contains_key(name) {
+                walked.insert(name.to_owned(), selection(repository, root, name)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Index<(Root, &str)> for Selections {
+    type Output = Selection;
+
+    /// Returns the selection `name` under `root`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the walk covered no such selection.
+    fn index(&self, (root, name): (Root, &str)) -> &Selection {
+        &self.0[&root][name]
+    }
+}
 
 /// One selection of one root, walked: the modules nix imports, the packages it resolves by name,
 /// and the files it places.
@@ -190,8 +198,9 @@ pub(crate) fn places(root: Root, tree: Tree, carried: bool) -> bool {
 }
 
 /// Walks `root/name` under `repository`: its modules, its packages and its placements.
-pub(crate) fn selection(repository: &Path, root: Root, name: &RootName) -> Result<Selection> {
-    let dir = repository.join(root.as_str()).join(name.as_str());
+fn selection(repository: &Path, root: Root, name: &str) -> Result<Selection> {
+    let top: &'static str = root.into();
+    let dir = repository.join(top).join(name);
     if !dir.is_dir() {
         return Err(Error::declared(format!(
             "expected a directory `{name}` at the top level of {root}/, found none"
@@ -199,7 +208,7 @@ pub(crate) fn selection(repository: &Path, root: Root, name: &RootName) -> Resul
     }
     let files = walk(&dir)?;
     let (mut modules, mut packages) = (Vec::new(), Vec::new());
-    for item in items(repository, &dir, name.as_str(), root, &files)? {
+    for item in items(repository, &dir, name, root, &files)? {
         match item {
             Item::Module(path) => modules.push(path),
             Item::Package(name) => packages.push(name),
@@ -210,19 +219,6 @@ pub(crate) fn selection(repository: &Path, root: Root, name: &RootName) -> Resul
         packages,
         files: placements(repository, &dir, &files)?,
     })
-}
-
-/// Returns the tree a sealed `source` lands through, as a selection under `root` places it, when
-/// the path is a sealed placement: below a root's selection, inside a `home/` or `root/` tree, and
-/// ending in `.secret`.
-pub(crate) fn sealed_source(source: &Path) -> Option<(Root, Tree)> {
-    let mut components = source.components();
-    let root = Root::from_name(components.next()?.as_os_str().to_str()?)?;
-    let selection = components.next()?.as_os_str().to_str()?;
-    RootName::try_from(selection.to_owned()).ok()?;
-    let below = components.as_path();
-    let (tree, _) = tree_of(Path::new(""), below)?;
-    (source.extension()? == SECRET).then_some((root, tree))
 }
 
 /// One file of a selection, as the walk read it.
@@ -294,7 +290,7 @@ fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, 
     let (mut fragments, mut subdirs) = (Vec::new(), Vec::new());
     for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
         let name = child_of(dir, &below[0]);
-        if Tree::from_name(name).is_some() {
+        if Tree::from_component(name).is_some() {
             continue;
         }
         if below[0].path.parent() == Some(dir) {
@@ -324,24 +320,23 @@ fn named(path: &Path) -> Cow<'_, str> {
 }
 
 /// Returns every file the selection places, in walk order: a `home/` tree at `~`, a `root/` tree
-/// at `/`, a `.secret`'s suffix off its destination.
+/// at `/`, a sealed file's suffix off its destination.
 fn placements(repository: &Path, dir: &Path, files: &[File]) -> Result<Vec<Placement>> {
     files
         .iter()
         .filter_map(|file| tree_of(dir, &file.path).map(|(tree, below)| (&file.path, tree, below)))
         .map(|(path, tree, below)| {
-            let sealed = path
-                .extension()
-                .is_some_and(|extension| extension == SECRET);
-            let placed = below
-                .strip_suffix(&format!(".{SECRET}"))
-                .unwrap_or(&below)
-                .to_owned();
+            let sealed = intake::sealed_stem(&named(path)).is_some();
+            let placed = if sealed {
+                below.strip_suffix(intake::SUFFIX).unwrap_or(&below)
+            } else {
+                &below
+            };
             Ok(Placement {
                 source: relative(repository, path)?,
                 destination: match tree {
-                    Tree::Home => Destination::Home(placed),
-                    Tree::Root => Destination::Absolute(placed),
+                    Tree::Home => Destination::Home(placed.to_owned()),
+                    Tree::Root => Destination::Absolute(placed.to_owned()),
                 },
                 sealed,
             })
@@ -356,13 +351,13 @@ fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     let mut components = below.components();
     let tree = components
         .by_ref()
-        .find_map(|component| Tree::from_name(component.as_os_str()))?;
+        .find_map(|component| Tree::from_component(component.as_os_str()))?;
     Some((tree, components.as_path().to_string_lossy().into_owned()))
 }
 
 /// Walks `dir`: every file below it, sorted per directory. A file is kept, a `.nix` fragment read,
-/// a directory descended, and anything else refused where it sits, because nix reads neither a
-/// fragment nor a placed file through a link.
+/// a directory descended, and anything else refused where it sits, because nix reads fragments
+/// and placed files as regular files.
 fn walk(dir: &Path) -> Result<Vec<File>> {
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).sort_by_file_name() {
@@ -431,7 +426,7 @@ mod tests {
     }
 
     fn select(repository: &Path, root: Root, name: &str) -> Result<Selection> {
-        selection(repository, root, &name.parse().expect("a selection name"))
+        selection(repository, root, name)
     }
 
     #[test]
@@ -451,6 +446,8 @@ mod tests {
         assert_eq!(shell.files[0].destination.to_string(), "~/.zshrc");
     }
 
+    // A file lands where its tree places it, and a sealed file's name loses its suffix; a file
+    // named `.secret` alone is placed as it is.
     #[test]
     fn placement_is_the_trees_position() {
         let repository = tempfile::tempdir().expect("a directory");
@@ -464,6 +461,11 @@ mod tests {
             repository.path(),
             "settings/base/root/var/lib/token.secret",
             "sealed\n",
+        );
+        write(
+            repository.path(),
+            "settings/base/root/etc/.secret",
+            "plain\n",
         );
         let base = select(repository.path(), Root::Settings, "base").expect("the selection");
         let placed: Vec<_> = base
@@ -485,6 +487,11 @@ mod tests {
                     "~/.gitconfig".into(),
                     false
                 ),
+                (
+                    "settings/base/root/etc/.secret",
+                    "/etc/.secret".into(),
+                    false
+                ),
                 ("settings/base/root/etc/issue", "/etc/issue".into(), false),
                 (
                     "settings/base/root/var/lib/token.secret",
@@ -493,30 +500,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn sealed_source_is_a_secret_inside_a_selections_tree() {
-        for (source, found) in [
-            (
-                "users/dyl/home/.netrc.secret",
-                Some((Root::Users, Tree::Home)),
-            ),
-            (
-                "settings/base/root/var/lib/token.secret",
-                Some((Root::Settings, Tree::Root)),
-            ),
-            (
-                "features/shell/zsh/home/.netrc.secret",
-                Some((Root::Features, Tree::Home)),
-            ),
-            ("users/dyl/home/.netrc", None),
-            ("users/dyl/.netrc.secret", None),
-            ("clusters/dev/home/.netrc.secret", None),
-            ("users/Dyl/home/.netrc.secret", None),
-        ] {
-            assert_eq!(sealed_source(Path::new(source)), found, "{source}");
-        }
     }
 
     #[test]

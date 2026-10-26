@@ -1,0 +1,54 @@
+name = "local-server"
+platform = "x86_64-linux"
+nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
+state-version = "26.11"
+modules = ["features/base/firewall.nix", "features/base/openssh.nix", "settings/tuning"]
+packages = []
+users = []
+
+[[files]]
+destination = "/etc/issue"
+owner = "root"
+group = "root"
+directories = []
+source = "settings/tuning/root/etc/issue"
+
+[[files]]
+destination = "/var/lib/secrets/token"
+owner = "root"
+group = "root"
+
+[[files.directories]]
+path = "/var/lib"
+mode = "0755"
+
+[[files.directories]]
+path = "/var/lib/secrets"
+mode = "0755"
+
+[files.copy]
+sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
+associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
+
+[roles.object]
+id = "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+
+[roles.builder]
+id = "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+platforms = ["x86_64-linux", "aarch64-linux"]
+
+[roles.builder.repositories.infra]
+url = "git@github.com:012-dev/infra.git"
+host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+[roles.builder.repositories.belmont]
+url = "git@github.com:012-dev/belmont.git"
+host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+[roles.builder.read-keys.infra]
+sealed = "ADHa6yk/+iM3tpY5EBoossI9P7b+ZMDkWK0vNTQak9IvaCse+5QMsYVcOPrqirTGKoxG"
+associated-data = ["infra", "infra"]
+
+[roles.builder.read-keys.belmont]
+sealed = "ADEXJt38dfgaBT4rJTCk0x23EXPhUUFnvyGlz0wzBe6eFEUNF4Zi4W5NDzFZFumP+rMv"
+associated-data = ["belmont", "belmont"]

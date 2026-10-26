@@ -60,6 +60,19 @@ impl FromStr for Name {
     ///
     /// [`Error::Name`] when the text breaks the grammar.
     fn from_str(text: &str) -> Result<Self> {
+        Name::try_from(text.to_owned())
+    }
+}
+
+impl TryFrom<String> for Name {
+    type Error = Error;
+
+    /// Parses a DNS label, keeping the text it parsed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Name`] when the text breaks the grammar.
+    fn try_from(text: String) -> Result<Self> {
         let label = text.len() <= MAX_LEN
             && text.starts_with(|c: char| c.is_ascii_lowercase())
             && text.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -67,25 +80,10 @@ impl FromStr for Name {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if label {
-            Ok(Name(text.to_owned()))
+            Ok(Name(text))
         } else {
-            Err(Error::Name {
-                found: text.to_owned(),
-            })
+            Err(Error::Name { found: text })
         }
-    }
-}
-
-impl TryFrom<String> for Name {
-    type Error = Error;
-
-    /// Parses a DNS label.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Name`] when the text breaks the grammar.
-    fn try_from(text: String) -> Result<Self> {
-        text.parse()
     }
 }
 
@@ -122,7 +120,6 @@ mod tests {
     use proptest::sample::Index;
 
     use super::*;
-    use crate::encoding;
     use crate::fixture::LABEL;
 
     // Labels that break the grammar in one place: empty, a leading digit or dash, a trailing
@@ -161,14 +158,16 @@ mod tests {
         #[test]
         fn name_decodes_as_it_encodes(text in LABEL) {
             let name: Name = text.parse().expect("a DNS label");
-            let decoded: Name = postcard::from_bytes(&encoding::encode(&name)).expect("a name");
+            let bytes = postcard::to_allocvec(&name).expect("a name encodes");
+            let decoded: Name = postcard::from_bytes(&bytes).expect("a name");
             prop_assert_eq!(decoded, name);
         }
 
         // Deserializing parses: the encoding of an invalid label fails to decode as a name.
         #[test]
         fn invalid_label_fails_to_decode(text in invalid()) {
-            prop_assert!(postcard::from_bytes::<Name>(&encoding::encode(&text)).is_err());
+            let bytes = postcard::to_allocvec(&text).expect("a string encodes");
+            prop_assert!(postcard::from_bytes::<Name>(&bytes).is_err());
         }
     }
 }
