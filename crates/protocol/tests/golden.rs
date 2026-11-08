@@ -3,6 +3,7 @@
 
 use identity::Format;
 use nix::{StorePath, System};
+use object::Closure;
 use protocol::{Deploy, Status};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
@@ -24,7 +25,8 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
     assert_eq!(&T::decode(&bytes).expect("the vector decodes"), record);
 }
 
-// The version, the host's id, the commit as gix's SHA-1 variant and its 20 bytes, then the system.
+// The version, the host's id, the commit as gix's SHA-1 variant and its 20 bytes, the system, then
+// the closure's 32 bytes.
 #[test]
 fn deploy_is_the_known_answer() {
     let deploy = Deploy {
@@ -35,6 +37,7 @@ fn deploy_is_the_known_answer() {
             .parse()
             .expect("an object id"),
         system: system(),
+        closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32])),
     };
     known(
         &deploy,
@@ -43,8 +46,10 @@ fn deploy_is_the_known_answer() {
              fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb\
              00\
              0cbbf42c64934532efd949d25231ab72efe3013a\
+             {}\
              {}",
-            path()
+            path(),
+            "0c".repeat(32)
         ),
     );
 }
