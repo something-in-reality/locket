@@ -40,9 +40,6 @@ const SSH_PORT: u16 = 22;
 #[serde(try_from = "Table", into = "Table")]
 pub struct Remote {
     url: Url,
-    host: String,
-    port: u16,
-    user: String,
     host_key: Entry,
 }
 
@@ -70,12 +67,13 @@ impl Remote {
         };
         let parsed = Url::from_bytes(url.into())
             .ok()
-            .filter(|parsed| parsed.scheme == Scheme::Ssh && !parsed.path.starts_with(b"-"))
+            .filter(|parsed| {
+                parsed.scheme == Scheme::Ssh
+                    && parsed.host().is_some()
+                    && parsed.user().is_some()
+                    && !parsed.path.starts_with(b"-")
+            })
             .ok_or_else(refused)?;
-        let (Some(host), Some(user)) = (parsed.host(), parsed.user()) else {
-            return Err(refused());
-        };
-        let (host, user) = (host.to_owned(), user.to_owned());
         let entry = Entry::from_str(host_key).map_err(|_| {
             Error::value(
                 "a known_hosts line, as `github.com ssh-ed25519 AAAA…`",
@@ -83,10 +81,7 @@ impl Remote {
             )
         })?;
         let remote = Remote {
-            port: parsed.port.unwrap_or(SSH_PORT),
             url: parsed,
-            host,
-            user,
             host_key: entry,
         };
         let host = remote.known_host();
@@ -114,19 +109,19 @@ impl Remote {
         self.host_key.public_key()
     }
 
-    /// Returns the server's host name.
+    /// Returns the server's host name, from the url.
     pub(crate) fn host(&self) -> &str {
-        &self.host
+        self.url.host().expect("a remote's url names its host")
     }
 
-    /// Returns the server's port.
+    /// Returns the server's port: the url's, or SSH's.
     pub(crate) fn port(&self) -> u16 {
-        self.port
+        self.url.port.unwrap_or(SSH_PORT)
     }
 
-    /// Returns the user the session authenticates as.
+    /// Returns the user the session authenticates as, from the url.
     pub(crate) fn user(&self) -> &str {
-        &self.user
+        self.url.user().expect("a remote's url names its user")
     }
 
     /// Returns the command that runs `service` on the remote's repository, as git's own SSH
@@ -139,9 +134,9 @@ impl Remote {
     /// Returns the host as a `known_hosts` line names it: bare on port 22, bracketed with the port
     /// otherwise.
     fn known_host(&self) -> String {
-        match self.port {
-            SSH_PORT => self.host.clone(),
-            port => format!("[{}]:{port}", self.host),
+        match self.port() {
+            SSH_PORT => self.host().to_owned(),
+            port => format!("[{}]:{port}", self.host()),
         }
     }
 }
