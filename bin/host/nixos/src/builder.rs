@@ -17,8 +17,7 @@ use anyhow::{Context as _, Result};
 use build::Cluster;
 use identity::{Credential, Host, Id, Name, ReadKey, Root};
 use iroh_blobs::api::TempTag;
-use lock::role::Builder as Inputs;
-use lock::{ObjectId, Remote, Repositories, Repository, Revision};
+use lock::{ObjectId, Remote, Repositories, Repository, Revision, role};
 use log::{Log, Offset, Writer};
 use nix::{Daemon, StorePath};
 use object::Closure;
@@ -69,7 +68,7 @@ impl Builder {
     /// A read key that fails to open or decode, and a repository or directory that fails to open.
     pub(crate) fn new(
         dir: &Path,
-        inputs: &Inputs,
+        inputs: &role::Builder,
         credential: &Credential,
         store: Store,
     ) -> Result<Builder> {
