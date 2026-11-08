@@ -54,16 +54,18 @@ This document is the design. Crates are built to it cycle by cycle.
   header, which binds a sealed file to its source and destination paths. A sealed blob is a
   `Sealed` value, parsed where the file is read.
 - The credential holds the host seed and its contents: the cluster and host names, the root's and
-  the cluster's ids, and the bootstrap topology (the ids of the hosts that hold the log and
-  objects). Minting one takes the root seed. `Credential::read` reads one from a file, and
-  `Credential::from_boot` from systemd's credentials directory.
+  the cluster's ids, and the bootstrap topology: the id of the log's host, which the host's
+  process reaches until its closure names one, and the ids of the object hosts, which cycle 6's
+  install fetches the host's first closure from. Minting one takes the root seed.
+  `Credential::read` reads one from a file, and `Credential::from_boot` from systemd's credentials
+  directory.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. A stamped image holds the host seed in the clear, so it is
   written mode 0600 and never enters the nix store.
 - Admission is membership, at the host's endpoint: its hook after the handshake admits the members
   its closure names and the cluster endpoint, and closes every other connection, for every
-  protocol the host's router serves. A host on the generic image admits only the cluster
-  endpoint.
+  protocol the host's router serves. A host on the generic image, whose topology is empty, admits
+  only the cluster endpoint.
 - iroh runs with n0's public relays and discovery.
 
 ## The lock
@@ -76,12 +78,14 @@ This document is the design. Crates are built to it cycle by cycle.
   follows, which becomes `system.stateVersion`.
 - Rust reads the declaration and walks the tree; nix parses neither.
 - A role is a responsibility `cluster.toml` declares once, as a list of hosts under `[roles]`:
-  `log = ["dev-3"]`. The log and the builder hold one host each, and object hosts are replicas.
-  A host holding a role carries it out on its own endpoint. The enum is `lock::Role`, which strum
-  derives from `lock::role::Inputs`, the inputs lock resolves for each role (the builder's
-  repositories, read keys and platforms). Every structure past the declaration maps from it: a
-  host's roles, each with its inputs, and `Topology`, each role's hosts' ids plus the members.
-  Adding a role is a variant of `Inputs`.
+  `log = ["dev-3"]`. The log and the builder hold one host each, and object hosts are replicas,
+  which the types state: `[roles]` reads into one host at most for the log and the builder and a
+  list for objects, refusing a second host for either, and `Topology` holds the log's host's id,
+  the builder's, the object hosts' ids, and the members. A host holding a role carries it out on
+  its own endpoint. The enum is `lock::Role`, which strum derives from `lock::role::Inputs`, the
+  inputs lock resolves for each role (the builder's repositories, read keys and platforms). A
+  host's roles map from it, each with its inputs, and `Topology::roles` returns the roles a host
+  holds. Adding a role is a variant of `Inputs` and a field of `Topology`.
 - A `Host` holds what it resolves to: its name, id, location and platform, its roles with their
   inputs, and the modules, packages, users and files its selections compose.
 - belmont's behaviour is defaults in code. A tunable, once one is needed, is declared in
@@ -93,7 +97,7 @@ This document is the design. Crates are built to it cycle by cycle.
   commit of the belmont that authored the lock.
 - Git lives inside `lock`: gix over SSH through russh, keys in memory, and no `git` or `ssh`
   program. `Repository` holds gix's thread-safe handle, opened once, and names git's verbs:
-  `commit`, `push`, `fetch`, `verify`. `fetch`, `push` and `Commit::export` are async, and run gix
+  `commit`, `push`, `fetch`, `verify`. `fetch`, `push` and `Commit::tree` are async, and run gix
   on tokio's blocking pool through a clone of the handle. Each repository's url and SSH host key
   are declared in `cluster.toml` (`[repositories.infra]`, `[repositories.belmont]`).
 - Infra changes are committed only by `belmont lock`, signed by the root. The root's key is
@@ -142,7 +146,7 @@ This document is the design. Crates are built to it cycle by cycle.
   state version, its modules, packages, users and placed files, the cluster's topology, and on the
   builder's host the builder's repositories, sealed read keys and platforms. TOML has no null, so an
   absent field reads as `host.<field> or null`, and sealed bytes are base64. Nix derives nothing.
-  The generic system is the composition of an input without a host or a topology.
+  The generic system is the composition of an input without a host, whose topology is empty.
 - The host input is rendered into the host's closure as `services.belmont`'s input, which the
   host's process reads back as the same type. A membership change rebuilds every host.
 - A host builds from the cluster's nixpkgs pin, and belmont's packages are the flake's
@@ -169,6 +173,10 @@ This document is the design. Crates are built to it cycle by cycle.
   operation goes through it: adding a tree as its NAR, building, rooting, reading a closure's path
   info, and carrying a path between stores as its NAR. The `nix` command runs evaluation and the
   prefetch of nixpkgs' branch alone.
+- Each operation holds the daemon's connection while it runs. An operation the daemon completes or
+  refuses leaves the connection ready for the next; any other failure, or dropping the operation,
+  closes it, and every later operation fails. The handshake records whether the daemon trusts the
+  client, and adding a path without a signature takes that trust.
 - Nix's structured log becomes `tracing`, from the daemon's activity, result and message frames
   and from evaluation's `--log-format internal-json` alike: activities as spans nested by parent,
   results and messages as events.
@@ -177,14 +185,16 @@ This document is the design. Crates are built to it cycle by cycle.
 
 - The builder role follows infra's main, level-triggered: each poll of infra's head and each
   change to the `Deploy` fold runs a pass over both, and a pass whose head and fold match the last
-  completed one is skipped.
+  completed one is skipped. A change to the fold runs a pass once the fold holds the builder's
+  last append, and each poll runs one regardless, which covers a log wiped before the fold held
+  it.
 
 ```rust
-let commit = infra.verify(head, root, deployed.last().map(|deploy| deploy.payload.commit))?;
+let commit = infra.verify(head, root, deploys.borrow().commit())?;
 let cluster = Cluster::new(commit, &name, &belmont, &key, &mut daemon).await?;
 for host in cluster.declaration().hosts() {
     let derivation = cluster.system(host).await?;
-    if changed(&deployed, host.id(), derivation.out_path()) {
+    if changed(&deploys.borrow(), host.id(), derivation.out_path()) {
         let system = derivation.build(&mut daemon, &roots.join(host.name().as_str())).await?;
         let closure = Closure::from(store.add(&system, &mut daemon).await?.hash());
         writer.append(&Deploy { host: host.id(), commit: commit.id(), system, closure }).await?;
@@ -192,9 +202,9 @@ for host in cluster.declaration().hosts() {
 }
 ```
 
-- The core is pure: `deployed` is the `Deploy` fold, and `changed` compares a host's newest
-  `Deploy` with the evaluated output path. A head that fails `verify` is refused: the builder logs
-  it, and the pass decides nothing until the head moves.
+- The core is pure: `deploys` is the `Deploy` fold, `Deploys`, and `changed` looks up the system a
+  host's newest `Deploy` names and compares it with the evaluated output path. A head that fails
+  `verify` is refused: the builder logs it, and the pass decides nothing until the head moves.
 - Its state lives in the host's state directory: infra's and belmont's bare repositories, one
   out-link per host as the GC root of its system, and the blob store, which holds each closure it
   adds until the log references it. The root's id and the cluster's name come from the
@@ -214,16 +224,21 @@ for host in cluster.declaration().hosts() {
   The daemon recomputes each NAR's hash as it adds the path.
 - `Closure::install` adds a closure to a host's store: it reads the metadata from an object host,
   and streams each NAR the store lacks from the object host into nix's daemon through
-  `AddToStoreNar`, in order. The host's process is root, which the daemon trusts to add a path
-  without a signature. Converge calls it in cycle 6.
-- The builder and object hosts run one blob store, `object::server::Store`, and one keep rule: a
-  closure is held exactly while the log references it, as the closure each host's newest `Deploy`
-  names, or the closure of the `Deploy` that matches each host's newest `Status`. The keep set is
-  one pure function over the `Deploy` and `Status` folds, with no clock.
+  `AddToStoreNar`, in order. Each path is a temporary root of the daemon's connection from before
+  the store is asked for it, so the collector keeps every path a later path refers to. The host's
+  process is root, which the daemon trusts to add a path without a signature. Converge calls it in
+  cycle 6.
+- The builder and object hosts run one blob store, `object::server::Store`, and one keep rule. A
+  host runs the system of its newest successful `Status`, and only the hosts the topology names
+  count: for each, the store holds the closure of its newest `Deploy` and the closure of its
+  newest `Deploy` of the system it runs, and a host the topology drops holds nothing. The keep set
+  is one pure function over the `Deploys` and `Statuses` folds and the topology, with no clock: a
+  lookup per host.
 - Each holder tags exactly the closures the keep set names, and iroh-blobs' collector takes every
   blob no tag holds. The builder holds what it added, so it serves first fetches and bootstrap;
   every holder fetches what the keep set names and it lacks from the other holders, and a disk
-  without room for a closure refuses its fetch, which the next change to the log retries.
+  without room for a closure refuses its fetch, which the next change to the log retries. The
+  router's shutdown closes the store.
 - Ordinary hosts keep no blob store: nix writes the only copy of each path into `/nix/store`. When
   no object host holds the closure yet, the fetch fails and converge retries on its next pass.
   Ordinary hosts fetch only from object hosts.
@@ -293,14 +308,16 @@ pub struct Record<T> {
 - The log holds every record.
 - There are two system records: `Deploy { host, commit, system, closure }` from the builder and
   `Status { system, result }` from each host on a change of state. A `Status`'s host is its author,
-  the host's own endpoint, which a `Deploy`'s `host` matches.
+  the host's own endpoint, which a `Deploy`'s `host` matches. A host runs the system of its newest
+  successful `Status`.
 - Records are serde types holding dependency types (`identity`'s `Id<Host>`, gix's `ObjectId`,
   nix's `System`, object's `Closure`), each a `Format`: the version, then postcard's encoding. A
   record with one version names itself alone, and a second version adds the enum of versions,
   whose first variant keeps the old bytes.
 - Every consumer is a fold, `S: Default + Extend<Record<T>>`, plus pure decisions that read time
   only from records, so a recorded log replays to the same states and decisions. Golden tests
-  replay a recorded log through the builder's `changed` and the blob store's keep set.
+  replay a recorded log, under the topology it states, through the builder's `changed` and the
+  blob store's keep set.
 - Diagnostics go through journald. Every binary logs through `tracing-journald`, and one shipper
   per host forwards the journal to the diagnostic topic from a saved cursor, so nothing is dropped.
   The `log` crate has no tracing layer, and the log host ships to itself like any other host.
@@ -384,7 +401,7 @@ crates/log/          the client; `server`: the irpc service over fjall
 crates/object/       Closure, its format and install; `server`: the blob store
 crates/protocol/     Deploy, Status
 bin/cli/             belmont
-bin/host/nixos/      belmont-nixos: the host's one process, its router, admission and roles
+bin/host/nixos/      belmont-nixos: the host's one process, its router, admission, roles and folds
 ```
 
 - A boundary to an external tool lives inside its only consumer and becomes a crate once it has
