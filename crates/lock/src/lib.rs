@@ -2,11 +2,10 @@
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] an operator writes, and
 //! `clusters/<name>/cluster.lock`, the [`Lock`] of its resolutions: the belmont commit, the
-//! nixpkgs pin, and the ids of the cluster, its hosts and their services. [`Declaration::open`]
-//! reads both, holds them to each other, and resolves every [`Host`]: the modules and packages its
-//! selections name, the [`placement::File`]s they place, and the [`role::Service`] it runs for
-//! each [`role::Role`] it holds. The [`role::Topology`] and each host's credential derive from the
-//! result.
+//! nixpkgs pin, and the ids of the cluster and its hosts. [`Declaration::open`] reads both, holds
+//! them to each other, and resolves every [`Host`]: the modules and packages its selections name,
+//! the [`placement::File`]s they place, and the [`role::Inputs`] of each [`role::Role`] it holds.
+//! The [`role::Topology`] and each host's credential derive from the result.
 //!
 //! Authoring runs under the root seed. [`Intake::write`] seals a plaintext under the root at its
 //! source; [`Manifest::lock`] opens each intake and seals one copy per receiving host, derives the

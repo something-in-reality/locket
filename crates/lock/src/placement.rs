@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use identity::{Name, Sealed};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::host::{Declared, ROOT, UserName};
@@ -23,7 +23,7 @@ const USERS: &str = "users";
 
 /// A file a host places: where it lands, its owner and group, the directories created on the way,
 /// and what it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     /// Where the file lands, absolute.
     pub destination: String,
@@ -39,7 +39,8 @@ pub struct File {
 }
 
 /// A directory created on the way to a file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Directory {
     /// The directory, absolute.
     pub path: String,
@@ -48,7 +49,7 @@ pub struct Directory {
 }
 
 /// What a placed file holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Content {
     /// A file of the repository, by its repository-relative path, placed as it is.
@@ -58,8 +59,8 @@ pub enum Content {
 }
 
 /// A copy sealed for one host, and the associated data that opens it under the host's seed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct SealedCopy {
     /// The sealed bytes.
     pub sealed: Sealed,

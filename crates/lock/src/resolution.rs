@@ -1,5 +1,5 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: the belmont revision
-//! that authored it, the nixpkgs pin, and the ids of the cluster, its hosts and their services.
+//! that authored it, the nixpkgs pin, and the ids of the cluster and its hosts.
 //! TOML, with a `version` read first and an unknown one refused by number.
 
 use std::collections::BTreeMap;
@@ -9,12 +9,11 @@ use std::path::Path;
 use std::str::FromStr;
 
 use gix::ObjectId;
-use identity::{Cluster, Host, Id, Name, Service};
+use identity::{Cluster, Host, Id, Name};
 use nix::{FlakeRef, NarHash};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::role::Role;
 
 /// The file a cluster's resolutions are written to.
 pub(crate) const LOCK: &str = "cluster.lock";
@@ -45,16 +44,7 @@ pub struct Lock {
     pub(crate) belmont: ObjectId,
     pub(crate) nixpkgs: Nixpkgs,
     pub(crate) cluster: Id<Cluster>,
-    pub(crate) hosts: BTreeMap<Name, Resolved>,
-}
-
-/// A host's resolutions: its id and its services' ids, by role.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Resolved {
-    pub(crate) id: Id<Host>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) services: BTreeMap<Role, Id<Service>>,
+    pub(crate) hosts: BTreeMap<Name, Id<Host>>,
 }
 
 /// The nixpkgs the cluster's hosts build from: the declared branch and what it resolved to.
@@ -80,7 +70,7 @@ struct Persisted {
     nixpkgs: Nixpkgs,
     cluster: ClusterTable,
     #[serde(default)]
-    hosts: BTreeMap<Name, Resolved>,
+    hosts: BTreeMap<Name, Id<Host>>,
 }
 
 /// The cluster's table: its id.
@@ -313,20 +303,12 @@ mod tests {
         any::<[u8; 20]>().prop_map(ObjectId::from)
     }
 
-    fn role() -> impl Strategy<Value = Role> {
-        prop_oneof![Just(Role::Log), Just(Role::Object), Just(Role::Builder)]
-    }
-
     fn lock() -> impl Strategy<Value = Lock> {
         (
             object(),
             ("[a-z][a-z0-9.-]{0,20}", object(), any::<[u8; 32]>()),
             id::<Cluster>(),
-            btree_map(
-                name(),
-                (id::<Host>(), btree_map(role(), id::<Service>(), 0..3)),
-                0..4,
-            ),
+            btree_map(name(), id::<Host>(), 0..4),
         )
             .prop_map(|(belmont, (branch, revision, hash), cluster, hosts)| Lock {
                 belmont,
@@ -336,10 +318,7 @@ mod tests {
                     hash: NarHash::from(hash),
                 },
                 cluster,
-                hosts: hosts
-                    .into_iter()
-                    .map(|(name, (id, services))| (name, Resolved { id, services }))
-                    .collect(),
+                hosts,
             })
     }
 

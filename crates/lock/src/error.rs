@@ -9,7 +9,6 @@ use gix::ObjectId;
 use identity::{Cluster, Id, Name};
 
 use crate::remote::Remote;
-use crate::role::Role;
 
 /// The result of a `lock` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -63,17 +62,11 @@ pub enum Error {
         /// The latest version this crate reads.
         latest: u32,
     },
-    /// `cluster.lock` resolves no id for a host the declaration holds, or for a service it
-    /// places on one.
-    #[error(
-        "expected cluster.lock to resolve an id for {}; run `belmont lock`",
-        identified(host, *role)
-    )]
+    /// `cluster.lock` resolves no id for a host the declaration holds.
+    #[error("expected cluster.lock to resolve an id for host `{host}`; run `belmont lock`")]
     MissingId {
         /// The host.
         host: Name,
-        /// The role whose service lacks an id, or `None` for the host's own.
-        role: Option<Role>,
     },
     /// A sealed copy the declaration places is absent.
     #[error("expected a sealed copy at {}, found none; run `belmont lock`", path.display())]
@@ -89,8 +82,7 @@ pub enum Error {
         /// What the decoding refused.
         source: identity::Error,
     },
-    /// The resolutions fail to cover the declaration: an id, a service or the nixpkgs pin is
-    /// stale.
+    /// The resolutions fail to cover the declaration: an id or the nixpkgs pin is stale.
     #[error("{0}; run `belmont lock`")]
     Coverage(String),
     /// The root given derives another cluster id than `cluster.lock` records: the cluster was
@@ -277,13 +269,5 @@ impl RemoteError {
 impl<E: std::error::Error + Send + Sync + 'static> From<gix::Exn<E>> for Error {
     fn from(exn: gix::Exn<E>) -> Self {
         Error::Git(gix::Error::from(exn))
-    }
-}
-
-/// Returns what a missing id identifies: the host, or one of its services.
-fn identified(host: &Name, role: Option<Role>) -> String {
-    match role {
-        Some(role) => format!("the {role} service on `{host}`"),
-        None => format!("host `{host}`"),
     }
 }

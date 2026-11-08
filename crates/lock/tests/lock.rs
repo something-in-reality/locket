@@ -230,34 +230,14 @@ fn uncovered() -> Vec<Case> {
             "a host's id",
             Box::new(|dir| {
                 rewrite(dir, lock, |text| {
-                    let start = text.find("[hosts.dev-3]").expect("the host");
-                    let end = text.find("[hosts.local-server]").expect("the next host");
-                    format!("{}{}", &text[..start], &text[end..])
-                });
-            }),
-            |error| matches!(error, Error::MissingId { role: None, .. }),
-            "an id for host `dev-3`; run `belmont lock`",
-        ),
-        (
-            "a service's id",
-            Box::new(|dir| {
-                rewrite(dir, lock, |text| {
                     text.lines()
-                        .filter(|line| !line.starts_with("log = "))
+                        .filter(|line| !line.starts_with("dev-3 = "))
                         .collect::<Vec<_>>()
                         .join("\n")
                 });
             }),
-            |error| {
-                matches!(
-                    error,
-                    Error::MissingId {
-                        role: Some(Role::Log),
-                        ..
-                    }
-                )
-            },
-            "an id for the log service on `dev-3`; run `belmont lock`",
+            |error| matches!(error, Error::MissingId { .. }),
+            "an id for host `dev-3`; run `belmont lock`",
         ),
         (
             "a host the declaration lacks",
@@ -267,19 +247,8 @@ fn uncovered() -> Vec<Case> {
                         .replace("[\"local-server\"]", "[\"retired\"]")
                 });
             }),
-            |error| matches!(error, Error::MissingId { role: None, .. }),
+            |error| matches!(error, Error::MissingId { .. }),
             "an id for host `retired`; run `belmont lock`",
-        ),
-        (
-            "a role moved to another host",
-            Box::new(|dir| {
-                rewrite(dir, "clusters/dev/cluster.toml", |text| {
-                    text.replace("log     = [\"dev-3\"]", "log     = [\"local-server\"]")
-                });
-            }),
-            |error| matches!(error, Error::Coverage(_)),
-            "the services cluster.toml places on `dev-3`, found a log service beyond them; run \
-             `belmont lock`",
         ),
         (
             "the declared nixpkgs branch",
@@ -373,11 +342,7 @@ fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy)> {
                 copies.push((host.name().clone(), copy.clone()));
             }
         }
-        if let Some(Inputs::Builder(builder)) = host
-            .roles()
-            .get(&Role::Builder)
-            .map(|service| &service.inputs)
-        {
+        if let Some(Inputs::Builder(builder)) = host.roles().get(&Role::Builder) {
             for (_, copy) in builder.read_keys.iter() {
                 copies.push((host.name().clone(), copy.clone()));
             }
@@ -441,8 +406,8 @@ fn copy_opens_at_its_host_source_and_destination_alone() {
     }
 }
 
-// A host's credential carries the root's id, its cluster's and the log's, and only the root the
-// lock was authored under mints one.
+// A host's credential carries the root's id, its cluster's and the log's host's, and only the root
+// the lock was authored under mints one.
 #[test]
 fn credential_is_minted_under_the_lock_root() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
@@ -453,11 +418,7 @@ fn credential_is_minted_under_the_lock_root() {
     assert_eq!(credential.cluster(), declaration.id());
     let seed = root.child(&name("dev")).child(&name("local-server"));
     assert_eq!(credential.seed().id(), seed.id());
-    let log = root
-        .child(&name("dev"))
-        .child(&name("dev-3"))
-        .child(&name("log"))
-        .id();
+    let log = root.child(&name("dev")).child(&name("dev-3")).id();
     assert_eq!(credential.bootstrap().log, log);
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
