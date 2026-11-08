@@ -44,14 +44,14 @@
           toolchainModule
           ./bin/host/nixos/nix/flake-module.nix
           ./crates/build/nix/flake-module.nix
+          ./crates/nix/nix/flake-module.nix
           ./bin/services/log/nix/flake-module.nix
-          ./bin/services/builder/nix/flake-module.nix
         ];
 
-        # The operator's declared linux builder (bin/services/builder/nix/darwin.nix),
-        # imported by the operator's own nix-darwin flake. Activation is that
-        # flake's deliberate step, documented in the module's header.
-        flake.darwinModules.builder = ./bin/services/builder/nix/darwin.nix;
+        # The operator's declared linux builder (darwin.nix), imported by the operator's own
+        # nix-darwin flake. Activation is that flake's deliberate step, documented in the module's
+        # header.
+        flake.darwinModules.builder = ./darwin.nix;
       }
     );
 }

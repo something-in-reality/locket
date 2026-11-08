@@ -12,7 +12,6 @@ log.workspace = true
 # The three runs a converge makes: register the shipped closure, realise the
 # generation, set the system profile.
 nix.workspace = true
-builder = { path = "../../services/builder" }
 fs-err.workspace = true
 # The way to the log is a trait whose one method answers with a boxed future.
 futures-util.workspace = true

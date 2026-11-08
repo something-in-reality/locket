@@ -36,7 +36,6 @@ uninlined_format_args = "warn"
 
 [workspace.dependencies]
 build = { path = "crates/build" }
-builder = { path = "bin/services/builder" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
 log = { path = "crates/log" }
@@ -107,7 +106,11 @@ tempfile = "3"
 uzers = { version = "0.12", default-features = false }
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
-iroh-blobs = "0.103"
+# The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
+# through object's `server` feature.
+iroh-blobs = { version = "0.103", default-features = false }
+# The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
+bao-tree = "0.16"
 iroh-mdns-address-lookup = "0.4.0"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "0.17"
@@ -123,11 +126,8 @@ gix-hash = { version = "0.27", features = ["serde", "sha1"] }
 tracing-journald = "0.3"
 # A service binary's command line.
 clap = { version = "4", features = ["derive"] }
-# The substituter face is three fixed routes on loopback: hyper directly, since
-# no router earns its place.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
+# The free space of the disk a blob store fetches onto.
+rustix = { version = "1", features = ["fs"] }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
