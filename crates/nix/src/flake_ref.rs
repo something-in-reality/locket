@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use serde::Deserialize;
 use serde_with::SerializeDisplay;
 
 use crate::command::{nix, run};
@@ -12,7 +13,8 @@ use crate::tree::Tree;
 /// A flake reference: the text nix resolves an input from, as `github:NixOS/nixpkgs/nixos-unstable`.
 ///
 /// `Display` and serde write the text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, SerializeDisplay)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, SerializeDisplay, Deserialize)]
+#[serde(from = "String")]
 pub struct FlakeRef(String);
 
 impl FlakeRef {

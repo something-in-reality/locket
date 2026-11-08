@@ -11,12 +11,21 @@ workspace = true
 anstream.workspace = true
 # The SRI spelling of a NAR hash.
 base64.workspace = true
+# The daemon's spelling of a NAR hash.
+hex.workspace = true
 # The digest of a store path, in nix's base32.
 nix-base32.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_with.workspace = true
+# The hash of each NAR the daemon sends, checked against what the store records.
+sha2.workspace = true
 strum.workspace = true
+# The link an out-link replaces its predecessor through.
+tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread"] }

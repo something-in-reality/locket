@@ -1,9 +1,9 @@
-//! nix's structured log, `--log-format internal-json`, mapped onto `tracing`.
+//! nix's structured log mapped onto `tracing`: the `--log-format internal-json` lines evaluation
+//! writes, and the activity, result and message frames the daemon sends.
 //!
-//! nix writes one [`Event`] per standard error line, `@nix ` and a JSON object. An activity is a
-//! span under its parent activity, or under the span the command runs in; a result is an event in
-//! its activity's span; a message is an event at its own level; any other line is an event
-//! carrying the line.
+//! Each source yields [`Event`]s. An activity is a span under its parent activity, or under the
+//! span the operation runs in; a result is an event in its activity's span; a message is an event
+//! at its own level; any other line is an event carrying the line.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -160,10 +160,10 @@ macro_rules! span_at {
     };
 }
 
-/// One command's log, followed onto `tracing`.
+/// One operation's log, followed onto `tracing`.
 #[derive(Debug)]
 pub(crate) struct Log {
-    /// The span the command runs in, which holds the activities nix starts at its root.
+    /// The span the operation runs in, which holds the activities nix starts at its root.
     root: Span,
     /// The span of each running activity: started, and awaiting its stop.
     activities: HashMap<u64, Span>,
@@ -199,11 +199,18 @@ impl Log {
 
     /// Maps one line onto `tracing`.
     fn line(&mut self, line: &str) {
-        let Ok(event) = line.parse::<Event>() else {
-            info!(parent: &self.root, "{line}");
-            self.reported.push(line.to_owned());
-            return;
-        };
+        match line.parse::<Event>() {
+            Ok(Event::Unknown) => trace!(parent: &self.root, "{line}"),
+            Ok(event) => self.event(event),
+            Err(_) => {
+                info!(parent: &self.root, "{line}");
+                self.reported.push(line.to_owned());
+            }
+        }
+    }
+
+    /// Maps one event onto `tracing`.
+    pub(crate) fn event(&mut self, event: Event) {
         match event {
             Event::Start {
                 id,
@@ -240,7 +247,7 @@ impl Log {
                     self.reported.push(text);
                 }
             }
-            Event::Unknown => trace!(parent: &self.root, "{line}"),
+            Event::Unknown => {}
         }
     }
 }

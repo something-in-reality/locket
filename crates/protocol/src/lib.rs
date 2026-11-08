@@ -1,5 +1,6 @@
 //! protocol: the records the cluster's system runs on. The builder appends a [`Deploy`] per host,
-//! the system that host should run, and each host appends a [`Status`], the system it does run.
+//! the system that host should run and the closure that holds it, and each host appends a
+//! [`Status`], the system it does run.
 //!
 //! Each record is a `log::Payload` on its topic, and encodes through `identity`'s `Format`: the
 //! version, then postcard's encoding of the value.
@@ -25,10 +26,11 @@ use gix_hash::ObjectId;
 use identity::{Format, Host, Id};
 use log::Payload;
 use nix::System;
+use object::Closure;
 use serde::{Deserialize, Serialize};
 
 /// The system one host should run: the builder's record, one per host, of the system the infra
-/// commit it built declares.
+/// commit it built declares, and the closure in the object store that holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deploy {
     /// The host that runs the system.
@@ -37,6 +39,8 @@ pub struct Deploy {
     pub commit: ObjectId,
     /// The system.
     pub system: System,
+    /// The system's closure, which pins every byte of it.
+    pub closure: Closure,
 }
 
 impl Format for Deploy {

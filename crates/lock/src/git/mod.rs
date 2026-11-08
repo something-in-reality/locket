@@ -1,17 +1,17 @@
 //! Git, inside lock: the repository an operator commits from and a builder fetches into, the
 //! commit's assembly and signature, fetch and push over SSH, and a verified commit, whose tree
-//! exports to a directory.
+//! reads as nix's store models one.
 
 use std::sync::atomic::AtomicBool;
 
 use tokio::task::JoinError;
 
 mod commit;
-mod export;
 mod fetch;
 mod push;
 mod repository;
 mod ssh;
+mod tree;
 
 pub use commit::Commit;
 pub use repository::{Repository, Revision};

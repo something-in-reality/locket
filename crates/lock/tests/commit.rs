@@ -1,25 +1,29 @@
 //! Commit assembly against stock git: `tests/commit/signed.toml` holds the commit git and
 //! ssh-keygen made of `tests/commit/tree/` under the known-answer root's key, once, offline, and
 //! `Repository::commit` reproduces it byte for byte. What belmont publishes is what stock git
-//! writes and verifies, and `Commit::export` writes the commit's tree as nix's own git fetch reads
-//! it.
+//! writes and verifies, and `Commit::tree` reads the commit's tree as nix's own git fetch reads
+//! it, added to a store in a temporary directory through `nix daemon --stdio`.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
 
 use identity::{Root, Seed};
 use lock::{ObjectId, Repository};
+use nix::{Daemon, Tree};
 use serde::Deserialize;
+use tokio::process::Command;
 
 /// The known-answer root: the bytes 0 to 31.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The NAR hash of the fixture commit's tree as nix's git fetch reads it, from Nix 2.34.8's
-/// `(builtins.fetchTree { type = "git"; url = "file://…"; rev = "0cbbf42…"; }).narHash`, which
-/// lands at `/nix/store/1xyp8fzvx6zbyy7q1ga1qczrmhjq7y1i-source`.
+/// `(builtins.fetchTree { type = "git"; url = "file://…"; rev = "0cbbf42…"; }).narHash`.
 const NAR_HASH: &str = "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=";
+
+/// Where that fetch lands the tree.
+const STORE_PATH: &str = "/nix/store/1xyp8fzvx6zbyy7q1ga1qczrmhjq7y1i-source";
 
 /// The fixture git produced.
 #[derive(Deserialize)]
@@ -103,15 +107,27 @@ async fn commit_is_byte_for_byte_what_git_writes() {
         .verify(id, root.id(), None)
         .expect("the commit verifies");
 
-    let tree = tempfile::tempdir().expect("a directory");
-    verified
-        .export(tree.path())
-        .await
-        .expect("the commit's tree");
-    let hashed = Command::new("nix")
-        .args(["hash", "path"])
-        .arg(tree.path())
-        .output()
+    let store = tempfile::tempdir().expect("a directory");
+    let mut process = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command"])
+        .args(["daemon", "--stdio", "--store"])
+        .arg(store.path().canonicalize().expect("the directory's path"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
         .expect("nix runs");
-    assert_eq!(String::from_utf8_lossy(&hashed.stdout).trim(), NAR_HASH);
+    let stream = tokio::io::join(
+        process.stdout.take().expect("standard output is piped"),
+        process.stdin.take().expect("standard input is piped"),
+    );
+    let mut daemon = Daemon::handshake(stream).await.expect("the handshake");
+    let tree = Tree::add(
+        &mut daemon,
+        &verified.tree().await.expect("the commit's tree"),
+    )
+    .await
+    .expect("the tree in the store");
+    assert_eq!(tree.nar_hash().to_string(), NAR_HASH);
+    assert_eq!(tree.store_path().to_string(), STORE_PATH);
 }

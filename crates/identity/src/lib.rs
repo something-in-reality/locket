@@ -1,6 +1,6 @@
 //! The cluster's root of trust: the seed hierarchy, sealing, signing, the boot credential, and the
 //! workspace's one persisted encoding. One root [`Seed`] derives every key, level by level
-//! ([`Root`], [`Cluster`], [`Host`], [`Service`]), each child by [`Name`], and every seed has one
+//! ([`Root`], [`Cluster`], [`Host`]), each child by [`Name`], and every seed has one
 //! ed25519 endpoint key, whose public half is its [`Id`], and one AES-256-SIV sealing key. Sealing
 //! is symmetric: a seed opens what was sealed to it, so whoever derives a seed opens what it opens,
 //! and authority flows down the hierarchy. The root signs in OpenSSH's SSHSIG format and its id
@@ -20,7 +20,7 @@
 //! let host = "dev-3".parse()?;
 //! let sealed = cluster.child(&host).seal(&[b"token"], b"hunter2");
 //!
-//! let log = cluster.child(&"dev-1".parse()?).child(&"log".parse()?).id();
+//! let log = cluster.child(&"dev-1".parse()?).id();
 //! let names = Names { cluster: "dev".parse()?, host };
 //! let credential = Credential::new(&root, names, Bootstrap { log, object: vec![] });
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
@@ -44,7 +44,7 @@ pub use encoding::Format;
 pub use error::{Error, Result};
 pub use id::Id;
 pub use iroh_base::{EndpointId, SecretKey};
-pub use level::{Cluster, Host, Level, Parent, Root, Service};
+pub use level::{Cluster, Host, Level, Parent, Root};
 pub use name::Name;
 pub use read_key::ReadKey;
 pub use sealed::Sealed;

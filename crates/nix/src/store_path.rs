@@ -1,15 +1,16 @@
 //! [`StorePath`]: a path in the nix store, its [`Digest`] and its name, and the verbs on one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde_with::{DeserializeFromStr, SerializeDisplay};
 
-use crate::command::{nix, run};
+use crate::daemon::Daemon;
 use crate::digest::Digest;
 use crate::error::{Error, Result};
+use crate::path_info::PathInfo;
 
 /// The directory the store is mounted at.
 const STORE_DIR: &str = "/nix/store";
@@ -20,20 +21,24 @@ const MAX_NAME: usize = 211;
 /// The characters a store path name holds beyond ASCII letters and digits.
 const PUNCTUATION: [char; 6] = ['+', '-', '.', '_', '?', '='];
 
-/// A path in the store, `/nix/store/<digest>-<name>`.
+/// A path in the store, `/nix/store/<digest>-<name>`: the twenty bytes of its digest, written in
+/// nix's base32, and its name.
 ///
-/// `Display`, `FromStr` and serde are the absolute path, as nix prints one;
-/// [`StorePath::base_name`] and [`StorePath::from_base_name`] are `<digest>-<name>`, as a
-/// narinfo's `References` line writes one. Paths order as their text does.
+/// `Display`, `FromStr` and serde are the absolute path, as nix prints one, and `PathBuf::from`
+/// gives it as a path. Paths order as their text does.
 ///
 /// # Examples
 ///
 /// ```
+/// use std::path::PathBuf;
+///
 /// use nix::StorePath;
 ///
 /// let path: StorePath = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12".parse()?;
-/// assert_eq!(path.name(), "hello-2.12");
-/// assert_eq!(path.base_name(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12");
+/// assert_eq!(
+///     PathBuf::from(&path).file_name().and_then(|name| name.to_str()),
+///     Some("7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12")
+/// );
 /// # Ok::<(), nix::Error>(())
 /// ```
 #[derive(
@@ -45,31 +50,8 @@ pub struct StorePath {
 }
 
 impl StorePath {
-    /// Returns the digest that names the path.
-    #[must_use]
-    pub fn digest(&self) -> &Digest {
-        &self.digest
-    }
-
-    /// Returns the name after the digest.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns `<digest>-<name>`.
-    #[must_use]
-    pub fn base_name(&self) -> String {
-        format!("{}-{}", self.digest, self.name)
-    }
-
-    /// Parses `<digest>-<name>`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the digest breaks nix's base32 of 32 characters or the name breaks
-    /// nix's grammar.
-    pub fn from_base_name(text: &str) -> Result<Self> {
+    /// Parses `<digest>-<name>`, the path below the store's directory.
+    fn from_base_name(text: &str) -> Result<Self> {
         let expected = "a store path's base name, `<digest>-<name>`";
         let (digest, name) = text
             .split_at_checked(32)
@@ -90,26 +72,63 @@ impl StorePath {
         })
     }
 
-    /// Returns the closure of the path: every store path it refers to, directly or through
-    /// others, and itself.
+    /// Returns the closure of the path through `daemon`: what the store records of the path and
+    /// of every path it refers to, directly or through others, each after the paths it refers to.
+    ///
+    /// The order is a function of the closure: paths that refer to none of each other's order as
+    /// their text does.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Exit`] when nix fails, including when the path is absent from
-    /// the store, and [`Error::Value`] when it prints something other than store paths.
-    pub async fn closure(&self) -> Result<BTreeSet<StorePath>> {
-        run(
-            nix()
-                .args(["path-info", "--recursive"])
-                .arg(self.to_string()),
-            &[],
-        )
-        .await?
-        .text()
-        .lines()
-        .map(str::parse)
-        .collect()
+    /// [`Error::Absent`] when the store lacks a path of the closure, and [`Error::Daemon`],
+    /// [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to answer.
+    pub async fn closure(&self, daemon: &mut Daemon) -> Result<Vec<PathInfo>> {
+        let mut path_infos = BTreeMap::new();
+        let mut unread = vec![self.clone()];
+        while let Some(store_path) = unread.pop() {
+            if path_infos.contains_key(&store_path) {
+                continue;
+            }
+            let path_info =
+                daemon
+                    .query_path_info(&store_path)
+                    .await?
+                    .ok_or_else(|| Error::Absent {
+                        store_path: store_path.clone(),
+                    })?;
+            unread.extend(
+                path_info
+                    .references
+                    .iter()
+                    .filter(|reference| !path_infos.contains_key(*reference))
+                    .cloned(),
+            );
+            path_infos.insert(store_path, path_info);
+        }
+        let mut ordered = Vec::with_capacity(path_infos.len());
+        let mut placed = BTreeSet::new();
+        for store_path in path_infos.keys() {
+            place(store_path, &path_infos, &mut placed, &mut ordered);
+        }
+        Ok(ordered)
     }
+}
+
+/// Appends `store_path`'s info to `ordered` after the infos of the paths it refers to, each once.
+fn place(
+    store_path: &StorePath,
+    path_infos: &BTreeMap<StorePath, PathInfo>,
+    placed: &mut BTreeSet<StorePath>,
+    ordered: &mut Vec<PathInfo>,
+) {
+    if !placed.insert(store_path.clone()) {
+        return;
+    }
+    let path_info = &path_infos[store_path];
+    for reference in &path_info.references {
+        place(reference, path_infos, placed, ordered);
+    }
+    ordered.push(path_info.clone());
 }
 
 impl FromStr for StorePath {
@@ -150,10 +169,7 @@ mod tests {
         let text = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12";
         let path: StorePath = text.parse().expect("a store path");
         assert_eq!(path.to_string(), text);
-        assert_eq!(
-            path.digest().to_string(),
-            "7dcp118s2w5k5h55n3a8w8vyxyj1yyli"
-        );
+        assert_eq!(path.digest.to_string(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli");
         for wrong in [
             "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello",
             "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello/bin",

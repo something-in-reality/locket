@@ -6,19 +6,13 @@ use crate::nar_hash::NarHash;
 use crate::store_path::StorePath;
 use crate::tree::Tree;
 
-/// What a prefetch answers: the tree it put into the store, and what the reference locked to.
+/// What a prefetch answers: the tree it put into the store, and the revision the reference locked
+/// to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "Printed")]
 pub struct Prefetched {
     /// The tree in the store, pinned by its NAR hash.
     pub tree: Tree,
-    /// What the reference locked to.
-    pub locked: Locked,
-}
-
-/// The locked half of a prefetch.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct Locked {
     /// The revision, in 40 hex characters, for a reference to a git repository.
     pub rev: Option<String>,
 }
@@ -32,11 +26,17 @@ struct Printed {
     locked: Locked,
 }
 
+/// The locked half of the document.
+#[derive(Deserialize)]
+struct Locked {
+    rev: Option<String>,
+}
+
 impl From<Printed> for Prefetched {
     fn from(printed: Printed) -> Self {
         Prefetched {
             tree: Tree::new(printed.store_path, printed.hash),
-            locked: printed.locked,
+            rev: printed.locked.rev,
         }
     }
 }
@@ -58,7 +58,7 @@ mod tests {
             "path:/nix/store/yj1wxm9hh8610iyzqnz75kvs6xl8j3my-source?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768="
         );
         assert_eq!(
-            prefetched.locked.rev.as_deref(),
+            prefetched.rev.as_deref(),
             Some("da67096a3b9bf56a91d16901293e51ba5b49a27e")
         );
     }

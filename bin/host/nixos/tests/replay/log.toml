@@ -1,0 +1,131 @@
+# A recorded log of the fixture cluster, dev-3 and local-server, with local-server the builder, and
+# the decisions it replays to under the topology below. dev-2 deploys and runs one system before
+# the topology drops it. dev-3 deploys three systems, switches to its first and fails to switch to
+# its second; local-server deploys two and still runs its first.
+
+[topology]
+log = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+object = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+members = [
+  "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+  "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+]
+
+[[deploy]]
+offset = 0
+time = "2026-11-01T09:00:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+commit = "1111111111111111111111111111111111111111"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+closure = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+
+[[deploy]]
+offset = 1
+time = "2026-11-01T09:00:01Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+commit = "1111111111111111111111111111111111111111"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+closure = "0101010101010101010101010101010101010101010101010101010101010101"
+
+[[deploy]]
+offset = 2
+time = "2026-11-01T09:00:02Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+commit = "1111111111111111111111111111111111111111"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-local-server-26.11"
+closure = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
+[[status]]
+offset = 3
+time = "2026-11-01T09:04:00Z"
+author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+
+[[status]]
+offset = 4
+time = "2026-11-01T09:05:00Z"
+author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[status]]
+offset = 5
+time = "2026-11-01T09:06:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-local-server-26.11"
+
+[[deploy]]
+offset = 6
+time = "2026-11-02T10:00:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+commit = "2222222222222222222222222222222222222222"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+closure = "0202020202020202020202020202020202020202020202020202020202020202"
+
+[[status]]
+offset = 7
+time = "2026-11-02T10:05:00Z"
+author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+
+[[deploy]]
+offset = 8
+time = "2026-11-03T11:00:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+commit = "3333333333333333333333333333333333333333"
+system = "/nix/store/33333333333333333333333333333333-nixos-system-dev-3-26.11"
+closure = "0303030303030303030303030303030303030303030303030303030303030303"
+
+[[deploy]]
+offset = 9
+time = "2026-11-03T11:00:01Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+commit = "3333333333333333333333333333333333333333"
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-local-server-26.11"
+closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+
+# For each host the topology names, the blob store keeps its newest deploy's closure, dev-3's third
+# and local-server's second, and the closure of the deploy of the system its newest successful
+# status runs: dev-3's first, since its switch to the second failed, and local-server's first.
+# dev-3's second and dev-2's closure, a host the topology drops, are referenced by nothing.
+[decisions]
+keep = [
+  "0101010101010101010101010101010101010101010101010101010101010101",
+  "0303030303030303030303030303030303030303030303030303030303030303",
+  "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+]
+
+# The builder's decisions: a system other than a host's newest deploy's moved, and so does any
+# system of a host never deployed, dev-1.
+[[decisions.changed]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+out-path = "/nix/store/33333333333333333333333333333333-nixos-system-dev-3-26.11"
+changed = false
+
+[[decisions.changed]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+out-path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+changed = true
+
+[[decisions.changed]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+out-path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-local-server-26.11"
+changed = false
+
+[[decisions.changed]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+out-path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-local-server-26.11"
+changed = true
+
+[[decisions.changed]]
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+out-path = "/nix/store/44444444444444444444444444444444-nixos-system-dev-1-26.11"
+changed = true

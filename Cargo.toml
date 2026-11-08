@@ -2,13 +2,12 @@
 resolver = "2"
 members = [
   "crates/*",
-  "bin/services/*",
   "bin/host/*",
 ]
 
 [workspace.package]
 edition = "2024"
-version = "0.32.0"
+version = "0.33.0"
 
 # crane reads the workspace name/version from here for the deps-only build;
 # without them it warns and uses a placeholder.
@@ -36,11 +35,11 @@ uninlined_format_args = "warn"
 
 [workspace.dependencies]
 build = { path = "crates/build" }
-builder = { path = "bin/services/builder" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
+object = { path = "crates/object" }
 protocol = { path = "crates/protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -86,6 +85,8 @@ fscommon = "0.1"
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
 blake3 = "1"
+# The SHA-256 a NAR's hash is, which nix records of every store path.
+sha2 = "0.11"
 # nix's own base32, alphabet and bit order both: the digest of a store path and
 # the hash a `CA` line renders.
 nix-base32 = "0.2"
@@ -105,7 +106,11 @@ tempfile = "3"
 uzers = { version = "0.12", default-features = false }
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
-iroh-blobs = "0.103"
+# The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
+# through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
+iroh-blobs = { version = "0.103", default-features = false, features = ["rpc"] }
+# The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
+bao-tree = "0.16"
 iroh-mdns-address-lookup = "0.4.0"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "0.17"
@@ -121,11 +126,8 @@ gix-hash = { version = "0.27", features = ["serde", "sha1"] }
 tracing-journald = "0.3"
 # A service binary's command line.
 clap = { version = "4", features = ["derive"] }
-# The substituter face is three fixed routes on loopback: hyper directly, since
-# no router earns its place.
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
+# The free space of the disk a blob store fetches onto.
+rustix = { version = "1", features = ["fs"] }
 tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",

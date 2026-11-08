@@ -6,36 +6,34 @@ edition.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The blob store a host holds closures in: adding a system's closure, keeping the closures the log
+# references, fetching the ones it lacks, and serving them.
+server = ["dep:rustix", "iroh-blobs/fs-store"]
+
 [dependencies]
-log.workspace = true
-# The ingest's two runs: the closure's path info, and each path's NAR as the
-# stream the blob store takes.
-nix.workspace = true
-# The chunk a stream the blob store takes delivers.
+bao-tree.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
-hex.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
+# The metadata blob's Format.
 identity.workspace = true
-# The endpoint the provider half is served on and the downloader pulls from.
 iroh.workspace = true
 iroh-blobs.workspace = true
-protocol.workspace = true
+# The error iroh-blobs' tag requests answer with.
+irpc.workspace = true
+# The store a closure is read from and installed into, through its daemon.
+nix.workspace = true
+rustix = { workspace = true, optional = true }
+serde.workspace = true
 thiserror.workspace = true
-# The binary cache and the provider each bind a loopback listener.
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["io-util"] }
+# A NAR as the stream iroh-blobs takes, and a verified blob as the reader the daemon takes.
 tokio-util.workspace = true
 tracing.workspace = true
 
-# The seam a consumer's tests stand a scripted ingest across: a closure built
-# from path infos, with no nix in the way. Off for the platform's binaries, on
-# for anyone's tests.
-[features]
-fixture = []
-
 [dev-dependencies]
+hex.workspace = true
+# The integration test adds a closure to a store, serves it and fetches it.
+object = { path = ".", features = ["server"] }
 tempfile.workspace = true
-# The tests speak HTTP to the cache and the object wire by hand.
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] }

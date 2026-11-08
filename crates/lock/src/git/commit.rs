@@ -13,10 +13,11 @@ use gix::dir::walk::EmissionMode;
 use gix::objs::WriteTo as _;
 use gix::objs::commit::SIGNATURE_FIELD_NAME;
 use identity::{Id, Name, Root, Seed, SshSig};
+use nix::FileSystemObject;
 use ssh_key::LineEnding;
 
 use crate::error::{Error, Result};
-use crate::git::{Repository, UNINTERRUPTED, export, joined};
+use crate::git::{Repository, UNINTERRUPTED, joined, tree};
 use crate::manifest::CLUSTERS;
 use crate::resolution::{LOCK, Lock};
 
@@ -28,7 +29,7 @@ pub(crate) const NAMESPACE: &str = "git";
 ///
 /// Two paths make one. [`Repository::verify`] accepts infra's head when the root signed it and it
 /// descends from the commit last deployed; [`Commit::belmont`] follows such a commit's lock to the
-/// belmont commit it pins. A commit's tree reaches nix only through [`Commit::export`].
+/// belmont commit it pins. A commit's tree reaches nix only through [`Commit::tree`].
 ///
 /// # Examples
 ///
@@ -37,6 +38,7 @@ pub(crate) const NAMESPACE: &str = "git";
 /// ```no_run
 /// use identity::{Id, ReadKey, Root};
 /// use lock::{Declaration, ObjectId, Repository, Revision};
+/// use nix::{Daemon, Tree};
 ///
 /// # async fn pass(
 /// #     infra: &Repository,
@@ -45,14 +47,15 @@ pub(crate) const NAMESPACE: &str = "git";
 /// #     root: Id<Root>,
 /// #     head: ObjectId,
 /// #     deployed: Option<ObjectId>,
-/// # ) -> lock::Result<()> {
+/// #     daemon: &mut Daemon,
+/// # ) -> Result<(), Box<dyn std::error::Error>> {
 /// let commit = infra.verify(head, root, deployed)?;
-/// commit.export("/var/lib/belmont-builder/infra").await?;
-/// let declaration = Declaration::open("/var/lib/belmont-builder/infra/clusters/dev")?;
+/// let tree = Tree::add(daemon, &commit.tree().await?).await?;
+/// let declaration = Declaration::open(std::path::PathBuf::from(tree.store_path()).join("clusters/dev"))?;
 /// let pin = Revision::Commit(declaration.belmont());
 /// belmont.fetch(&declaration.repositories().belmont, key, &pin).await?;
 /// let pinned = commit.belmont(declaration.name(), belmont)?;
-/// pinned.export("/var/lib/belmont-builder/belmont").await?;
+/// Tree::add(daemon, &pinned.tree().await?).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -74,21 +77,19 @@ impl<'repo> Commit<'repo> {
         self.id
     }
 
-    /// Writes the commit's tree into `dir`, created when absent, byte for byte as its blobs hold
-    /// it: the tree nix's own git fetch of the commit reads. The tree is written on tokio's
-    /// blocking pool, through a clone of the repository's handle.
+    /// Returns the commit's tree as a file system object, byte for byte as its blobs hold it: the
+    /// tree nix's own git fetch of the commit reads. The tree is read on tokio's blocking pool,
+    /// through a clone of the repository's handle.
     ///
     /// # Errors
     ///
-    /// [`Error::Git`] when the commit is absent, [`Error::Declared`] when its tree holds a
-    /// submodule, and [`Error::Io`] when a file fails to write.
-    pub async fn export(&self, dir: impl AsRef<Path>) -> Result<()> {
-        let (repository, id, dir) = (self.repository.clone(), self.id, dir.as_ref().to_owned());
+    /// [`Error::Git`] when the commit or an object of its tree is absent, and [`Error::Declared`]
+    /// when its tree holds a submodule.
+    pub async fn tree(&self) -> Result<FileSystemObject> {
+        let (repository, id) = (self.repository.clone(), self.id);
         joined(
-            tokio::task::spawn_blocking(move || {
-                export::export(&repository.to_thread_local(), id, &dir)
-            })
-            .await,
+            tokio::task::spawn_blocking(move || tree::tree(&repository.to_thread_local(), id))
+                .await,
         )
     }
 

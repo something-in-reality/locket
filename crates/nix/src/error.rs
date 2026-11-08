@@ -1,10 +1,13 @@
-//! The crate's error: a path failing to resolve, nix failing to start or exiting unsuccessfully, a
-//! printed document departing from the shape a verb reads, and text breaking nix's grammar for a
-//! value.
+//! The crate's error: nix failing to start or exiting unsuccessfully, a printed document departing
+//! from the shape a verb reads, text breaking nix's grammar for a value, and the daemon failing to
+//! answer, refusing an operation, or withholding the trust an operation takes.
 
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
+
+use crate::nar_hash::NarHash;
+use crate::store_path::StorePath;
 
 /// The result of a `nix` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -13,14 +16,6 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A path a verb hands nix failed to resolve.
-    #[error("resolving {}", path.display())]
-    Path {
-        /// The path.
-        path: PathBuf,
-        /// What the operating system refused.
-        source: io::Error,
-    },
     /// nix failed to start, or what it read or wrote failed to transfer.
     #[error("running `{command}`")]
     Io {
@@ -57,6 +52,64 @@ pub enum Error {
         expected: &'static str,
         /// The text that was offered.
         found: String,
+    },
+    /// The connection to the daemon failed to open or to transfer, or a broken operation closed
+    /// it.
+    #[error("talking to the nix daemon")]
+    Daemon(#[source] io::Error),
+    /// The daemon answered outside the worker protocol.
+    #[error("expected the nix daemon to answer {expected}, found {found}")]
+    Protocol {
+        /// What the protocol answers at this point.
+        expected: &'static str,
+        /// What the daemon answered.
+        found: String,
+    },
+    /// The daemon refused an operation, for the reason it gave.
+    #[error("expected the nix daemon to complete the operation, found it refusing: {message}")]
+    Refused {
+        /// The daemon's reason, stripped of its styling.
+        message: String,
+    },
+    /// The daemon withholds its trust from this client, which adding a path without a signature
+    /// takes.
+    #[error(
+        "expected the nix daemon to trust this client to add {store_path} without a signature, \
+         found it withholding trust; run as root, or as a user in nix's `trusted-users`"
+    )]
+    Trust {
+        /// The path.
+        store_path: StorePath,
+    },
+    /// A NAR handed to the daemon failed to read.
+    #[error("reading the NAR handed to the nix daemon")]
+    Source(#[source] io::Error),
+    /// The sink a NAR from the daemon was written to failed.
+    #[error("writing the NAR the nix daemon sent")]
+    Sink(#[source] io::Error),
+    /// The NAR the daemon sent hashes to other than what the store records of its path.
+    #[error("expected the NAR of {store_path} to hash to {expected}, found {found}")]
+    NarHash {
+        /// The path.
+        store_path: StorePath,
+        /// What the store records.
+        expected: NarHash,
+        /// What the NAR hashes to.
+        found: NarHash,
+    },
+    /// A path the store refers to is absent from it.
+    #[error("expected {store_path} in the store, found it absent")]
+    Absent {
+        /// The path.
+        store_path: StorePath,
+    },
+    /// The link that keeps a built output from the garbage collector failed to write.
+    #[error("linking {}", path.display())]
+    OutLink {
+        /// The link.
+        path: PathBuf,
+        /// What the operating system refused.
+        source: io::Error,
     },
 }
 

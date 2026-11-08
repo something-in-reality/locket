@@ -71,10 +71,10 @@ impl Revision {
 /// use lock::{Remote, Repository, Revision};
 ///
 /// # async fn follow(remote: Remote, key: ReadKey, root: Id<Root>, deployed: Option<lock::ObjectId>) -> lock::Result<()> {
-/// let infra = Repository::init_bare("/var/lib/belmont-builder/infra.git")?;
-/// let head = infra.fetch(&remote, &key, &Revision::branch("main")?).await?;
-/// let commit = infra.verify(head, root, deployed)?;
-/// commit.export("/var/lib/belmont-builder/infra").await?;
+/// let repository = Repository::init_bare("/var/lib/belmont/repository")?;
+/// let head = repository.fetch(&remote, &key, &Revision::branch("main")?).await?;
+/// let commit = repository.verify(head, root, deployed)?;
+/// let tree = commit.tree().await?;
 /// # Ok(())
 /// # }
 /// ```

@@ -11,7 +11,11 @@ gix-hash.workspace = true
 identity.workspace = true
 log.workspace = true
 nix.workspace = true
+# The closure a Deploy names.
+object.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+# The hash a closure is, built for the known answer.
+iroh-blobs.workspace = true

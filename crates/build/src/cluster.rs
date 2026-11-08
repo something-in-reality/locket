@@ -1,9 +1,11 @@
 //! [`Cluster`]: the cluster one verified commit declares, with belmont at the commit its lock
 //! pins, both trees in the store, ready to evaluate each host's system and image.
 
+use std::path::PathBuf;
+
 use identity::{Name, ReadKey};
 use lock::{CLUSTERS, Commit, Declaration, Host, Repository, Revision};
-use nix::{Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
+use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::error::Result;
 use crate::image::Image;
@@ -39,21 +41,22 @@ const IMAGE: &str = "config.system.build.image";
 /// use build::Cluster;
 /// use identity::{Name, ReadKey};
 /// use lock::{Commit, Repository};
-/// use nix::System;
+/// use nix::{Daemon, System};
 ///
 /// # async fn pass(
 /// #     commit: Commit<'_>,
 /// #     name: &Name,
 /// #     belmont: &Repository,
 /// #     key: &ReadKey,
+/// #     daemon: &mut Daemon,
 /// #     deployed: impl Fn(&Name) -> Option<System>,
 /// # ) -> build::Result<()> {
-/// let cluster = Cluster::new(commit, name, belmont, key).await?;
+/// let cluster = Cluster::new(commit, name, belmont, key, daemon).await?;
 /// for host in cluster.declaration().hosts() {
 ///     let system = cluster.system(host).await?;
 ///     if deployed(host.name()).as_ref().map(System::store_path) != Some(system.out_path()) {
-///         let out_link = Path::new("/var/lib/belmont-builder").join(host.name().as_str());
-///         system.build(&out_link).await?;
+///         let out_link = Path::new("/var/lib/belmont/roots").join(host.name().as_str());
+///         system.build(daemon, &out_link).await?;
 ///     }
 /// }
 /// # Ok(())
@@ -67,33 +70,36 @@ pub struct Cluster {
 }
 
 impl Cluster {
-    /// Exports infra's tree at `commit`, opens the declaration of the cluster `name` from it,
-    /// fetches belmont at the commit its lock pins into `belmont` with `key`, and exports
-    /// belmont's tree; both trees are added to the store.
+    /// Adds infra's tree at `commit` to the store through `daemon`, opens the declaration of the
+    /// cluster `name` from it, fetches belmont at the commit its lock pins into `belmont` with
+    /// `key`, and adds belmont's tree.
     ///
     /// # Errors
     ///
-    /// [`Error::Lock`](crate::Error::Lock) when a tree fails to export, the declaration fails to
-    /// open, or the fetch fails, [`Error::Io`](crate::Error::Io) when a directory fails to create,
-    /// and [`Error::Nix`](crate::Error::Nix) when nix fails to add a tree.
+    /// [`Error::Lock`](crate::Error::Lock) when a tree fails to read, the declaration fails to
+    /// open, or the fetch fails, and [`Error::Nix`](crate::Error::Nix) when the daemon fails to
+    /// add a tree.
     pub async fn new(
         commit: Commit<'_>,
         name: &Name,
         belmont: &Repository,
         key: &ReadKey,
+        daemon: &mut Daemon,
     ) -> Result<Cluster> {
-        let infra = tempfile::tempdir()?;
-        commit.export(infra.path()).await?;
-        let declaration = Declaration::open(infra.path().join(CLUSTERS).join(name.as_str()))?;
+        let infra = Tree::add(daemon, &commit.tree().await?).await?;
+        let declaration = Declaration::open(
+            PathBuf::from(infra.store_path())
+                .join(CLUSTERS)
+                .join(name.as_str()),
+        )?;
         let pin = Revision::Commit(declaration.belmont());
         belmont
             .fetch(&declaration.repositories().belmont, key, &pin)
             .await?;
-        let pinned = tempfile::tempdir()?;
-        commit.belmont(name, belmont)?.export(pinned.path()).await?;
+        let pinned = commit.belmont(name, belmont)?.tree().await?;
         Ok(Cluster {
-            belmont: Tree::add(pinned.path()).await?,
-            infra: Tree::add(infra.path()).await?,
+            belmont: Tree::add(daemon, &pinned).await?,
+            infra,
             declaration,
         })
     }
@@ -136,15 +142,11 @@ impl Cluster {
     }
 
     /// Evaluates `attribute` of the system `input` composes.
-    async fn evaluate<T: Output>(
-        &self,
-        input: &Input<'_>,
-        attribute: &str,
-    ) -> Result<Derivation<T>> {
+    async fn evaluate<T: Output>(&self, input: &Input, attribute: &str) -> Result<Derivation<T>> {
         let expression = Expression::new(COMPOSE)
             .argstr("belmont", FlakeRef::from(&self.belmont))
             .argstr("infra", FlakeRef::from(&self.infra))
-            .arg_from_stdin("host", input.to_toml());
+            .arg_from_stdin("host", input.to_string());
         Ok(expression.evaluate(attribute).await?)
     }
 }

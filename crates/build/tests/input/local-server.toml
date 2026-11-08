@@ -30,25 +30,27 @@ mode = "0755"
 sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
 associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
 
-[roles.object]
-id = "a1f63da8ff99e3d2cb2251850e5627d06588badb897b8bc17db9bda2b66192e3"
+[topology]
+log = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+object = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+members = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
 
-[roles.builder]
-id = "ffadb5f2d9de742b29ac678fd964b1e71624e71f1f094d20f833bd1778d9a2dd"
+[builder]
 platforms = ["x86_64-linux", "aarch64-linux"]
 
-[roles.builder.repositories.infra]
+[builder.repositories.infra]
 url = "git@github.com:012-dev/infra.git"
 host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
-[roles.builder.repositories.belmont]
+[builder.repositories.belmont]
 url = "git@github.com:012-dev/belmont.git"
 host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
-[roles.builder.read-keys.infra]
+[builder.read-keys.infra]
 sealed = "ADHa6yk/+iM3tpY5EBoossI9P7b+ZMDkWK0vNTQak9IvaCse+5QMsYVcOPrqirTGKoxG"
 associated-data = ["infra", "infra"]
 
-[roles.builder.read-keys.belmont]
+[builder.read-keys.belmont]
 sealed = "ADEXJt38dfgaBT4rJTCk0x23EXPhUUFnvyGlz0wzBe6eFEUNF4Zi4W5NDzFZFumP+rMv"
 associated-data = ["belmont", "belmont"]

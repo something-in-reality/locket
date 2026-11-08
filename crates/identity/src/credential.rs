@@ -12,12 +12,12 @@ use zeroize::Zeroizing;
 use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
-use crate::level::{Cluster, Host, Root, Service};
+use crate::level::{Cluster, Host, Root};
 use crate::name::Name;
 use crate::seed::Seed;
 
-/// A host's identity at boot: its seed, its names, the root's and the cluster's ids, and where the
-/// log and object services are until its first closure arrives.
+/// A host's identity at boot: its seed, its names, the root's and the cluster's ids, and which hosts
+/// hold the log and object roles until its first closure arrives.
 ///
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
 /// cluster's name and the host seed from the host's name. `build::Image::stamp` writes
@@ -31,8 +31,8 @@ use crate::seed::Seed;
 ///
 /// let root = Seed::<Root>::generate();
 /// let cluster = root.child(&"dev".parse()?);
-/// let log = cluster.child(&"dev-1".parse()?).child(&"log".parse()?).id();
-/// let object = cluster.child(&"dev-2".parse()?).child(&"object".parse()?).id();
+/// let log = cluster.child(&"dev-1".parse()?).id();
+/// let object = cluster.child(&"dev-2".parse()?).id();
 /// let credential = Credential::new(
 ///     &root,
 ///     Names { cluster: "dev".parse()?, host: "dev-3".parse()? },
@@ -70,14 +70,14 @@ pub struct Names {
     pub host: Name,
 }
 
-/// Where a host finds the log and object services until its first closure names them.
+/// The hosts that hold the log and object roles, which a host reaches until its first closure names
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Bootstrap {
-    /// The log service's id.
-    pub log: Id<Service>,
-    /// The object services' ids, as the lock lists them. An empty list is valid: the lock
-    /// decides which hosts serve objects.
-    pub object: Vec<Id<Service>>,
+    /// The id of the host that holds the log.
+    pub log: Id<Host>,
+    /// The ids of the hosts that hold objects, in the order of their ids.
+    pub object: Vec<Id<Host>>,
 }
 
 /// A credential as its format writes it: the seed's bytes, then the contents, borrowed to encode.
@@ -110,7 +110,7 @@ impl Credential {
     ///
     /// let root = Seed::<Root>::generate();
     /// let cluster = root.child(&"dev".parse()?);
-    /// let log = cluster.child(&"dev-1".parse()?).child(&"log".parse()?).id();
+    /// let log = cluster.child(&"dev-1".parse()?).id();
     /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
     /// let credential = Credential::new(&root, names, Bootstrap { log, object: vec![] });
     /// assert_eq!(credential.cluster(), cluster.id());
@@ -123,7 +123,7 @@ impl Credential {
     /// use identity::{Bootstrap, Credential, Names, Root, Seed};
     ///
     /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let log = cluster.child(&"dev-1".parse()?).child(&"log".parse()?).id();
+    /// let log = cluster.child(&"dev-1".parse()?).id();
     /// let names = Names { cluster: "dev".parse()?, host: "dev-3".parse()? };
     /// let credential = Credential::new(&cluster, names, Bootstrap { log, object: vec![] });
     /// # Ok::<(), identity::Error>(())
@@ -207,7 +207,7 @@ impl Credential {
         self.contents.cluster
     }
 
-    /// Returns where the log and object services are until the host's first closure.
+    /// Returns the hosts that hold the log and object roles until the host's first closure.
     #[must_use]
     pub fn bootstrap(&self) -> &Bootstrap {
         &self.contents.bootstrap
@@ -247,7 +247,7 @@ mod tests {
 
     // The credential framed by hand over seeds and ids from independent BLAKE3 and Ed25519
     // implementations: the version, the host seed, the names, the root's id, the cluster's id,
-    // then the bootstrap's log id, object count and object id.
+    // then the bootstrap's log host, object host count and object host.
     const KNOWN: &str = "\
         00\
         017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a0\
@@ -255,23 +255,23 @@ mod tests {
         056465762d33\
         e363a3d92c287b33bfce2a155b479aa2e10465f429e6574a471948ece5630367\
         5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae\
-        ba1aa8f78db207864800147a5b3a2c5e37175ba7a57b85b013dffb667b396fd4\
+        ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596\
         01\
-        2e3d8f5147f5cd65c7d59bf1b5a4e4dfff3500dae97f27be206d5cdbebed8655";
+        0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c";
 
     // Where the cluster's id starts in `KNOWN`: after the version, the seed, the two names and
     // the root's id.
     const CLUSTER_ID: usize = 1 + 32 + 4 + 6 + 32;
 
-    // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the `log`
-    // service on `dev-1` and the `object` service on `dev-2`.
+    // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the log on
+    // `dev-1` and objects on `dev-2`.
     fn known() -> (Seed<Root>, Credential) {
         let root = fixture::known_root();
         let cluster = root.child(&name("dev"));
-        let service = |host, service| cluster.child(&name(host)).child(&name(service)).id();
+        let host = |host| cluster.child(&name(host)).id();
         let bootstrap = Bootstrap {
-            log: service("dev-1", "log"),
-            object: vec![service("dev-2", "object")],
+            log: host("dev-1"),
+            object: vec![host("dev-2")],
         };
         let names = Names {
             cluster: name("dev"),
@@ -302,7 +302,7 @@ mod tests {
     fn host_opens_its_own_copy_and_not_a_siblings() {
         let root = fixture::known_root();
         let cluster = root.child(&name("dev"));
-        let log = cluster.child(&name("dev-1")).child(&name("log")).id();
+        let log = cluster.child(&name("dev-1")).id();
         let boot = |host: &str| {
             let names = Names {
                 cluster: name("dev"),
@@ -372,8 +372,8 @@ mod tests {
             root in any::<[u8; 32]>(),
             cluster_name in fixture::name(),
             host in fixture::name(),
-            log in fixture::id::<Service>(),
-            object in vec(fixture::id::<Service>(), 0..4),
+            log in fixture::id::<Host>(),
+            object in vec(fixture::id::<Host>(), 0..4),
         ) {
             let root = fixture::seed::<Root>(root);
             let names = Names { cluster: cluster_name, host };

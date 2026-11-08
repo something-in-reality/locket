@@ -10,26 +10,8 @@ use crate::error::{Error, Result};
 ///
 /// nix's base32 writes the last byte first, so digests order as their text does by comparing
 /// their bytes from the last, as nix orders store paths.
-///
-/// # Examples
-///
-/// ```
-/// use nix::Digest;
-///
-/// let digest: Digest = "7dcp118s2w5k5h55n3a8w8vyxyj1yyli".parse()?;
-/// assert_eq!(digest.to_string(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli");
-/// # Ok::<(), nix::Error>(())
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Digest([u8; 20]);
-
-impl Digest {
-    /// Returns the digest's bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 20] {
-        &self.0
-    }
-}
+pub(crate) struct Digest([u8; 20]);
 
 impl Ord for Digest {
     /// Compares the bytes from the last, the order of the text.

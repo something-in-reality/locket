@@ -2,11 +2,10 @@
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] an operator writes, and
 //! `clusters/<name>/cluster.lock`, the [`Lock`] of its resolutions: the belmont commit, the
-//! nixpkgs pin, and the ids of the cluster, its hosts and their services. [`Declaration::open`]
-//! reads both, holds them to each other, and resolves every [`Host`]: the modules and packages its
-//! selections name, the [`placement::File`]s they place, and the [`role::Service`] it runs for
-//! each [`role::Role`] it holds. The [`role::Topology`] and each host's credential derive from the
-//! result.
+//! nixpkgs pin, and the ids of the cluster and its hosts. [`Declaration::open`] reads both, holds
+//! them to each other, and resolves every [`Host`]: the modules and packages its selections name,
+//! the [`placement::File`]s they place, and the [`role::Inputs`] of each [`role::Role`] it holds.
+//! The [`role::Topology`] and each host's credential derive from the result.
 //!
 //! Authoring runs under the root seed. [`Intake::write`] seals a plaintext under the root at its
 //! source; [`Manifest::lock`] opens each intake and seals one copy per receiving host, derives the
@@ -17,8 +16,8 @@
 //! The builder fetches with a read key ([`Repository::fetch`]), and [`Repository::verify`]
 //! accepts a head as a [`Commit`] when the root signed it and it descends from the commit last
 //! deployed. [`Commit::belmont`] follows its lock to the belmont commit it pins, and
-//! [`Commit::export`] writes a commit's tree to a directory. russh carries git's protocol for gix
-//! in process, with keys held in memory.
+//! [`Commit::tree`] reads a commit's tree as nix's store models one. russh carries git's protocol
+//! for gix in process, with keys held in memory.
 //!
 //! # Examples
 //!

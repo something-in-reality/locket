@@ -1,77 +1,100 @@
-//! The crate's one refusal: the store, the peers it pulls from, and the
-//! records it folds.
+//! The crate's error: the blob store failing, a holder failing to serve a closure, a closure
+//! departing from its layout, nix's daemon refusing a path, an empty list of holders to fetch a
+//! closure from, and a disk without room for a closure.
 
-use iroh_blobs::Hash;
+use identity::EndpointId;
+use iroh::endpoint::ConnectError;
+use iroh_blobs::get::GetError;
 
-/// The result of an `object` verb.
+use crate::closure::Closure;
+
+/// The result of an `object` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What `object` refuses.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The blob store did not answer.
+    /// The blob store failed.
     #[error(transparent)]
-    Blobs(#[from] iroh_blobs::api::Error),
-    /// No object host served what the fold says must be here.
-    ///
-    /// The downloader tries every peer in turn, so this is the last one's
-    /// failure standing for all of them: a dial that did not land, or a fetch
-    /// that did not finish.
-    #[error("no object host served {content}")]
-    Download {
-        /// The blob or hash sequence that was asked for.
-        content: Hash,
-        /// What the last attempt failed with.
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+    Store(#[from] iroh_blobs::api::Error),
+    /// A holder of closures was unreachable.
+    #[error("connecting to {provider}")]
+    Connect {
+        /// The holder.
+        provider: EndpointId,
+        /// What the connection refused.
+        source: ConnectError,
     },
-    /// The topology names no other object host to reach.
-    #[error("expected another object host in the topology, found none")]
-    Peers,
-    /// The log describes a state this host cannot sweep on: a mark the rooting
-    /// deploys leave short of its fixpoint.
-    #[error("{0}")]
-    Record(String),
-    /// nix did not run, ran and refused, or printed something this host does
-    /// not read.
+    /// A holder failed to serve a closure's blobs.
+    #[error("expected {provider} to serve closure {closure}")]
+    Fetch {
+        /// The closure.
+        closure: Closure,
+        /// The holder.
+        provider: EndpointId,
+        /// What the transfer refused.
+        source: GetError,
+    },
+    /// A closure's metadata fails to decode.
+    #[error("reading the metadata of closure {closure}")]
+    Metadata {
+        /// The closure.
+        closure: Closure,
+        /// What the decoding refused.
+        source: Box<identity::Error>,
+    },
+    /// A closure departs from its layout: its metadata, then one NAR per path.
+    #[error("expected closure {closure} to hold its metadata and one NAR per path, found {found}")]
+    Layout {
+        /// The closure.
+        closure: Closure,
+        /// What it holds.
+        found: String,
+    },
+    /// nix refused.
     #[error(transparent)]
-    Nix(#[from] belmont_nix::Error),
-    /// A file or a socket did not read or write.
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    /// The log did not answer.
-    #[error(transparent)]
-    Log(#[from] belmont_log::Error),
-    /// The way to the log did not reach one.
-    ///
-    /// [`Dial`](crate::Dial) is a seam the composing binary supplies, so what
-    /// did not answer behind it is whatever that binary reaches.
-    #[error("the store found no log to fold")]
-    Dial(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Nix(#[from] nix::Error),
+    /// A closure the store lacks has an empty list of holders to fetch it from.
+    #[cfg(feature = "server")]
+    #[error("expected a holder to fetch closure {closure} from, found none")]
+    NoProvider {
+        /// The closure.
+        closure: Closure,
+    },
+    /// The disk lacks room for a closure, so the fetch is refused.
+    #[cfg(feature = "server")]
+    #[error(
+        "expected room for closure {closure}, {needed} bytes, found {available} bytes free; free \
+         space on the blob store's disk"
+    )]
+    Full {
+        /// The closure.
+        closure: Closure,
+        /// The bytes the fetch writes.
+        needed: u64,
+        /// The bytes free on the disk.
+        available: u64,
+    },
+    /// The free space of the blob store's disk failed to read.
+    #[cfg(feature = "server")]
+    #[error("reading the free space of {}", path.display())]
+    Disk {
+        /// The blob store's directory.
+        path: std::path::PathBuf,
+        /// What the operating system refused.
+        source: std::io::Error,
+    },
 }
 
-/// A request the store refused carries the store's own refusal.
 impl From<iroh_blobs::api::RequestError> for Error {
     fn from(error: iroh_blobs::api::RequestError) -> Self {
-        Error::Blobs(error.into())
+        Error::Store(error.into())
     }
 }
 
-impl Error {
-    /// Returns the refusal `statement` is, in [`Error::Record`].
-    pub(crate) fn record(statement: impl Into<String>) -> Self {
-        Error::Record(statement.into())
-    }
-
-    /// Returns the refusal a fetch of `content` that no peer served is.
-    pub(crate) fn download<E>(content: Hash) -> impl FnOnce(E) -> Self
-    where
-        E: std::error::Error + Send + Sync + 'static,
-    {
-        move |source| Error::Download {
-            content,
-            source: Box::new(source),
-        }
+impl From<irpc::Error> for Error {
+    fn from(error: irpc::Error) -> Self {
+        Error::Store(error.into())
     }
 }

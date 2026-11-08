@@ -10,10 +10,10 @@
 //! once and returns its offset. [`Log::subscribe`] yields a topic's records from an offset, the
 //! history then live records, and [`Log::fold`] keeps a value of a topic current.
 //!
-//! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that
-//! admits the endpoints an [`Access`] table names and closes every other connection, lets every
-//! admitted endpoint read every topic, and opens a writer only for a topic's writers. It stores
-//! each topic in a fjall keyspace and holds every record.
+//! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that lets
+//! every endpoint its host admits read every topic, and opens a writer only for the writers an
+//! [`Access`] table names. It stores each topic in a fjall keyspace and holds every record, and
+//! [`server::Server::client`] reaches it in process.
 
 mod access;
 mod client;
@@ -24,7 +24,7 @@ mod record;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use access::{Access, Topic};
+pub use access::Access;
 pub use client::{Log, Writer};
 pub use error::{Error, Result};
 pub use offset::Offset;

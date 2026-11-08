@@ -29,5 +29,4 @@ tracing.workspace = true
 # The integration test serves the log in process.
 log = { path = ".", features = ["server"] }
 tempfile.workspace = true
-toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

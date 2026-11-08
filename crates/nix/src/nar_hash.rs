@@ -32,8 +32,7 @@ pub struct NarHash([u8; 32]);
 
 impl NarHash {
     /// Returns the hash's bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }

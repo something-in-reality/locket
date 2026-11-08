@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::placement::File;
-use crate::role::{Role, Service};
+use crate::role::{Inputs, Role};
 use crate::tree::{Root, RootName};
 
 /// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
@@ -92,7 +92,7 @@ fn carried<'a>(
 }
 
 /// A host of the cluster, resolved: its name and id, where it exists and what it builds for, the
-/// services it runs by role, and what its selections compose.
+/// roles it holds with their inputs, and what its selections compose.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,7 +101,7 @@ pub struct Host {
     pub(crate) id: Id<identity::Host>,
     pub(crate) location: Location,
     pub(crate) platform: Platform,
-    pub(crate) roles: BTreeMap<Role, Service>,
+    pub(crate) roles: BTreeMap<Role, Inputs>,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
     pub(crate) users: Vec<UserName>,
@@ -133,9 +133,9 @@ impl Host {
         self.platform
     }
 
-    /// Returns each role the host holds, with the service that carries it out.
+    /// Returns each role the host holds, with the inputs lock resolves for it.
     #[must_use]
-    pub fn roles(&self) -> &BTreeMap<Role, Service> {
+    pub fn roles(&self) -> &BTreeMap<Role, Inputs> {
         &self.roles
     }
 

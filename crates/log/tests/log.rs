@@ -11,7 +11,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
 use log::server::Server;
-use log::{Access, Error, Log, Offset, Payload, Record, Topic};
+use log::{Access, Error, Log, Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 
 /// A test topic's payload.
@@ -48,29 +48,26 @@ fn texts(notes: &[Record<Note>]) -> Vec<&str> {
 
 // A writer appends; a fold catches up on the history and then sees a live record; a subscription
 // yields the records; an append dropped once its payload is sent leaves the next append's answer
-// its own; and a writer outside the topic's writers is refused.
+// its own; a writer outside the topic's writers is refused; and the log's own host writes in
+// process, as its own endpoint.
 #[tokio::test(flavor = "multi_thread")]
 async fn writer_appends_and_readers_follow() {
     let key = |seed: u8| SecretKey::from_bytes(&[seed; 32]);
     let (writer, reader) = (key(2), key(3));
-    let (writer_id, reader_id) = (writer.public(), reader.public());
-    let access = Access {
-        members: [writer_id, reader_id].into(),
-        cluster: key(4).public(),
-        topics: BTreeMap::from([(
-            Note::TOPIC.to_owned(),
-            Topic {
-                writers: [writer_id].into(),
-            },
-        )]),
-    };
+    let writer_id = writer.public();
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let host = endpoint(key(1), &lookup).await;
     lookup.add_endpoint_info(host.addr());
     let id = host.id();
+    let access = Access(BTreeMap::from([(
+        Note::TOPIC.to_owned(),
+        [writer_id, id].into(),
+    )]));
     let server = Server::open(store.path(), access).expect("the store");
-    let router = Router::builder(host).accept(log::ALPN, server).spawn();
+    let router = Router::builder(host)
+        .accept(log::ALPN, server.clone())
+        .spawn();
 
     let mut appending = Log::new(endpoint(writer, &lookup).await, id)
         .writer::<Note>()
@@ -110,7 +107,7 @@ async fn writer_appends_and_readers_follow() {
     assert!(folded.is_sorted_by_key(|note| note.time));
 
     let subscribed: Vec<Record<Note>> = reading
-        .subscribe::<Note>(Offset::ZERO)
+        .subscribe::<Note>(Offset::default())
         .take(3)
         .map(|note| note.expect("a record"))
         .collect()
@@ -145,6 +142,21 @@ async fn writer_appends_and_readers_follow() {
         .await
         .expect_err("a reader writing");
     assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+
+    let local = server
+        .client(id)
+        .writer::<Note>()
+        .await
+        .expect("the host's own writer")
+        .append(&Note("local".into()))
+        .await
+        .expect("an append in process");
+    let stored = pin!(reading.subscribe::<Note>(local))
+        .next()
+        .await
+        .expect("a record")
+        .expect("a record");
+    assert_eq!((stored.author, stored.payload), (id, Note("local".into())));
 
     router.shutdown().await.expect("the router stops");
 }

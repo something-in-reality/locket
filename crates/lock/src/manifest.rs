@@ -55,7 +55,7 @@ pub(crate) struct Document {
     pub(crate) cluster: Cluster,
     pub(crate) repositories: Repositories<Remote>,
     #[serde(default)]
-    pub(crate) roles: BTreeMap<Role, Hosts>,
+    pub(crate) roles: Roles,
     #[serde(default)]
     pub(crate) nixos: Nixos,
 }
@@ -68,6 +68,53 @@ pub(crate) struct Cluster {
     pub(crate) nixpkgs: String,
     /// The NixOS release the hosts' state follows, their `system.stateVersion`.
     pub(crate) state_version: String,
+}
+
+/// `[roles]`: the hosts that hold each role, by name. The log and the builder hold one host each,
+/// and object hosts are replicas.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "BTreeMap<Role, Hosts>")]
+pub(crate) struct Roles {
+    log: Option<Name>,
+    object: Vec<Name>,
+    builder: Option<Name>,
+}
+
+impl Roles {
+    /// Returns each role with each host that holds it, in the grammar's order.
+    fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
+        let log = self.log.iter().map(|host| (Role::Log, host));
+        let object = self.object.iter().map(|host| (Role::Object, host));
+        let builder = self.builder.iter().map(|host| (Role::Builder, host));
+        log.chain(object).chain(builder)
+    }
+}
+
+impl TryFrom<BTreeMap<Role, Hosts>> for Roles {
+    type Error = Error;
+
+    /// Takes each role's hosts, refusing more than one host for the log or the builder.
+    fn try_from(declared: BTreeMap<Role, Hosts>) -> Result<Self> {
+        let one = |role: Role, hosts: Vec<Name>| {
+            let count = hosts.len();
+            <[Name; 1]>::try_from(hosts)
+                .map(|[host]| Some(host))
+                .map_err(|_| {
+                    Error::declared(format!(
+                        "expected one host for role `{role}`, found {count}"
+                    ))
+                })
+        };
+        let mut roles = Roles::default();
+        for (role, Hosts(hosts)) in declared {
+            match role {
+                Role::Log => roles.log = one(role, hosts)?,
+                Role::Object => roles.object = hosts,
+                Role::Builder => roles.builder = one(role, hosts)?,
+            }
+        }
+        Ok(roles)
+    }
 }
 
 /// The hosts that hold a role: at least one, each once.
@@ -113,8 +160,8 @@ impl Document {
     pub(crate) fn held<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = Role> + 'a {
         self.roles
             .iter()
-            .filter(move |(_, hosts)| hosts.0.contains(host))
-            .map(|(role, _)| *role)
+            .filter(move |(_, holder)| *holder == host)
+            .map(|(role, _)| role)
     }
 
     /// Holds the relations the types cannot state alone.
@@ -131,22 +178,14 @@ impl Document {
                 "expected at least one host in [nixos.hosts], found none",
             ));
         }
-        for (role, hosts) in &self.roles {
-            if !role.replicated() && hosts.0.len() > 1 {
-                return Err(Error::declared(format!(
-                    "expected one host for role `{role}`, found {}",
-                    hosts.0.len()
-                )));
-            }
-            if let Some(host) = hosts
-                .0
-                .iter()
-                .find(|host| !self.nixos.hosts.contains_key(*host))
-            {
-                return Err(Error::declared(format!(
-                    "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
-                )));
-            }
+        if let Some((role, host)) = self
+            .roles
+            .iter()
+            .find(|(_, host)| !self.nixos.hosts.contains_key(*host))
+        {
+            return Err(Error::declared(format!(
+                "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
+            )));
         }
         for (host, declared) in &self.nixos.hosts {
             let mut seen = BTreeSet::new();
