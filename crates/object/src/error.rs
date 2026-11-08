@@ -1,6 +1,6 @@
 //! The crate's error: the blob store failing, a holder failing to serve a closure, a closure
-//! departing from its layout, nix's daemon refusing a path, a closure without a holder to fetch it
-//! from, and a disk without room for a closure.
+//! departing from its layout, nix's daemon refusing a path, an empty list of holders to fetch a
+//! closure from, and a disk without room for a closure.
 
 use identity::EndpointId;
 use iroh::endpoint::ConnectError;

@@ -154,8 +154,8 @@ impl Builder {
     /// Builds each host whose system moved at `head`, once the root's signature and the ancestry
     /// of the newest deployed commit accept it, and appends its `Deploy`. A refused head is logged,
     /// and decides nothing. Each closure's tag stays in `tags` until its host's next closure.
-    /// Returns the offset of the last `Deploy` appended beside the pass's result, a pass that
-    /// fails after an append among them.
+    /// Returns the offset of the last `Deploy` appended beside the pass's result, so a pass that
+    /// fails after an append returns its offset too.
     async fn pass(
         &self,
         head: ObjectId,

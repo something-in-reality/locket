@@ -294,7 +294,8 @@ impl Daemon {
     /// it is.
     ///
     /// The path carries no signature, so the daemon adds it only for a client it trusts, as it
-    /// trusts the root user; a connection without that trust refuses before it reads `nar`.
+    /// trusts the root user; a connection the daemon withholds trust from refuses before it reads
+    /// `nar`.
     ///
     /// # Errors
     ///
@@ -332,8 +333,8 @@ impl Daemon {
         self.release(stream, result)
     }
 
-    /// Keeps `store_path` from the garbage collector while the connection lasts, whether or not
-    /// the store holds it yet.
+    /// Keeps `store_path`, held in the store or yet to be added, from the garbage collector while
+    /// the connection lasts.
     ///
     /// # Errors
     ///
