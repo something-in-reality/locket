@@ -80,10 +80,10 @@ impl Store {
             .filter(|name| name.starts_with(TOPIC))
             .map(|name| db.keyspace(name, KeyspaceCreateOptions::default))
             .collect::<fjall::Result<Vec<_>>>()?;
-        let (next, clock) = newest(&stored)?
-            .map_or((Offset::ZERO, Timestamp::UNIX_EPOCH), |(offset, time)| {
-                (offset.next(), time)
-            });
+        let (next, clock) = newest(&stored)?.map_or(
+            (Offset::default(), Timestamp::UNIX_EPOCH),
+            |(offset, time)| (offset.next(), time),
+        );
         let (end, watched) = watch::channel(next);
         let (appends, queued) = mpsc::channel(QUEUE);
         let writer = db.clone();

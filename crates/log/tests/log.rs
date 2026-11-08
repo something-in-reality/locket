@@ -107,7 +107,7 @@ async fn writer_appends_and_readers_follow() {
     assert!(folded.is_sorted_by_key(|note| note.time));
 
     let subscribed: Vec<Record<Note>> = reading
-        .subscribe::<Note>(Offset::ZERO)
+        .subscribe::<Note>(Offset::default())
         .take(3)
         .map(|note| note.expect("a record"))
         .collect()

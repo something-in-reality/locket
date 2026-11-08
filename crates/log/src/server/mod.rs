@@ -150,7 +150,7 @@ impl Server {
             tx,
             ..
         } = subscribe;
-        if !self.access.holds(&topic) {
+        if !self.access.0.contains_key(&topic) {
             let reason = format!("expected a topic of the log's, found `{topic}`");
             tx.send(Item::Refused(reason)).await.ok();
             return;
@@ -164,7 +164,7 @@ impl Server {
         };
         let id = self.store.id();
         let (opened, mut next) = match log {
-            Some(followed) if followed != id => (Item::Wiped(id), Offset::ZERO),
+            Some(followed) if followed != id => (Item::Wiped(id), Offset::default()),
             _ => (Item::Opened(id), from),
         };
         let mut end = self.store.end();
@@ -246,7 +246,7 @@ mod tests {
         let (tx, mut items) = mpsc::channel(1);
         let subscribe = Subscribe {
             topic: "note".to_owned(),
-            from: Offset::ZERO,
+            from: Offset::default(),
             log: None,
         };
         let subscription = tokio::spawn(

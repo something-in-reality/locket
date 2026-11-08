@@ -138,7 +138,7 @@ impl Log {
         T: Payload,
         S: Default + Extend<Record<T>> + Send + Sync + 'static,
     {
-        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, Offset::ZERO);
+        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, Offset::default());
         let folded = subscription.history::<T, S>().await?;
         let (sender, receiver) = watch::channel(folded);
         tokio::spawn(async move {
@@ -313,7 +313,7 @@ impl Subscription {
                 }
                 Ok(Some(Item::Wiped(id))) => {
                     self.log = Some(id);
-                    self.from = Offset::ZERO;
+                    self.from = Offset::default();
                     self.backoff = Backoff::default();
                     return Ok(Event::Wiped);
                 }

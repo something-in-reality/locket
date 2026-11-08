@@ -31,12 +31,6 @@ use serde::{Deserialize, Serialize};
 pub struct Access(pub BTreeMap<String, BTreeSet<EndpointId>>);
 
 impl Access {
-    /// Returns whether `topic` is one of the log's.
-    #[must_use]
-    pub fn holds(&self, topic: &str) -> bool {
-        self.0.contains_key(topic)
-    }
-
     /// Returns whether `endpoint` writes `topic`: it is among the topic's writers.
     #[must_use]
     pub fn writes(&self, endpoint: EndpointId, topic: &str) -> bool {
