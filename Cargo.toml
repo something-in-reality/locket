@@ -9,8 +9,7 @@ members = [
 edition = "2024"
 version = "0.33.0"
 
-# crane reads the workspace name/version from here for the deps-only build;
-# without them it warns and uses a placeholder.
+# The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
 name = "belmont"
 
@@ -57,10 +56,6 @@ thiserror = "2"
 # `std::fs` drops the path from `io::Error`; this folds it back in at the
 # source, which is what a refusal has to name.
 fs-err = "3"
-# The daemon's report to systemd: `WATCHDOG=1` on the manager's own socket,
-# which is the whole of what `WatchdogSec=` needs and the whole of what this
-# does. No libsystemd.
-sd-notify = "0.5"
 hex = "0.4"
 getrandom = "0.3"
 walkdir = "2"
@@ -100,10 +95,6 @@ cmac = { version = "0.8", features = ["zeroize"] }
 postcard = { version = "1", default-features = false }
 proptest = "1"
 tempfile = "3"
-# The passwd and group lookups std has none of: a placement states its owner by
-# name and `std::os::unix::fs::chown` takes ids. Default features off drops the
-# caching, logging and mock layers this uses none of.
-uzers = { version = "0.12", default-features = false }
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
@@ -137,8 +128,7 @@ tokio = { version = "1", features = [
   "sync",
   "process",
 ] }
-# Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber
-# only in the three binaries.
+# Libraries emit, binaries subscribe: `tracing` everywhere, the subscriber only in binaries.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 zeroize = { version = "1", features = ["serde"] }
