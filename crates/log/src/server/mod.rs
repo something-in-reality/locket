@@ -1,5 +1,5 @@
 //! The log's service: [`Server`], the protocol handler that enforces the access table over the
-//! store, routed on [`ALPN`](crate::ALPN).
+//! store, routed on [`ALPN`](crate::ALPN), and reached in process by its own host.
 
 mod store;
 
@@ -7,27 +7,27 @@ use std::path::Path;
 use std::sync::Arc;
 
 use identity::EndpointId;
-use iroh::endpoint::{Connection, VarInt};
+use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
+use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::access::Access;
+use crate::client::Log;
 use crate::error::Result;
 use crate::offset::Offset;
 use crate::protocol::{Answer, Item, Message, Open, Protocol, Subscribe};
 use store::{READ, Store};
 
-/// The application error code of a connection the log closes: its endpoint is outside the
-/// access table.
-const NOT_ALLOWED: VarInt = VarInt::from_u32(1);
+/// How many requests wait for the service from a client in process.
+const QUEUE: usize = 64;
 
 /// The log's service: the access table it enforces, and the store it serves.
 ///
-/// It admits the members and the cluster's endpoint, and closes every other connection. The
-/// author of every record is the endpoint of the connection its writer opened on, and its time is
-/// the log's clock, which holds or advances from each offset to the next. The service holds every
-/// record.
+/// Every endpoint its host admits reads every topic. The author of every record is the endpoint
+/// of the connection its writer opened on, and its time is the log's clock, which holds or
+/// advances from each offset to the next. The service holds every record.
 ///
 /// # Examples
 ///
@@ -72,6 +72,26 @@ impl Server {
     /// after one. A service then exits, to restart from the store's journal.
     pub async fn closed(&self) {
         self.store.closed().await;
+    }
+
+    /// Returns a client of this log in process, whose records `author` writes: the endpoint of the
+    /// log's own host, which reaches its log without a connection.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a tokio runtime, which runs the requests.
+    #[must_use]
+    pub fn client(&self, author: EndpointId) -> Log {
+        let (requests, mut received) = mpsc::channel(QUEUE);
+        let server = self.clone();
+        tokio::spawn(async move {
+            while let Some(message) = received.recv().await {
+                tokio::spawn(server.clone().handle(author, message));
+            }
+        });
+        Log {
+            client: irpc::Client::local(requests),
+        }
     }
 
     /// Answers one request of `author`'s.
@@ -130,7 +150,7 @@ impl Server {
             tx,
             ..
         } = subscribe;
-        if !self.access.topics.contains_key(&topic) {
+        if !self.access.holds(&topic) {
             let reason = format!("expected a topic of the log's, found `{topic}`");
             tx.send(Item::Refused(reason)).await.ok();
             return;
@@ -187,15 +207,10 @@ impl Server {
 }
 
 impl ProtocolHandler for Server {
-    /// Answers each request on a connection the access table admits, each on a task of its own, as
-    /// the endpoint at its other end, and closes every other connection.
+    /// Answers each request on `connection`, each on a task of its own, as the endpoint at its
+    /// other end.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
-        if !self.access.admits(author) {
-            debug!(%author, "closing a connection from outside the access table");
-            connection.close(NOT_ALLOWED, b"not allowed");
-            return Ok(());
-        }
         debug!(%author, "accepted a connection");
         while let Some(message) = irpc_iroh::read_request::<Protocol>(&connection).await? {
             tokio::spawn(self.clone().handle(author, message));
@@ -212,7 +227,6 @@ mod tests {
     use irpc::channel::mpsc;
 
     use super::*;
-    use crate::access::Topic;
 
     // A subscription's catch-up marker follows the records stored as it opens, across reads of
     // the history, and precedes a record appended once it opened.
@@ -220,16 +234,7 @@ mod tests {
     async fn catch_up_follows_the_records_stored_as_the_subscription_opens() {
         let dir = tempfile::tempdir().expect("a directory");
         let author = identity::SecretKey::from_bytes(&[2; 32]).public();
-        let access = Access {
-            members: [author].into(),
-            cluster: author,
-            topics: BTreeMap::from([(
-                "note".to_owned(),
-                Topic {
-                    writers: [author].into(),
-                },
-            )]),
-        };
+        let access = Access(BTreeMap::from([("note".to_owned(), [author].into())]));
         let server = Server::open(dir.path(), access).expect("the store");
         let keyspace = server.store.keyspace("note").expect("the topic's keyspace");
         let append = || server.store.append(&keyspace, author, Vec::new());

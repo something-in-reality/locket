@@ -65,7 +65,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// ```
 #[derive(Debug, Clone)]
 pub struct Log {
-    client: irpc::Client<Protocol>,
+    pub(crate) client: irpc::Client<Protocol>,
 }
 
 impl Log {
@@ -79,8 +79,8 @@ impl Log {
 
     /// Opens a writer of `T`'s topic, which the log authorizes once, as it opens.
     ///
-    /// The client reconnects until the log answers. The log answers an endpoint it admits, and
-    /// closes the connection of any other.
+    /// The client reconnects until the log answers. The log's host admits the cluster's
+    /// endpoints, and closes the connection of any other.
     ///
     /// # Errors
     ///
