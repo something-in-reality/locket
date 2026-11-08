@@ -16,8 +16,8 @@
 //! The builder fetches with a read key ([`Repository::fetch`]), and [`Repository::verify`]
 //! accepts a head as a [`Commit`] when the root signed it and it descends from the commit last
 //! deployed. [`Commit::belmont`] follows its lock to the belmont commit it pins, and
-//! [`Commit::export`] writes a commit's tree to a directory. russh carries git's protocol for gix
-//! in process, with keys held in memory.
+//! [`Commit::tree`] reads a commit's tree as nix's store models one. russh carries git's protocol
+//! for gix in process, with keys held in memory.
 //!
 //! # Examples
 //!

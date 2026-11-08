@@ -1,13 +1,17 @@
 //! The cycle's behaviour, in process: an operator authors the fixture cluster under a generated
 //! root and commits it; the builder accepts the commit only signed by that root and descending
-//! from the commit last deployed, exports the commit's tree, reads the same declaration back from
-//! it, and follows its lock to the belmont commit it pins.
+//! from the commit last deployed, adds the commit's tree to a store in a temporary directory
+//! through `nix daemon --stdio`, reads the same declaration back from it, and follows its lock to
+//! the belmont commit it pins.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use identity::{Root, Seed};
 use lock::{Declaration, Error, Intake, Manifest, Nixpkgs, ObjectId, Repository};
+use nix::{Daemon, Tree};
+use tokio::process::Command;
 
 /// The fixture's intakes and their plaintexts.
 const INTAKES: [(&str, &[u8]); 2] = [
@@ -119,9 +123,32 @@ async fn committed_cluster_verifies_and_reads_back_as_authored() {
         .expect("the builder accepts the root's commit");
     assert_eq!(commit.id(), head);
 
-    let tree = tempfile::tempdir().expect("a directory");
-    commit.export(tree.path()).await.expect("the commit's tree");
-    let read = Declaration::open(tree.path().join("clusters/dev")).expect("the committed tree");
+    let store = tempfile::tempdir().expect("a directory");
+    let root_dir = store.path().canonicalize().expect("the directory's path");
+    let mut process = Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command"])
+        .args(["daemon", "--stdio", "--store"])
+        .arg(&root_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("nix runs");
+    let stream = tokio::io::join(
+        process.stdout.take().expect("standard output is piped"),
+        process.stdin.take().expect("standard input is piped"),
+    );
+    let mut daemon = Daemon::handshake(stream).await.expect("the handshake");
+    let tree = Tree::add(
+        &mut daemon,
+        &commit.tree().await.expect("the commit's tree"),
+    )
+    .await
+    .expect("the tree in the store");
+    let source = root_dir
+        .join("nix/store")
+        .join(tree.store_path().base_name());
+    let read = Declaration::open(source.join("clusters/dev")).expect("the committed tree");
     assert_eq!(read, authored);
 
     // The commit's lock pins belmont, which the belmont repository holds.
