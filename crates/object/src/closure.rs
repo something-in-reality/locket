@@ -58,8 +58,10 @@ impl Closure {
     /// object host dialled with `endpoint`, and adds each path the store lacks from its NAR,
     /// fetched from `provider` as it streams, in the metadata's order.
     ///
-    /// BLAKE3 verifies every blob against the closure's hash as it arrives, and the daemon holds
-    /// each NAR to the hash and size the metadata records, so a path enters the store only whole.
+    /// Each path is a temporary root of `daemon`'s connection from before the store is asked for
+    /// it, so the garbage collector keeps every path a later path refers to. BLAKE3 verifies every
+    /// blob against the closure's hash as it arrives, and the daemon holds each NAR to the hash and
+    /// size the metadata records, so a path enters the store only whole.
     ///
     /// # Errors
     ///
@@ -112,6 +114,7 @@ impl Closure {
             });
         }
         for (path_info, nar) in path_infos.iter().zip(nars) {
+            daemon.add_temp_root(&path_info.store_path).await?;
             if daemon
                 .query_path_info(&path_info.store_path)
                 .await?
