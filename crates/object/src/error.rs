@@ -39,7 +39,7 @@ pub enum Error {
         /// The closure.
         closure: Closure,
         /// What the decoding refused.
-        source: identity::Error,
+        source: Box<identity::Error>,
     },
     /// A closure departs from its layout: its metadata, then one NAR per path.
     #[error("expected closure {closure} to hold its metadata and one NAR per path, found {found}")]

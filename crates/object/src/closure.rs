@@ -102,7 +102,7 @@ impl Closure {
         let Metadata(path_infos) =
             Metadata::decode(&metadata).map_err(|source| Error::Metadata {
                 closure: *self,
-                source,
+                source: Box::new(source),
             })?;
         let nars: Vec<Hash> = hashes.collect();
         if nars.len() != path_infos.len() {

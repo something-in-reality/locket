@@ -45,7 +45,6 @@
           ./bin/host/nixos/nix/flake-module.nix
           ./crates/build/nix/flake-module.nix
           ./crates/nix/nix/flake-module.nix
-          ./bin/services/log/nix/flake-module.nix
         ];
 
         # The operator's declared linux builder (darwin.nix), imported by the operator's own
