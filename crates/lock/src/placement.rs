@@ -68,54 +68,19 @@ pub struct SealedCopy {
     pub associated_data: [String; 2],
 }
 
-/// A file a host places before its content is read: what authoring seals and opening reads.
-#[derive(Debug)]
-pub(crate) struct Placement<'a> {
-    /// The file's repository-relative source.
-    pub(crate) source: &'a str,
-    /// Where it lands, absolute.
-    pub(crate) destination: String,
-    pub(crate) owner: &'a str,
-    pub(crate) group: &'static str,
-    pub(crate) directories: Vec<Directory>,
-    /// For a sealed source, the destination as the tree states it, which its copy's associated
-    /// data names.
-    pub(crate) sealed: Option<String>,
-}
-
-impl Placement<'_> {
-    /// Returns the associated data of the copy of a sealed source: the source, then the destination
-    /// as the tree states it.
-    pub(crate) fn associated_data(&self) -> Option<[&str; 2]> {
-        self.sealed
-            .as_deref()
-            .map(|destination| [self.source, destination])
-    }
-
-    /// Returns the file, holding its copy from `copies` when its source is sealed.
-    pub(crate) fn file(&self, copies: &BTreeMap<&str, SealedCopy>) -> File {
-        let content = match self.sealed {
-            Some(_) => Content::Copy(copies[self.source].clone()),
-            None => Content::Source(self.source.to_owned()),
-        };
-        File {
-            destination: self.destination.clone(),
-            owner: self.owner.to_owned(),
-            group: self.group.to_owned(),
-            directories: self.directories.clone(),
-            content,
-        }
-    }
-}
-
 /// Returns every file `declared` places on `host` from its selections, in placement order: a home
 /// placement once per carrying user, an absolute one once, and one source per destination.
-pub(crate) fn placements<'a>(
+///
+/// A sealed source holds the copy `copy` returns for it, given the source and the associated data
+/// the copy is sealed with: the source, then the destination as the tree states it.
+pub(crate) fn files(
     host: &Name,
-    declared: &'a Declared,
-    selections: &'a Selections,
-) -> Result<Vec<Placement<'a>>> {
-    let mut placements = Vec::new();
+    declared: &Declared,
+    selections: &Selections,
+    copy: &mut impl FnMut(&str, [&str; 2]) -> Result<SealedCopy>,
+) -> Result<Vec<File>> {
+    let mut files = Vec::new();
+    let mut sources = BTreeMap::new();
     for selected in declared.selected() {
         let carried = !selected.carriers.is_empty();
         let selection = &selections[(selected.root, selected.name)];
@@ -123,59 +88,53 @@ pub(crate) fn placements<'a>(
             if !tree::places(selected.root, placed.destination.tree(), carried) {
                 continue;
             }
-            let sealed = placed.sealed.then(|| placed.destination.to_string());
-            placements.extend(place(
-                &placed.source,
-                &placed.destination,
-                selected.carriers,
-                sealed,
-            ));
+            let content = if placed.sealed {
+                let destination = placed.destination.to_string();
+                Content::Copy(copy(&placed.source, [&placed.source, &destination])?)
+            } else {
+                Content::Source(placed.source.clone())
+            };
+            for file in place(&placed.destination, selected.carriers, content) {
+                let source = placed.source.as_str();
+                if let Some(other) = sources.insert(file.destination.clone(), source) {
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected one source for `{}`, found `{other}` and \
+                         `{source}`",
+                        file.destination
+                    )));
+                }
+                files.push(file);
+            }
         }
     }
-    let mut taken = BTreeMap::new();
-    for placement in &placements {
-        if let Some(other) = taken.insert(placement.destination.as_str(), placement.source) {
-            return Err(Error::declared(format!(
-                "host `{host}`: expected one source for `{}`, found `{other}` and `{}`",
-                placement.destination, placement.source
-            )));
-        }
-    }
-    Ok(placements)
+    Ok(files)
 }
 
-/// Resolves one placement onto the host: a home destination once per carrier, owned by that user,
-/// and an absolute destination once, owned by root.
-fn place<'a>(
-    source: &'a str,
-    destination: &Destination,
-    carriers: &'a [UserName],
-    sealed: Option<String>,
-) -> Vec<Placement<'a>> {
+/// Resolves one placement onto the host, holding `content`: a home destination once per carrier,
+/// owned by that user, and an absolute destination once, owned by root.
+fn place(destination: &Destination, carriers: &[UserName], content: Content) -> Vec<File> {
     match destination {
         Destination::Home(below) => carriers
             .iter()
             .map(|user| {
                 let home = home(user);
-                Placement {
-                    source,
+                File {
                     destination: format!("{home}/{below}"),
-                    owner: user.as_str(),
-                    group: USERS,
+                    owner: user.as_str().to_owned(),
+                    group: USERS.to_owned(),
                     directories: directories(&home, ancestors(below), OWNED),
-                    sealed: sealed.clone(),
+                    content: content.clone(),
                 }
             })
             .collect(),
         // The top-level directory, such as `/etc` or `/var`, is the system's own, so the
         // directories created start below it.
-        Destination::Absolute(below) => vec![Placement {
-            source,
+        Destination::Absolute(below) => vec![File {
             destination: format!("/{below}"),
-            owner: ROOT,
-            group: ROOT,
+            owner: ROOT.to_owned(),
+            group: ROOT.to_owned(),
             directories: directories("", ancestors(below).skip(1), SYSTEM),
-            sealed,
+            content,
         }],
     }
 }
