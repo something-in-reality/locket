@@ -145,9 +145,11 @@ async fn committed_cluster_verifies_and_reads_back_as_authored() {
     )
     .await
     .expect("the tree in the store");
-    let source = root_dir
-        .join("nix/store")
-        .join(tree.store_path().base_name());
+    let base_name = PathBuf::from(tree.store_path())
+        .file_name()
+        .expect("a store path's name")
+        .to_owned();
+    let source = root_dir.join("nix/store").join(base_name);
     let read = Declaration::open(source.join("clusters/dev")).expect("the committed tree");
     assert_eq!(read, authored);
 

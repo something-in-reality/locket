@@ -71,7 +71,6 @@ mod wire;
 
 pub use daemon::Daemon;
 pub use derivation::{Derivation, Output};
-pub use digest::Digest;
 pub use error::{Error, Result};
 pub use expression::Expression;
 pub use file_system_object::FileSystemObject;
@@ -79,7 +78,7 @@ pub use flake_ref::FlakeRef;
 pub use nar_hash::NarHash;
 pub use path_info::PathInfo;
 pub use platform::Platform;
-pub use prefetched::{Locked, Prefetched};
+pub use prefetched::Prefetched;
 pub use store_path::StorePath;
 pub use system::System;
 pub use tree::Tree;

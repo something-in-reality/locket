@@ -21,20 +21,24 @@ const MAX_NAME: usize = 211;
 /// The characters a store path name holds beyond ASCII letters and digits.
 const PUNCTUATION: [char; 6] = ['+', '-', '.', '_', '?', '='];
 
-/// A path in the store, `/nix/store/<digest>-<name>`.
+/// A path in the store, `/nix/store/<digest>-<name>`: the twenty bytes of its digest, written in
+/// nix's base32, and its name.
 ///
-/// `Display`, `FromStr` and serde are the absolute path, as nix prints one;
-/// [`StorePath::base_name`] and [`StorePath::from_base_name`] are `<digest>-<name>`, as a
-/// narinfo's `References` line writes one. Paths order as their text does.
+/// `Display`, `FromStr` and serde are the absolute path, as nix prints one, and `PathBuf::from`
+/// gives it as a path. Paths order as their text does.
 ///
 /// # Examples
 ///
 /// ```
+/// use std::path::PathBuf;
+///
 /// use nix::StorePath;
 ///
 /// let path: StorePath = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12".parse()?;
-/// assert_eq!(path.name(), "hello-2.12");
-/// assert_eq!(path.base_name(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12");
+/// assert_eq!(
+///     PathBuf::from(&path).file_name().and_then(|name| name.to_str()),
+///     Some("7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12")
+/// );
 /// # Ok::<(), nix::Error>(())
 /// ```
 #[derive(
@@ -46,31 +50,8 @@ pub struct StorePath {
 }
 
 impl StorePath {
-    /// Returns the digest that names the path.
-    #[must_use]
-    pub fn digest(&self) -> &Digest {
-        &self.digest
-    }
-
-    /// Returns the name after the digest.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Returns `<digest>-<name>`.
-    #[must_use]
-    pub fn base_name(&self) -> String {
-        format!("{}-{}", self.digest, self.name)
-    }
-
-    /// Parses `<digest>-<name>`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the digest breaks nix's base32 of 32 characters or the name breaks
-    /// nix's grammar.
-    pub fn from_base_name(text: &str) -> Result<Self> {
+    /// Parses `<digest>-<name>`, the path below the store's directory.
+    fn from_base_name(text: &str) -> Result<Self> {
         let expected = "a store path's base name, `<digest>-<name>`";
         let (digest, name) = text
             .split_at_checked(32)
@@ -188,10 +169,7 @@ mod tests {
         let text = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello-2.12";
         let path: StorePath = text.parse().expect("a store path");
         assert_eq!(path.to_string(), text);
-        assert_eq!(
-            path.digest().to_string(),
-            "7dcp118s2w5k5h55n3a8w8vyxyj1yyli"
-        );
+        assert_eq!(path.digest.to_string(), "7dcp118s2w5k5h55n3a8w8vyxyj1yyli");
         for wrong in [
             "7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello",
             "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello/bin",

@@ -1,7 +1,6 @@
 //! Runs the nix command: standard input is what a verb passes it, standard output is its answer,
 //! and standard error is its structured log, followed onto `tracing` as it arrives.
 
-use std::borrow::Cow;
 use std::process::Stdio;
 
 use serde::de::DeserializeOwned;
@@ -30,16 +29,14 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    /// Returns the output as text.
-    pub(crate) fn text(&self) -> Cow<'_, str> {
-        String::from_utf8_lossy(&self.stdout)
-    }
-
     /// Reads the output as a JSON document.
     pub(crate) fn json<T: DeserializeOwned>(&self) -> Result<T> {
         serde_json::from_slice(&self.stdout).map_err(|source| Error::Json {
             command: self.command.clone(),
-            document: self.text().chars().take(QUOTED).collect(),
+            document: String::from_utf8_lossy(&self.stdout)
+                .chars()
+                .take(QUOTED)
+                .collect(),
             source,
         })
     }

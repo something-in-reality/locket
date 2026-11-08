@@ -216,7 +216,7 @@ impl Nixpkgs {
         let prefetched = FlakeRef::from(format!("github:NixOS/nixpkgs/{branch}"))
             .prefetch()
             .await?;
-        let rev = prefetched.locked.rev;
+        let rev = prefetched.rev;
         let revision = rev.as_deref().and_then(object_id::parse).ok_or_else(|| {
             Error::value(
                 "a revision nix locks the branch to",

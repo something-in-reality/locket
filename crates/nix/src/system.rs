@@ -21,8 +21,8 @@ use crate::store_path::StorePath;
 ///
 /// let toplevel: StorePath =
 ///     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
-/// let system = System::from(toplevel);
-/// assert_eq!(system.store_path().name(), "nixos-system-dev-3-26.11");
+/// let system = System::from(toplevel.clone());
+/// assert_eq!(system.store_path(), &toplevel);
 /// # Ok::<(), nix::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
