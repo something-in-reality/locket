@@ -1,55 +1,90 @@
-//! [`Input`]: everything nix reads of one host, rendered as TOML. Evaluation passes it on
-//! standard input, and `lib.compose` reads it with `builtins.fromTOML`.
+//! [`Input`]: everything nix and the host's process read of one host, rendered as TOML.
+//! Evaluation passes it on standard input, `lib.compose` reads it with `builtins.fromTOML`, and the
+//! host's NixOS module renders it back into the closure as the process's `--config`.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
 
 use identity::{EndpointId, Name};
 use lock::placement::File;
-use lock::role::{Role, Service};
+use lock::role::{Builder, Inputs, Role, Topology};
 use lock::{Declaration, Host, UserName};
-use log::{Access, Payload as _, Topic};
+use log::{Access, Payload as _};
 use nix::{FlakeRef, Platform};
 use protocol::{Deploy, Status};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its state
-/// follows, its modules, packages, users and files, the service it runs for each role, and on the
-/// log role's host, the log's access table.
+use crate::error::{Error, Result};
+
+/// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
+/// pin, the release its state follows, its modules, packages, users and files, the cluster's
+/// topology, and the inputs of the roles it holds: the builder's on the builder's host, and the
+/// log's access table on the log's host.
 ///
-/// TOML has no null, so an input omits what it lacks: the generic system's input its name, and
-/// every other host's input the log's access table. `lib.compose` reads each as
+/// TOML has no null, so an input omits what it lacks: the generic system's input its name and the
+/// topology, and every host's the inputs of the roles it lacks. `lib.compose` reads each as
 /// `host.<field> or null`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) struct Input<'a> {
+///
+/// # Examples
+///
+/// The host's process, reading its input:
+///
+/// ```no_run
+/// use build::Input;
+///
+/// let input: Input = fs_err::read_to_string("/nix/store/…-belmont.toml")?.parse()?;
+/// let roles = input.topology.map(|topology| topology.roles).unwrap_or_default();
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Input {
+    /// The host's name, its `networking.hostName`; absent on the generic system.
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<&'a Name>,
-    platform: Platform,
-    nixpkgs: FlakeRef,
-    state_version: &'a str,
-    modules: &'a [String],
-    packages: Cow<'a, BTreeSet<String>>,
-    users: &'a [UserName],
-    files: &'a [File],
-    roles: Cow<'a, BTreeMap<Role, Service>>,
+    pub name: Option<Name>,
+    /// The platform the system builds for.
+    pub platform: Platform,
+    /// The nixpkgs the system builds from.
+    pub nixpkgs: FlakeRef,
+    /// The NixOS release the host's state follows.
+    pub state_version: String,
+    /// The infra modules the host's selections name.
+    pub modules: Vec<String>,
+    /// The packages the host's selections name.
+    pub packages: BTreeSet<String>,
+    /// The users the host carries.
+    pub users: Vec<UserName>,
+    /// The files the host places.
+    pub files: Vec<File>,
+    /// Which hosts hold each role, and the cluster's members; absent on the generic system.
     #[serde(skip_serializing_if = "Option::is_none")]
-    access: Option<Access>,
+    pub topology: Option<Topology>,
+    /// The builder's inputs, on the builder's host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builder: Option<Builder>,
+    /// The log's access table, on the log's host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
 }
 
-impl<'a> Input<'a> {
+impl Input {
     /// Returns the input of `host`, a host of `declaration`.
-    pub(crate) fn host(declaration: &'a Declaration, host: &'a Host) -> Self {
+    pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
+        let builder = match host.roles().get(&Role::Builder) {
+            Some(Inputs::Builder(builder)) => Some(builder.as_ref().clone()),
+            _ => None,
+        };
         Input {
-            name: Some(host.name()),
+            name: Some(host.name().clone()),
             platform: host.platform(),
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
-            state_version: declaration.state_version(),
-            modules: host.modules(),
-            packages: Cow::Borrowed(host.packages()),
-            users: host.users(),
-            files: host.files(),
-            roles: Cow::Borrowed(host.roles()),
+            state_version: declaration.state_version().to_owned(),
+            modules: host.modules().to_vec(),
+            packages: host.packages().clone(),
+            users: host.users().to_vec(),
+            files: host.files().to_vec(),
+            topology: Some(declaration.topology()),
+            builder,
             access: host
                 .roles()
                 .contains_key(&Role::Log)
@@ -59,34 +94,50 @@ impl<'a> Input<'a> {
 
     /// Returns the generic system's input: no host, on `platform`, from `declaration`'s nixpkgs
     /// pin and release.
-    pub(crate) fn generic(declaration: &'a Declaration, platform: Platform) -> Self {
+    pub(crate) fn generic(declaration: &Declaration, platform: Platform) -> Self {
         Input {
             name: None,
             platform,
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
-            state_version: declaration.state_version(),
-            modules: &[],
-            packages: Cow::default(),
-            users: &[],
-            files: &[],
-            roles: Cow::default(),
+            state_version: declaration.state_version().to_owned(),
+            modules: Vec::new(),
+            packages: BTreeSet::new(),
+            users: Vec::new(),
+            files: Vec::new(),
+            topology: None,
+            builder: None,
             access: None,
         }
     }
+}
 
-    /// Returns the input as TOML.
-    pub(crate) fn to_toml(&self) -> String {
-        toml::to_string(self).expect("the host input renders as TOML")
+impl FromStr for Input {
+    type Err = Error;
+
+    /// Parses the input as `lib.compose` and the host's module render it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Input`] when the text breaks the input's grammar.
+    fn from_str(text: &str) -> Result<Self> {
+        toml::from_str(text).map_err(Error::Input)
     }
 }
 
-/// Returns the log's access table for `declaration`: every host's and every service's id as a
-/// member, the cluster's endpoint, and two topics: `deploy`, written by the builder's services, and
+impl std::fmt::Display for Input {
+    /// Writes the input as TOML.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
+        f.write_str(&text)
+    }
+}
+
+/// Returns the log's access table for `declaration`: `deploy`, written by the builder's host, and
 /// `status`, written by every host.
 fn access(declaration: &Declaration) -> Access {
-    let topology = declaration.topology();
-    let builders = topology
-        .services
+    let builders = declaration
+        .topology()
+        .roles
         .get(&Role::Builder)
         .into_iter()
         .flatten()
@@ -96,14 +147,10 @@ fn access(declaration: &Declaration) -> Access {
         .hosts()
         .map(|host| EndpointId::from(host.id()))
         .collect();
-    Access {
-        members: topology.members,
-        cluster: declaration.id().into(),
-        topics: BTreeMap::from([
-            (Deploy::TOPIC.to_owned(), Topic { writers: builders }),
-            (Status::TOPIC.to_owned(), Topic { writers: hosts }),
-        ]),
-    }
+    Access(BTreeMap::from([
+        (Deploy::TOPIC.to_owned(), builders),
+        (Status::TOPIC.to_owned(), hosts),
+    ]))
 }
 
 #[cfg(test)]
@@ -119,10 +166,11 @@ mod tests {
             .collect()
     }
 
-    /// Holds `input` to the committed rendering `name`; `BLESS=1` rewrites it.
-    fn known(name: &str, input: &Input<'_>) {
+    /// Holds `input` to the committed rendering `name`, and reads the rendering back to `input`;
+    /// `BLESS=1` rewrites it.
+    fn known(name: &str, input: &Input) {
         let path = here().join(format!("{name}.toml"));
-        let rendered = input.to_toml();
+        let rendered = input.to_string();
         if std::env::var_os("BLESS").is_some() {
             fs::create_dir_all(here()).expect("the directory");
             fs::write(&path, &rendered).expect("blessing");
@@ -134,12 +182,12 @@ mod tests {
             "{} is not the input; BLESS=1 rewrites it",
             path.display()
         );
-        let read: toml::Table = rendered.parse().expect("the input reads back as TOML");
-        assert!(read.contains_key("platform"));
+        let read: Input = committed.parse().expect("the input reads back");
+        assert_eq!(&read, input);
     }
 
     // Each host of lock's fixture cluster renders its committed input, and so does the generic
-    // system.
+    // system; each reads back as itself.
     #[test]
     fn input_is_the_known_answer() {
         let cluster =

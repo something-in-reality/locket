@@ -62,11 +62,12 @@ struct Partition {
 /// #     cluster: &Cluster,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,
+/// #     daemon: &mut nix::Daemon,
 /// # ) -> Result<(), Box<dyn std::error::Error>> {
 /// let image = cluster
 ///     .generic_image(Platform::X86_64Linux)
 ///     .await?
-///     .build(&dir.join("generic"))
+///     .build(daemon, &dir.join("generic"))
 ///     .await?;
 /// let (raw, tarball) = (dir.join("disk.raw"), dir.join("disk.tar.gz"));
 /// tokio::task::spawn_blocking(move || image.stamp(&credential, raw)?.pack(tarball)).await??;

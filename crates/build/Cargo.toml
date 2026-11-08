@@ -13,7 +13,7 @@ fs-err.workspace = true
 fscommon.workspace = true
 identity.workspace = true
 lock.workspace = true
-# The log's access table, which the log role's host input carries.
+# The log's access table, which the log's host input carries.
 log.workspace = true
 nix.workspace = true
 # The topics the access table names, and the records each carries.
@@ -22,8 +22,7 @@ serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true
 tar.workspace = true
-# The directories a tree is exported to, and the files a disk and a tarball are written to before
-# they persist at their destinations.
+# The files a disk and a tarball are written to before they persist at their destinations.
 tempfile.workspace = true
 thiserror.workspace = true
 # The host input nix reads with `builtins.fromTOML`.
