@@ -18,9 +18,9 @@ use crate::error::{Error, Result};
 /// pin, the release its state follows, its modules, packages, users and files, the cluster's
 /// topology, and on the builder's host the builder's inputs.
 ///
-/// TOML has no null, so an input omits what it lacks: the generic system's input its name and the
-/// topology, and every other host's the builder's inputs. `lib.compose` reads each as
-/// `host.<field> or null`.
+/// TOML has no null, so an input omits what it lacks: the generic system's input its name, and
+/// every other host's the builder's inputs. `lib.compose` reads each as `host.<field> or null`.
+/// The generic system's topology is empty.
 ///
 /// # Examples
 ///
@@ -30,7 +30,7 @@ use crate::error::{Error, Result};
 /// use build::Input;
 ///
 /// let input: Input = fs_err::read_to_string("/nix/store/…-belmont.toml")?.parse()?;
-/// let roles = input.topology.map(|topology| topology.roles).unwrap_or_default();
+/// let log = input.topology.log;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,9 +53,9 @@ pub struct Input {
     pub users: Vec<UserName>,
     /// The files the host places.
     pub files: Vec<File>,
-    /// Which hosts hold each role, and the cluster's members; absent on the generic system.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub topology: Option<Topology>,
+    /// Which hosts hold each role, and the cluster's members.
+    #[serde(default)]
+    pub topology: Topology,
     /// The builder's inputs, on the builder's host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder>,
@@ -77,7 +77,7 @@ impl Input {
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
-            topology: Some(declaration.topology()),
+            topology: declaration.topology(),
             builder,
         }
     }
@@ -94,7 +94,7 @@ impl Input {
             packages: BTreeSet::new(),
             users: Vec::new(),
             files: Vec::new(),
-            topology: None,
+            topology: Topology::default(),
             builder: None,
         }
     }

@@ -12,7 +12,7 @@ use tracing::debug;
 const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
 
 /// The endpoints the host admits: the cluster's members and the cluster's endpoint, the
-/// operator's. A host without a topology, on the generic image, admits the cluster's endpoint
+/// operator's. A host on the generic image, whose topology is empty, admits the cluster's endpoint
 /// alone.
 ///
 /// It is the endpoint's hook after the handshake, so it covers every protocol the host's router
@@ -22,10 +22,8 @@ pub(crate) struct Admission(BTreeSet<EndpointId>);
 
 impl Admission {
     /// Returns the admission of `topology`'s members and the cluster `cluster`.
-    pub(crate) fn new(topology: Option<&Topology>, cluster: Id<Cluster>) -> Self {
-        let members = topology
-            .into_iter()
-            .flat_map(|topology| topology.members.iter().copied().map(EndpointId::from));
+    pub(crate) fn new(topology: &Topology, cluster: Id<Cluster>) -> Self {
+        let members = topology.members.iter().copied().map(EndpointId::from);
         Admission(
             members
                 .chain(std::iter::once(EndpointId::from(cluster)))

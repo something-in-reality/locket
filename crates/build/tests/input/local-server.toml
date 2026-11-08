@@ -31,12 +31,10 @@ sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
 associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
 
 [topology]
-members = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
-
-[topology.roles]
-log = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
+log = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 object = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
-builder = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+members = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
 
 [builder]
 platforms = ["x86_64-linux", "aarch64-linux"]

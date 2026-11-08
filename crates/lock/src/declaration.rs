@@ -169,7 +169,13 @@ impl Declaration {
         for host in self.hosts.values() {
             topology.members.insert(host.id);
             for role in host.roles.keys() {
-                topology.roles.entry(*role).or_default().push(host.id);
+                match role {
+                    Role::Log => topology.log = Some(host.id),
+                    Role::Object => {
+                        topology.object.insert(host.id);
+                    }
+                    Role::Builder => topology.builder = Some(host.id),
+                }
             }
         }
         topology
@@ -183,24 +189,22 @@ impl Declaration {
     /// [`Error::Declared`] when the cluster declares no log.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         resolution::check_root(self.id, root.child(&self.name).id())?;
-        let Topology { mut roles, .. } = self.topology();
-        let log = roles
-            .get(&Role::Log)
-            .and_then(|log| log.first())
-            .copied()
-            .ok_or_else(|| {
-                Error::declared(format!(
-                    "expected a log host in cluster `{}`, found none; a credential bootstraps \
-                     from it",
-                    self.name
-                ))
-            })?;
+        let Topology { log, object, .. } = self.topology();
+        let log = log.ok_or_else(|| {
+            Error::declared(format!(
+                "expected a log host in cluster `{}`, found none; a credential bootstraps from it",
+                self.name
+            ))
+        })?;
         let names = Names {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        let object = roles.remove(&Role::Object).unwrap_or_default();
-        Ok(Credential::new(root, names, Bootstrap { log, object }))
+        let bootstrap = Bootstrap {
+            log,
+            object: object.into_iter().collect(),
+        };
+        Ok(Credential::new(root, names, bootstrap))
     }
 }
 

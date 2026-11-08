@@ -51,7 +51,7 @@ pub(crate) async fn hold(
     store: Store,
     log: Log,
     endpoint: Endpoint,
-    holders: Vec<EndpointId>,
+    holders: BTreeSet<EndpointId>,
 ) -> Result<Infallible> {
     let mut deploys = log.fold::<Deploy, Vec<Record<Deploy>>>().await?;
     let mut statuses = log.fold::<Status, Vec<Record<Status>>>().await?;
@@ -59,7 +59,10 @@ pub(crate) async fn hold(
         let closures = keep(&deploys.borrow_and_update(), &statuses.borrow_and_update());
         store.keep(&closures).await?;
         for closure in closures {
-            if let Err(error) = store.fetch(closure, &endpoint, holders.clone()).await {
+            if let Err(error) = store
+                .fetch(closure, &endpoint, holders.iter().copied())
+                .await
+            {
                 warn!(%closure, error = &error as &dyn std::error::Error, "fetching a closure");
             }
         }

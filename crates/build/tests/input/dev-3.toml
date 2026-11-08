@@ -69,9 +69,7 @@ sealed = "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
 
 [topology]
-members = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
-
-[topology.roles]
-log = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
+log = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 object = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
-builder = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"]
+builder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+members = ["ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98", "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]

@@ -76,8 +76,7 @@ pub struct Names {
 pub struct Bootstrap {
     /// The id of the host that holds the log.
     pub log: Id<Host>,
-    /// The ids of the hosts that hold objects, as the lock lists them. An empty list is valid: the
-    /// lock decides which hosts hold objects.
+    /// The ids of the hosts that hold objects, in the order of their ids.
     pub object: Vec<Id<Host>>,
 }
 

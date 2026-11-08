@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, anyhow};
 use build::Input;
 use clap::Parser;
-use identity::{Credential, EndpointId, Host, Id};
+use identity::{Credential, EndpointId};
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
@@ -59,37 +59,33 @@ async fn main() -> Result<()> {
         .with_context(|| format!("reading {} as the host input", arguments.config.display()))?;
     let credential = Credential::from_boot().context("reading the host's credential")?;
     let state = directory("STATE_DIRECTORY")?;
-    let id = credential.seed().id();
-    let topology = input.topology.clone().unwrap_or_default();
-    let roles: BTreeSet<Role> = topology
-        .roles
-        .iter()
-        .filter(|(_, hosts)| hosts.contains(&id))
-        .map(|(role, _)| *role)
-        .collect();
+    let topology = &input.topology;
+    let roles = topology.roles(credential.seed().id());
 
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(credential.seed().endpoint_key())
-        .hooks(Admission::new(
-            input.topology.as_ref(),
-            credential.cluster(),
-        ))
+        .hooks(Admission::new(topology, credential.cluster()))
         .bind()
         .await
         .context("binding the host's endpoint")?;
     let mut router = Router::builder(endpoint.clone());
 
     let server = if roles.contains(&Role::Log) {
-        Some(Server::open(state.join("log"), access(&topology))?)
+        Some(Server::open(state.join("log"), access(topology))?)
     } else {
         None
     };
     if let Some(server) = &server {
         router = router.accept(log::ALPN, server.clone());
     }
+    // The log's host is the topology's, or the credential's before the host's first closure names
+    // one.
     let log = match &server {
         Some(server) => server.client(endpoint.id()),
-        None => Log::new(endpoint.clone(), log_host(&topology, &credential)),
+        None => Log::new(
+            endpoint.clone(),
+            topology.log.unwrap_or(credential.bootstrap().log).into(),
+        ),
     };
 
     let store = if roles.contains(&Role::Builder) || roles.contains(&Role::Object) {
@@ -105,7 +101,7 @@ async fn main() -> Result<()> {
 
     let mut tasks = JoinSet::new();
     if let Some(store) = &store {
-        let holders = holders(&topology, endpoint.id());
+        let holders = holders(topology, endpoint.id());
         tasks.spawn(blobs::hold(
             store.clone(),
             log.clone(),
@@ -144,40 +140,24 @@ async fn main() -> Result<()> {
 /// Returns the log's access table: `deploy` written by the builder's host, and `status` by every
 /// host.
 fn access(topology: &Topology) -> Access {
-    let endpoints = |ids: &[Id<Host>]| ids.iter().map(|id| EndpointId::from(*id)).collect();
-    let builders = topology
-        .roles
-        .get(&Role::Builder)
-        .map_or(&[][..], Vec::as_slice);
-    let hosts: Vec<Id<Host>> = topology.members.iter().copied().collect();
+    let deploy = topology.builder.iter().copied().map(EndpointId::from);
+    let status = topology.members.iter().copied().map(EndpointId::from);
     Access(BTreeMap::from([
-        (Deploy::TOPIC.to_owned(), endpoints(builders)),
-        (Status::TOPIC.to_owned(), endpoints(&hosts)),
+        (Deploy::TOPIC.to_owned(), deploy.collect()),
+        (Status::TOPIC.to_owned(), status.collect()),
     ]))
 }
 
-/// Returns the endpoint of the host that holds the log: the topology's, or the credential's
-/// before the host's first closure names one.
-fn log_host(topology: &Topology, credential: &Credential) -> EndpointId {
-    topology
-        .roles
-        .get(&Role::Log)
-        .and_then(|hosts| hosts.first())
-        .copied()
-        .unwrap_or(credential.bootstrap().log)
-        .into()
-}
-
 /// Returns the other hosts that hold closures: the builder's and the object hosts, beside `own`.
-fn holders(topology: &Topology, own: EndpointId) -> Vec<EndpointId> {
-    let holders: BTreeSet<EndpointId> = [Role::Builder, Role::Object]
+fn holders(topology: &Topology, own: EndpointId) -> BTreeSet<EndpointId> {
+    topology
+        .builder
         .iter()
-        .filter_map(|role| topology.roles.get(role))
-        .flatten()
-        .map(|id| EndpointId::from(*id))
+        .chain(&topology.object)
+        .copied()
+        .map(EndpointId::from)
         .filter(|holder| *holder != own)
-        .collect();
-    holders.into_iter().collect()
+        .collect()
 }
 
 /// Returns the directory systemd names in `variable` for the unit.
@@ -189,6 +169,8 @@ fn directory(variable: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use identity::{Host, Id};
+
     use super::*;
 
     // The log's access table of the fixture cluster: local-server builds and writes `deploy`, and
@@ -201,11 +183,9 @@ mod tests {
             id("ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"),
         );
         let topology = Topology {
-            roles: BTreeMap::from([
-                (Role::Log, vec![dev]),
-                (Role::Object, vec![server]),
-                (Role::Builder, vec![server]),
-            ]),
+            log: Some(dev),
+            object: BTreeSet::from([server]),
+            builder: Some(server),
             members: BTreeSet::from([dev, server]),
         };
         let access = access(&topology);
