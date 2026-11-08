@@ -3,31 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use identity::EndpointId;
-use serde::{Deserialize, Serialize};
 
 /// The log's access table: each topic, by name, with the endpoints that write it. Every endpoint
 /// the log's host admits reads every topic.
 ///
-/// The table is data: belmont resolves it from the cluster's lock, and the log takes every topic
-/// from it. Its serde form is the table the log's host reads.
+/// The table is data: the log's host derives it from its topology, and the log takes every topic
+/// from it.
 ///
 /// # Examples
 ///
 /// ```
+/// use std::collections::BTreeMap;
+///
 /// use log::Access;
 ///
-/// let access: Access = toml::from_str(
-///     r#"
-///     status = ["fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"]
-///     "#,
-/// )?;
 /// let host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb".parse()?;
+/// let access = Access(BTreeMap::from([("status".to_owned(), [host].into())]));
 /// assert!(access.writes(host, "status"));
 /// assert!(!access.writes(host, "deploy"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Access(pub BTreeMap<String, BTreeSet<EndpointId>>);
 
 impl Access {
