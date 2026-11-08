@@ -26,7 +26,7 @@ const HEADER: &str = "# Written by `belmont lock`: the resolutions of cluster.to
 
 /// A cluster's resolutions: `cluster.lock`.
 ///
-/// `FromStr` and `Display` read and write the TOML document; [`Lock::open`] reads a cluster
+/// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
 /// directory's. [`Manifest::lock`](crate::Manifest::lock) authors one, and
 /// [`Declaration::open`](crate::Declaration::open) holds it to the declaration.
 ///
@@ -35,8 +35,9 @@ const HEADER: &str = "# Written by `belmont lock`: the resolutions of cluster.to
 /// ```no_run
 /// use lock::Lock;
 ///
-/// let lock = Lock::open("infra/clusters/dev")?;
-/// println!("nixpkgs {} at {}", lock.nixpkgs().branch, lock.nixpkgs().revision);
+/// if let Some(lock) = Lock::read("infra/clusters/dev")? {
+///     println!("nixpkgs {} at {}", lock.nixpkgs().branch, lock.nixpkgs().revision);
+/// }
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,18 +107,6 @@ impl Lock {
             } else {
                 error
             }
-        })
-    }
-
-    /// Reads the resolutions of the cluster at `dir`: its `cluster.lock`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NoLock`] when the cluster has none, and whatever [`Lock::read`] refuses.
-    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
-        let dir = dir.as_ref();
-        Lock::read(dir)?.ok_or_else(|| Error::NoLock {
-            path: dir.join(LOCK),
         })
     }
 

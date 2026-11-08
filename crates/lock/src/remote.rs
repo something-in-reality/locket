@@ -105,14 +105,12 @@ impl Remote {
     }
 
     /// Returns the url.
-    #[must_use]
-    pub fn url(&self) -> &Url {
+    pub(crate) fn url(&self) -> &Url {
         &self.url
     }
 
     /// Returns the key the remote's server must present.
-    #[must_use]
-    pub fn host_key(&self) -> &PublicKey {
+    pub(crate) fn host_key(&self) -> &PublicKey {
         self.host_key.public_key()
     }
 
@@ -213,7 +211,7 @@ impl<T> Repositories<T> {
 
     /// Returns one value per repository, made by `f` from the repository's name and its value
     /// here.
-    pub fn map<U>(&self, mut f: impl FnMut(&'static str, &T) -> U) -> Repositories<U> {
+    pub(crate) fn map<U>(&self, mut f: impl FnMut(&'static str, &T) -> U) -> Repositories<U> {
         Repositories {
             infra: f(NAMES.infra, &self.infra),
             belmont: f(NAMES.belmont, &self.belmont),

@@ -59,13 +59,16 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// Whatever [`Manifest::open`] and [`Lock::open`] refuse, [`Error::Declared`] when a selection
+    /// Whatever [`Manifest::open`] and [`Lock::read`] refuse, [`Error::NoLock`] when the cluster has
+    /// no `cluster.lock`, [`Error::Declared`] when a selection
     /// fails to walk or a host's placements fail to compose, and [`Error::MissingId`],
     /// [`Error::MissingCopy`], [`Error::Sealed`] and [`Error::Coverage`] when the resolutions fail
     /// to cover the declaration.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let manifest = Manifest::open(dir)?;
-        let mut lock = Lock::open(&manifest.dir)?;
+        let mut lock = Lock::read(&manifest.dir)?.ok_or_else(|| Error::NoLock {
+            path: manifest.dir.join(LOCK),
+        })?;
         if lock.nixpkgs.branch != manifest.nixpkgs() {
             return Err(Error::coverage(format!(
                 "expected cluster.lock to pin nixpkgs `{}`, as cluster.toml declares, found `{}`",
