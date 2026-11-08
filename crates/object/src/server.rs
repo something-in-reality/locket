@@ -19,7 +19,7 @@ use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
-use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, HashAndFormat};
+use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol};
 use nix::{Daemon, System};
 use tokio_util::io::ReaderStream;
 
@@ -162,8 +162,7 @@ impl Store {
         }
         for (name, closure) in wanted {
             if !held.contains(&name) {
-                tags.set(&name, HashAndFormat::hash_seq(closure.into()))
-                    .await?;
+                tags.set(&name, closure).await?;
             }
         }
         Ok(())
@@ -186,9 +185,8 @@ impl Store {
         endpoint: &Endpoint,
         providers: impl IntoIterator<Item = EndpointId>,
     ) -> Result<()> {
-        let content = HashAndFormat::hash_seq(closure.into());
-        let _held = self.protocol.tags().temp_tag(content).await?;
-        if self.local(content).await?.is_complete() {
+        let _held = self.protocol.tags().temp_tag(closure).await?;
+        if self.local(closure).await?.is_complete() {
             return Ok(());
         }
         let mut refusal = None;
@@ -222,8 +220,7 @@ impl Store {
             get_hash_seq_and_sizes(&connection, &closure.into(), SEQUENCE, None)
                 .await
                 .map_err(fetch)?;
-        let content = HashAndFormat::hash_seq(closure.into());
-        let local = self.local(content).await?.local_bytes();
+        let local = self.local(closure).await?.local_bytes();
         let total = sizes.iter().sum::<u64>() + 32 * sequence.len() as u64;
         let needed = total.saturating_sub(local);
         let available = self.available()?;
@@ -236,18 +233,18 @@ impl Store {
         }
         self.protocol
             .remote()
-            .fetch(connection, content)
+            .fetch(connection, closure)
             .complete()
             .await
             .map_err(fetch)?;
         Ok(())
     }
 
-    /// Returns what the store holds of `content`.
-    async fn local(&self, content: HashAndFormat) -> Result<LocalInfo> {
+    /// Returns what the store holds of `closure`.
+    async fn local(&self, closure: Closure) -> Result<LocalInfo> {
         self.protocol
             .remote()
-            .local(content)
+            .local(closure)
             .await
             .map_err(|error| iroh_blobs::api::Error::other(error).into())
     }

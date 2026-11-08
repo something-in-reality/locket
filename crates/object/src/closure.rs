@@ -11,7 +11,7 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh_blobs::get::request::{GetBlobItem, get_blob};
 use iroh_blobs::hashseq::HashSeq;
-use iroh_blobs::{ALPN, Hash};
+use iroh_blobs::{ALPN, Hash, HashAndFormat};
 use nix::{Daemon, PathInfo};
 use serde::{Deserialize, Serialize};
 use tokio_util::io::StreamReader;
@@ -149,6 +149,13 @@ impl From<Closure> for Hash {
     /// Returns the hash of the closure's hash sequence.
     fn from(closure: Closure) -> Self {
         closure.0
+    }
+}
+
+impl From<Closure> for HashAndFormat {
+    /// Returns the closure as iroh-blobs addresses it: its hash, read as a hash sequence.
+    fn from(closure: Closure) -> Self {
+        HashAndFormat::hash_seq(closure.0)
     }
 }
 
