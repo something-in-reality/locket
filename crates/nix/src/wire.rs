@@ -112,37 +112,28 @@ pub(crate) async fn store_path(reader: &mut (impl AsyncRead + Unpin)) -> Result<
     string(reader).await?.parse()
 }
 
-/// Writes `source` to `writer` as a framed stream, and returns once its last frame is flushed.
-///
-/// A source that fails ends the stream where it failed, which the daemon refuses as a truncated
-/// archive, and the failure is returned once the stream is ended.
+/// Writes `source` to `writer` as a framed stream, and returns once its last frame is flushed. A
+/// source that fails returns [`Error::Source`] before the stream's final frame.
 pub(crate) async fn frames(
     mut source: impl AsyncRead + Unpin,
     writer: &mut (impl AsyncWrite + Unpin),
 ) -> Result<()> {
     let mut frame = vec![0; FRAME];
-    let read = loop {
-        match source.read(&mut frame).await {
-            Ok(0) => break Ok(()),
-            Ok(len) => {
-                writer
-                    .write_all(&(len as u64).to_le_bytes())
-                    .await
-                    .map_err(Error::Daemon)?;
-                writer
-                    .write_all(&frame[..len])
-                    .await
-                    .map_err(Error::Daemon)?;
-            }
-            Err(error) => break Err(error),
+    loop {
+        let len = source.read(&mut frame).await.map_err(Error::Source)?;
+        writer
+            .write_all(&(len as u64).to_le_bytes())
+            .await
+            .map_err(Error::Daemon)?;
+        if len == 0 {
+            break;
         }
-    };
-    writer
-        .write_all(&0_u64.to_le_bytes())
-        .await
-        .map_err(Error::Daemon)?;
-    writer.flush().await.map_err(Error::Daemon)?;
-    read.map_err(Error::Source)
+        writer
+            .write_all(&frame[..len])
+            .await
+            .map_err(Error::Daemon)?;
+    }
+    writer.flush().await.map_err(Error::Daemon)
 }
 
 #[cfg(test)]

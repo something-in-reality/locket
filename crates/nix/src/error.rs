@@ -1,6 +1,6 @@
 //! The crate's error: nix failing to start or exiting unsuccessfully, a printed document departing
 //! from the shape a verb reads, text breaking nix's grammar for a value, and the daemon failing to
-//! answer or refusing an operation.
+//! answer, refusing an operation, or withholding the trust an operation takes.
 
 use std::io;
 use std::path::PathBuf;
@@ -53,7 +53,8 @@ pub enum Error {
         /// The text that was offered.
         found: String,
     },
-    /// The connection to the daemon failed to open or to transfer.
+    /// The connection to the daemon failed to open or to transfer, or a broken operation closed
+    /// it.
     #[error("talking to the nix daemon")]
     Daemon(#[source] io::Error),
     /// The daemon answered outside the worker protocol.
@@ -69,6 +70,16 @@ pub enum Error {
     Refused {
         /// The daemon's reason, stripped of its styling.
         message: String,
+    },
+    /// The daemon withholds its trust from this client, which adding a path without a signature
+    /// takes.
+    #[error(
+        "expected the nix daemon to trust this client to add {store_path} without a signature, \
+         found it withholding trust; run as root, or as a user in nix's `trusted-users`"
+    )]
+    Trust {
+        /// The path.
+        store_path: StorePath,
     },
     /// A NAR handed to the daemon failed to read.
     #[error("reading the NAR handed to the nix daemon")]

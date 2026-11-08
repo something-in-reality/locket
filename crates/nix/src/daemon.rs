@@ -5,6 +5,7 @@
 //! done or refused. A stream the daemon reads goes framed beside that reading.
 
 use std::fmt;
+use std::io;
 use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
@@ -49,8 +50,12 @@ const STDERR_STOP_ACTIVITY: u64 = 0x5354_4f50;
 /// An activity reported a result.
 const STDERR_RESULT: u64 = 0x5253_4c54;
 
-/// The verbosity a message the daemon logs carries: the daemon sends its text alone.
+/// The verbosity of a message the daemon logs: nix's `lvlInfo`, the level `STDERR_NEXT` stands
+/// for, since it carries a message's text alone.
 const INFO: u8 = 3;
+
+/// The handshake's answer of a daemon that trusts this client.
+const TRUSTED: u64 = 1;
 
 /// The content addressing of a tree: its NAR, hashed with SHA-256.
 const RECURSIVE_SHA256: &str = "fixed:r:sha256";
@@ -108,11 +113,16 @@ trait Connection: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 
+/// A connection, buffered both ways.
+type Stream = BufStream<Box<dyn Connection>>;
+
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
 /// [`Daemon::connect`] dials the daemon's socket, and [`Daemon::handshake`] speaks the protocol
-/// over any stream, as `nix daemon --stdio` serves it. Each operation takes the connection for its
-/// duration, and a refused operation leaves it ready for the next.
+/// over any stream, as `nix daemon --stdio` serves it. Each operation holds the connection while
+/// it runs. An operation the daemon completes or refuses leaves the connection ready for the
+/// next; any other failure, or dropping the operation, closes it, and every later operation fails
+/// with [`Error::Daemon`].
 ///
 /// # Examples
 ///
@@ -132,8 +142,8 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 /// # }
 /// ```
 pub struct Daemon {
-    stream: BufStream<Box<dyn Connection>>,
-    version: String,
+    stream: Option<Stream>,
+    trusted: bool,
 }
 
 impl Daemon {
@@ -150,7 +160,8 @@ impl Daemon {
     }
 
     /// Shakes hands with a daemon over `stream`: both sides' greetings and versions, the
-    /// daemon's version of nix, and the frames it sends before its first operation.
+    /// daemon's version of nix and whether it trusts this client, and the frames it sends before
+    /// its first operation.
     ///
     /// # Errors
     ///
@@ -193,11 +204,13 @@ impl Daemon {
             .write(&mut stream)
             .await?;
         // The daemon's version of nix, then whether it trusts this client.
-        let version = wire::string(&mut stream).await?;
-        wire::number(&mut stream).await?;
-        let mut daemon = Daemon { stream, version };
-        daemon.finish(&mut Log::new()).await?;
-        Ok(daemon)
+        wire::string(&mut stream).await?;
+        let trusted = wire::number(&mut stream).await? == TRUSTED;
+        stderr(&mut stream).await?;
+        Ok(Daemon {
+            stream: Some(stream),
+            trusted,
+        })
     }
 
     /// Returns what the store records of `store_path`, or `None` when the store lacks it.
@@ -207,23 +220,28 @@ impl Daemon {
     /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
     /// answer.
     pub async fn query_path_info(&mut self, store_path: &StorePath) -> Result<Option<PathInfo>> {
-        self.send(Request::new(Op::QueryPathInfo as u64).bytes(store_path.to_string()))
-            .await?;
-        self.finish(&mut Log::new()).await?;
-        match self.number().await? {
-            0 => Ok(None),
-            1 => Ok(Some(self.path_info(store_path.clone()).await?)),
-            found => Err(Error::Protocol {
-                expected: "whether the path is valid",
-                found: found.to_string(),
-            }),
+        let mut stream = self.hold()?;
+        let result = async {
+            Request::new(Op::QueryPathInfo as u64)
+                .bytes(store_path.to_string())
+                .write(&mut stream)
+                .await?;
+            stderr(&mut stream).await?;
+            match wire::number(&mut stream).await? {
+                0 => Ok(None),
+                1 => Ok(Some(path_info(&mut stream, store_path.clone()).await?)),
+                found => Err(Error::Protocol {
+                    expected: "whether the path is valid",
+                    found: found.to_string(),
+                }),
+            }
         }
+        .await;
+        self.release(stream, result)
     }
 
     /// Writes the NAR of the path `path_info` describes into `sink`, held to its size and hash,
     /// and shuts `sink` down.
-    ///
-    /// The daemon sends the NAR whole, so a sink that fails leaves the rest read and discarded.
     ///
     /// # Errors
     ///
@@ -235,29 +253,32 @@ impl Daemon {
         path_info: &PathInfo,
         mut sink: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        self.send(Request::new(Op::NarFromPath as u64).bytes(path_info.store_path.to_string()))
-            .await?;
-        self.finish(&mut Log::new()).await?;
-        let mut nar = (&mut self.stream).take(path_info.nar_size);
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0; wire::FRAME];
-        let mut written = Ok(());
-        loop {
-            let len = nar.read(&mut buffer).await.map_err(Error::Daemon)?;
-            if len == 0 {
-                break;
+        let mut stream = self.hold()?;
+        let result = async {
+            Request::new(Op::NarFromPath as u64)
+                .bytes(path_info.store_path.to_string())
+                .write(&mut stream)
+                .await?;
+            stderr(&mut stream).await?;
+            let mut nar = (&mut stream).take(path_info.nar_size);
+            let mut hasher = Sha256::new();
+            let mut buffer = vec![0; wire::FRAME];
+            loop {
+                let len = nar.read(&mut buffer).await.map_err(Error::Daemon)?;
+                if len == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..len]);
+                sink.write_all(&buffer[..len]).await.map_err(Error::Sink)?;
             }
-            hasher.update(&buffer[..len]);
-            if written.is_ok() {
-                written = sink.write_all(&buffer[..len]).await;
+            if nar.limit() != 0 {
+                return Err(Error::Daemon(io::ErrorKind::UnexpectedEof.into()));
             }
+            Ok(NarHash::from(<[u8; 32]>::from(hasher.finalize())))
         }
-        if nar.limit() != 0 {
-            return Err(Error::Daemon(std::io::ErrorKind::UnexpectedEof.into()));
-        }
-        written.map_err(Error::Sink)?;
+        .await;
+        let found = self.release(stream, result)?;
         sink.shutdown().await.map_err(Error::Sink)?;
-        let found = NarHash::from(<[u8; 32]>::from(hasher.finalize()));
         if found != path_info.nar_hash {
             return Err(Error::NarHash {
                 store_path: path_info.store_path.clone(),
@@ -272,19 +293,25 @@ impl Daemon {
     /// holds to the size and hash `path_info` records. A path the store holds already stays as
     /// it is.
     ///
-    /// The path carries no signature: the daemon adds it for a client it trusts, as it trusts
-    /// the root user.
+    /// The path carries no signature, so the daemon adds it only for a client it trusts, as it
+    /// trusts the root user; a connection without that trust refuses before it reads `nar`.
     ///
     /// # Errors
     ///
-    /// [`Error::Source`] when `nar` fails to read, [`Error::Refused`] when the daemon refuses the
-    /// path, including a NAR other than the one `path_info` describes, and [`Error::Daemon`] and
+    /// [`Error::Trust`] when the daemon withholds its trust from this client, [`Error::Source`]
+    /// when `nar` fails to read, [`Error::Refused`] when the daemon refuses the path, including a
+    /// NAR other than the one `path_info` describes, and [`Error::Daemon`] and
     /// [`Error::Protocol`] when the daemon fails to answer.
     pub async fn add_to_store_nar(
         &mut self,
         path_info: &PathInfo,
         nar: impl AsyncRead + Unpin,
     ) -> Result<()> {
+        if !self.trusted {
+            return Err(Error::Trust {
+                store_path: path_info.store_path.clone(),
+            });
+        }
         // The path, no deriver, the NAR's hash, the references, a registration time the daemon
         // stamps, the NAR's size, no ultimate trust, signatures or content address, no repair, and
         // no signature check.
@@ -300,7 +327,23 @@ impl Daemon {
             .bytes("")
             .number(0)
             .number(1);
-        self.framed(request, nar).await
+        let mut stream = self.hold()?;
+        let result = framed(&mut stream, request, nar).await;
+        self.release(stream, result)
+    }
+
+    /// Keeps `store_path` from the garbage collector while the connection lasts, whether or not
+    /// the store holds it yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
+    /// answer.
+    pub async fn add_temp_root(&mut self, store_path: &StorePath) -> Result<()> {
+        let request = Request::new(Op::AddTempRoot as u64).bytes(store_path.to_string());
+        let mut stream = self.hold()?;
+        let result = acknowledged(&mut stream, request).await;
+        self.release(stream, result)
     }
 
     /// Adds `nar` to the store as the path `name`, addressed by the SHA-256 hash of the NAR, and
@@ -312,9 +355,14 @@ impl Daemon {
             .bytes(RECURSIVE_SHA256)
             .strings::<[&str; 0]>([])
             .number(0);
-        self.framed(request, nar).await?;
-        let store_path = wire::store_path(&mut self.stream).await?;
-        self.path_info(store_path).await
+        let mut stream = self.hold()?;
+        let result = async {
+            framed(&mut stream, request, nar).await?;
+            let store_path = wire::store_path(&mut stream).await?;
+            path_info(&mut stream, store_path).await
+        }
+        .await;
+        self.release(stream, result)
     }
 
     /// Builds the output `output` of the derivation `drv_path`.
@@ -324,148 +372,152 @@ impl Daemon {
         output: &str,
     ) -> Result<()> {
         // The output as the protocol names one, `<drv>!<output>`, built in the normal mode.
-        let derived_path = format!("{drv_path}!{output}");
-        self.send(
-            Request::new(Op::BuildPathsWithResults as u64)
-                .strings([&derived_path])
-                .number(0),
-        )
-        .await?;
-        self.finish(&mut Log::new()).await?;
-        let results = self.number().await?;
-        let mut failures = Vec::new();
-        for _ in 0..results {
-            let built = wire::string(&mut self.stream).await?;
-            let status = self.number().await?;
-            let status = Status::from_repr(status).ok_or_else(|| Error::Protocol {
-                expected: "a build's status",
-                found: status.to_string(),
-            })?;
-            let message = wire::string(&mut self.stream).await?;
-            // The times built, whether the output was nondeterministic, and the start and stop
-            // times.
-            for _ in 0..4 {
-                self.number().await?;
-            }
-            // The user and system CPU time, each when measured.
-            for _ in 0..2 {
-                if self.number().await? == 1 {
-                    self.number().await?;
+        let request = Request::new(Op::BuildPathsWithResults as u64)
+            .strings([format!("{drv_path}!{output}")])
+            .number(0);
+        let mut stream = self.hold()?;
+        let result = async {
+            request.write(&mut stream).await?;
+            stderr(&mut stream).await?;
+            let results = wire::number(&mut stream).await?;
+            let mut failures = Vec::new();
+            for _ in 0..results {
+                let built = wire::string(&mut stream).await?;
+                let status = wire::number(&mut stream).await?;
+                let status = Status::from_repr(status).ok_or_else(|| Error::Protocol {
+                    expected: "a build's status",
+                    found: status.to_string(),
+                })?;
+                let message = wire::string(&mut stream).await?;
+                // The times built, whether the output was nondeterministic, and the start and stop
+                // times.
+                for _ in 0..4 {
+                    wire::number(&mut stream).await?;
+                }
+                // The user and system CPU time, each when measured.
+                for _ in 0..2 {
+                    if wire::number(&mut stream).await? == 1 {
+                        wire::number(&mut stream).await?;
+                    }
+                }
+                // Each built output's realisation, by output.
+                let outputs = wire::number(&mut stream).await?;
+                for _ in 0..2 * outputs {
+                    wire::bytes(&mut stream).await?;
+                }
+                if !status.succeeded() {
+                    let status: &'static str = status.into();
+                    failures.push(format!("{built}: {status}: {message}"));
                 }
             }
-            // Each built output's realisation, by output.
-            let outputs = self.number().await?;
-            for _ in 0..2 * outputs {
-                wire::bytes(&mut self.stream).await?;
-            }
-            if !status.succeeded() {
-                let status: &'static str = status.into();
-                failures.push(format!("{built}: {status}: {message}"));
+            if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(Error::Refused {
+                    message: failures.join("\n"),
+                })
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Refused {
-                message: failures.join("\n"),
-            })
-        }
-    }
-
-    /// Keeps `store_path` from the garbage collector while the connection lasts.
-    pub(crate) async fn add_temp_root(&mut self, store_path: &StorePath) -> Result<()> {
-        self.send(Request::new(Op::AddTempRoot as u64).bytes(store_path.to_string()))
-            .await?;
-        self.finish(&mut Log::new()).await?;
-        self.number().await?;
-        Ok(())
+        .await;
+        self.release(stream, result)
     }
 
     /// Registers the link at `link`, an absolute path, as a garbage collector root while it points
     /// into the store.
     pub(crate) async fn add_indirect_root(&mut self, link: &Path) -> Result<()> {
-        self.send(
-            Request::new(Op::AddIndirectRoot as u64).bytes(link.as_os_str().as_encoded_bytes()),
-        )
-        .await?;
-        self.finish(&mut Log::new()).await?;
-        self.number().await?;
-        Ok(())
+        let request =
+            Request::new(Op::AddIndirectRoot as u64).bytes(link.as_os_str().as_encoded_bytes());
+        let mut stream = self.hold()?;
+        let result = acknowledged(&mut stream, request).await;
+        self.release(stream, result)
     }
 
-    /// Writes `request`.
-    async fn send(&mut self, request: Request) -> Result<()> {
-        request.write(&mut self.stream).await
+    /// Takes the connection for one operation.
+    fn hold(&mut self) -> Result<Stream> {
+        self.stream
+            .take()
+            .ok_or_else(|| Error::Daemon(io::ErrorKind::NotConnected.into()))
     }
 
-    /// Reads a number.
-    async fn number(&mut self) -> Result<u64> {
-        wire::number(&mut self.stream).await
-    }
-
-    /// Reads what the store records of `store_path`, after the path itself.
-    async fn path_info(&mut self, store_path: StorePath) -> Result<PathInfo> {
-        let stream = &mut self.stream;
-        wire::bytes(stream).await?;
-        let hash = wire::string(stream).await?;
-        let nar_hash = hex::decode(&hash)
-            .ok()
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .map(NarHash::from)
-            .ok_or(Error::Protocol {
-                expected: "a NAR hash in hexadecimal",
-                found: hash,
-            })?;
-        let references = wire::strings(stream)
-            .await?
-            .iter()
-            .map(|reference| reference.parse())
-            .collect::<Result<_>>()?;
-        wire::number(stream).await?;
-        let nar_size = wire::number(stream).await?;
-        wire::number(stream).await?;
-        wire::strings(stream).await?;
-        wire::bytes(stream).await?;
-        Ok(PathInfo {
-            store_path,
-            nar_hash,
-            nar_size,
-            references,
-        })
-    }
-
-    /// Writes `request`, then sends `source` framed while reading the frames the daemon sends
-    /// back, until the daemon reports the operation done.
-    async fn framed(&mut self, request: Request, source: impl AsyncRead + Unpin) -> Result<()> {
-        self.send(request).await?;
-        let mut log = Log::new();
-        let (mut reader, mut writer) = tokio::io::split(&mut self.stream);
-        let (sent, finished) = tokio::join!(
-            wire::frames(source, &mut writer),
-            stderr(&mut reader, &mut log)
-        );
-        sent?;
-        finished
-    }
-
-    /// Reads the frames the daemon sends while it works, until it reports the operation done.
-    async fn finish(&mut self, log: &mut Log) -> Result<()> {
-        stderr(&mut self.stream, log).await
+    /// Ends the operation that held `stream` with `result`: an operation that succeeded or that
+    /// the daemon refused returns the connection, and any other end closes it, as dropping the
+    /// operation does.
+    fn release<T>(&mut self, stream: Stream, result: Result<T>) -> Result<T> {
+        if matches!(result, Ok(_) | Err(Error::Refused { .. })) {
+            self.stream = Some(stream);
+        }
+        result
     }
 }
 
 impl fmt::Debug for Daemon {
-    /// Writes the daemon's version of nix.
+    /// Writes whether the daemon trusts this client.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Daemon")
-            .field("version", &self.version)
+            .field("trusted", &self.trusted)
             .finish_non_exhaustive()
     }
 }
 
-/// Reads the frames the daemon sends while it works onto `log`, until it reports the operation
-/// done, or refused.
-async fn stderr(reader: &mut (impl AsyncRead + Unpin), log: &mut Log) -> Result<()> {
+/// Writes `request`, reads the frames the daemon sends until it reports the operation done, and
+/// reads its acknowledgement, a number that carries nothing else.
+async fn acknowledged(stream: &mut Stream, request: Request) -> Result<()> {
+    request.write(stream).await?;
+    stderr(stream).await?;
+    wire::number(stream).await?;
+    Ok(())
+}
+
+/// Writes `request`, then sends `source` framed while reading the frames the daemon sends back,
+/// until the daemon reports the operation done.
+async fn framed(
+    stream: &mut Stream,
+    request: Request,
+    source: impl AsyncRead + Unpin,
+) -> Result<()> {
+    request.write(stream).await?;
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    tokio::try_join!(wire::frames(source, &mut writer), stderr(&mut reader))?;
+    Ok(())
+}
+
+/// Reads what the store records of `store_path`, after the path itself.
+async fn path_info(
+    reader: &mut (impl AsyncRead + Unpin),
+    store_path: StorePath,
+) -> Result<PathInfo> {
+    wire::bytes(reader).await?;
+    let hash = wire::string(reader).await?;
+    let nar_hash = hex::decode(&hash)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .map(NarHash::from)
+        .ok_or(Error::Protocol {
+            expected: "a NAR hash in hexadecimal",
+            found: hash,
+        })?;
+    let references = wire::strings(reader)
+        .await?
+        .iter()
+        .map(|reference| reference.parse())
+        .collect::<Result<_>>()?;
+    wire::number(reader).await?;
+    let nar_size = wire::number(reader).await?;
+    wire::number(reader).await?;
+    wire::strings(reader).await?;
+    wire::bytes(reader).await?;
+    Ok(PathInfo {
+        store_path,
+        nar_hash,
+        nar_size,
+        references,
+    })
+}
+
+/// Reads the frames the daemon sends while it works onto the operation's log, until it reports
+/// the operation done, or refused.
+async fn stderr(reader: &mut (impl AsyncRead + Unpin)) -> Result<()> {
+    let mut log = Log::new();
     loop {
         match wire::number(reader).await? {
             STDERR_LAST => return Ok(()),
@@ -547,4 +599,64 @@ async fn refusal(reader: &mut (impl AsyncRead + Unpin)) -> Result<Error> {
     Ok(Error::Refused {
         message: anstream::adapter::strip_str(&message).to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::DuplexStream;
+
+    use super::*;
+
+    /// Returns a connection to a daemon whose answers are `answers` after its handshake, and the
+    /// daemon's end, which holds the connection open.
+    async fn daemon(answers: Request) -> (Daemon, DuplexStream) {
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        Request::default()
+            .number(DAEMON_MAGIC)
+            .number(PROTOCOL)
+            .strings::<[&str; 0]>([])
+            .bytes("2.34.0")
+            .number(TRUSTED)
+            .number(STDERR_LAST)
+            .write(&mut server)
+            .await
+            .expect("the handshake's answers");
+        answers.write(&mut server).await.expect("the answers");
+        let daemon = Daemon::handshake(client).await.expect("the handshake");
+        (daemon, server)
+    }
+
+    /// Returns whether `result` is the refusal of a closed connection.
+    fn closed<T: fmt::Debug>(result: Result<T>) -> bool {
+        matches!(result, Err(Error::Daemon(error)) if error.kind() == io::ErrorKind::NotConnected)
+    }
+
+    // An operation the daemon answers outside the protocol, and one dropped before it ends, each
+    // close the connection, and every later operation fails as not connected.
+    #[tokio::test]
+    async fn broken_or_dropped_operation_closes_the_connection() {
+        let store_path: StorePath = "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello"
+            .parse()
+            .expect("a store path");
+
+        let (mut broken, _server) = daemon(Request::default().number(0x1234)).await;
+        let refusal = broken.query_path_info(&store_path).await;
+        assert!(
+            matches!(refusal, Err(Error::Protocol { .. })),
+            "{refusal:?}"
+        );
+        assert!(closed(broken.query_path_info(&store_path).await));
+        assert!(closed(broken.add_temp_root(&store_path).await));
+
+        let (mut dropped, _server) = daemon(Request::default()).await;
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            dropped.query_path_info(&store_path),
+        )
+        .await
+        .expect_err("an operation the daemon never answers");
+        assert!(closed(dropped.query_path_info(&store_path).await));
+    }
 }
