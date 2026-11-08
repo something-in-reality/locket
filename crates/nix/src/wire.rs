@@ -29,12 +29,9 @@ impl Request {
         self
     }
 
-    /// Appends a string: its length, its bytes, and zeroes to the next multiple of eight.
+    /// Appends a string.
     pub(crate) fn bytes(mut self, bytes: impl AsRef<[u8]>) -> Self {
-        let bytes = bytes.as_ref();
-        self = self.number(bytes.len() as u64);
-        self.0.extend_from_slice(bytes);
-        self.0.resize(self.0.len().next_multiple_of(8), 0);
+        put_string(&mut self.0, bytes);
         self
     }
 
@@ -55,6 +52,15 @@ impl Request {
         writer.write_all(&self.0).await.map_err(Error::Daemon)?;
         writer.flush().await.map_err(Error::Daemon)
     }
+}
+
+/// Appends `bytes` to `buffer` as a string: its length, its bytes, and zeroes to the next multiple
+/// of eight. A NAR writes its strings the same way.
+pub(crate) fn put_string(buffer: &mut Vec<u8>, bytes: impl AsRef<[u8]>) {
+    let bytes = bytes.as_ref();
+    buffer.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    buffer.extend_from_slice(bytes);
+    buffer.resize(buffer.len().next_multiple_of(8), 0);
 }
 
 /// Reads a number.

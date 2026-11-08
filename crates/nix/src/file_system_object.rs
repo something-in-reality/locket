@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
+use crate::wire::put_string;
+
 /// The string a NAR opens with.
 const MAGIC: &str = "nix-archive-1";
 
@@ -50,58 +52,50 @@ impl FileSystemObject {
     /// Returns the object's NAR: the archive nix hashes and adds it from.
     pub(crate) fn to_nar(&self) -> Vec<u8> {
         let mut nar = Vec::new();
-        string(&mut nar, MAGIC);
+        put_string(&mut nar, MAGIC);
         self.write(&mut nar);
         nar
     }
 
     /// Appends the object to `nar`.
     fn write(&self, nar: &mut Vec<u8>) {
-        string(nar, "(");
+        put_string(nar, "(");
         match self {
             FileSystemObject::Regular {
                 executable,
                 contents,
             } => {
-                string(nar, "type");
-                string(nar, "regular");
+                put_string(nar, "type");
+                put_string(nar, "regular");
                 if *executable {
-                    string(nar, "executable");
-                    string(nar, "");
+                    put_string(nar, "executable");
+                    put_string(nar, "");
                 }
-                string(nar, "contents");
-                string(nar, contents);
+                put_string(nar, "contents");
+                put_string(nar, contents);
             }
             FileSystemObject::Symlink { target } => {
-                string(nar, "type");
-                string(nar, "symlink");
-                string(nar, "target");
-                string(nar, target.as_os_str().as_bytes());
+                put_string(nar, "type");
+                put_string(nar, "symlink");
+                put_string(nar, "target");
+                put_string(nar, target.as_os_str().as_bytes());
             }
             FileSystemObject::Directory(entries) => {
-                string(nar, "type");
-                string(nar, "directory");
+                put_string(nar, "type");
+                put_string(nar, "directory");
                 for (name, entry) in entries {
-                    string(nar, "entry");
-                    string(nar, "(");
-                    string(nar, "name");
-                    string(nar, name.as_bytes());
-                    string(nar, "node");
+                    put_string(nar, "entry");
+                    put_string(nar, "(");
+                    put_string(nar, "name");
+                    put_string(nar, name.as_bytes());
+                    put_string(nar, "node");
                     entry.write(nar);
-                    string(nar, ")");
+                    put_string(nar, ")");
                 }
             }
         }
-        string(nar, ")");
+        put_string(nar, ")");
     }
-}
-
-/// Appends a NAR string: its length, its bytes, and zeroes to the next multiple of eight.
-fn string(nar: &mut Vec<u8>, bytes: impl AsRef<[u8]>) {
-    let bytes = bytes.as_ref();
-    nar.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    nar.extend_from_slice(bytes);
-    nar.resize(nar.len().next_multiple_of(8), 0);
 }
 
 #[cfg(test)]
