@@ -180,19 +180,6 @@ impl fmt::Display for Lock {
     }
 }
 
-/// Holds the cluster id `locked` records to `derived`, the id a root derives for the cluster.
-///
-/// # Errors
-///
-/// [`Error::Root`] when the two differ: the cluster was locked under another root.
-pub(crate) fn check_root(locked: Id<Cluster>, derived: Id<Cluster>) -> Result<()> {
-    if locked == derived {
-        Ok(())
-    } else {
-        Err(Error::Root { locked, derived })
-    }
-}
-
 impl Nixpkgs {
     /// Resolves `branch` of nixpkgs on GitHub to its newest revision and that tree's NAR hash, with
     /// one `nix flake prefetch`. The branch is the one a [`Manifest`](crate::Manifest) declares.

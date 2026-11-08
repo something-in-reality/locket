@@ -16,7 +16,7 @@ use crate::intake::Intake;
 use crate::manifest::{Document, Manifest};
 use crate::placement::{self, SealedCopy};
 use crate::remote::{Remote, Repositories};
-use crate::resolution::{self, LOCK, Lock, Nixpkgs};
+use crate::resolution::{LOCK, Lock, Nixpkgs};
 use crate::role::{Builder, Inputs, Role, Topology};
 use crate::tree::Selections;
 
@@ -195,7 +195,13 @@ impl Declaration {
     /// [`Error::Root`] when `root` is other than the root the cluster was locked under, and
     /// [`Error::Declared`] when the cluster declares no log.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
-        resolution::check_root(self.id, root.child(&self.name).id())?;
+        let derived = root.child(&self.name).id();
+        if derived != self.id {
+            return Err(Error::Root {
+                locked: self.id,
+                derived,
+            });
+        }
         let Topology { log, object, .. } = self.topology();
         let log = log.ok_or_else(|| {
             Error::declared(format!(
@@ -288,8 +294,13 @@ impl Manifest {
             )));
         }
         let cluster = root.child(&self.name);
-        if let Some(locked) = Lock::read(&self.dir)? {
-            resolution::check_root(locked.cluster, cluster.id())?;
+        if let Some(locked) = Lock::read(&self.dir)?
+            && locked.cluster != cluster.id()
+        {
+            return Err(Error::Root {
+                locked: locked.cluster,
+                derived: cluster.id(),
+            });
         }
         let seeds: BTreeMap<&Name, Seed<identity::Host>> = self
             .document
