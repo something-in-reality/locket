@@ -14,7 +14,6 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{HashAlg, PrivateKey, SshSig};
 use zeroize::Zeroizing;
 
-use crate::encoding::Format;
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Level, Parent, Root};
@@ -86,8 +85,7 @@ impl<L: Level> Seed<L> {
         &self.bytes
     }
 
-    /// Returns this seed's ed25519 endpoint key, which its endpoint binds with. Its persisted form
-    /// is a [`Format`], as a service receives its key.
+    /// Returns this seed's ed25519 endpoint key, which its endpoint binds with.
     ///
     /// # Examples
     ///
@@ -412,12 +410,6 @@ impl From<&Seed<Root>> for PrivateKey {
     }
 }
 
-/// An endpoint key as its format writes it: the ed25519 secret key's 32 bytes, as the daemon hands
-/// each service its own key.
-impl Format for SecretKey {
-    const NAME: &'static str = "an endpoint key";
-}
-
 impl<L: Level> fmt::Debug for Seed<L> {
     /// Writes the level and elides the bytes: `Seed<Host> { .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -453,7 +445,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{self, ROOT};
-    use crate::level::{Cluster, Host};
+    use crate::level::Cluster;
 
     // Whether verification refused with a signature error.
     fn refused(verified: &Result<()>) -> bool {
@@ -480,12 +472,11 @@ H/nWMZKnZ4HDkcesTOXgg=
     }
 
     // The vector is computed with independent BLAKE3 and Ed25519 implementations (Python's
-    // `blake3` and `cryptography`). It pins the three level contexts and the endpoint key context.
+    // `blake3` and `cryptography`). It pins the two level contexts and the endpoint key context.
     #[test]
     fn derivation_matches_the_known_answer() {
         let cluster = fixture::known_root().child(&name("dev"));
         let host = cluster.child(&name("dev-3"));
-        let service = host.child(&name("log"));
         assert_eq!(
             cluster.id().to_string(),
             "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
@@ -493,10 +484,6 @@ H/nWMZKnZ4HDkcesTOXgg=
         assert_eq!(
             host.id().to_string(),
             "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-        );
-        assert_eq!(
-            service.id().to_string(),
-            "440ddc9ff711b128ab68d1d07bdc066e1321c94520b9f0312b0adee649982243"
         );
     }
 
@@ -524,19 +511,6 @@ H/nWMZKnZ4HDkcesTOXgg=
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONjo9ksKHszv84qFVtHmqLhBGX0KeZXSkcZSOzlYwNn"
         );
         assert_eq!(PrivateKey::from(&root).public_key(), &public);
-    }
-
-    // An endpoint key's bytes are the version, then the 32 bytes as postcard writes bytes: their
-    // length, then the bytes. They read back to the same key.
-    #[test]
-    fn endpoint_key_encodes_as_its_secret_bytes() {
-        let key = fixture::known_root().child(&name("dev")).endpoint_key();
-        let bytes = Zeroizing::new(key.encode());
-        assert_eq!(bytes.len(), 2 + 32);
-        assert_eq!(&bytes[..2], [0, 32]);
-        assert_eq!(&bytes[2..], &key.to_bytes());
-        let read = SecretKey::decode(&bytes).expect("the key decodes");
-        assert_eq!(read.public(), key.public());
     }
 
     #[test]
@@ -596,15 +570,12 @@ H/nWMZKnZ4HDkcesTOXgg=
     fn debug_names_the_level_alone() {
         let root = fixture::known_root();
         assert_eq!(format!("{root:?}"), "Seed<Root> { .. }");
-        let service = root
-            .child(&name("dev"))
-            .child(&name("dev-3"))
-            .child(&name("log"));
-        assert_eq!(format!("{service:?}"), "Seed<Service> { .. }");
+        let host = root.child(&name("dev")).child(&name("dev-3"));
+        assert_eq!(format!("{host:?}"), "Seed<Host> { .. }");
     }
 
     proptest! {
-        // Siblings, cousins, one name at three depths, and the root each have their own endpoint.
+        // Siblings, cousins, one name at two depths, and the root each have their own endpoint.
         #[test]
         fn derivation_separates_paths(
             root in any::<[u8; 32]>(),
@@ -614,14 +585,13 @@ H/nWMZKnZ4HDkcesTOXgg=
             prop_assume!(a != b);
             let root = fixture::seed::<Root>(root);
             let (cluster_a, cluster_b) = (root.child(&a), root.child(&b));
-            let ids: [EndpointId; 7] = [
+            let ids: [EndpointId; 6] = [
                 root.id().into(),
                 cluster_a.id().into(),
                 cluster_b.id().into(),
                 cluster_a.child(&a).id().into(),
                 cluster_a.child(&b).id().into(),
                 cluster_b.child(&a).id().into(),
-                cluster_a.child(&a).child(&a).id().into(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
@@ -703,10 +673,9 @@ H/nWMZKnZ4HDkcesTOXgg=
         // context is the only input that differs.
         #[test]
         fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
-            let ids: [EndpointId; 3] = [
+            let ids: [EndpointId; 2] = [
                 fixture::seed::<Root>(parent).child(&name).id().into(),
                 fixture::seed::<Cluster>(parent).child(&name).id().into(),
-                fixture::seed::<Host>(parent).child(&name).id().into(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
