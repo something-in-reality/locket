@@ -71,20 +71,6 @@ impl TryFrom<String> for RootName {
     }
 }
 
-impl std::str::FromStr for RootName {
-    type Err = Error;
-
-    fn from_str(text: &str) -> Result<Self> {
-        RootName::try_from(text.to_owned())
-    }
-}
-
-impl fmt::Display for RootName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
-}
-
 /// A placement tree, at any depth of a selection: `home/` places below each carrying user's home,
 /// `root/` at the filesystem root. Each is spelled as its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
@@ -425,10 +411,6 @@ mod tests {
         std::fs::write(path, body).expect("a file");
     }
 
-    fn select(repository: &Path, root: Root, name: &str) -> Result<Selection> {
-        selection(repository, root, name)
-    }
-
     #[test]
     fn group_imports_its_fragments_and_a_leaf_names_itself() {
         let repository = tempfile::tempdir().expect("a directory");
@@ -436,7 +418,7 @@ mod tests {
         write(repository.path(), "features/shell/zsh/default.nix", "{ }\n");
         write(repository.path(), "features/shell/eza.nix", "\n");
         write(repository.path(), "features/shell/zsh/home/.zshrc", "z\n");
-        let shell = select(repository.path(), Root::Features, "shell").expect("the selection");
+        let shell = selection(repository.path(), Root::Features, "shell").expect("the selection");
         assert_eq!(
             shell.modules,
             ["features/shell/tmux.nix", "features/shell/zsh"]
@@ -467,7 +449,7 @@ mod tests {
             "settings/base/root/etc/.secret",
             "plain\n",
         );
-        let base = select(repository.path(), Root::Settings, "base").expect("the selection");
+        let base = selection(repository.path(), Root::Settings, "base").expect("the selection");
         let placed: Vec<_> = base
             .files
             .iter()
@@ -508,7 +490,7 @@ mod tests {
         write(repository.path(), "features/dev/default.nix", "{ }\n");
         let at = repository.path().join("features/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let refusal = select(repository.path(), Root::Features, "dev").expect_err("a link");
+        let refusal = selection(repository.path(), Root::Features, "dev").expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
             "{refusal}"
@@ -518,7 +500,7 @@ mod tests {
     #[test]
     fn absent_selection_names_its_root() {
         let repository = tempfile::tempdir().expect("a directory");
-        let refusal = select(repository.path(), Root::Features, "ghost").expect_err("absent");
+        let refusal = selection(repository.path(), Root::Features, "ghost").expect_err("absent");
         assert!(
             refusal
                 .to_string()
