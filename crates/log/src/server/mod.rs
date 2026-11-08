@@ -31,7 +31,7 @@ const QUEUE: usize = 64;
 ///
 /// # Examples
 ///
-/// `belmont-log`, serving the log on its endpoint until its store stops writing:
+/// The log's host, serving the log on its endpoint until its store stops writing:
 ///
 /// ```no_run
 /// use iroh::Endpoint;
@@ -40,7 +40,7 @@ const QUEUE: usize = 64;
 /// use log::server::Server;
 ///
 /// # async fn serve(endpoint: Endpoint, access: Access) -> log::Result<()> {
-/// let server = Server::open("/var/lib/belmont-log", access)?;
+/// let server = Server::open("/var/lib/belmont/log", access)?;
 /// let router = Router::builder(endpoint).accept(log::ALPN, server.clone()).spawn();
 /// server.closed().await;
 /// router.shutdown().await.ok();

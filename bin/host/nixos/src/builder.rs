@@ -3,8 +3,8 @@
 //!
 //! The loop is level-triggered: each change to the `Deploy` fold and each poll of infra's head
 //! runs a pass over both, and a pass whose head and fold match the last one that completed
-//! decides nothing new and is skipped. A head the root did not sign, or that leaves the newest
-//! deployed commit behind, completes a pass that builds nothing, until the head moves.
+//! decides nothing new and is skipped. A head `verify` refuses completes a pass that builds
+//! nothing, until the head moves.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
