@@ -62,7 +62,9 @@ pub struct Input {
 }
 
 impl Input {
-    /// Returns the input of `host`, a host of `declaration`.
+    /// Returns the input of `host`, a host of `declaration`: the generic system's input on the
+    /// host's platform, with the host's name, what its selections compose, the cluster's topology,
+    /// and on the builder's host the builder's inputs.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
         let builder = match host.roles().get(&Role::Builder) {
             Some(Inputs::Builder(builder)) => Some(builder.as_ref().clone()),
@@ -70,15 +72,13 @@ impl Input {
         };
         Input {
             name: Some(host.name().clone()),
-            platform: host.platform(),
-            nixpkgs: FlakeRef::from(declaration.nixpkgs()),
-            state_version: declaration.state_version().to_owned(),
             modules: host.modules().to_vec(),
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
             topology: declaration.topology(),
             builder,
+            ..Input::generic(declaration, host.platform())
         }
     }
 
