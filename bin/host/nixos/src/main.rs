@@ -138,9 +138,6 @@ async fn main() -> Result<()> {
         },
     };
     router.shutdown().await.context("stopping the router")?;
-    if let Some(store) = store {
-        store.shutdown().await?;
-    }
     result
 }
 

@@ -4383,6 +4383,7 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
+ "irpc",
  "nix 0.33.0",
  "object",
  "rustix",

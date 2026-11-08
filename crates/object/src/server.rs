@@ -40,7 +40,8 @@ const SEQUENCE: u64 = 32 << 20;
 /// [`Store::add`] adds a system's closure from nix's store, [`Store::keep`] holds exactly the
 /// closures it is given under tags, [`Store::fetch`] fetches a closure the store lacks from the
 /// closure's other holders, and iroh-blobs collects every blob no tag holds, hourly. As a
-/// protocol handler the store serves what it holds and refuses every write into it.
+/// protocol handler the store serves what it holds and refuses every write into it, and the
+/// router's shutdown writes what it holds in memory to disk and closes it.
 ///
 /// # Examples
 ///
@@ -67,7 +68,6 @@ const SEQUENCE: u64 = 32 << 20;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Store {
-    blobs: FsStore,
     protocol: BlobsProtocol,
     dir: PathBuf,
 }
@@ -88,10 +88,8 @@ impl Store {
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        let protocol = BlobsProtocol::new(&blobs, None);
         Ok(Store {
-            blobs,
-            protocol,
+            protocol: BlobsProtocol::new(&blobs, None),
             dir,
         })
     }
@@ -109,11 +107,16 @@ impl Store {
     /// store fails to take a blob.
     pub async fn add(&self, system: &System, daemon: &mut Daemon) -> Result<TempTag> {
         let metadata = Metadata(system.store_path().closure(daemon).await?);
-        let mut held = vec![self.blobs.add_bytes(metadata.encode()).temp_tag().await?];
+        let mut held = vec![
+            self.protocol
+                .add_bytes(metadata.encode())
+                .temp_tag()
+                .await?,
+        ];
         for path_info in &metadata.0 {
             let (nar, sink) = tokio::io::simplex(PIPE);
             let add = async {
-                self.blobs
+                self.protocol
                     .add_stream(ReaderStream::new(nar))
                     .await
                     .temp_tag()
@@ -128,7 +131,11 @@ impl Store {
             data: sequence.into_inner(),
             format: BlobFormat::HashSeq,
         };
-        Ok(self.blobs.add_bytes_with_opts(options).temp_tag().await?)
+        Ok(self
+            .protocol
+            .add_bytes_with_opts(options)
+            .temp_tag()
+            .await?)
     }
 
     /// Holds exactly `closures` under tags, each named by its hash: tags the closures it lacks
@@ -142,9 +149,9 @@ impl Store {
             .iter()
             .map(|closure| (closure.to_string(), *closure))
             .collect();
-        let tags = self.blobs.tags();
+        let tags = self.protocol.tags();
         let mut held = BTreeSet::new();
-        let mut listed = tags.list().await.map_err(iroh_blobs::api::Error::from)?;
+        let mut listed = tags.list().await?;
         while let Some(tag) = listed.next().await {
             let name = String::from_utf8_lossy(tag?.name.as_ref()).into_owned();
             if wanted.contains_key(&name) {
@@ -170,9 +177,9 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`Error::Full`] when the disk lacks room, [`Error::Connect`] and [`Error::Fetch`] when no
-    /// provider serves the closure, the last provider's refusal, and [`Error::Store`] when the
-    /// store fails.
+    /// [`Error::Full`] when the disk lacks room, [`Error::NoProvider`] when `providers` is empty,
+    /// [`Error::Connect`] and [`Error::Fetch`] when no provider serves the closure, the last
+    /// provider's refusal, and [`Error::Store`] when the store fails.
     pub async fn fetch(
         &self,
         closure: Closure,
@@ -180,27 +187,19 @@ impl Store {
         providers: impl IntoIterator<Item = EndpointId>,
     ) -> Result<()> {
         let content = HashAndFormat::hash_seq(closure.into());
-        let _held = self
-            .blobs
-            .tags()
-            .temp_tag(content)
-            .await
-            .map_err(iroh_blobs::api::Error::from)?;
+        let _held = self.protocol.tags().temp_tag(content).await?;
         if self.local(content).await?.is_complete() {
             return Ok(());
         }
-        let mut refusal = Error::Layout {
-            closure,
-            found: "no holder to fetch it from".to_owned(),
-        };
+        let mut refusal = None;
         for provider in providers {
             match self.fetch_from(closure, endpoint, provider).await {
                 Ok(()) => return Ok(()),
                 Err(error @ Error::Full { .. }) => return Err(error),
-                Err(error) => refusal = error,
+                Err(error) => refusal = Some(error),
             }
         }
-        Err(refusal)
+        Err(refusal.unwrap_or(Error::NoProvider { closure }))
     }
 
     /// Fetches `closure` from `provider`, once the disk holds room for the bytes the store lacks.
@@ -210,18 +209,14 @@ impl Store {
         endpoint: &Endpoint,
         provider: EndpointId,
     ) -> Result<()> {
-        let connection: Connection =
-            endpoint
-                .connect(provider, ALPN)
-                .await
-                .map_err(|source| Error::Connect {
-                    provider,
-                    source: Box::new(source),
-                })?;
+        let connection = endpoint
+            .connect(provider, ALPN)
+            .await
+            .map_err(|source| Error::Connect { provider, source })?;
         let fetch = |source| Error::Fetch {
             closure,
             provider,
-            source: Box::new(source),
+            source,
         };
         let (sequence, sizes) =
             get_hash_seq_and_sizes(&connection, &closure.into(), SEQUENCE, None)
@@ -239,7 +234,7 @@ impl Store {
                 available,
             });
         }
-        self.blobs
+        self.protocol
             .remote()
             .fetch(connection, content)
             .complete()
@@ -250,7 +245,7 @@ impl Store {
 
     /// Returns what the store holds of `content`.
     async fn local(&self, content: HashAndFormat) -> Result<LocalInfo> {
-        self.blobs
+        self.protocol
             .remote()
             .local(content)
             .await
@@ -265,19 +260,6 @@ impl Store {
         })?;
         Ok(disk.f_bavail.saturating_mul(disk.f_frsize))
     }
-
-    /// Writes what the store holds in memory to disk, and closes it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Store`] when the store fails to answer.
-    pub async fn shutdown(&self) -> Result<()> {
-        self.blobs
-            .shutdown()
-            .await
-            .map_err(iroh_blobs::api::Error::from)?;
-        Ok(())
-    }
 }
 
 impl ProtocolHandler for Store {
@@ -286,7 +268,7 @@ impl ProtocolHandler for Store {
         self.protocol.accept(connection).await
     }
 
-    /// Ends the protocol's work.
+    /// Writes what the store holds in memory to disk, and closes it.
     async fn shutdown(&self) {
         self.protocol.shutdown().await;
     }

@@ -74,18 +74,14 @@ impl Closure {
         provider: EndpointId,
         daemon: &mut Daemon,
     ) -> Result<()> {
-        let connection =
-            endpoint
-                .connect(provider, ALPN)
-                .await
-                .map_err(|source| Error::Connect {
-                    provider,
-                    source: Box::new(source),
-                })?;
+        let connection = endpoint
+            .connect(provider, ALPN)
+            .await
+            .map_err(|source| Error::Connect { provider, source })?;
         let fetch = |source| Error::Fetch {
             closure: *self,
             provider,
-            source: Box::new(source),
+            source,
         };
         let sequence = get_blob(connection.clone(), self.0).await.map_err(fetch)?;
         let mut hashes = HashSeq::try_from(sequence)

@@ -19,6 +19,8 @@ futures-util.workspace = true
 identity.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
+# The error iroh-blobs' tag requests answer with.
+irpc.workspace = true
 # The store a closure is read from and installed into, through its daemon.
 nix.workspace = true
 rustix = { workspace = true, optional = true }
