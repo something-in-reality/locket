@@ -116,6 +116,24 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Connection for T {}
 /// A connection, buffered both ways.
 type Stream = BufStream<Box<dyn Connection>>;
 
+/// Runs `$body` as one operation over the connection `$daemon` holds, bound to `$stream`. An
+/// operation that succeeds or that the daemon refuses returns the connection; any other end,
+/// dropping the operation among them, closes it, and an operation on a closed connection fails
+/// with [`Error::Daemon`].
+macro_rules! operation {
+    ($daemon:expr, |$stream:ident| $body:expr) => {{
+        let mut $stream = $daemon
+            .stream
+            .take()
+            .ok_or_else(|| Error::Daemon(io::ErrorKind::NotConnected.into()))?;
+        let result: Result<_> = async { $body }.await;
+        if matches!(result, Ok(_) | Err(Error::Refused { .. })) {
+            $daemon.stream = Some($stream);
+        }
+        result
+    }};
+}
+
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
 /// [`Daemon::connect`] dials the daemon's socket, and [`Daemon::handshake`] speaks the protocol
@@ -147,8 +165,8 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Connects to the daemon at its socket, `/nix/var/nix/daemon-socket/socket`, and shakes
-    /// hands.
+    /// Connects to the daemon at its socket, `/nix/var/nix/daemon-socket/socket`, and performs the
+    /// handshake.
     ///
     /// # Errors
     ///
@@ -159,7 +177,7 @@ impl Daemon {
         Daemon::handshake(stream).await
     }
 
-    /// Shakes hands with a daemon over `stream`: both sides' greetings and versions, the
+    /// Performs the handshake with a daemon over `stream`: both sides' greetings and versions, the
     /// daemon's version of nix and whether it trusts this client, and the frames it sends before
     /// its first operation.
     ///
@@ -191,7 +209,7 @@ impl Daemon {
                 found: format!("{}.{}", protocol >> 8, protocol & 0xff),
             });
         }
-        // This client asks for no protocol features, and reads the daemon's.
+        // The client's protocol features, an empty list, then the daemon's.
         Request::default()
             .strings::<[&str; 0]>([])
             .write(&mut stream)
@@ -220,8 +238,7 @@ impl Daemon {
     /// [`Error::Daemon`], [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to
     /// answer.
     pub async fn query_path_info(&mut self, store_path: &StorePath) -> Result<Option<PathInfo>> {
-        let mut stream = self.hold()?;
-        let result = async {
+        operation!(self, |stream| {
             Request::new(Op::QueryPathInfo as u64)
                 .bytes(store_path.to_string())
                 .write(&mut stream)
@@ -235,9 +252,7 @@ impl Daemon {
                     found: found.to_string(),
                 }),
             }
-        }
-        .await;
-        self.release(stream, result)
+        })
     }
 
     /// Writes the NAR of the path `path_info` describes into `sink`, held to its size and hash,
@@ -253,8 +268,7 @@ impl Daemon {
         path_info: &PathInfo,
         mut sink: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        let mut stream = self.hold()?;
-        let result = async {
+        let found = operation!(self, |stream| {
             Request::new(Op::NarFromPath as u64)
                 .bytes(path_info.store_path.to_string())
                 .write(&mut stream)
@@ -275,9 +289,7 @@ impl Daemon {
                 return Err(Error::Daemon(io::ErrorKind::UnexpectedEof.into()));
             }
             Ok(NarHash::from(<[u8; 32]>::from(hasher.finalize())))
-        }
-        .await;
-        let found = self.release(stream, result)?;
+        })?;
         sink.shutdown().await.map_err(Error::Sink)?;
         if found != path_info.nar_hash {
             return Err(Error::NarHash {
@@ -313,24 +325,19 @@ impl Daemon {
                 store_path: path_info.store_path.clone(),
             });
         }
-        // The path, no deriver, the NAR's hash, the references, a registration time the daemon
-        // stamps, the NAR's size, no ultimate trust, signatures or content address, no repair, and
-        // no signature check.
         let request = Request::new(Op::AddToStoreNar as u64)
-            .bytes(path_info.store_path.to_string())
-            .bytes("")
-            .bytes(hex::encode(path_info.nar_hash.as_bytes()))
-            .strings(path_info.references.iter().map(ToString::to_string))
-            .number(0)
-            .number(path_info.nar_size)
-            .number(0)
-            .strings::<[&str; 0]>([])
-            .bytes("")
-            .number(0)
-            .number(1);
-        let mut stream = self.hold()?;
-        let result = framed(&mut stream, request, nar).await;
-        self.release(stream, result)
+            .bytes(path_info.store_path.to_string()) // path
+            .bytes("") // deriver
+            .bytes(hex::encode(path_info.nar_hash.as_bytes())) // narHash
+            .strings(path_info.references.iter().map(ToString::to_string)) // references
+            .number(0) // registrationTime, which the daemon stamps
+            .number(path_info.nar_size) // narSize
+            .number(0) // ultimate
+            .strings::<[&str; 0]>([]) // sigs
+            .bytes("") // ca
+            .number(0) // repair
+            .number(1); // dontCheckSigs
+        operation!(self, |stream| framed(&mut stream, request, nar).await)
     }
 
     /// Keeps `store_path`, held in the store or yet to be added, from the garbage collector while
@@ -342,28 +349,22 @@ impl Daemon {
     /// answer.
     pub async fn add_temp_root(&mut self, store_path: &StorePath) -> Result<()> {
         let request = Request::new(Op::AddTempRoot as u64).bytes(store_path.to_string());
-        let mut stream = self.hold()?;
-        let result = acknowledged(&mut stream, request).await;
-        self.release(stream, result)
+        operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 
     /// Adds `nar` to the store as the path `name`, addressed by the SHA-256 hash of the NAR, and
     /// returns what the store records of it.
     pub(crate) async fn add_to_store(&mut self, name: &str, nar: &[u8]) -> Result<PathInfo> {
-        // The name, the content addressing, no references, and no repair.
         let request = Request::new(Op::AddToStore as u64)
-            .bytes(name)
-            .bytes(RECURSIVE_SHA256)
-            .strings::<[&str; 0]>([])
-            .number(0);
-        let mut stream = self.hold()?;
-        let result = async {
+            .bytes(name) // name
+            .bytes(RECURSIVE_SHA256) // camStr
+            .strings::<[&str; 0]>([]) // refs
+            .number(0); // repair
+        operation!(self, |stream| {
             framed(&mut stream, request, nar).await?;
             let store_path = wire::store_path(&mut stream).await?;
             path_info(&mut stream, store_path).await
-        }
-        .await;
-        self.release(stream, result)
+        })
     }
 
     /// Builds the output `output` of the derivation `drv_path`.
@@ -376,8 +377,7 @@ impl Daemon {
         let request = Request::new(Op::BuildPathsWithResults as u64)
             .strings([format!("{drv_path}!{output}")])
             .number(0);
-        let mut stream = self.hold()?;
-        let result = async {
+        operation!(self, |stream| {
             request.write(&mut stream).await?;
             stderr(&mut stream).await?;
             let results = wire::number(&mut stream).await?;
@@ -418,9 +418,7 @@ impl Daemon {
                     message: failures.join("\n"),
                 })
             }
-        }
-        .await;
-        self.release(stream, result)
+        })
     }
 
     /// Registers the link at `link`, an absolute path, as a garbage collector root while it points
@@ -428,26 +426,7 @@ impl Daemon {
     pub(crate) async fn add_indirect_root(&mut self, link: &Path) -> Result<()> {
         let request =
             Request::new(Op::AddIndirectRoot as u64).bytes(link.as_os_str().as_encoded_bytes());
-        let mut stream = self.hold()?;
-        let result = acknowledged(&mut stream, request).await;
-        self.release(stream, result)
-    }
-
-    /// Takes the connection for one operation.
-    fn hold(&mut self) -> Result<Stream> {
-        self.stream
-            .take()
-            .ok_or_else(|| Error::Daemon(io::ErrorKind::NotConnected.into()))
-    }
-
-    /// Ends the operation that held `stream` with `result`: an operation that succeeded or that
-    /// the daemon refused returns the connection, and any other end closes it, as dropping the
-    /// operation does.
-    fn release<T>(&mut self, stream: Stream, result: Result<T>) -> Result<T> {
-        if matches!(result, Ok(_) | Err(Error::Refused { .. })) {
-            self.stream = Some(stream);
-        }
-        result
+        operation!(self, |stream| acknowledged(&mut stream, request).await)
     }
 }
 

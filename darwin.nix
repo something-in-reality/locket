@@ -1,12 +1,10 @@
 # The operator's declared linux builder: a nix-darwin module for the one
-# machine outside the cluster. It has no lock to read, so it takes sane
-# defaults instead of required options. The defaults serve any apple-silicon
-# operator machine, and `systems` defaults to every linux system the manifest
-# grammar can express (`lock`'s Architecture), which is "every cluster system"
-# for any cluster a lock could name.
+# machine outside the cluster. Its options default to values that serve any
+# apple-silicon operator machine, and `systems` defaults to every linux system
+# the manifest grammar expresses (`lock`'s Architecture), so the builder
+# serves every cluster a lock names.
 #
-# Activation is a manual step, and landing this file changes nothing. To
-# activate:
+# The operator activates it:
 #
 #   1. add belmont as an input to the darwin flake (~/.config/nix):
 #        inputs.belmont.url = "git+file:///Users/dyl/code/belmont";
@@ -28,9 +26,6 @@
 }:
 {
   options.belmont.builder = {
-    # `vcpus`, not `cores`: on a cluster builder host `belmont.builder.cores`
-    # is nix's per-derivation cores; this is the VM's whole allotment, a
-    # different thing deserving a different name.
     vcpus = lib.mkOption {
       type = lib.types.ints.unsigned;
       # Six parallelise a rustc build while the smallest current operator
@@ -40,9 +35,9 @@
     };
     memory = lib.mkOption {
       type = lib.types.ints.unsigned;
-      # Linking the daemon under rustc peaks in the low GiB; 8 holds a
-      # build plus nix's own overhead without swapping a 16 GiB host. The
-      # VM runs resident, so this is committed while it is up.
+      # Linking a belmont binary under rustc peaks in the low GiB; 8 holds a
+      # build and nix's own overhead within a 16 GiB host's memory. The VM
+      # runs resident, so this is committed while it is up.
       default = 8;
       description = "GiB of memory the builder VM holds.";
     };
@@ -71,8 +66,7 @@
       nix.linux-builder = {
         enable = true;
         systems = cfg.systems;
-        # Two derivations overlap fetch and compile without thrashing the
-        # cores between them.
+        # Two derivations overlap one's fetch with the other's compile.
         maxJobs = 2;
         config = {
           virtualisation.cores = cfg.vcpus;
@@ -82,10 +76,9 @@
             # fast; the image is sparse, so the ceiling is free until used.
             diskSize = 120 * 1024;
           };
-          # Emulation is first class: the VM serves every declared system,
-          # the foreign ones through binfmt: the same derivations a native
-          # builder would produce, which is what keeps one closure per intent
-          # cluster-wide.
+          # The VM serves every declared system, each foreign one through
+          # binfmt emulation, which runs the derivations a native builder
+          # runs, so store paths agree across builders.
           boot.binfmt.emulatedSystems = lib.filter (s: s != native) cfg.systems;
         };
       };

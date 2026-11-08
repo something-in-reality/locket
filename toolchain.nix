@@ -25,7 +25,7 @@ let
   inherit (config) hostPackages;
 
   # The workspace built from `pkgs`: crane over the toolchain, and one argument set feeding the
-  # dependency cache, the packages and the checks, so adding a build input never desyncs them.
+  # dependency cache, the packages and the checks, so a build input reaches all three.
   workspaceFor =
     pkgs:
     let
@@ -151,11 +151,10 @@ in
       };
 
       checks = {
-        # The whole suite, the cross-machine tests included: a scratch broker
-        # and paired iroh endpoints live on the sandbox's loopback. Nothing is
-        # `#[ignore]`d, and the sandbox carries every crate-declared binary
-        # and variable the dev shell does, so this check and a bare
-        # `cargo nextest run` in the dev shell are the same run.
+        # The whole suite, the cross-machine tests included: paired iroh endpoints live on the
+        # sandbox's loopback, and the sandbox carries every crate-declared binary and variable the
+        # dev shell does, so this check and a bare `cargo nextest run` in the dev shell are the
+        # same run.
         nextest = workspace.craneLib.cargoNextest (
           workspace.args
           // config.workspace.env

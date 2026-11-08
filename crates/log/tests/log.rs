@@ -1,7 +1,6 @@
 //! The log in process: a server on one iroh endpoint over fjall in a temporary directory, and its
 //! clients on others, every endpoint on loopback with relays disabled.
 
-use std::collections::BTreeMap;
 use std::pin::pin;
 
 use futures_util::{FutureExt as _, StreamExt as _};
@@ -60,10 +59,7 @@ async fn writer_appends_and_readers_follow() {
     let host = endpoint(key(1), &lookup).await;
     lookup.add_endpoint_info(host.addr());
     let id = host.id();
-    let access = Access(BTreeMap::from([(
-        Note::TOPIC.to_owned(),
-        [writer_id, id].into(),
-    )]));
+    let access = Access::from_iter([(Note::TOPIC, [writer_id, id])]);
     let server = Server::open(store.path(), access).expect("the store");
     let router = Router::builder(host)
         .accept(log::ALPN, server.clone())

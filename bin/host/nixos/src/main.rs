@@ -15,7 +15,6 @@ mod fold;
 #[cfg(test)]
 mod replay;
 
-use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
@@ -59,7 +58,9 @@ async fn main() -> Result<()> {
         .parse()
         .with_context(|| format!("reading {} as the host input", arguments.config.display()))?;
     let credential = Credential::from_boot().context("reading the host's credential")?;
-    let state = directory("STATE_DIRECTORY")?;
+    let state = env::var_os("STATE_DIRECTORY")
+        .map(PathBuf::from)
+        .context("expected $STATE_DIRECTORY, which systemd sets for the unit, found none")?;
     let topology = &input.topology;
     let roles = topology.roles(credential.seed().id());
 
@@ -72,13 +73,12 @@ async fn main() -> Result<()> {
     let mut router = Router::builder(endpoint.clone());
 
     let server = if roles.contains(&Role::Log) {
-        Some(Server::open(state.join("log"), access(topology))?)
+        let server = Server::open(state.join("log"), access(topology))?;
+        router = router.accept(log::ALPN, server.clone());
+        Some(server)
     } else {
         None
     };
-    if let Some(server) = &server {
-        router = router.accept(log::ALPN, server.clone());
-    }
     // The log's host is the topology's, or the credential's before the host's first closure names
     // one.
     let log = match &server {
@@ -90,13 +90,12 @@ async fn main() -> Result<()> {
     };
 
     let store = if roles.contains(&Role::Builder) || roles.contains(&Role::Object) {
-        Some(Store::open(state.join("blobs")).await?)
+        let store = Store::open(state.join("blobs")).await?;
+        router = router.accept(object::ALPN, store.clone());
+        Some(store)
     } else {
         None
     };
-    if let Some(store) = &store {
-        router = router.accept(object::ALPN, store.clone());
-    }
     let router = router.spawn();
     info!(id = %endpoint.id(), ?roles, "serving the host's roles");
 
@@ -142,17 +141,10 @@ async fn main() -> Result<()> {
 fn access(topology: &Topology) -> Access {
     let deploy = topology.builder.iter().copied().map(EndpointId::from);
     let status = topology.members.iter().copied().map(EndpointId::from);
-    Access(BTreeMap::from([
-        (Deploy::TOPIC.to_owned(), deploy.collect()),
-        (Status::TOPIC.to_owned(), status.collect()),
-    ]))
-}
-
-/// Returns the directory systemd names in `variable` for the unit.
-fn directory(variable: &str) -> Result<PathBuf> {
-    env::var_os(variable).map(PathBuf::from).with_context(|| {
-        format!("expected ${variable}, which systemd sets for the unit, found none")
-    })
+    Access::from_iter([
+        (Deploy::TOPIC, deploy.collect::<Vec<_>>()),
+        (Status::TOPIC, status.collect()),
+    ])
 }
 
 #[cfg(test)]
@@ -178,11 +170,12 @@ mod tests {
             builder: Some(server),
             members: BTreeSet::from([dev, server]),
         };
-        let access = access(&topology);
-        assert!(access.writes(server.into(), Deploy::TOPIC));
-        assert!(!access.writes(dev.into(), Deploy::TOPIC));
-        assert!(access.writes(dev.into(), Status::TOPIC));
-        assert!(access.writes(server.into(), Status::TOPIC));
-        assert_eq!(access.0.len(), 2);
+        assert_eq!(
+            access(&topology),
+            Access::from_iter([
+                (Deploy::TOPIC, vec![server.into()]),
+                (Status::TOPIC, vec![dev.into(), server.into()]),
+            ])
+        );
     }
 }

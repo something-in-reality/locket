@@ -129,7 +129,8 @@ impl TryFrom<Vec<Name>> for Hosts {
         if hosts.is_empty() {
             return Err(Error::declared("expected at least one host, found none"));
         }
-        if let Some(twice) = first_duplicate(hosts.iter().map(Name::as_str)) {
+        let mut seen = BTreeSet::new();
+        if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
             return Err(Error::declared(format!(
                 "expected each host once, found `{twice}` twice"
             )));
@@ -258,12 +259,6 @@ impl Manifest {
     pub fn nixpkgs(&self) -> &str {
         &self.document.cluster.nixpkgs
     }
-}
-
-/// Returns the first name that appears twice.
-fn first_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let mut seen = BTreeSet::new();
-    names.into_iter().find(|name| !seen.insert(*name))
 }
 
 #[cfg(test)]

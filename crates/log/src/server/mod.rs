@@ -150,7 +150,7 @@ impl Server {
             tx,
             ..
         } = subscribe;
-        if !self.access.0.contains_key(&topic) {
+        if !self.access.contains(&topic) {
             let reason = format!("expected a topic of the log's, found `{topic}`");
             tx.send(Item::Refused(reason)).await.ok();
             return;
@@ -221,8 +221,6 @@ impl ProtocolHandler for Server {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use futures_util::future;
     use irpc::channel::mpsc;
 
@@ -234,7 +232,7 @@ mod tests {
     async fn catch_up_follows_the_records_stored_as_the_subscription_opens() {
         let dir = tempfile::tempdir().expect("a directory");
         let author = identity::SecretKey::from_bytes(&[2; 32]).public();
-        let access = Access(BTreeMap::from([("note".to_owned(), [author].into())]));
+        let access = Access::from_iter([("note", [author])]);
         let server = Server::open(dir.path(), access).expect("the store");
         let keyspace = server.store.keyspace("note").expect("the topic's keyspace");
         let append = || server.store.append(&keyspace, author, Vec::new());
