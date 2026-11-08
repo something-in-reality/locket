@@ -17,13 +17,16 @@ use identity::{Credential, Host, Id, Name, ReadKey, Root};
 use iroh_blobs::api::TempTag;
 use lock::role::Builder as Inputs;
 use lock::{ObjectId, Remote, Repositories, Repository, Revision};
-use log::{Log, Offset, Record, Writer};
+use log::{Log, Offset, Writer};
 use nix::{Daemon, StorePath};
 use object::Closure;
 use object::server::Store;
 use protocol::Deploy;
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
+
+use crate::fold::Deploys;
 
 /// How often the builder polls infra's head.
 const POLL: Duration = Duration::from_secs(30);
@@ -33,14 +36,10 @@ const MAIN: &str = "main";
 
 /// Returns whether `host`'s system moved: its newest `Deploy` in `deploys` names another system
 /// than the one `out_path` builds, or there is none.
-///
-/// `deploys` holds the topic's records in the log's order.
-pub(crate) fn changed(deploys: &[Record<Deploy>], host: Id<Host>, out_path: &StorePath) -> bool {
+pub(crate) fn changed(deploys: &Deploys, host: Id<Host>, out_path: &StorePath) -> bool {
     deploys
-        .iter()
-        .rev()
-        .find(|record| record.payload.host == host)
-        .is_none_or(|record| record.payload.system.store_path() != out_path)
+        .system(host)
+        .is_none_or(|system| system.store_path() != out_path)
 }
 
 /// The builder: infra's and belmont's bare clones and how to fetch them, the root that signs what
@@ -102,7 +101,7 @@ impl Builder {
     ///
     /// The fold or the writer failing to open, and the fold ending.
     pub(crate) async fn run(self, log: Log) -> Result<Infallible> {
-        let mut deploys = log.fold::<Deploy, Vec<Record<Deploy>>>().await?;
+        let mut deploys = log.fold::<Deploy, Deploys>().await?;
         let mut writer = log.writer::<Deploy>().await?;
         let mut tags = BTreeMap::new();
         let mut passed = None;
@@ -113,7 +112,7 @@ impl Builder {
                 _ = poll.tick() => {}
                 changed = deploys.changed() => changed?,
             }
-            let deployed = deploys.borrow_and_update().clone();
+            let offset = deploys.borrow_and_update().offset();
             let head = match self.head().await {
                 Ok(head) => head,
                 Err(error) => {
@@ -121,18 +120,16 @@ impl Builder {
                     continue;
                 }
             };
-            let inputs = (head, deployed.last().map(|record| record.offset));
+            let inputs = (head, offset);
             if passed == Some(inputs) {
                 continue;
             }
-            match self.pass(head, &deployed, &mut writer, &mut tags).await {
+            match self.pass(head, &deploys, &mut writer, &mut tags).await {
                 Ok(appended) => {
                     passed = Some(inputs);
-                    if let Some(offset) = appended {
+                    if let Some(appended) = appended {
                         deploys
-                            .wait_for(|deploys| {
-                                deploys.last().is_some_and(|record| record.offset >= offset)
-                            })
+                            .wait_for(|deploys| deploys.offset() >= Some(appended))
                             .await?;
                     }
                 }
@@ -157,12 +154,12 @@ impl Builder {
     async fn pass(
         &self,
         head: ObjectId,
-        deployed: &[Record<Deploy>],
+        deploys: &watch::Receiver<Deploys>,
         writer: &mut Writer<Deploy>,
         tags: &mut BTreeMap<Id<Host>, TempTag>,
     ) -> Result<Option<Offset>> {
-        let deployed_commit = deployed.last().map(|record| record.payload.commit);
-        let commit = match self.infra.verify(head, self.root, deployed_commit) {
+        let deployed = deploys.borrow().commit();
+        let commit = match self.infra.verify(head, self.root, deployed) {
             Ok(commit) => commit,
             Err(error) => {
                 warn!(%head, error = format!("{error:#}"), "refusing infra's head");
@@ -181,7 +178,7 @@ impl Builder {
         let mut appended = None;
         for host in cluster.declaration().hosts() {
             let derivation = cluster.system(host).await?;
-            if !changed(deployed, host.id(), derivation.out_path()) {
+            if !changed(&deploys.borrow(), host.id(), derivation.out_path()) {
                 continue;
             }
             let out_link = self.roots.join(host.name().as_str());

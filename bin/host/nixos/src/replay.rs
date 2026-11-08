@@ -1,24 +1,29 @@
-//! A recorded log, replayed: each topic's records in the log's order, as the folds hold them, and
-//! the decisions each role takes over them. The log is `tests/replay/log.toml`.
+//! A recorded log, replayed: the topology it runs under, each topic's records folded in the log's
+//! order, and the decisions each role takes over them. The log is `tests/replay/log.toml`.
 
 use std::collections::BTreeSet;
 
 use identity::{EndpointId, Host, Id};
 use jiff::Timestamp;
 use lock::ObjectId;
+use lock::role::Topology;
 use log::{Offset, Record};
 use nix::{StorePath, System};
 use object::Closure;
 use protocol::{Deploy, Status};
 use serde::Deserialize;
 
+use crate::fold::{Deploys, Statuses};
+
 /// The recorded log.
 const RECORDED: &str = include_str!("../tests/replay/log.toml");
 
-/// The recorded log: its `deploy` and `status` records, and the decisions they replay to.
+/// The recorded log: the topology the hosts run under, its `deploy` and `status` records, and the
+/// decisions they replay to.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Replay {
+    pub(crate) topology: Topology,
     deploy: Vec<RecordedDeploy>,
     status: Vec<RecordedStatus>,
     pub(crate) decisions: Decisions,
@@ -74,37 +79,35 @@ impl Replay {
         toml::from_str(RECORDED).expect("the recorded log")
     }
 
-    /// Returns the `deploy` records, as the fold holds them.
-    pub(crate) fn deploys(&self) -> Vec<Record<Deploy>> {
-        self.deploy
-            .iter()
-            .map(|recorded| Record {
-                offset: Offset::from(recorded.offset),
-                time: recorded.time,
-                author: recorded.author,
-                payload: Deploy {
-                    host: recorded.host,
-                    commit: ObjectId::from_hex(recorded.commit.as_bytes()).expect("a commit"),
-                    system: System::from(recorded.system.clone()),
-                    closure: recorded.closure,
-                },
-            })
-            .collect()
+    /// Returns the `deploy` topic, folded.
+    pub(crate) fn deploys(&self) -> Deploys {
+        let mut deploys = Deploys::default();
+        deploys.extend(self.deploy.iter().map(|recorded| Record {
+            offset: Offset::from(recorded.offset),
+            time: recorded.time,
+            author: recorded.author,
+            payload: Deploy {
+                host: recorded.host,
+                commit: ObjectId::from_hex(recorded.commit.as_bytes()).expect("a commit"),
+                system: System::from(recorded.system.clone()),
+                closure: recorded.closure,
+            },
+        }));
+        deploys
     }
 
-    /// Returns the `status` records, as the fold holds them.
-    pub(crate) fn statuses(&self) -> Vec<Record<Status>> {
-        self.status
-            .iter()
-            .map(|recorded| Record {
-                offset: Offset::from(recorded.offset),
-                time: recorded.time,
-                author: recorded.author,
-                payload: Status {
-                    system: System::from(recorded.system.clone()),
-                    result: recorded.error.clone().map_or(Ok(()), Err),
-                },
-            })
-            .collect()
+    /// Returns the `status` topic, folded.
+    pub(crate) fn statuses(&self) -> Statuses {
+        let mut statuses = Statuses::default();
+        statuses.extend(self.status.iter().map(|recorded| Record {
+            offset: Offset::from(recorded.offset),
+            time: recorded.time,
+            author: recorded.author,
+            payload: Status {
+                system: System::from(recorded.system.clone()),
+                result: recorded.error.clone().map_or(Ok(()), Err),
+            },
+        }));
+        statuses
     }
 }

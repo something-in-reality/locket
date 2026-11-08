@@ -11,10 +11,11 @@
 mod admission;
 mod blobs;
 mod builder;
+mod fold;
 #[cfg(test)]
 mod replay;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
@@ -101,12 +102,11 @@ async fn main() -> Result<()> {
 
     let mut tasks = JoinSet::new();
     if let Some(store) = &store {
-        let holders = holders(topology, endpoint.id());
         tasks.spawn(blobs::hold(
             store.clone(),
             log.clone(),
             endpoint.clone(),
-            holders,
+            topology.clone(),
         ));
         if roles.contains(&Role::Builder) {
             let inputs = input
@@ -148,18 +148,6 @@ fn access(topology: &Topology) -> Access {
     ]))
 }
 
-/// Returns the other hosts that hold closures: the builder's and the object hosts, beside `own`.
-fn holders(topology: &Topology, own: EndpointId) -> BTreeSet<EndpointId> {
-    topology
-        .builder
-        .iter()
-        .chain(&topology.object)
-        .copied()
-        .map(EndpointId::from)
-        .filter(|holder| *holder != own)
-        .collect()
-}
-
 /// Returns the directory systemd names in `variable` for the unit.
 fn directory(variable: &str) -> Result<PathBuf> {
     env::var_os(variable).map(PathBuf::from).with_context(|| {
@@ -169,6 +157,8 @@ fn directory(variable: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use identity::{Host, Id};
 
     use super::*;
