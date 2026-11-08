@@ -4,7 +4,9 @@
 //! The loop is level-triggered: each change to the `Deploy` fold and each poll of infra's head
 //! runs a pass over both, and a pass whose head and fold match the last one that completed
 //! decides nothing new and is skipped. A head `verify` refuses completes a pass that builds
-//! nothing, until the head moves.
+//! nothing, until the head moves. A change to the fold runs a pass once the fold holds the last
+//! `Deploy` the builder appended, and each poll runs one regardless, which covers a log wiped
+//! before the fold held it.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -105,14 +107,21 @@ impl Builder {
         let mut writer = log.writer::<Deploy>().await?;
         let mut tags = BTreeMap::new();
         let mut passed = None;
+        let mut appended = None;
         let mut poll = tokio::time::interval(POLL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                _ = poll.tick() => {}
-                changed = deploys.changed() => changed?,
-            }
+            let polled = tokio::select! {
+                _ = poll.tick() => true,
+                changed = deploys.changed() => {
+                    changed?;
+                    false
+                }
+            };
             let offset = deploys.borrow_and_update().offset();
+            if !polled && offset < appended {
+                continue;
+            }
             let head = match self.head().await {
                 Ok(head) => head,
                 Err(error) => {
@@ -120,19 +129,14 @@ impl Builder {
                     continue;
                 }
             };
-            let inputs = (head, offset);
-            if passed == Some(inputs) {
+            if passed == Some((head, offset)) {
                 continue;
             }
-            match self.pass(head, &deploys, &mut writer, &mut tags).await {
-                Ok(appended) => {
-                    passed = Some(inputs);
-                    if let Some(appended) = appended {
-                        deploys
-                            .wait_for(|deploys| deploys.offset() >= Some(appended))
-                            .await?;
-                    }
-                }
+            let (last, result) = self.pass(head, &deploys, &mut writer, &mut tags).await;
+            appended = last;
+            match result {
+                // The fold ends at the pass's last append once it holds it.
+                Ok(()) => passed = Some((head, last.or(offset))),
                 Err(error) => warn!(%head, error = format!("{error:#}"), "building infra's head"),
             }
         }
@@ -150,52 +154,57 @@ impl Builder {
     /// Builds each host whose system moved at `head`, once the root's signature and the ancestry
     /// of the newest deployed commit accept it, and appends its `Deploy`. A refused head is logged,
     /// and decides nothing. Each closure's tag stays in `tags` until its host's next closure.
-    /// Returns the offset of the last `Deploy` appended.
+    /// Returns the offset of the last `Deploy` appended beside the pass's result, a pass that
+    /// fails after an append among them.
     async fn pass(
         &self,
         head: ObjectId,
         deploys: &watch::Receiver<Deploys>,
         writer: &mut Writer<Deploy>,
         tags: &mut BTreeMap<Id<Host>, TempTag>,
-    ) -> Result<Option<Offset>> {
-        let deployed = deploys.borrow().commit();
-        let commit = match self.infra.verify(head, self.root, deployed) {
-            Ok(commit) => commit,
-            Err(error) => {
-                warn!(%head, error = format!("{error:#}"), "refusing infra's head");
-                return Ok(None);
-            }
-        };
-        let mut daemon = Daemon::connect().await?;
-        let cluster = Cluster::new(
-            commit,
-            &self.cluster,
-            &self.belmont,
-            &self.keys.belmont,
-            &mut daemon,
-        )
-        .await?;
+    ) -> (Option<Offset>, Result<()>) {
         let mut appended = None;
-        for host in cluster.declaration().hosts() {
-            let derivation = cluster.system(host).await?;
-            if !changed(&deploys.borrow(), host.id(), derivation.out_path()) {
-                continue;
-            }
-            let out_link = self.roots.join(host.name().as_str());
-            let system = derivation.build(&mut daemon, &out_link).await?;
-            let tag = self.store.add(&system, &mut daemon).await?;
-            let closure = Closure::from(tag.hash());
-            info!(host = %host.name(), %system, %closure, "deploying");
-            let deploy = Deploy {
-                host: host.id(),
-                commit: commit.id(),
-                system,
-                closure,
+        let result = async {
+            let deployed = deploys.borrow().commit();
+            let commit = match self.infra.verify(head, self.root, deployed) {
+                Ok(commit) => commit,
+                Err(error) => {
+                    warn!(%head, error = format!("{error:#}"), "refusing infra's head");
+                    return Ok(());
+                }
             };
-            appended = Some(writer.append(&deploy).await?);
-            tags.insert(host.id(), tag);
+            let mut daemon = Daemon::connect().await?;
+            let cluster = Cluster::new(
+                commit,
+                &self.cluster,
+                &self.belmont,
+                &self.keys.belmont,
+                &mut daemon,
+            )
+            .await?;
+            for host in cluster.declaration().hosts() {
+                let derivation = cluster.system(host).await?;
+                if !changed(&deploys.borrow(), host.id(), derivation.out_path()) {
+                    continue;
+                }
+                let out_link = self.roots.join(host.name().as_str());
+                let system = derivation.build(&mut daemon, &out_link).await?;
+                let tag = self.store.add(&system, &mut daemon).await?;
+                let closure = Closure::from(tag.hash());
+                info!(host = %host.name(), %system, %closure, "deploying");
+                let deploy = Deploy {
+                    host: host.id(),
+                    commit: commit.id(),
+                    system,
+                    closure,
+                };
+                appended = Some(writer.append(&deploy).await?);
+                tags.insert(host.id(), tag);
+            }
+            Ok(())
         }
-        Ok(appended)
+        .await;
+        (appended, result)
     }
 }
 
