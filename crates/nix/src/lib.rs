@@ -1,15 +1,19 @@
-//! nix: the boundary to the nix command.
+//! nix: the boundary to nix, its daemon for the store and its command for evaluation.
 //!
-//! Each operation runs `nix` from a typed value, returns a typed value, and follows nix's
-//! structured log onto `tracing`: every activity is a span under its parent, and every result and
-//! message an event.
+//! [`Daemon`] speaks nix's worker protocol to the daemon that holds the store, and every store
+//! operation goes through it. Evaluation and the prefetch of a branch run the `nix` command. Both
+//! follow nix's structured log onto `tracing`: every activity is a span under its parent, and
+//! every result and message an event.
 //!
-//! - [`Tree::add`] puts a directory into the store, pinned by its NAR hash.
 //! - [`Expression::evaluate`] evaluates an attribute of an expression to the [`Derivation`] it
 //!   names, typed by its [`Output`], with the store path its output builds.
 //! - [`Derivation::build`] realises that output, linked so the garbage collector keeps it, and
 //!   returns it as its `Output`: a NixOS [`System`], or a type of the caller's.
-//! - [`StorePath::closure`] returns every store path a path refers to.
+//! - [`Tree::add`] adds a [`FileSystemObject`] to the store, pinned by its NAR hash.
+//! - [`StorePath::closure`] returns the [`PathInfo`] of every store path a path refers to, each
+//!   after the paths it refers to.
+//! - [`Daemon::nar_from_path`] and [`Daemon::add_to_store_nar`] carry a path between stores as its
+//!   NAR.
 //! - [`FlakeRef::prefetch`] fetches a reference into the store.
 //!
 //! # Examples
@@ -19,7 +23,7 @@
 //! ```no_run
 //! use std::path::Path;
 //!
-//! use nix::{Expression, Output, StorePath};
+//! use nix::{Daemon, Expression, Output, StorePath};
 //!
 //! /// A built `hello`.
 //! struct Hello(StorePath);
@@ -40,32 +44,40 @@
 //! .evaluate::<Hello>("hello")
 //! .await?;
 //! if deployed.as_ref() != Some(derivation.out_path()) {
-//!     derivation.build(Path::new("result")).await?;
+//!     let mut daemon = Daemon::connect().await?;
+//!     derivation.build(&mut daemon, Path::new("result")).await?;
 //! }
 //! # Ok(())
 //! # }
 //! ```
 
 mod command;
+mod daemon;
 mod derivation;
 mod digest;
 mod error;
 mod expression;
+mod file_system_object;
 mod flake_ref;
 mod log;
 mod nar_hash;
+mod path_info;
 mod platform;
 mod prefetched;
 mod store_path;
 mod system;
 mod tree;
+mod wire;
 
+pub use daemon::Daemon;
 pub use derivation::{Derivation, Output};
 pub use digest::Digest;
 pub use error::{Error, Result};
 pub use expression::Expression;
+pub use file_system_object::FileSystemObject;
 pub use flake_ref::FlakeRef;
 pub use nar_hash::NarHash;
+pub use path_info::PathInfo;
 pub use platform::Platform;
 pub use prefetched::{Locked, Prefetched};
 pub use store_path::StorePath;

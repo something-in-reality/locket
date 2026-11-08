@@ -1,15 +1,17 @@
 //! [`Tree`]: a directory in the store, pinned by its NAR hash.
 
-use std::path::Path;
-
-use crate::error::{Error, Result};
-use crate::flake_ref::FlakeRef;
+use crate::daemon::Daemon;
+use crate::error::Result;
+use crate::file_system_object::FileSystemObject;
 use crate::nar_hash::NarHash;
 use crate::store_path::StorePath;
 
+/// The name a tree takes in the store, as nix's fetchers name what they fetch.
+const NAME: &str = "source";
+
 /// A tree in the store and the NAR hash that pins it, as `fetchTree` locks a `path` input.
 ///
-/// [`FlakeRef::from`] gives the reference pure evaluation reads it under.
+/// [`FlakeRef::from`](crate::FlakeRef::from) gives the reference pure evaluation reads it under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Tree {
     store_path: StorePath,
@@ -25,27 +27,18 @@ impl Tree {
         }
     }
 
-    /// Adds the directory `dir` to the store, named `source`, with one `nix flake prefetch` of
-    /// `path:<dir>`, and returns it with its NAR hash.
+    /// Adds `tree` to the store through `daemon`, named `source` and addressed by the SHA-256 hash
+    /// of its NAR, and returns it with that hash.
     ///
-    /// The directory is canonicalised first, since a `path` reference refuses a path through a
-    /// symbolic link. The store path is the one nix's own fetch of the same tree gives.
+    /// The store path is the one nix's own fetch of the same tree gives.
     ///
     /// # Errors
     ///
-    /// [`Error::Path`] when `dir` fails to resolve, [`Error::Io`] and [`Error::Exit`] when nix
-    /// fails, and [`Error::Json`] when it answers in another shape.
-    pub async fn add(dir: &Path) -> Result<Tree> {
-        let canonical = tokio::fs::canonicalize(dir)
-            .await
-            .map_err(|source| Error::Path {
-                path: dir.to_owned(),
-                source,
-            })?;
-        let prefetched = FlakeRef::from(format!("path:{}", canonical.display()))
-            .prefetch()
-            .await?;
-        Ok(prefetched.tree)
+    /// [`Error::Daemon`](crate::Error::Daemon), [`Error::Protocol`](crate::Error::Protocol) and
+    /// [`Error::Refused`](crate::Error::Refused) when the daemon fails to add it.
+    pub async fn add(daemon: &mut Daemon, tree: &FileSystemObject) -> Result<Tree> {
+        let path_info = daemon.add_to_store(NAME, &tree.to_nar()).await?;
+        Ok(Tree::new(path_info.store_path, path_info.nar_hash))
     }
 
     /// Returns where the tree is.

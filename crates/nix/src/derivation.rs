@@ -3,9 +3,12 @@
 use std::marker::PhantomData;
 use std::path::Path;
 
-use crate::command::{nix, run};
-use crate::error::Error;
+use crate::daemon::Daemon;
+use crate::error::{Error, Result};
 use crate::store_path::StorePath;
+
+/// The output of a derivation that belmont builds.
+const OUT: &str = "out";
 
 /// What building a derivation produces, constructed from the store path nix built.
 ///
@@ -52,23 +55,36 @@ impl<T: Output> Derivation<T> {
         &self.out_path
     }
 
-    /// Builds the `out` output, links it at `out_link` so the garbage collector keeps it, and
-    /// returns it as a `T`.
+    /// Builds the `out` output through `daemon`, links it at `out_link` as a garbage collector
+    /// root, and returns it as a `T`.
+    ///
+    /// The link replaces whatever `out_link` held, at once.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] and [`Error::Exit`] when nix fails, [`Error::Value`] when it prints something
-    /// other than the store path, and whatever [`Output::from_out_path`] refuses.
-    pub async fn build(&self, out_link: &Path) -> Result<T, T::Error> {
-        let printed = run(
-            nix()
-                .args(["build", "--print-out-paths", "--out-link"])
-                .arg(out_link)
-                .arg(format!("{}^out", self.drv_path)),
-            &[],
-        )
-        .await?;
-        let out_path: StorePath = printed.text().trim_end().parse()?;
-        T::from_out_path(out_path)
+    /// [`Error::Refused`] when the build fails, [`Error::Daemon`] and [`Error::Protocol`] when the
+    /// daemon fails to answer, [`Error::OutLink`] when the link fails to write, and whatever
+    /// [`Output::from_out_path`] refuses.
+    pub async fn build(&self, daemon: &mut Daemon, out_link: &Path) -> Result<T, T::Error> {
+        daemon.build_paths_with_results(&self.drv_path, OUT).await?;
+        daemon.add_temp_root(&self.out_path).await?;
+        let out_link = link(out_link, &self.out_path).map_err(|source| Error::OutLink {
+            path: out_link.to_owned(),
+            source,
+        })?;
+        daemon.add_indirect_root(&out_link).await?;
+        T::from_out_path(self.out_path.clone())
     }
+}
+
+/// Points the link `out_link` at `store_path`, replacing it at once, and returns its absolute path.
+fn link(out_link: &Path, store_path: &StorePath) -> std::io::Result<std::path::PathBuf> {
+    let out_link = std::path::absolute(out_link)?;
+    let directory = out_link.parent().unwrap_or(Path::new("/"));
+    let target = std::path::PathBuf::from(store_path);
+    tempfile::Builder::new()
+        .make_in(directory, |path| std::os::unix::fs::symlink(&target, path))?
+        .persist(&out_link)
+        .map_err(|error| error.error)?;
+    Ok(out_link)
 }
