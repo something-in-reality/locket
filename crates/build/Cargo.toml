@@ -13,11 +13,7 @@ fs-err.workspace = true
 fscommon.workspace = true
 identity.workspace = true
 lock.workspace = true
-# The log's access table, which the log's host input carries.
-log.workspace = true
 nix.workspace = true
-# The topics the access table names, and the records each carries.
-protocol.workspace = true
 serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true

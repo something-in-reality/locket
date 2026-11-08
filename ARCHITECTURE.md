@@ -139,11 +139,10 @@ This document is the design. Crates are built to it cycle by cycle.
   store path unchanged. Evaluation is pure and refuses import-from-derivation.
 - Rust resolves one host input per host, `build::Input`, and passes it as TOML on standard input,
   which `lib.compose` reads with `builtins.fromTOML`: the host's name, platform, nixpkgs pin and
-  state version, its modules, packages, users and placed files, the cluster's topology, and the
-  inputs of the roles the host holds: the builder's repositories, sealed read keys and platforms on
-  the builder's host, and the log's access table on the log's host. TOML has no null, so an absent
-  field reads as `host.<field> or null`, and sealed bytes are base64. Nix derives nothing. The
-  generic system is the composition of an input without a host or a topology.
+  state version, its modules, packages, users and placed files, the cluster's topology, and on the
+  builder's host the builder's repositories, sealed read keys and platforms. TOML has no null, so an
+  absent field reads as `host.<field> or null`, and sealed bytes are base64. Nix derives nothing.
+  The generic system is the composition of an input without a host or a topology.
 - The host input is rendered into the host's closure as `services.belmont`'s input, which the
   host's process reads back as the same type. A membership change rebuilds every host.
 - A host builds from the cluster's nixpkgs pin, and belmont's packages are the flake's
@@ -283,10 +282,9 @@ pub struct Record<T> {
   along offsets. The log's own host reaches it in process, as its own endpoint, through
   `Server::client`: an endpoint dials every other host's but not its own.
 - The topic table is data, `log::Access`, each topic with the host ids that write it, and the `log`
-  crate names no topic. build resolves it during evaluation from the lock and protocol's topic
-  names: `deploy` is written by the builder's host, and `status` by every host. It is rendered into
-  the log's host's closure, so what the log enforces is readable there, and a closure that changes
-  the table restarts the log.
+  crate names no topic. The log's host derives it from the topology its closure carries and
+  protocol's topic names: `deploy` is written by the builder's host, and `status` by every host. A
+  closure that changes the topology restarts the log.
 - Storage is one writer thread that batches the appends waiting for it, writes them, syncs once and
   answers each with its offset: group commit. A watch of the log's end, the offset the next append
   takes, wakes subscriptions, and on restart the counter resumes after the largest stored offset.

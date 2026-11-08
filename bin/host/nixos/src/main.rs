@@ -14,21 +14,22 @@ mod builder;
 #[cfg(test)]
 mod replay;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow};
 use build::Input;
 use clap::Parser;
-use identity::{Credential, EndpointId};
+use identity::{Credential, EndpointId, Host, Id};
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use lock::role::{Role, Topology};
-use log::Log;
 use log::server::Server;
+use log::{Access, Log, Payload as _};
 use object::server::Store;
+use protocol::{Deploy, Status};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
@@ -79,11 +80,7 @@ async fn main() -> Result<()> {
     let mut router = Router::builder(endpoint.clone());
 
     let server = if roles.contains(&Role::Log) {
-        let access = input
-            .access
-            .clone()
-            .context("expected the log's access table in the host input of the log's host")?;
-        Some(Server::open(state.join("log"), access)?)
+        Some(Server::open(state.join("log"), access(&topology))?)
     } else {
         None
     };
@@ -147,6 +144,21 @@ async fn main() -> Result<()> {
     result
 }
 
+/// Returns the log's access table: `deploy` written by the builder's host, and `status` by every
+/// host.
+fn access(topology: &Topology) -> Access {
+    let endpoints = |ids: &[Id<Host>]| ids.iter().map(|id| EndpointId::from(*id)).collect();
+    let builders = topology
+        .roles
+        .get(&Role::Builder)
+        .map_or(&[][..], Vec::as_slice);
+    let hosts: Vec<Id<Host>> = topology.members.iter().copied().collect();
+    Access(BTreeMap::from([
+        (Deploy::TOPIC.to_owned(), endpoints(builders)),
+        (Status::TOPIC.to_owned(), endpoints(&hosts)),
+    ]))
+}
+
 /// Returns the endpoint of the host that holds the log: the topology's, or the credential's
 /// before the host's first closure names one.
 fn log_host(topology: &Topology, credential: &Credential) -> EndpointId {
@@ -176,4 +188,34 @@ fn directory(variable: &str) -> Result<PathBuf> {
     env::var_os(variable).map(PathBuf::from).with_context(|| {
         format!("expected ${variable}, which systemd sets for the unit, found none")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The log's access table of the fixture cluster: local-server builds and writes `deploy`, and
+    // both hosts write `status`.
+    #[test]
+    fn access_names_the_builders_host_and_every_host() {
+        let id = |text: &str| text.parse::<Id<Host>>().expect("an id");
+        let (dev, server) = (
+            id("fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"),
+            id("ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"),
+        );
+        let topology = Topology {
+            roles: BTreeMap::from([
+                (Role::Log, vec![dev]),
+                (Role::Object, vec![server]),
+                (Role::Builder, vec![server]),
+            ]),
+            members: BTreeSet::from([dev, server]),
+        };
+        let access = access(&topology);
+        assert!(access.writes(server.into(), Deploy::TOPIC));
+        assert!(!access.writes(dev.into(), Deploy::TOPIC));
+        assert!(access.writes(dev.into(), Status::TOPIC));
+        assert!(access.writes(server.into(), Status::TOPIC));
+        assert_eq!(access.0.len(), 2);
+    }
 }

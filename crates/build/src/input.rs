@@ -2,27 +2,24 @@
 //! Evaluation passes it on standard input, `lib.compose` reads it with `builtins.fromTOML`, and the
 //! host's NixOS module renders it back into the closure as the process's `--config`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use identity::{EndpointId, Name};
+use identity::Name;
 use lock::placement::File;
 use lock::role::{Builder, Inputs, Role, Topology};
 use lock::{Declaration, Host, UserName};
-use log::{Access, Payload as _};
 use nix::{FlakeRef, Platform};
-use protocol::{Deploy, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
 /// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
 /// pin, the release its state follows, its modules, packages, users and files, the cluster's
-/// topology, and the inputs of the roles it holds: the builder's on the builder's host, and the
-/// log's access table on the log's host.
+/// topology, and on the builder's host the builder's inputs.
 ///
 /// TOML has no null, so an input omits what it lacks: the generic system's input its name and the
-/// topology, and every host's the inputs of the roles it lacks. `lib.compose` reads each as
+/// topology, and every other host's the builder's inputs. `lib.compose` reads each as
 /// `host.<field> or null`.
 ///
 /// # Examples
@@ -62,9 +59,6 @@ pub struct Input {
     /// The builder's inputs, on the builder's host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder>,
-    /// The log's access table, on the log's host.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub access: Option<Access>,
 }
 
 impl Input {
@@ -85,10 +79,6 @@ impl Input {
             files: host.files().to_vec(),
             topology: Some(declaration.topology()),
             builder,
-            access: host
-                .roles()
-                .contains_key(&Role::Log)
-                .then(|| access(declaration)),
         }
     }
 
@@ -106,7 +96,6 @@ impl Input {
             files: Vec::new(),
             topology: None,
             builder: None,
-            access: None,
         }
     }
 }
@@ -130,27 +119,6 @@ impl std::fmt::Display for Input {
         let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
         f.write_str(&text)
     }
-}
-
-/// Returns the log's access table for `declaration`: `deploy`, written by the builder's host, and
-/// `status`, written by every host.
-fn access(declaration: &Declaration) -> Access {
-    let builders = declaration
-        .topology()
-        .roles
-        .get(&Role::Builder)
-        .into_iter()
-        .flatten()
-        .map(|id| EndpointId::from(*id))
-        .collect();
-    let hosts = declaration
-        .hosts()
-        .map(|host| EndpointId::from(host.id()))
-        .collect();
-    Access(BTreeMap::from([
-        (Deploy::TOPIC.to_owned(), builders),
-        (Status::TOPIC.to_owned(), hosts),
-    ]))
 }
 
 #[cfg(test)]

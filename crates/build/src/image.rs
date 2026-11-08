@@ -81,12 +81,6 @@ pub struct Image {
 }
 
 impl Image {
-    /// Returns the image's store path.
-    #[must_use]
-    pub fn store_path(&self) -> &StorePath {
-        &self.store_path
-    }
-
     /// Copies the image's disk to a new file at `path`, readable and writable by its owner
     /// alone, with `credential` at the root of its ESP, named [`Credential::NAME`].
     ///
@@ -143,12 +137,6 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// Returns the disk's file.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Writes the disk as GCE imports one to a new file at `path`, readable and writable by its
     /// owner alone: a gzip tar of one file, `disk.raw`, the disk zero-padded to a whole GiB.
     ///
