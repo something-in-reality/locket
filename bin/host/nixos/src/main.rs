@@ -15,7 +15,6 @@ mod fold;
 #[cfg(test)]
 mod replay;
 
-use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
@@ -142,10 +141,10 @@ async fn main() -> Result<()> {
 fn access(topology: &Topology) -> Access {
     let deploy = topology.builder.iter().copied().map(EndpointId::from);
     let status = topology.members.iter().copied().map(EndpointId::from);
-    Access(BTreeMap::from([
-        (Deploy::TOPIC.to_owned(), deploy.collect()),
-        (Status::TOPIC.to_owned(), status.collect()),
-    ]))
+    Access::from_iter([
+        (Deploy::TOPIC, deploy.collect::<Vec<_>>()),
+        (Status::TOPIC, status.collect()),
+    ])
 }
 
 /// Returns the directory systemd names in `variable` for the unit.
@@ -178,11 +177,12 @@ mod tests {
             builder: Some(server),
             members: BTreeSet::from([dev, server]),
         };
-        let access = access(&topology);
-        assert!(access.writes(server.into(), Deploy::TOPIC));
-        assert!(!access.writes(dev.into(), Deploy::TOPIC));
-        assert!(access.writes(dev.into(), Status::TOPIC));
-        assert!(access.writes(server.into(), Status::TOPIC));
-        assert_eq!(access.0.len(), 2);
+        assert_eq!(
+            access(&topology),
+            Access::from_iter([
+                (Deploy::TOPIC, vec![server.into()]),
+                (Status::TOPIC, vec![dev.into(), server.into()]),
+            ])
+        );
     }
 }
