@@ -379,7 +379,7 @@ fn apps(cluster: &mut Cluster) -> Result<()> {
         )?;
         let page = page.success()?;
         ensure!(
-            page.contains("a") && page.contains("b"),
+            page.contains("<tr><td>a</td>") && page.contains("<tr><td>b</td>"),
             "expected the status page on {guest} to name both hosts, found {page}"
         );
     }
