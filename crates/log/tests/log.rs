@@ -288,6 +288,29 @@ async fn readers_skip_newer_versions_and_access_is_replaced() {
         .expect("a record")
         .expect("a record");
     assert_eq!((stored.offset, stored.author), (check, app_id));
+    let raw = app
+        .open("app/status/raw")
+        .await
+        .expect("a writer of a topic named at run time")
+        .append(b"as given")
+        .await
+        .expect("an append");
+    let history = other
+        .history("app/status/raw", Offset::default())
+        .await
+        .expect("the topic's history");
+    assert_eq!(
+        history
+            .iter()
+            .map(|record| (record.offset, record.payload.as_slice()))
+            .collect::<Vec<_>>(),
+        [(raw, b"as given".as_slice())]
+    );
+    let refusal = other
+        .open("app/status/raw")
+        .await
+        .expect_err("an endpoint outside the prefix's writers");
+    assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
 
     server.set_access(Access::from_iter([(Note::TOPIC, [other_id])]));
     let four = notes
