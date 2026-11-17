@@ -1,5 +1,6 @@
 # The end-to-end test's cluster: two x86_64 QEMU guests. `a` holds the log, the object store and
-# the only builder, and boots its own image; `b` holds no role and boots the generic image.
+# the only builder, and boots its own image; `b` holds no role and boots the generic image. The
+# feature `vm` is a group of fragments, so it names no package.
 
 [cluster]
 nixpkgs       = "nixos-unstable"
@@ -12,5 +13,5 @@ object  = ["a"]
 builder = ["a"]
 
 [nixos.hosts]
-a = { location = "metal", architecture = "x86_64", features = ["qemu"], settings = ["console"], users = ["tester"] }
-b = { location = "metal", architecture = "x86_64", features = ["qemu"], settings = ["console"], users = ["tester"] }
+a = { location = "metal", architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }
+b = { location = "metal", architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }
