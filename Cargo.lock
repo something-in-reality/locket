@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "anyhow",
  "build",
@@ -377,8 +377,8 @@ dependencies = [
  "iroh-blobs",
  "jiff",
  "lock",
- "log 0.36.0",
- "nix 0.36.0",
+ "log 0.37.0",
+ "nix 0.37.0",
  "object",
  "protocol",
  "serde",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fatfs",
  "flate2",
@@ -522,7 +522,7 @@ dependencies = [
  "fscommon",
  "identity",
  "lock",
- "nix 0.36.0",
+ "nix 0.37.0",
  "serde",
  "serde_json",
  "tar",
@@ -2106,7 +2106,6 @@ dependencies = [
  "faster-hex",
  "gix-error",
  "gix-features",
- "serde",
  "sha1dc",
 ]
 
@@ -3001,7 +3000,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "aes 0.9.3",
  "aes-siv",
@@ -3645,13 +3644,13 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fs-err",
  "gix",
  "gix-pack",
  "identity",
- "nix 0.36.0",
+ "nix 0.37.0",
  "proptest",
  "russh",
  "serde",
@@ -3685,7 +3684,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "log"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fjall",
  "futures-util",
@@ -3695,7 +3694,7 @@ dependencies = [
  "irpc",
  "irpc-iroh",
  "jiff",
- "log 0.36.0",
+ "log 0.37.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -4134,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "anstream",
  "base64 0.22.1",
@@ -4416,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -4426,7 +4425,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "irpc",
- "nix 0.36.0",
+ "nix 0.37.0",
  "object",
  "rustix",
  "serde",
@@ -5023,21 +5022,23 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
- "gix-hash",
  "hex",
  "identity",
  "iroh-blobs",
- "log 0.36.0",
- "nix 0.36.0",
+ "jiff",
+ "log 0.37.0",
+ "nix 0.37.0",
  "object",
  "serde",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
 name = "provision"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
