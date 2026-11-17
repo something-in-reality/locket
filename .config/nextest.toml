@@ -1,0 +1,11 @@
+# cargo-nextest's profiles. `default` runs every test: the dev shell's gate. `sandbox` is the
+# flake's nextest check, inside the nix build sandbox, which has no nix daemon and no store it can
+# write: it leaves out belmont-nixos's tests that set a profile and add paths through this
+# machine's daemon, the switch's and the builder's pass.
+[profile.sandbox]
+default-filter = """
+not (
+    binary_id(belmont-nixos::switch)
+    | test(=linux::builder::tests::pass_appends_a_deploy_per_changed_result)
+)
+"""
