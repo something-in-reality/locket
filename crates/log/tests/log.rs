@@ -192,7 +192,8 @@ async fn writer_appends_and_readers_follow() {
 // A fold and a subscription skip a record of a newer version and continue with the next; a writer
 // of a prefix writes a topic it begins, and an endpoint outside the prefix's writers is refused;
 // a replaced table authorizes the next writer, and a writer already open keeps writing; and a topic
-// nobody has written reads as empty.
+// nobody has written reads as empty without creating storage, until an authorized append creates
+// it and the waiting fold sees the record.
 #[tokio::test(flavor = "multi_thread")]
 async fn readers_skip_newer_versions_and_access_is_replaced() {
     let key = |seed: u8| SecretKey::from_bytes(&[seed; 32]);
@@ -297,11 +298,48 @@ async fn readers_skip_newer_versions_and_access_is_replaced() {
         [four, five]
     );
 
-    let empty = other
+    // fjall creates one directory under `keyspaces` per keyspace as it creates the keyspace.
+    let keyspaces = || {
+        std::fs::read_dir(store.path().join("keyspaces"))
+            .expect("the store's keyspaces")
+            .count()
+    };
+    let before = keyspaces();
+    let mut unwritten = other
         .fold::<Unwritten, Vec<Record<Unwritten>>>()
         .await
         .expect("the fold of a topic nobody wrote");
-    assert!(empty.borrow().is_empty());
+    assert!(unwritten.borrow().is_empty());
+    let refusal = app
+        .writer::<Unwritten>()
+        .await
+        .expect_err("a writer outside the table");
+    assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+    assert_eq!(
+        keyspaces(),
+        before,
+        "a read or a refused writer created storage"
+    );
+
+    server.set_access(Access::from_iter([(Unwritten::TOPIC, [other_id])]));
+    let first = other
+        .writer::<Unwritten>()
+        .await
+        .expect("a writer the table names")
+        .append(&Unwritten)
+        .await
+        .expect("an append");
+    assert_eq!(
+        keyspaces(),
+        before + 1,
+        "an append creates the topic's keyspace"
+    );
+    let live = unwritten
+        .wait_for(|records| records.len() == 1)
+        .await
+        .expect("the first record, live")
+        .clone();
+    assert_eq!(live[0].offset, first);
 
     router.shutdown().await.expect("the router stops");
 }

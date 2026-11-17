@@ -94,7 +94,7 @@ impl Newest<Declaration> {
 }
 
 /// The `deploy` topic folded per host: the host's newest `Deploy`, its newest successful one, and
-/// the closure of each system a successful one named.
+/// for each system a successful one named, the offset and closure of the newest that did.
 ///
 /// A host's `Deploy`s order by their declaration's offset, then by their own: one naming an older
 /// declaration than the one held for its host changes nothing.
@@ -106,7 +106,7 @@ pub struct Deploys(BTreeMap<Id<Host>, HostDeploys>);
 struct HostDeploys {
     newest: Record<Deploy>,
     succeeded: Option<Record<Deploy>>,
-    closures: BTreeMap<System, Closure>,
+    systems: BTreeMap<System, (Offset, Closure)>,
 }
 
 /// Returns the order of a host's `Deploy`s: by declaration, then by offset.
@@ -128,7 +128,12 @@ impl Deploys {
 
     /// Returns the closure of `system`, which a successful `Deploy` for `host` named.
     pub(crate) fn closure(&self, host: Id<Host>, system: &System) -> Option<Closure> {
-        self.0.get(&host)?.closures.get(system).copied()
+        self.deployed(host, system).map(|(_, closure)| closure)
+    }
+
+    /// Returns the offset and closure of `host`'s newest successful `Deploy` naming `system`.
+    pub(crate) fn deployed(&self, host: Id<Host>, system: &System) -> Option<(Offset, Closure)> {
+        self.0.get(&host)?.systems.get(system).copied()
     }
 }
 
@@ -142,11 +147,13 @@ impl Extend<Record<Deploy>> for Deploys {
                 None => self.0.entry(host).or_insert_with(|| HostDeploys {
                     newest: record.clone(),
                     succeeded: None,
-                    closures: BTreeMap::new(),
+                    systems: BTreeMap::new(),
                 }),
             };
             if let Ok((system, closure)) = &record.payload.result {
-                deploys.closures.insert(system.clone(), *closure);
+                deploys
+                    .systems
+                    .insert(system.clone(), (record.offset, *closure));
                 deploys.succeeded = Some(record.clone());
             }
             deploys.newest = record;
@@ -155,7 +162,8 @@ impl Extend<Record<Deploy>> for Deploys {
 }
 
 /// The `status` topic folded per host, by its author: the host's newest `Status`, its newest
-/// successful one, and every system it failed to switch to.
+/// successful one, and for each system it failed to switch to, the offset of its newest failed
+/// `Status` naming it.
 #[derive(Debug, Clone, Default)]
 pub struct Statuses(BTreeMap<EndpointId, HostStatuses>);
 
@@ -164,7 +172,7 @@ pub struct Statuses(BTreeMap<EndpointId, HostStatuses>);
 struct HostStatuses {
     newest: Record<Status>,
     succeeded: Option<Record<Status>>,
-    failed: BTreeSet<System>,
+    failed: BTreeMap<System, Offset>,
 }
 
 impl Statuses {
@@ -181,11 +189,13 @@ impl Statuses {
         self.0.get(&EndpointId::from(host))?.succeeded.as_ref()
     }
 
-    /// Returns whether `host` failed to switch to `system`.
-    pub(crate) fn failed(&self, host: Id<Host>, system: &System) -> bool {
+    /// Returns the offset of `host`'s newest failed `Status` naming `system`.
+    pub(crate) fn failed(&self, host: Id<Host>, system: &System) -> Option<Offset> {
         self.0
-            .get(&EndpointId::from(host))
-            .is_some_and(|statuses| statuses.failed.contains(system))
+            .get(&EndpointId::from(host))?
+            .failed
+            .get(system)
+            .copied()
     }
 }
 
@@ -195,7 +205,7 @@ impl Extend<Record<Status>> for Statuses {
             let statuses = self.0.entry(record.author).or_insert_with(|| HostStatuses {
                 newest: record.clone(),
                 succeeded: None,
-                failed: BTreeSet::new(),
+                failed: BTreeMap::new(),
             });
             match &record.payload.result {
                 Ok(()) => {
@@ -208,7 +218,11 @@ impl Extend<Record<Status>> for Statuses {
                     }
                 }
                 Err(_) => {
-                    statuses.failed.insert(record.payload.system.clone());
+                    let failed = statuses
+                        .failed
+                        .entry(record.payload.system.clone())
+                        .or_insert(record.offset);
+                    *failed = (*failed).max(record.offset);
                 }
             }
             if statuses.newest.offset <= record.offset {

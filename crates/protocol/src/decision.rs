@@ -15,7 +15,8 @@ use crate::topology::Ids;
 
 /// Returns the system `host` switches to from `running`, and its closure: the system of its
 /// newest successful `Deploy`, when that is another system and the log holds no failed `Status`
-/// from `host` for it.
+/// from `host` for it newer than the newest successful `Deploy` naming it. A `Deploy` of the
+/// system appended after a failed switch re-arms the switch.
 #[must_use]
 pub fn switch<'a>(
     deploys: &'a Deploys,
@@ -25,20 +26,31 @@ pub fn switch<'a>(
 ) -> Option<&'a (System, Closure)> {
     let target = deploys.succeeded(host)?.payload.result.as_ref().ok()?;
     let (system, _) = target;
-    (system != running && !statuses.failed(host, system)).then_some(target)
+    (system != running && !held_failure(deploys, statuses, host, system)).then_some(target)
 }
 
 /// Returns whether the log is missing `status` from `host`: for a successful switch, its newest
 /// successful `Status` names another system; for a failed one, the log holds no failed `Status`
-/// from `host` for that system.
+/// from `host` for that system newer than the newest successful `Deploy` naming it.
 #[must_use]
-pub fn missing(statuses: &Statuses, host: Id<Host>, status: &Status) -> bool {
+pub fn missing(deploys: &Deploys, statuses: &Statuses, host: Id<Host>, status: &Status) -> bool {
     match status.result {
         Ok(()) => statuses
             .succeeded(host)
             .is_none_or(|held| held.payload.system != status.system),
-        Err(_) => !statuses.failed(host, &status.system),
+        Err(_) => !held_failure(deploys, statuses, host, &status.system),
     }
+}
+
+/// Returns whether the log holds a failed `Status` from `host` for `system` newer than `host`'s
+/// newest successful `Deploy` naming `system`. Such a failure stops converge from switching to
+/// `system`; a later `Deploy` of `system` re-arms the switch.
+fn held_failure(deploys: &Deploys, statuses: &Statuses, host: Id<Host>, system: &System) -> bool {
+    statuses.failed(host, system).is_some_and(|failed| {
+        deploys
+            .deployed(host, system)
+            .is_none_or(|(deployed, _)| deployed < failed)
+    })
 }
 
 /// Returns whether `host`'s system for the declaration at `declaration` is built: its newest

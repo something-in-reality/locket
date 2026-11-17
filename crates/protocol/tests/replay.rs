@@ -23,6 +23,7 @@ struct Replay {
     status: Vec<Recorded<RecordedStatus>>,
     provision: Vec<Recorded<RecordedProvision>>,
     decisions: Decisions,
+    retry: Vec<Retry>,
 }
 
 /// A record: the log's fields beside its payload's.
@@ -81,6 +82,8 @@ struct RecordedProvision {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decisions {
+    /// The offset of the last record the decisions read.
+    at: u64,
     provisioned: bool,
     switch: Vec<Switch>,
     missing: Vec<Missing>,
@@ -88,6 +91,15 @@ struct Decisions {
     keep: Vec<Keep>,
     overview: Vec<Overview>,
     topology: TopologyAnswers,
+}
+
+/// Converge's decisions over the log up to the record at `at`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retry {
+    at: u64,
+    switch: Vec<Switch>,
+    missing: Vec<Missing>,
 }
 
 /// A host running `running` switches to `system` and its `closure`, or stays.
@@ -173,9 +185,9 @@ impl Replay {
         toml::from_str(RECORDED).expect("the recorded log")
     }
 
-    /// Returns each topic folded, every record delivered twice: once in the log's order, then
-    /// again, as a reconnecting subscription redelivers it.
-    fn folds(&self) -> Folds {
+    /// Returns each topic folded up to the record at `at`, every record delivered twice: once in
+    /// the log's order, then again, as a reconnecting subscription redelivers it.
+    fn folds(&self, at: u64) -> Folds {
         let declarations = self.declaration.iter().map(|recorded| {
             recorded.record(|payload| Declaration {
                 source: payload.source.clone(),
@@ -209,48 +221,71 @@ impl Replay {
             })
         });
         Folds {
-            declarations: twice(declarations),
-            deploys: twice(deploys),
-            statuses: twice(statuses),
-            provisions: twice(provisions),
+            declarations: twice(declarations, at),
+            deploys: twice(deploys, at),
+            statuses: twice(statuses, at),
+            provisions: twice(provisions, at),
         }
     }
 }
 
-/// Returns the fold of `records`, in order, then of every record again.
-fn twice<T: Clone, S: Default + Extend<Record<T>>>(records: impl Iterator<Item = Record<T>>) -> S {
-    let records: Vec<_> = records.collect();
+/// Returns the fold of `records` up to the offset `at`, in order, then of every such record again.
+fn twice<T: Clone, S: Default + Extend<Record<T>>>(
+    records: impl Iterator<Item = Record<T>>,
+    at: u64,
+) -> S {
+    let at = Offset::from(at);
+    let records: Vec<_> = records.filter(|record| record.offset <= at).collect();
     let mut folded = S::default();
     folded.extend(records.iter().cloned());
     folded.extend(records);
     folded
 }
 
-#[test]
-fn converge_replays_to_the_known_answer() {
-    let replay = Replay::read();
-    let folds = replay.folds();
-    for case in &replay.decisions.switch {
+/// Holds converge's decisions over `folds` to `switch` and `missing`.
+fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
+    for case in switch {
         let running = System::from(case.running.clone());
         let switched = protocol::switch(&folds.deploys, &folds.statuses, case.host, &running)
             .map(|(system, closure)| (system.store_path().clone(), *closure));
         let expected = case.system.clone().zip(case.closure);
         assert_eq!(switched, expected, "{case:?}");
     }
-    for case in &replay.decisions.missing {
+    for case in missing {
         let status = Status {
             system: System::from(case.system.clone()),
             result: result(case.error.as_ref(), || ()),
         };
-        let missing = protocol::missing(&folds.statuses, case.host, &status);
+        let missing = protocol::missing(&folds.deploys, &folds.statuses, case.host, &status);
         assert_eq!(missing, case.missing, "{case:?}");
+    }
+}
+
+#[test]
+fn converge_replays_to_the_known_answer() {
+    let replay = Replay::read();
+    let decisions = &replay.decisions;
+    converge(
+        &replay.folds(decisions.at),
+        &decisions.switch,
+        &decisions.missing,
+    );
+}
+
+// A failed switch stops converge until a newer Deploy of the system, which re-arms it once.
+#[test]
+fn failed_switch_retries_after_a_new_deploy() {
+    let replay = Replay::read();
+    assert!(!replay.retry.is_empty());
+    for retry in &replay.retry {
+        converge(&replay.folds(retry.at), &retry.switch, &retry.missing);
     }
 }
 
 #[test]
 fn builder_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds();
+    let folds = replay.folds(replay.decisions.at);
     for case in &replay.decisions.built {
         let declaration = Offset::from(case.declaration);
         let built = protocol::built(&folds.deploys, case.host, declaration, &case.out_path);
@@ -261,7 +296,7 @@ fn builder_replays_to_the_known_answer() {
 #[test]
 fn keep_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds();
+    let folds = replay.folds(replay.decisions.at);
     for case in &replay.decisions.keep {
         let keep = protocol::keep(
             &folds.declarations,
@@ -276,7 +311,7 @@ fn keep_replays_to_the_known_answer() {
 #[test]
 fn overview_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds();
+    let folds = replay.folds(replay.decisions.at);
     let overview = protocol::overview(&folds.declarations, &folds.deploys, &folds.statuses);
     let offsets: Vec<_> = overview
         .iter()
@@ -310,7 +345,7 @@ fn overview_replays_to_the_known_answer() {
 #[test]
 fn provisioner_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds();
+    let folds = replay.folds(replay.decisions.at);
     assert_eq!(
         protocol::provisioned(&folds.declarations, &folds.provisions),
         replay.decisions.provisioned
@@ -320,7 +355,7 @@ fn provisioner_replays_to_the_known_answer() {
 #[test]
 fn topology_replays_to_the_known_answer() {
     let replay = Replay::read();
-    let folds = replay.folds();
+    let folds = replay.folds(replay.decisions.at);
     let answers = &replay.decisions.topology;
     let declaration = folds.declarations.get().expect("a declaration");
     assert_eq!(u64::from(declaration.offset), 11);
