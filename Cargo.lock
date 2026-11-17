@@ -187,7 +187,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apps"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -199,9 +199,9 @@ dependencies = [
  "identity",
  "iroh",
  "iroh-blobs",
- "log 0.41.0",
+ "log 0.42.0",
  "nix",
- "object 0.41.0",
+ "object 0.42.0",
  "protocol",
  "rand 0.10.3",
  "tempfile",
@@ -409,7 +409,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belmont"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "build",
@@ -424,9 +424,9 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "jiff",
  "lock",
- "log 0.41.0",
+ "log 0.42.0",
  "nix",
- "object 0.41.0",
+ "object 0.42.0",
  "protocol",
  "tempfile",
  "tokio",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -450,9 +450,9 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "jiff",
  "lock",
- "log 0.41.0",
+ "log 0.42.0",
  "nix",
- "object 0.41.0",
+ "object 0.42.0",
  "protocol",
  "provision",
  "sd-notify",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "fatfs",
  "flate2",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "exec"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "bytes",
  "exec",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "home"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2340,7 +2340,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "aes 0.9.3",
  "aes-siv",
@@ -3117,7 +3117,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -3151,7 +3151,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "log"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "fjall",
  "futures-util",
@@ -3161,7 +3161,7 @@ dependencies = [
  "irpc",
  "irpc-iroh",
  "jiff",
- "log 0.41.0",
+ "log 0.42.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -3565,7 +3565,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anstream",
  "base64 0.22.1",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -3903,7 +3903,7 @@ dependencies = [
  "iroh-blobs",
  "irpc",
  "nix",
- "object 0.41.0",
+ "object 0.42.0",
  "rustix",
  "serde",
  "tempfile",
@@ -4335,15 +4335,15 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "hex",
  "identity",
  "iroh-blobs",
  "jiff",
- "log 0.41.0",
+ "log 0.42.0",
  "nix",
- "object 0.41.0",
+ "object 0.42.0",
  "serde",
  "thiserror 2.0.21",
  "toml",
@@ -4351,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "provision"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
