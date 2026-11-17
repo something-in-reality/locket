@@ -40,12 +40,13 @@ names. The home layer is live: files a user edits, kept in step in the backgroun
   derivation of its parent by name. Every seed has one id, `Id<L>`: the public half of its ed25519
   endpoint key, typed by level.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
-- A seed derives a 32-byte key for a named purpose under its own BLAKE3 context. Sealing keys, a
-  home document's keys and a tunnel's secret are purpose keys.
+- `Seed::derive_key` returns the 32-byte key a seed derives for a named purpose. A home document's
+  keys and a tunnel's secret are purpose keys; each consumer prefixes its purposes with its own
+  name.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives
   and serves every part on it. The operator's endpoint is the cluster's, derived from the root
   seed on each invocation.
-- Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a purpose key. Equal
+- Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives. Equal
   inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file to its
   source and destination.
 - The credential holds the host seed, the cluster and host names, the root's and the cluster's
