@@ -1,0 +1,47 @@
+[package]
+name = "provision"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The tunnel's secret in the API's spelling, and the tunnel token that carries it.
+base64.workspace = true
+# The timestamps in the generated Cloudflare client.
+chrono = { workspace = true, features = ["serde"] }
+# The declaration's files, read with their paths in every error.
+fs-err.workspace = true
+# The runtime of the generated Cloudflare client: its errors, response values and request encoding.
+progenitor-client.workspace = true
+# The patterns in the generated Cloudflare client.
+regress.workspace = true
+reqwest.workspace = true
+# The TLS configuration reqwest runs over: ring, the workspace's one provider, and Mozilla's roots.
+rustls.workspace = true
+webpki-roots.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+# Declared and observed objects compare as JSON, the shape the APIs take.
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+# The identifiers in the generated Cloudflare client.
+uuid.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+wiremock.workspace = true
+
+[build-dependencies]
+# Formats the generated Cloudflare client.
+prettyplease.workspace = true
+# Generates the Cloudflare client from cloudflare/openapi.json.
+progenitor.workspace = true
+serde_json.workspace = true
+# Parses the generated tokens for prettyplease.
+syn.workspace = true
