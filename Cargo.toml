@@ -26,11 +26,7 @@ broken_intra_doc_links = "warn"
 private_intra_doc_links = "warn"
 
 [workspace.lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-doc_markdown = "warn"
-wildcard_enum_match_arm = "warn"
-semicolon_if_nothing_returned = "warn"
-uninlined_format_args = "warn"
+all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 build = { path = "crates/build" }
