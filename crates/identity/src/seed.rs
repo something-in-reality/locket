@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::id::Id;
-use crate::level::{Level, Parent, Root};
+use crate::level::{Cluster, Level, Parent, Root};
 use crate::name::Name;
 use crate::sealed::Sealed;
 
@@ -230,6 +230,34 @@ impl<L: Parent> Seed<L> {
             L::CONTEXT,
             &[self.bytes.as_slice(), name.as_str().as_bytes()],
         ))
+    }
+}
+
+impl Seed<Cluster> {
+    /// How many endpoint keys the operator holds: one per `belmont` process running at once on a
+    /// machine.
+    pub const OPERATORS: usize = 16;
+
+    /// Returns the operator's endpoint keys, in order: key `i` is the ed25519 key of the purpose
+    /// key `operator/<i>`. Each key's public half is one of the operator's endpoint ids.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Cluster, Root, Seed};
+    ///
+    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
+    /// let keys = cluster.operator_keys();
+    /// assert_eq!(keys.len(), Seed::<Cluster>::OPERATORS);
+    /// assert_eq!(keys[3].public(), cluster.operator_keys()[3].public());
+    /// assert_ne!(keys[0].public(), keys[1].public());
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn operator_keys(&self) -> [SecretKey; Self::OPERATORS] {
+        std::array::from_fn(|index| {
+            SecretKey::from_bytes(&self.derive_key(&format!("operator/{index}")))
+        })
     }
 }
 
