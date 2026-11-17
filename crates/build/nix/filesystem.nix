@@ -38,10 +38,12 @@
     options = [ "bind" ];
   };
 
+  # In place before activation, which creates each user's home.
   fileSystems."/home" = {
     device = "/pool/home";
     fsType = "none";
     options = [ "bind" ];
+    neededForBoot = true;
   };
 
   # In place before systemd starts, which reads the machine id first and writes it on first boot.
