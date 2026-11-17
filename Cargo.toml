@@ -30,12 +30,14 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 build = { path = "crates/build" }
+exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }
 protocol = { path = "crates/protocol" }
+provision = { path = "crates/provision" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `SerializeDisplay` and `DeserializeFromStr`: serde through a type's own `Display` and `FromStr`.
@@ -83,6 +85,8 @@ proptest = "1"
 tempfile = "3"
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
+# Endpoints on the local network, found by mDNS.
+iroh-mdns-address-lookup = "0.4.0"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
 # through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
 iroh-blobs = { version = "0.103", default-features = false, features = ["rpc"] }
@@ -97,6 +101,10 @@ fjall = "3.1"
 jiff = { version = "0.2", features = ["serde"] }
 # A service's events, to systemd's journal.
 tracing-journald = "0.3"
+# A service's readiness, to systemd.
+sd-notify = "0.5"
+# A unix user's and group's ids, by name.
+uzers = { version = "0.12", default-features = false }
 # A service binary's command line.
 clap = { version = "4", features = ["derive"] }
 # The free space of the disk a blob store fetches onto.

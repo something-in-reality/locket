@@ -1,12 +1,11 @@
-//! The builder role: following infra's main, and appending a `Deploy` for each host whose system
-//! moved, with the closure that holds it.
+//! [`Builder`]: a builder's passes, each a function of the newest `Declaration` and the `Deploy`
+//! fold.
 //!
-//! The loop is level-triggered: each change to the `Deploy` fold and each poll of infra's head
-//! runs a pass over both, and a pass whose head and fold match the last one that completed
-//! decides nothing new and is skipped. A head `verify` refuses completes a pass that builds
-//! nothing, until the head moves. A change to the fold runs a pass once the fold holds the last
-//! `Deploy` the builder appended, and each poll runs one regardless, which covers a log wiped
-//! before the fold held it.
+//! A pass installs the declaration, builds the evaluator the declaration pins and runs it for
+//! this builder, and for each host it prints, unless `protocol::built`, builds the system rooted
+//! at an out-link in the state directory, adds its closure to the blob store, and appends a
+//! `Deploy`. A failed build appends a `Deploy` holding the error, and the pass fails, so it runs
+//! again after a backoff; a `Deploy` equal to the host's newest is appended once.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -14,216 +13,466 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use build::Cluster;
-use identity::{Credential, Host, Id, Name, ReadKey, Root};
+use build::{Evaluation, Evaluator};
+use identity::{Host, Id, Name};
 use iroh_blobs::api::TempTag;
-use lock::{ObjectId, Remote, Repositories, Repository, Revision, role};
-use log::{Log, Offset, Writer};
-use nix::{Daemon, StorePath};
+use log::{Offset, Writer};
+use nix::{Daemon, Platform, System, Tree};
 use object::Closure;
 use object::server::Store;
-use protocol::Deploy;
+use protocol::{Declaration, Deploy, Deploys, Newest};
 use tokio::sync::watch;
-use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
-use crate::fold::Deploys;
+use crate::install::Installer;
+use crate::pass::Backoff;
 
-/// How often the builder polls infra's head.
-const POLL: Duration = Duration::from_secs(30);
+/// The longest the evaluator takes to evaluate, build, or run.
+const EVALUATE: Duration = Duration::from_mins(30);
 
-/// The branch the builder follows.
-const MAIN: &str = "main";
+/// The longest one system takes to build and add to the blob store.
+const BUILD: Duration = Duration::from_hours(6);
 
-/// Returns whether `host`'s system moved: its newest `Deploy` in `deploys` names another system
-/// than the one `out_path` builds, or there is none.
-pub(crate) fn changed(deploys: &Deploys, host: Id<Host>, out_path: &StorePath) -> bool {
-    deploys
-        .system(host)
-        .is_none_or(|system| system.store_path() != out_path)
-}
-
-/// The builder: infra's and belmont's bare clones and how to fetch them, the root that signs what
-/// it builds, the cluster it builds, where each host's system is rooted, and the store its
-/// closures enter.
+/// A builder: its host and platform, the cluster it builds, its directory, the blob store its
+/// closures enter, its writer of `Deploy`, and the temporary tag holding each host's newest
+/// closure until the keep set tags it.
 #[derive(Debug)]
 pub(crate) struct Builder {
-    infra: Repository,
-    belmont: Repository,
-    remotes: Repositories<Remote>,
-    keys: Repositories<ReadKey>,
-    root: Id<Root>,
+    host: Id<Host>,
+    platform: Platform,
     cluster: Name,
-    roots: PathBuf,
+    dir: PathBuf,
     store: Store,
+    writer: Writer<Deploy>,
+    tags: BTreeMap<Id<Host>, TempTag>,
 }
 
 impl Builder {
-    /// Returns the builder of `inputs`, the builder's role on this host, keeping its repositories
-    /// and roots in `dir`, opening its read keys with `credential`'s seed, and adding closures to
-    /// `store`.
+    /// Returns the builder `host` on `platform` of the cluster `cluster`, keeping its out-links
+    /// below `state`, adding closures to `store` and appending with `writer`.
     ///
     /// # Errors
     ///
-    /// A read key that fails to open or decode, and a repository or directory that fails to open.
+    /// Its directory failing to be created.
     pub(crate) fn new(
-        dir: &Path,
-        inputs: &role::Builder,
-        credential: &Credential,
+        host: Id<Host>,
+        platform: Platform,
+        cluster: Name,
+        state: &Path,
         store: Store,
+        writer: Writer<Deploy>,
     ) -> Result<Builder> {
-        let open = |copy: &lock::placement::SealedCopy| -> Result<ReadKey> {
-            let parts = copy.associated_data.each_ref().map(String::as_bytes);
-            let key = credential.seed().open(&parts, &copy.sealed)?;
-            Ok(ReadKey::try_from(key.as_slice())?)
-        };
-        let keys = Repositories {
-            infra: open(&inputs.read_keys.infra).context("opening infra's read key")?,
-            belmont: open(&inputs.read_keys.belmont).context("opening belmont's read key")?,
-        };
-        let roots = dir.join("roots");
-        fs_err::create_dir_all(&roots)?;
+        let dir = state.join("builder");
+        fs_err::create_dir_all(dir.join("systems"))?;
         Ok(Builder {
-            infra: Repository::init_bare(dir.join("infra"))?,
-            belmont: Repository::init_bare(dir.join("belmont"))?,
-            remotes: inputs.repositories.clone(),
-            keys,
-            root: credential.root(),
-            cluster: credential.names().cluster.clone(),
-            roots,
+            host,
+            platform,
+            cluster,
+            dir,
             store,
+            writer,
+            tags: BTreeMap::new(),
         })
     }
 
-    /// Follows infra's main and the `Deploy` fold of `log`, forever. A pass that fails is logged,
-    /// a refused head among them, and the next poll or change runs another.
+    /// Runs a pass on each change of the newest `Declaration` or the `Deploy` fold, installing the
+    /// declaration with `installer`.
     ///
     /// # Errors
     ///
-    /// The fold or the writer failing to open, and the fold ending.
-    pub(crate) async fn run(self, log: Log) -> Result<Infallible> {
-        let mut deploys = log.fold::<Deploy, Deploys>().await?;
-        let mut writer = log.writer::<Deploy>().await?;
-        let mut tags = BTreeMap::new();
-        let mut passed = None;
-        let mut appended = None;
-        let mut poll = tokio::time::interval(POLL);
-        poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    /// A fold ending.
+    pub(crate) async fn run(
+        mut self,
+        installer: Installer,
+        mut declarations: watch::Receiver<Newest<Declaration>>,
+        mut deploys: watch::Receiver<Deploys>,
+    ) -> Result<Infallible> {
+        let mut backoff = Backoff::default();
         loop {
-            let polled = tokio::select! {
-                _ = poll.tick() => true,
-                changed = deploys.changed() => {
-                    changed?;
-                    false
+            let passed = self.pass(&installer, &declarations, &deploys).await;
+            let changed = async {
+                tokio::select! {
+                    changed = declarations.changed() => changed,
+                    changed = deploys.changed() => changed,
                 }
+                .context("a fold ended")
             };
-            let offset = deploys.borrow_and_update().offset();
-            if !polled && offset < appended {
-                continue;
-            }
-            let head = match self.head().await {
-                Ok(head) => head,
-                Err(error) => {
-                    warn!(error = format!("{error:#}"), "fetching infra's head");
-                    continue;
-                }
-            };
-            if passed == Some((head, offset)) {
-                continue;
-            }
-            let (last, result) = self.pass(head, &deploys, &mut writer, &mut tags).await;
-            appended = last;
-            match result {
-                // The fold ends at the pass's last append once it holds it.
-                Ok(()) => passed = Some((head, last.or(offset))),
-                Err(error) => warn!(%head, error = format!("{error:#}"), "building infra's head"),
-            }
+            backoff.next("builder", passed, changed).await?;
         }
     }
 
-    /// Fetches infra's main, and returns its head.
-    async fn head(&self) -> Result<ObjectId> {
-        let main = Revision::branch(MAIN)?;
-        Ok(self
-            .infra
-            .fetch(&self.remotes.infra, &self.keys.infra, &main)
-            .await?)
-    }
-
-    /// Builds each host whose system moved at `head`, once the root's signature and the ancestry
-    /// of the newest deployed commit accept it, and appends its `Deploy`. A refused head is logged,
-    /// and decides nothing. Each closure's tag stays in `tags` until its host's next closure.
-    /// Returns the offset of the last `Deploy` appended beside the pass's result, so a pass that
-    /// fails after an append returns its offset too.
+    /// Installs the newest declaration, builds the evaluator it pins, and builds each unbuilt
+    /// system the evaluator prints for this builder.
     async fn pass(
-        &self,
-        head: ObjectId,
+        &mut self,
+        installer: &Installer,
+        declarations: &watch::Receiver<Newest<Declaration>>,
         deploys: &watch::Receiver<Deploys>,
-        writer: &mut Writer<Deploy>,
-        tags: &mut BTreeMap<Id<Host>, TempTag>,
-    ) -> (Option<Offset>, Result<()>) {
-        let mut appended = None;
-        let result = async {
-            let deployed = deploys.borrow().commit();
-            let commit = match self.infra.verify(head, self.root, deployed) {
-                Ok(commit) => commit,
-                Err(error) => {
-                    warn!(%head, error = format!("{error:#}"), "refusing infra's head");
-                    return Ok(());
-                }
-            };
-            let mut daemon = Daemon::connect().await?;
-            let cluster = Cluster::new(
-                commit,
-                &self.cluster,
-                &self.belmont,
-                &self.keys.belmont,
-                &mut daemon,
-            )
+    ) -> Result<()> {
+        let Some(declaration) = declarations.borrow().get().cloned() else {
+            return Ok(());
+        };
+        let providers = installer.providers(&declarations.borrow(), Some(declaration.author));
+        let deploys = deploys.borrow().clone();
+        let Declaration {
+            source,
+            closure,
+            belmont,
+            ..
+        } = &declaration.payload;
+        let mut daemon = Daemon::connect().await?;
+        installer
+            .install(source, *closure, providers, &mut daemon)
             .await?;
-            for host in cluster.declaration().hosts() {
-                let derivation = cluster.system(host).await?;
-                if !changed(&deploys.borrow(), host.id(), derivation.out_path()) {
-                    continue;
-                }
-                let out_link = self.roots.join(host.name().as_str());
-                let system = derivation.build(&mut daemon, &out_link).await?;
-                let tag = self.store.add(&system, &mut daemon).await?;
-                let closure = Closure::from(tag.hash());
-                info!(host = %host.name(), %system, %closure, "deploying");
-                let deploy = Deploy {
-                    host: host.id(),
-                    commit: commit.id(),
-                    system,
-                    closure,
-                };
-                appended = Some(writer.append(&deploy).await?);
-                tags.insert(host.id(), tag);
+        let evaluator = async {
+            Evaluator::derivation(belmont, self.platform)
+                .await?
+                .build(&mut daemon, &self.dir.join("evaluator"))
+                .await
+        };
+        let evaluator = tokio::time::timeout(EVALUATE, evaluator)
+            .await
+            .context("building the evaluator outlasted its bound")??;
+        let infra = Tree::query(&mut daemon, source).await?;
+        self.systems(
+            &evaluator,
+            &infra,
+            declaration.offset,
+            &deploys,
+            &mut daemon,
+        )
+        .await
+    }
+
+    /// Runs `evaluator` over `infra` for this builder, and for each host it prints whose system
+    /// for the declaration at `declaration` is unbuilt, builds it and appends its `Deploy` unless
+    /// it equals the host's newest in `deploys`.
+    ///
+    /// # Errors
+    ///
+    /// The evaluator failing, a `Deploy` failing to append, and the last build that failed.
+    async fn systems(
+        &mut self,
+        evaluator: &Evaluator,
+        infra: &Tree,
+        declaration: Offset,
+        deploys: &Deploys,
+        daemon: &mut Daemon,
+    ) -> Result<()> {
+        let evaluations = tokio::time::timeout(
+            EVALUATE,
+            evaluator.evaluate(infra, &self.cluster, self.host),
+        )
+        .await
+        .context("the evaluator outlasted its bound")??;
+        let mut failed = None;
+        for evaluation in evaluations {
+            let host = evaluation.host;
+            let out_path = evaluation.derivation.out_path();
+            if protocol::built(deploys, host, declaration, out_path) {
+                continue;
             }
-            Ok(())
+            let built = self.build(&evaluation, daemon).await;
+            let result = match &built {
+                Ok((system, tag)) => Ok((system.clone(), Closure::from(tag.hash()))),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let deploy = Deploy {
+                host,
+                declaration,
+                result,
+            };
+            if deploys
+                .get(host)
+                .is_none_or(|newest| newest.payload != deploy)
+            {
+                let offset = self.writer.append(&deploy).await?;
+                info!(%host, %offset, result = ?deploy.result, "deployed");
+            }
+            match built {
+                Ok((_, tag)) => {
+                    self.tags.insert(host, tag);
+                }
+                Err(error) => {
+                    warn!(%host, error = format!("{error:#}"), "building");
+                    failed = Some(error);
+                }
+            }
         }
-        .await;
-        (appended, result)
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Builds the system of `evaluation`, rooted at its host's out-link, and adds its closure to
+    /// the blob store, held by the tag it returns.
+    async fn build(
+        &self,
+        evaluation: &Evaluation,
+        daemon: &mut Daemon,
+    ) -> Result<(System, TempTag)> {
+        let built = async {
+            let out_link = self.dir.join("systems").join(evaluation.host.to_string());
+            let system = evaluation.derivation.build(daemon, &out_link).await?;
+            let tag = self.store.add(system.store_path(), daemon).await?;
+            Ok::<_, anyhow::Error>((system, tag))
+        };
+        tokio::time::timeout(BUILD, built).await.with_context(|| {
+            format!(
+                "building {} outlasted {BUILD:?}",
+                evaluation.derivation.out_path()
+            )
+        })?
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::replay::Replay;
+    use std::process::Stdio;
 
-    // The recorded log's builder decisions: each host's newest deploy decides whether an
-    // evaluated system moved.
-    #[test]
-    fn changed_replays_to_the_known_answer() {
-        let replay = Replay::read();
-        let deploys = replay.deploys();
-        for evaluation in &replay.decisions.changed {
-            assert_eq!(
-                changed(&deploys, evaluation.host, &evaluation.out_path),
-                evaluation.changed,
-                "{evaluation:?}"
+    use log::Access;
+    use log::server::Server;
+    use log::{Payload as _, Record};
+    use nix::{FileSystemObject, Output as _, StorePath};
+    use tokio::process::{Child, Command};
+
+    use super::*;
+
+    /// A store in a temporary directory, the daemon serving it over its standard streams, and its
+    /// root.
+    struct TestStore {
+        daemon: Daemon,
+        root: PathBuf,
+        _process: Child,
+        _dir: tempfile::TempDir,
+    }
+
+    impl TestStore {
+        async fn new() -> TestStore {
+            let dir = tempfile::tempdir().expect("a directory");
+            let root = dir.path().canonicalize().expect("the directory's path");
+            let mut process = Command::new("nix")
+                .args(["--extra-experimental-features", "nix-command"])
+                .args(["daemon", "--stdio", "--store"])
+                .arg(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("nix runs");
+            let stream = tokio::io::join(
+                process.stdout.take().expect("standard output is piped"),
+                process.stdin.take().expect("standard input is piped"),
             );
+            TestStore {
+                daemon: Daemon::handshake(stream).await.expect("the handshake"),
+                root,
+                _process: process,
+                _dir: dir,
+            }
         }
+
+        /// Instantiates a derivation named `name` whose builder runs `script`, and returns its
+        /// derivation and output paths.
+        async fn derivation(&self, name: &str, script: &str) -> (StorePath, StorePath) {
+            let expression = format!(
+                r#"derivation {{ name = "{name}"; system = "{}-linux"; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#,
+                std::env::consts::ARCH
+            );
+            let drv_path = output(
+                Command::new("nix-instantiate")
+                    .arg("--store")
+                    .arg(&self.root)
+                    .args(["--expr", &expression]),
+            )
+            .await;
+            let out_path = output(
+                Command::new("nix-store")
+                    .arg("--store")
+                    .arg(&self.root)
+                    .args(["--query", "--outputs", &drv_path.to_string()]),
+            )
+            .await;
+            (drv_path, out_path)
+        }
+    }
+
+    /// Runs `command` and returns the store path it prints.
+    async fn output(command: &mut Command) -> StorePath {
+        let output = command
+            .stderr(Stdio::inherit())
+            .output()
+            .await
+            .expect("runs");
+        assert!(output.status.success(), "{command:?}: {}", output.status);
+        String::from_utf8(output.stdout)
+            .expect("utf-8")
+            .trim()
+            .parse()
+            .expect("a store path")
+    }
+
+    /// Returns an evaluator in this machine's store whose program prints `lines`.
+    async fn evaluator(lines: &[String]) -> Evaluator {
+        let dir = tempfile::tempdir().expect("a directory");
+        let bin = dir.path().join("evaluator/bin");
+        fs_err::create_dir_all(&bin).expect("a directory");
+        let program = bin.join("belmont-nixos");
+        let script = format!("#!/bin/sh\ncat <<'EOF'\n{}\nEOF\n", lines.join("\n"));
+        fs_err::write(&program, script).expect("the program");
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .expect("an executable");
+        let store_path = output(
+            Command::new("nix-store")
+                .arg("--add")
+                .arg(dir.path().join("evaluator")),
+        )
+        .await;
+        Evaluator::from_out_path(store_path).expect("an evaluator")
+    }
+
+    /// Returns the id of the key of `seed`.
+    fn id(seed: u8) -> Id<Host> {
+        identity::SecretKey::from_bytes(&[seed; 32])
+            .public()
+            .to_string()
+            .parse()
+            .expect("an id")
+    }
+
+    // A pass against a fake evaluator appends a successful `Deploy` for a host that builds and a
+    // failed one for a host whose build fails, leaves a host built for the declaration alone, and
+    // a second pass over the same declaration appends nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pass_appends_a_deploy_per_changed_result() {
+        let mut test = TestStore::new().await;
+        let (builder, built, failing, unchanged) = (id(1), id(2), id(3), id(4));
+        let declaration = Offset::from(7);
+        let succeeds = test
+            .derivation("belmont-builder-succeeds", "echo built > $out")
+            .await;
+        let fails = test.derivation("belmont-builder-fails", "exit 1").await;
+        let held = test
+            .derivation("belmont-builder-held", "echo held > $out")
+            .await;
+        let line = |host: Id<Host>, (drv_path, out_path): &(StorePath, StorePath)| {
+            Evaluation {
+                host,
+                derivation: nix::Derivation::new(drv_path.clone(), out_path.clone()),
+            }
+            .to_string()
+        };
+        let evaluator = evaluator(&[
+            line(built, &succeeds),
+            line(failing, &fails),
+            line(unchanged, &held),
+        ])
+        .await;
+        let infra = Tree::add(
+            &mut test.daemon,
+            &FileSystemObject::Regular {
+                executable: false,
+                contents: b"[cluster]\n".to_vec(),
+            },
+        )
+        .await
+        .expect("the declaration's directory");
+
+        let state = tempfile::tempdir().expect("a directory");
+        let access = Access::from_iter([(Deploy::TOPIC, vec![builder.into()])]);
+        let server = Server::open(state.path().join("log"), access).expect("a log");
+        let log = server.client(builder.into());
+        let mut writer = log.writer::<Deploy>().await.expect("a writer");
+        let held_system = System::from(held.1.clone());
+        let held_closure = Closure::from(iroh_blobs::Hash::new(b"held"));
+        writer
+            .append(&Deploy {
+                host: unchanged,
+                declaration,
+                result: Ok((held_system.clone(), held_closure)),
+            })
+            .await
+            .expect("the held deploy");
+        let mut records = log
+            .fold::<Deploy, Vec<Record<Deploy>>>()
+            .await
+            .expect("the deploys");
+        let mut deploys = log.fold::<Deploy, Deploys>().await.expect("the fold");
+
+        let store = Store::memory();
+        let cluster = "dev".parse().expect("a name");
+        let mut pass = Builder::new(
+            builder,
+            Platform::X86_64Linux,
+            cluster,
+            state.path(),
+            store,
+            log.writer::<Deploy>().await.expect("a writer"),
+        )
+        .expect("a builder");
+        let snapshot = deploys.borrow_and_update().clone();
+        let refusal = pass
+            .systems(&evaluator, &infra, declaration, &snapshot, &mut test.daemon)
+            .await
+            .expect_err("a build fails");
+        assert!(
+            format!("{refusal:#}").contains("belmont-builder-fails"),
+            "{refusal:#}"
+        );
+
+        records
+            .wait_for(|records| records.len() == 3)
+            .await
+            .expect("three deploys");
+        let appended: Vec<Deploy> = records
+            .borrow_and_update()
+            .iter()
+            .skip(1)
+            .map(|record| record.payload.clone())
+            .collect();
+        let [succeeded, failed] = appended.as_slice() else {
+            panic!("expected two appended deploys, found {appended:?}");
+        };
+        assert_eq!(succeeded.host, built);
+        assert_eq!(succeeded.declaration, declaration);
+        let (system, closure) = succeeded.result.as_ref().expect("a built system");
+        assert_eq!(system.store_path(), &succeeds.1);
+        assert_eq!(pass.tags[&built].hash(), (*closure).into());
+        assert_eq!(failed.host, failing);
+        assert!(
+            failed
+                .result
+                .as_ref()
+                .is_err_and(|error| error.contains("belmont-builder-fails"))
+        );
+        let held_built = test.daemon.query_path_info(&held.1).await.expect("a query");
+        assert_eq!(held_built, None, "the held system is left unbuilt");
+
+        deploys
+            .wait_for(|deploys| deploys.get(failing).is_some())
+            .await
+            .expect("the fold holds the failure");
+        let snapshot = deploys.borrow_and_update().clone();
+        pass.systems(&evaluator, &infra, declaration, &snapshot, &mut test.daemon)
+            .await
+            .expect_err("the build fails again");
+        let sentinel = Deploy {
+            host: builder,
+            declaration,
+            result: Err("a sentinel".to_owned()),
+        };
+        writer.append(&sentinel).await.expect("the sentinel");
+        records
+            .wait_for(|records| records.len() >= 4)
+            .await
+            .expect("the sentinel folds");
+        let after: Vec<Deploy> = records
+            .borrow()
+            .iter()
+            .skip(3)
+            .map(|record| record.payload.clone())
+            .collect();
+        assert_eq!(after, [sentinel], "an unchanged result appends nothing");
     }
 }

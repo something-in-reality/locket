@@ -8,30 +8,39 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The cluster a builder evaluates and builds, and the host input the process reads.
+# The cloudflared token: the tunnel's credentials as base64 of JSON.
+base64.workspace = true
+# The pinned evaluator's calling half, its evaluating half for `evaluate`, and the host input.
 build.workspace = true
 clap.workspace = true
+# exec's service, on the router.
+exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds a closure the builder adds until the log references it.
+# The temporary tag that holds a closure the builder adds until the keep set tags it.
 iroh-blobs.workspace = true
-# The builder's repositories and the roles the topology names.
+iroh-mdns-address-lookup.workspace = true
+# The placed files and role inputs the host input carries.
 lock.workspace = true
 log = { workspace = true, features = ["server"] }
 nix.workspace = true
 object = { workspace = true, features = ["server"] }
 protocol.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
+provision.workspace = true
+sd-notify.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+# The opened secrets, each written whole before it replaces its path.
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process"] }
 tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber.workspace = true
+uzers.workspace = true
 
 [dev-dependencies]
-# The replay fixtures' records.
 jiff.workspace = true
-serde.workspace = true
-toml.workspace = true
 
 [[bin]]
 name = "belmont-nixos"

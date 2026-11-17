@@ -1,106 +1,97 @@
-//! The blob role, on the builder's host and every object host: holding exactly the closures the
-//! log references, and fetching the ones the host lacks from the other holders.
+//! The keep loop, beside the blob store: hold exactly the closures `protocol::keep` names for this
+//! host, and fetch each one the store lacks.
 
-use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::time::Duration;
 
-use anyhow::Result;
-use identity::EndpointId;
+use anyhow::{Context as _, Result};
+use identity::{Bootstrap, Host, Id};
 use iroh::Endpoint;
-use lock::role::Topology;
-use log::Log;
-use object::Closure;
 use object::server::Store;
-use protocol::{Deploy, Status};
+use protocol::{Declaration, Deploys, Newest, Statuses};
+use tokio::sync::watch;
 use tracing::warn;
 
-use crate::fold::{Deploys, Statuses};
+use crate::install;
+use crate::pass::Backoff;
 
-/// Returns the closures the log references for each host `topology` names: the closure of its
-/// newest `Deploy`, and the closure of its newest `Deploy` of the system it runs, its newest
-/// successful `Status`'s.
-pub(crate) fn keep(
-    deploys: &Deploys,
-    statuses: &Statuses,
-    topology: &Topology,
-) -> BTreeSet<Closure> {
-    topology
-        .members
-        .iter()
-        .flat_map(|host| {
-            let newest = deploys.system(*host);
-            let running = statuses.system(EndpointId::from(*host));
-            newest
-                .into_iter()
-                .chain(running)
-                .filter_map(|system| deploys.closure(*host, system))
-        })
-        .collect()
+/// The longest a fetch of one closure takes.
+const FETCH: Duration = Duration::from_hours(2);
+
+/// The keep loop: the blob store, the endpoint it fetches with, this host, and the bootstrap
+/// topology that names the holders before the log holds a `Declaration`.
+#[derive(Debug)]
+pub(crate) struct Keep {
+    /// The blob store.
+    pub(crate) store: Store,
+    /// The host's endpoint.
+    pub(crate) endpoint: Endpoint,
+    /// This host.
+    pub(crate) host: Id<Host>,
+    /// The credential's bootstrap topology.
+    pub(crate) bootstrap: Bootstrap,
 }
 
-/// Holds the closures the log references in `store`, refolding as the log moves: keeps exactly
-/// them, and fetches each it lacks from the other holders `topology` names, dialled with
-/// `endpoint`. A fetch that fails is logged, and the next change to the log retries it.
-///
-/// # Errors
-///
-/// A fold that fails to open or ends, and the store failing to keep the closures.
-pub(crate) async fn hold(
-    store: Store,
-    log: Log,
-    endpoint: Endpoint,
-    topology: Topology,
-) -> Result<Infallible> {
-    let holders = holders(&topology, endpoint.id());
-    let mut deploys = log.fold::<Deploy, Deploys>().await?;
-    let mut statuses = log.fold::<Status, Statuses>().await?;
-    loop {
-        let closures = keep(
-            &deploys.borrow_and_update(),
-            &statuses.borrow_and_update(),
-            &topology,
-        );
-        store.keep(&closures).await?;
-        for closure in closures {
-            if let Err(error) = store
-                .fetch(closure, &endpoint, holders.iter().copied())
-                .await
-            {
-                warn!(%closure, error = &error as &dyn std::error::Error, "fetching a closure");
-            }
-        }
-        tokio::select! {
-            changed = deploys.changed() => changed?,
-            changed = statuses.changed() => changed?,
+impl Keep {
+    /// Runs a pass on each change of the folds.
+    ///
+    /// # Errors
+    ///
+    /// A fold ending.
+    pub(crate) async fn run(
+        self,
+        mut declarations: watch::Receiver<Newest<Declaration>>,
+        mut deploys: watch::Receiver<Deploys>,
+        mut statuses: watch::Receiver<Statuses>,
+    ) -> Result<Infallible> {
+        let mut backoff = Backoff::default();
+        loop {
+            let passed = self.pass(&declarations, &deploys, &statuses).await;
+            let changed = async {
+                tokio::select! {
+                    changed = declarations.changed() => changed,
+                    changed = deploys.changed() => changed,
+                    changed = statuses.changed() => changed,
+                }
+                .context("a fold ended")
+            };
+            backoff.next("keep", passed, changed).await?;
         }
     }
-}
 
-/// Returns the other hosts that hold closures: the builder's and the object hosts, beside `own`.
-fn holders(topology: &Topology, own: EndpointId) -> BTreeSet<EndpointId> {
-    topology
-        .builder
-        .iter()
-        .chain(&topology.object)
-        .copied()
-        .map(EndpointId::from)
-        .filter(|holder| *holder != own)
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::replay::Replay;
-
-    // The recorded log's referenced closures are its decision: for each host the topology names,
-    // its newest deploy's, and the deploy of the system its newest successful status runs.
-    #[test]
-    fn keep_replays_to_the_known_answer() {
-        let replay = Replay::read();
-        assert_eq!(
-            keep(&replay.deploys(), &replay.statuses(), &replay.topology),
-            replay.decisions.keep
-        );
+    /// Tags exactly the closures `protocol::keep` names, then fetches each the store lacks from
+    /// the holders and from the author of the newest `Declaration`.
+    async fn pass(
+        &self,
+        declarations: &watch::Receiver<Newest<Declaration>>,
+        deploys: &watch::Receiver<Deploys>,
+        statuses: &watch::Receiver<Statuses>,
+    ) -> Result<()> {
+        let (closures, providers) = {
+            let declarations = declarations.borrow();
+            let closures = protocol::keep(
+                &declarations,
+                &deploys.borrow(),
+                &statuses.borrow(),
+                self.host,
+            );
+            let author = declarations.get().map(|declaration| declaration.author);
+            let providers = install::providers(&declarations, &self.bootstrap, author);
+            (closures, providers)
+        };
+        self.store.keep(&closures).await?;
+        let mut failed = None;
+        for closure in closures {
+            let fetch = self.store.fetch(closure, &self.endpoint, providers.clone());
+            let fetched = tokio::time::timeout(FETCH, fetch)
+                .await
+                .with_context(|| format!("fetching closure {closure} outlasted {FETCH:?}"))
+                .and_then(|fetched| fetched.with_context(|| format!("fetching closure {closure}")));
+            if let Err(error) = fetched {
+                warn!(error = format!("{error:#}"), "keeping a closure");
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 }
