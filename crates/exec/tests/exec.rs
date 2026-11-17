@@ -127,6 +127,20 @@ async fn commands_run_as_the_user() {
         (&b"out\n"[..], &b"err\n"[..])
     );
 
+    let ran = run(
+        &client,
+        &user,
+        &["sh", "-c", r#"test "$PWD" = "$HOME""#],
+        b"",
+    )
+    .await
+    .expect("a command");
+    assert_eq!(
+        ran.status,
+        Status::Code(0),
+        "a command runs in the user's home"
+    );
+
     let ran = run(&client, &user, &["tr", "a-z", "A-Z"], b"piped\ninput")
         .await
         .expect("a command");

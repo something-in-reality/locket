@@ -64,14 +64,16 @@ pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
 }
 
 /// Returns a command that runs `argv` as `user` in the user's login environment: a login `sh`
-/// reads the system's profile and the user's, then executes `argv` as given, unparsed. An empty
-/// `argv` exits 0.
+/// reads the system's profile and the user's, changes to the user's home, then executes `argv` as
+/// given, unparsed. An empty `argv` exits 0.
 ///
 /// # Errors
 ///
 /// As [`as_user`].
 pub(crate) fn login(user: &str, argv: &[String]) -> Result<Command> {
     let mut command = as_user(user, Path::new(SH))?;
-    command.args(["-l", "-c", r#"exec "$@""#, "sh"]).args(argv);
+    command
+        .args(["-l", "-c", r#"cd 2>/dev/null; exec "$@""#, "sh"])
+        .args(argv);
     Ok(command)
 }
