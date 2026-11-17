@@ -26,8 +26,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::install::Installer;
-use crate::pass::Backoff;
+use super::install::Installer;
+use super::pass::Backoff;
 
 /// The provider whose token reconciles the declaration.
 const CLOUDFLARE: &str = "cloudflare";

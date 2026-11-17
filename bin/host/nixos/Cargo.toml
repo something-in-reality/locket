@@ -6,7 +6,8 @@ edition.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+# The process runs on Linux alone; elsewhere the binary reports where it runs.
+[target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 # The component host and the HTTP listener.
 apps.workspace = true
@@ -45,7 +46,7 @@ uzers.workspace = true
 # The home document's key, zeroed on drop.
 zeroize.workspace = true
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 jiff.workspace = true
 
 [[bin]]

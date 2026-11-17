@@ -2,6 +2,8 @@
 //! `switch-to-configuration` and `systemctl` are scripts that record their calls and exit as the
 //! case needs, and the profile is a temporary one that `nix-env` sets.
 
+#![cfg(target_os = "linux")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

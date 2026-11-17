@@ -24,8 +24,8 @@ use protocol::{Declaration, Deploy, Deploys, Newest};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::install::Installer;
-use crate::pass::Backoff;
+use super::install::Installer;
+use super::pass::Backoff;
 
 /// The longest the evaluator takes to evaluate, build, or run.
 const EVALUATE: Duration = Duration::from_mins(30);
