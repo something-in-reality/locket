@@ -295,8 +295,8 @@ impl Manifest {
         &self.name
     }
 
-    /// Returns the flake reference belmont's commits are fetched from, which the belmont pin
-    /// [`Manifest::lock`] takes resolves.
+    /// Returns the flake reference belmont's commits are fetched from: the reference of the
+    /// belmont pin [`Manifest::lock`] takes.
     #[must_use]
     pub fn belmont(&self) -> &FlakeRef {
         &self.document.cluster.belmont
