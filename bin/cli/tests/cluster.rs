@@ -191,14 +191,6 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
     for user in [USER, "root"] {
         let target = format!("{user}@b");
         cluster.session(&target, &["export E2E_STATE=kept-$((6 * 7))"])?;
-        let listed = cluster.belmont_with(&["exec"], "", COMMAND, &[("USER", user)])?;
-        let listed = listed.success()?;
-        ensure!(
-            listed
-                .lines()
-                .any(|line| line.starts_with("b ") && line.ends_with(" detached")),
-            "expected a detached session of {user} on b, found {listed}"
-        );
         cluster.attached(&target)?;
     }
     Ok(())
@@ -259,7 +251,7 @@ fn bad_change(cluster: &mut Cluster) -> Result<()> {
     cluster.belmont(&["lock"])?.success()?;
     let failed = cluster.eventually("b's failed switch", CONVERGE, |cluster| {
         let b = cluster.overview()?.remove("b").context("b's row")?;
-        Ok(b.running.starts_with("switch to ").then_some(b))
+        Ok(b.agreement.starts_with("no: switch failed").then_some(b))
     })?;
     let running = cluster
         .exec("root@b", &["readlink", "/run/current-system"])?
@@ -273,7 +265,7 @@ fn bad_change(cluster: &mut Cluster) -> Result<()> {
     ensure!(
         cluster.records("status", "b")? == statuses,
         "expected no retry of the failed switch ({})",
-        failed.running
+        failed.agreement
     );
 
     cluster.declare(
@@ -653,8 +645,24 @@ impl Cluster {
         self.terminal(target, &input)
     }
 
-    /// Attaches to `target`'s detached session and requires the state an earlier session set.
+    /// Waits until `belmont exec` lists `target`'s session as detached, attaches to it, and
+    /// requires the state an earlier session set.
     fn attached(&mut self, target: &str) -> Result<()> {
+        let (user, host) = target.split_once('@').context("a `<user>@<host>` target")?;
+        self.eventually(
+            &format!("a detached session of {target}"),
+            COMMAND,
+            |cluster| {
+                let listed = cluster.belmont_with(&["exec"], "", COMMAND, &[("USER", user)])?;
+                let listed = listed.success()?;
+                Ok(listed
+                    .lines()
+                    .any(|line| {
+                        line.starts_with(&format!("{host} ")) && line.ends_with(" detached")
+                    })
+                    .then_some(()))
+            },
+        )?;
         let shown = self.terminal(target, "echo state=$E2E_STATE\n")?;
         ensure!(
             shown.contains("state=kept-42"),
@@ -778,11 +786,12 @@ struct Row {
     running: String,
     running_at: String,
     agree: bool,
+    agreement: String,
 }
 
 impl Row {
-    /// Reads a row of the overview: `HOST DECLARED AT RUNNING AT AGREE`, where a failure's cells
-    /// hold spaces.
+    /// Reads a row of the overview: `HOST DECLARED AT RUNNING AT AGREE`, where an error's cell
+    /// holds single spaces.
     fn from_line(line: &str) -> Result<(String, Row)> {
         let cells: Vec<&str> = line
             .split("  ")
@@ -798,6 +807,7 @@ impl Row {
             running: running.to_owned(),
             running_at: running_at.to_owned(),
             agree: agree == "yes",
+            agreement: agree.to_owned(),
         };
         Ok((row.host.clone(), row))
     }
