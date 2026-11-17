@@ -126,7 +126,8 @@ domain = "status.example.dev"
   refuses a declaration that fails to parse, lacks a sealed copy or an id, or names a host that
   fails to evaluate. It writes `cluster.lock` and the sealed copies first. When the log's host or
   every object host is unreachable it stops there with an error and publishes nothing; a later
-  `lock` publishes. belmont uses no git.
+  `lock` publishes. Every `lock` that publishes appends a `Declaration`, changed or not. belmont
+  uses no git.
 - The operator edits infra in a home that syncs. The directory `lock` read is recorded relative
   to that home, and a file placed in that user's home links into it, so an edit is live on every
   host that holds the home, and a program may write its own configuration. Every other placed
@@ -272,7 +273,9 @@ pub struct Record<T> {
   part.
 - Converge is level-triggered and pure in its decision. When the system the host runs differs
   from the one its newest successful `Deploy` names, and the log holds no failed `Status` for
-  that system, it installs the closure and starts the switch as a transient systemd unit. The
+  that system newer than that `Deploy`, it installs the closure and starts the switch as a
+  transient systemd unit. A new `Deploy` of the same system, which a repeated `belmont lock`
+  brings, is therefore how a failed switch is tried again. The
   unit sets the system profile, switches, and waits a bound for the new process to confirm that
   it serves; a switch that fails or goes unconfirmed switches back to the generation before. The
   process appends `Status` when the system it runs, or a failed switch, is one the log does not
