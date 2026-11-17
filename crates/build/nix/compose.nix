@@ -85,6 +85,9 @@ let
       nixpkgs.hostPlatform = host.platform;
       nixpkgs.overlays = [ self.overlays.default ];
       networking.hostName = lib.mkIf (name != null) name;
+      # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+      # configuration changes, so a host converged from the generic system runs under its name.
+      boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
       system.stateVersion = host.state-version;
       system.extraDependencies = [ self.outPath ];
       users.users = lib.listToAttrs (

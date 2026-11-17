@@ -166,10 +166,18 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 4: `b` boots the generic image, installs its closure from `a`, switches, and agrees.
+/// Checkpoint 4: `b` boots the generic image, installs its closure from `a`, switches, agrees,
+/// and runs under its declared name.
 fn second_host(cluster: &mut Cluster) -> Result<()> {
     cluster.boot("b")?;
     cluster.converged("b")?;
+    let name = cluster
+        .exec("root@b", &["cat", "/proc/sys/kernel/hostname"])?
+        .success()?;
+    ensure!(
+        name.trim() == "b",
+        "expected the hostname `b`, found {name}"
+    );
     Ok(())
 }
 
