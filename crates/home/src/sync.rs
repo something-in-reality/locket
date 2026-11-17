@@ -1,0 +1,640 @@
+//! One home on one host: [`Home`], which keeps its directory and its document in step through
+//! [`Home::reconcile`], the one path every change takes.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io::ErrorKind;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_util::{StreamExt as _, TryStreamExt as _};
+use identity::Format as _;
+use ignore::WalkBuilder;
+use iroh::{EndpointAddr, EndpointId};
+use iroh_blobs::Hash;
+use iroh_blobs::api::Store;
+use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::api::downloader::Downloader;
+use iroh_docs::api::Doc;
+use iroh_docs::engine::LiveEvent;
+use iroh_docs::store::Query;
+use iroh_docs::{AuthorId, Entry};
+use notify_debouncer_full::notify::{EventKind, RecursiveMode};
+use notify_debouncer_full::{DebounceEventResult, new_debouncer};
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::mpsc;
+
+use crate::error::{Error, Result};
+use crate::version::{Node, Version};
+
+/// The ignore file read in every directory, above `.gitignore` in precedence.
+pub(crate) const IGNORE: &str = ".belmontignore";
+
+/// The quiet period after which the watcher reports a path.
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// The number of paths reconciled at once.
+const CONCURRENCY: usize = 32;
+
+/// The number of changes taken from the queue before it is read again, so that a local change
+/// waits behind at most this many others.
+const CHUNK: usize = CONCURRENCY * 8;
+
+/// The largest blob read as a [`Version`].
+const VERSION_LIMIT: u64 = 64 * 1024;
+
+/// A change that touches paths, relative to the root. Local changes order first.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    /// The disk changed at or below the path.
+    Local(PathBuf),
+    /// Another host wrote an entry for the path.
+    Remote(PathBuf),
+}
+
+/// The versions a host has read, by hash, over the blob store that holds them. Versions are
+/// immutable, so an entry is never stale.
+#[derive(Debug, Clone)]
+pub(crate) struct Versions {
+    store: Store,
+    cache: Arc<Mutex<HashMap<Hash, Version>>>,
+}
+
+impl Versions {
+    /// Returns the versions held in `store`.
+    pub(crate) fn new(store: Store) -> Versions {
+        Versions {
+            store,
+            cache: Arc::default(),
+        }
+    }
+
+    /// Returns the version `hash` names, or `None` when the store lacks the whole blob or holds
+    /// a blob too large to be one.
+    async fn load(&self, hash: Hash) -> Result<Option<Version>> {
+        if let Some(version) = self.cached(hash) {
+            return Ok(Some(version));
+        }
+        let BlobStatus::Complete { size } = self.store.blobs().status(hash).await? else {
+            return Ok(None);
+        };
+        if size > VERSION_LIMIT {
+            return Ok(None);
+        }
+        let version = Version::decode(&self.store.blobs().get_bytes(hash).await?)?;
+        self.insert(hash, version.clone());
+        Ok(Some(version))
+    }
+
+    fn cached(&self, hash: Hash) -> Option<Version> {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.get(&hash).cloned()
+    }
+
+    fn insert(&self, hash: Hash, version: Version) {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert(hash, version);
+    }
+
+    /// Returns the content hashes the versions among `live` name, and keeps only those versions
+    /// in the cache. A hash that names no version names no content.
+    pub(crate) async fn contents(&self, live: &HashSet<Hash>) -> Vec<Hash> {
+        let mut contents = Vec::new();
+        for hash in live {
+            if let Ok(Some(Version {
+                node: Node::Regular { content, .. },
+                ..
+            })) = self.load(*hash).await
+            {
+                contents.push(content);
+            }
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|hash, _| live.contains(hash));
+        contents
+    }
+}
+
+/// A version an entry names: its hash, its encoded length, and the version.
+#[derive(Debug, Clone)]
+struct Held {
+    hash: Hash,
+    len: u64,
+    version: Version,
+}
+
+/// What the disk holds at a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Disk {
+    Regular { size: u64, mode: u32, time: u64 },
+    Symlink { target: Vec<u8>, time: u64 },
+    Absent,
+}
+
+impl Disk {
+    /// Reads what the disk holds at `path`, without following a symbolic link. A directory, or
+    /// any other kind of file, holds no version.
+    fn read(path: &Path) -> Result<Disk> {
+        let metadata = match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Disk::Absent),
+            metadata => metadata.map_err(Error::io(path))?,
+        };
+        let time = nanos(metadata.modified().map_err(Error::io(path))?);
+        Ok(if metadata.is_symlink() {
+            let target = std::fs::read_link(path).map_err(Error::io(path))?;
+            Disk::Symlink {
+                target: target.into_os_string().into_vec(),
+                time,
+            }
+        } else if metadata.is_file() {
+            Disk::Regular {
+                size: metadata.len(),
+                mode: metadata.mode() & 0o7777,
+                time,
+            }
+        } else {
+            Disk::Absent
+        })
+    }
+
+    /// Returns whether the disk holds `version`: a regular file by its size, permission bits and
+    /// modification time, a symbolic link by its target.
+    fn holds(&self, version: Option<&Version>) -> bool {
+        match (self, version.map(|version| (&version.node, version.time))) {
+            (Disk::Absent, None | Some((Node::Removed, _))) => true,
+            (
+                Disk::Regular { size, mode, time },
+                Some((
+                    Node::Regular {
+                        size: held_size,
+                        mode: held_mode,
+                        ..
+                    },
+                    held_time,
+                )),
+            ) => size == held_size && mode == held_mode && *time == held_time,
+            (Disk::Symlink { target, .. }, Some((Node::Symlink { target: held }, _))) => {
+                target == held
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Returns `time` in nanoseconds since the Unix epoch.
+fn nanos(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| {
+        u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Returns the key of `path`, relative to the root: its bytes, then a NUL byte, so that no key
+/// is a prefix of another.
+fn key(path: &Path) -> Vec<u8> {
+    let mut key = path.as_os_str().as_bytes().to_vec();
+    key.push(0);
+    key
+}
+
+/// Returns the path `key` names, relative to the root.
+fn path(key: &[u8]) -> Option<PathBuf> {
+    key.strip_suffix(&[0])
+        .map(|bytes| PathBuf::from(OsStr::from_bytes(bytes)))
+}
+
+/// Returns the temporary path a file is written to before it is renamed to `path`.
+fn temporary(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".belmont.{name}.tmp"))
+}
+
+/// Returns whether `path` is a temporary file [`temporary`] names.
+fn is_temporary(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.starts_with(".belmont.") && name.ends_with(".tmp"))
+}
+
+/// One home on one host: its directory, its document, this host's author, and the peers it
+/// syncs with.
+#[derive(Debug)]
+pub(crate) struct Home {
+    pub(crate) root: PathBuf,
+    pub(crate) host: String,
+    pub(crate) author: AuthorId,
+    pub(crate) doc: Doc,
+    pub(crate) store: Store,
+    pub(crate) versions: Versions,
+    pub(crate) downloader: Downloader,
+    pub(crate) peers: Vec<EndpointId>,
+    pub(crate) excluded: BTreeSet<PathBuf>,
+    pub(crate) rescan: Duration,
+}
+
+impl Home {
+    /// Runs the home: reconciles every path at the start, each path a change on disk or another
+    /// host's entry touches, and every path again each `rescan`, after a sync with each peer.
+    /// Returns only when it fails to subscribe, sync or watch.
+    pub(crate) async fn run(self) -> Result<()> {
+        let (changed, changes) = mpsc::unbounded_channel();
+
+        // The docs actor waits on a full subscriber, so the events drain into the queue.
+        let events = self.doc.subscribe().await?;
+        let remote = changed.clone();
+        let author = self.author;
+        let drain = events.try_for_each(move |event| {
+            if let LiveEvent::InsertRemote { entry, .. } = event
+                && entry.author() != author
+                && let Some(path) = path(entry.key())
+            {
+                remote.send(Change::Remote(path)).ok();
+            }
+            std::future::ready(Ok(()))
+        });
+        let peers: Vec<EndpointAddr> = self.peers.iter().copied().map(EndpointAddr::new).collect();
+
+        let root = self.root.clone();
+        let local = changed.clone();
+        let mut watcher = new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
+            for event in result.into_iter().flatten() {
+                // inotify reports every open, the walk's own among them.
+                if let EventKind::Access(_) = event.kind {
+                    continue;
+                }
+                if event.need_rescan() {
+                    local.send(Change::Local(PathBuf::new())).ok();
+                }
+                for path in &event.paths {
+                    if let Ok(relative) = path.strip_prefix(&root) {
+                        local.send(Change::Local(relative.to_owned())).ok();
+                    }
+                }
+            }
+        })?;
+        watcher.watch(&self.root, RecursiveMode::Recursive)?;
+
+        let drain = async { drain.await.map_err(Error::from) };
+        tokio::try_join!(drain, self.work(changes, peers)).map(|_| ())
+    }
+
+    /// Works the queue of `changes`, local ones first, a chunk at a time, and adds a full pass
+    /// after a sync with `peers` at the start and each `rescan`. Returns only when a sync fails.
+    async fn work(
+        &self,
+        mut changes: mpsc::UnboundedReceiver<Change>,
+        peers: Vec<EndpointAddr>,
+    ) -> Result<()> {
+        let mut ticks = tokio::time::interval(self.rescan);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut pending = BTreeSet::new();
+        loop {
+            if pending.is_empty() {
+                tokio::select! {
+                    Some(change) = changes.recv() => { pending.insert(change); }
+                    _ = ticks.tick() => {
+                        self.doc.start_sync(peers.clone()).await?;
+                        pending.insert(Change::Local(PathBuf::new()));
+                    }
+                }
+            }
+            while let Ok(change) = changes.try_recv() {
+                pending.insert(change);
+            }
+            let rest = match pending.iter().nth(CHUNK).cloned() {
+                Some(first) => pending.split_off(&first),
+                None => BTreeSet::new(),
+            };
+            let chunk = std::mem::replace(&mut pending, rest);
+            pending.extend(self.touch(chunk).await?);
+        }
+    }
+
+    /// Reconciles each path `changes` touch, [`CONCURRENCY`] at a time: a local change's paths at
+    /// or below it, on disk and in the document, and a remote change's path. A path that is
+    /// excluded, or that is on disk and the ignore rules exclude, stays as it is. Returns the
+    /// conflict copies it wrote, as local changes.
+    async fn touch(&self, changes: BTreeSet<Change>) -> Result<BTreeSet<Change>> {
+        let touched: Vec<PathBuf> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Local(path) => Some(path.clone()),
+                Change::Remote(_) => None,
+            })
+            .collect();
+        let included = self.scan(touched).await?;
+        let mut paths = BTreeSet::new();
+        for change in changes {
+            match change {
+                Change::Remote(path) => {
+                    paths.insert(path);
+                }
+                Change::Local(under) => {
+                    let below = included.iter().filter(|path| path.starts_with(&under));
+                    paths.extend(below.cloned());
+                    let prefix = under.as_os_str().as_bytes().to_vec();
+                    let entries = self.doc.get_many(Query::key_prefix(prefix)).await?;
+                    let mut entries = std::pin::pin!(entries);
+                    while let Some(entry) = entries.try_next().await? {
+                        if let Some(path) = path(entry.key())
+                            && path.starts_with(&under)
+                        {
+                            paths.insert(path);
+                        }
+                    }
+                }
+            }
+        }
+        let paths = paths.into_iter().filter(|path| {
+            !self
+                .excluded
+                .iter()
+                .any(|excluded| path.starts_with(excluded))
+                && (included.contains(path)
+                    || std::fs::symlink_metadata(self.root.join(path)).is_err())
+        });
+        Ok(futures_util::stream::iter(paths)
+            .map(|path| async move {
+                self.reconcile(&path).await.unwrap_or_else(|error| {
+                    tracing::warn!(path = %path.display(), "reconciling failed: {error}");
+                    None
+                })
+            })
+            .buffer_unordered(CONCURRENCY)
+            .filter_map(|conflict| std::future::ready(conflict.map(Change::Local)))
+            .collect()
+            .await)
+    }
+
+    /// Returns the regular files and symbolic links at or below one of `touched` the ignore rules
+    /// include: [`IGNORE`] then `.gitignore`, read in every directory, with hidden files and
+    /// `.git` included. Without [`IGNORE`] at the root, none. One walk from the root visits the
+    /// touched paths, their ancestors, and what lies below them.
+    async fn scan(&self, touched: Vec<PathBuf>) -> Result<BTreeSet<PathBuf>> {
+        let root = self.root.clone();
+        if !root.join(IGNORE).is_file() || touched.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let walk = move || {
+            let touched: BTreeSet<PathBuf> = touched.iter().map(|path| root.join(path)).collect();
+            let ancestors: BTreeSet<PathBuf> = touched
+                .iter()
+                .flat_map(|path| path.ancestors().map(Path::to_owned))
+                .collect();
+            WalkBuilder::new(&root)
+                .standard_filters(false)
+                .git_ignore(true)
+                .require_git(false)
+                .add_custom_ignore_filename(IGNORE)
+                .filter_entry(move |entry| {
+                    let path = entry.path();
+                    !is_temporary(path)
+                        && (ancestors.contains(path)
+                            || path.ancestors().any(|above| touched.contains(above)))
+                })
+                .build()
+                .filter_map(std::result::Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_type()
+                        .is_some_and(|kind| kind.is_file() || kind.is_symlink())
+                })
+                .filter_map(|entry| Some(entry.path().strip_prefix(&root).ok()?.to_owned()))
+                .collect()
+        };
+        tokio::task::spawn_blocking(walk)
+            .await
+            .map_err(|error| Error::io(&self.root)(error.into()))
+    }
+
+    /// Reconciles `path`, relative to the root: publishes what the disk holds when it differs
+    /// from this host's version, then moves the disk to the version that wins among those no
+    /// other dominates, and acknowledges it. Returns the conflict copy it wrote, when this host's
+    /// version lost to a concurrent one with other content.
+    async fn reconcile(&self, path: &Path) -> Result<Option<PathBuf>> {
+        let key = key(path);
+        let full = self.root.join(path);
+        let entries: Vec<Entry> = self
+            .doc
+            .get_many(Query::key_exact(&key))
+            .await?
+            .try_collect()
+            .await?;
+        let (mine, theirs): (Vec<&Entry>, Vec<&Entry>) = entries
+            .iter()
+            .partition(|entry| entry.author() == self.author);
+        let mut mine = match mine.first() {
+            Some(entry) => Some(self.held(entry).await?),
+            None => None,
+        };
+
+        let disk = Disk::read(&full)?;
+        if !disk.holds(mine.as_ref().map(|held| &held.version)) {
+            mine = Some(self.publish(path, &disk, mine.as_ref()).await?);
+        }
+
+        // The disk moves only once every host's version is known.
+        let mut candidates = Vec::with_capacity(theirs.len() + 1);
+        for entry in theirs {
+            candidates.push(self.held(entry).await?);
+        }
+        candidates.extend(mine.clone());
+        let Some(target) = candidates
+            .iter()
+            .filter(|held| {
+                !candidates
+                    .iter()
+                    .any(|other| other.version.vector > held.version.vector)
+            })
+            .max_by_key(|held| (held.version.precedence(), held.hash))
+        else {
+            return Ok(None);
+        };
+        let mine = mine.as_ref();
+        if mine.is_some_and(|mine| mine.hash == target.hash) {
+            return Ok(None);
+        }
+        let conflict = mine
+            .filter(|mine| {
+                mine.version.node != Node::Removed
+                    && mine.version.node != target.version.node
+                    && mine.version.vector.partial_cmp(&target.version.vector)
+                        != Some(Ordering::Less)
+            })
+            .map(|_| self.conflict(&full));
+        let mine = mine.map(|mine| &mine.version);
+        if !self
+            .apply(&full, mine, &target.version, conflict.as_deref())
+            .await?
+        {
+            return Ok(None);
+        }
+        self.doc
+            .set_hash(self.author, key, target.hash, target.len)
+            .await?;
+        Ok(conflict.and_then(|conflict| Some(conflict.strip_prefix(&self.root).ok()?.to_owned())))
+    }
+
+    /// Publishes what the disk holds at `path` as this host's next version after `mine`.
+    async fn publish(&self, path: &Path, disk: &Disk, mine: Option<&Held>) -> Result<Held> {
+        let vector = mine
+            .map(|held| held.version.vector.clone())
+            .unwrap_or_default()
+            .incremented(self.author);
+        let mut content = None;
+        let (node, time) = match disk {
+            Disk::Regular { mode, time, .. } => {
+                let tag = self.store.add_path(self.root.join(path)).temp_tag().await?;
+                let BlobStatus::Complete { size } = self.store.blobs().status(tag.hash()).await?
+                else {
+                    return Err(Error::io(self.root.join(path))(
+                        ErrorKind::UnexpectedEof.into(),
+                    ));
+                };
+                let node = Node::Regular {
+                    content: tag.hash(),
+                    size,
+                    mode: *mode,
+                };
+                content = Some(tag);
+                (node, *time)
+            }
+            Disk::Symlink { target, time } => (
+                Node::Symlink {
+                    target: target.clone(),
+                },
+                *time,
+            ),
+            Disk::Absent => (Node::Removed, nanos(SystemTime::now())),
+        };
+        let version = Version { node, time, vector };
+        let bytes = version.encode();
+        let len = bytes.len() as u64;
+        let tag = self.store.add_bytes(bytes).temp_tag().await?;
+        self.doc
+            .set_hash(self.author, key(path), tag.hash(), len)
+            .await?;
+        drop(content);
+        self.versions.insert(tag.hash(), version.clone());
+        Ok(Held {
+            hash: tag.hash(),
+            len,
+            version,
+        })
+    }
+
+    /// Writes `version` to `full` when the disk still holds `mine`: the new file goes to a
+    /// temporary path, the file the disk holds is renamed to `conflict`, then the new file
+    /// replaces it. Returns whether it wrote.
+    async fn apply(
+        &self,
+        full: &Path,
+        mine: Option<&Version>,
+        version: &Version,
+        conflict: Option<&Path>,
+    ) -> Result<bool> {
+        let temporary = temporary(full);
+        if let Some(parent) = full.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(Error::io(parent))?;
+        }
+        match &version.node {
+            Node::Regular { content, mode, .. } => {
+                self.fetch(*content).await?;
+                let written = async {
+                    let mut file = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&temporary)
+                        .await?;
+                    tokio::io::copy(&mut self.store.blobs().reader(*content), &mut file).await?;
+                    file.flush().await?;
+                    file.set_permissions(std::fs::Permissions::from_mode(*mode))
+                        .await?;
+                    let time = UNIX_EPOCH + Duration::from_nanos(version.time);
+                    file.into_std().await.set_modified(time)
+                };
+                written.await.map_err(Error::io(&temporary))?;
+            }
+            Node::Symlink { target } => {
+                tokio::fs::remove_file(&temporary).await.ok();
+                tokio::fs::symlink(OsStr::from_bytes(target), &temporary)
+                    .await
+                    .map_err(Error::io(&temporary))?;
+            }
+            Node::Removed => {}
+        }
+        if !Disk::read(full)?.holds(mine) {
+            tracing::debug!(path = %full.display(), "the disk changed before the write");
+            tokio::fs::remove_file(&temporary).await.ok();
+            return Ok(false);
+        }
+        if let Some(conflict) = conflict {
+            tokio::fs::rename(full, conflict)
+                .await
+                .map_err(Error::io(full))?;
+        }
+        match version.node {
+            Node::Removed => match tokio::fs::remove_file(full).await {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                removed => removed.map_err(Error::io(full))?,
+            },
+            _ => tokio::fs::rename(&temporary, full)
+                .await
+                .map_err(Error::io(full))?,
+        }
+        Ok(true)
+    }
+
+    /// Returns the version `entry` names, fetched from the peers when the store lacks it.
+    async fn held(&self, entry: &Entry) -> Result<Held> {
+        let hash = entry.content_hash();
+        let version = match self.versions.load(hash).await? {
+            Some(version) => version,
+            None => {
+                self.fetch(hash).await?;
+                self.versions
+                    .load(hash)
+                    .await?
+                    .ok_or(Error::NotVersion { hash })?
+            }
+        };
+        Ok(Held {
+            hash,
+            len: entry.content_len(),
+            version,
+        })
+    }
+
+    /// Fetches the blob `hash` from the peers when the store lacks it.
+    async fn fetch(&self, hash: Hash) -> Result<()> {
+        if self.store.blobs().has(hash).await? {
+            return Ok(());
+        }
+        self.downloader
+            .download(hash, self.peers.clone())
+            .await
+            .map_err(|source| Error::Fetch {
+                hash,
+                source: source.into(),
+            })
+    }
+
+    /// Returns the path the file at `full` moves to when its version loses a conflict:
+    /// `<name>.conflict-<host>`, then `-<n>` from 2 when that exists.
+    fn conflict(&self, full: &Path) -> PathBuf {
+        let name = full.file_name().unwrap_or_default().to_string_lossy();
+        let base = format!("{name}.conflict-{}", self.host);
+        std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base}-{n}")))
+            .map(|name| full.with_file_name(name))
+            .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
+            .unwrap_or_else(|| full.with_file_name(base))
+    }
+}
