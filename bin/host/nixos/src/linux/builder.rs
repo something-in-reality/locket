@@ -30,6 +30,9 @@ use super::pass::Backoff;
 /// The longest the evaluator takes to evaluate, build, or run.
 const EVALUATE: Duration = Duration::from_mins(30);
 
+/// The longest the deploy fold takes to hold a `Deploy` this builder appended.
+const FOLDED: Duration = Duration::from_mins(1);
+
 /// The longest one system takes to build and add to the blob store.
 const BUILD: Duration = Duration::from_hours(6);
 
@@ -46,6 +49,7 @@ pub(crate) struct Builder {
     store: Store,
     log: Log,
     writer: Option<Writer<Deploy>>,
+    appended: Option<(Id<Host>, Offset)>,
     tags: BTreeMap<Id<Host>, TempTag>,
 }
 
@@ -74,6 +78,7 @@ impl Builder {
             store,
             log,
             writer: None,
+            appended: None,
             tags: BTreeMap::new(),
         })
     }
@@ -104,8 +109,9 @@ impl Builder {
         }
     }
 
-    /// Installs the newest declaration, builds the evaluator it pins, and builds each unbuilt
-    /// system the evaluator prints for this builder.
+    /// Waits for the deploy fold to hold this builder's last `Deploy`, installs the newest
+    /// declaration, builds the evaluator it pins, and builds each unbuilt system the evaluator
+    /// prints for this builder.
     async fn pass(
         &mut self,
         installer: &Installer,
@@ -116,6 +122,18 @@ impl Builder {
             return Ok(());
         };
         let providers = installer.providers(&declarations.borrow(), Some(declaration.author));
+        if let Some((host, offset)) = self.appended.take() {
+            let mut deploys = deploys.clone();
+            let folded = deploys.wait_for(|deploys| {
+                deploys
+                    .get(host)
+                    .is_some_and(|newest| newest.offset >= offset)
+            });
+            tokio::time::timeout(FOLDED, folded)
+                .await
+                .context("the deploy fold holding this builder's last `Deploy`")?
+                .context("the deploy fold ended")?;
+        }
         let deploys = deploys.borrow().clone();
         let Declaration {
             source,
@@ -194,6 +212,7 @@ impl Builder {
                     None => self.log.writer().await?,
                 };
                 let offset = self.writer.insert(writer).append(&deploy).await?;
+                self.appended = Some((host, offset));
                 info!(%host, %offset, result = ?deploy.result, "deployed");
             }
             match built {
