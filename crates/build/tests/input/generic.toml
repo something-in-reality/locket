@@ -1,9 +1,10 @@
 platform = "aarch64-linux"
-nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw="
+nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
 state-version = "26.11"
 modules = []
 packages = []
 users = []
 files = []
+apps = []
 
-[topology]
+[roles]

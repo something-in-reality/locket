@@ -7,20 +7,20 @@ use std::str::FromStr;
 
 use identity::Name;
 use lock::placement::File;
-use lock::role::{Builder, Inputs, Role, Topology};
-use lock::{Declaration, Host, UserName};
+use lock::role::{Builder, Inputs, Provisioner};
+use lock::{App, Declaration, Host, User};
 use nix::{FlakeRef, Platform};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
 /// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
-/// pin, the release its state follows, its modules, packages, users and files, the cluster's
-/// topology, and on the builder's host the builder's inputs.
+/// pin, the release its state follows, its modules, packages, users and files, the apps it runs,
+/// and the roles it holds with their inputs.
 ///
-/// TOML has no null, so an input omits what it lacks: the generic system's input its name, and
-/// every other host's the builder's inputs. `lib.compose` reads each as `host.<field> or null`.
-/// The generic system's topology is empty.
+/// The input holds what this host is and nothing of the rest of the cluster. TOML has no null, so
+/// an input omits what it lacks, and `lib.compose` reads each such field as `host.<field> or
+/// <default>`. The generic system's input names no host and holds no role.
 ///
 /// # Examples
 ///
@@ -30,18 +30,18 @@ use crate::error::{Error, Result};
 /// use build::Input;
 ///
 /// let input: Input = fs_err::read_to_string("/nix/store/…-belmont.toml")?.parse()?;
-/// let log = input.topology.log;
+/// let log = input.roles.log;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Input {
     /// The host's name, its `networking.hostName`; absent on the generic system.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Name>,
     /// The platform the system builds for.
     pub platform: Platform,
-    /// The nixpkgs the system builds from.
+    /// The nixpkgs the system builds from, locked.
     pub nixpkgs: FlakeRef,
     /// The NixOS release the host's state follows.
     pub state_version: String,
@@ -49,35 +49,52 @@ pub struct Input {
     pub modules: Vec<String>,
     /// The packages the host's selections name.
     pub packages: BTreeSet<String>,
-    /// The users the host carries.
-    pub users: Vec<UserName>,
+    /// The users the host carries, each with its home document's key sealed to the host.
+    pub users: Vec<User>,
     /// The files the host places.
     pub files: Vec<File>,
-    /// Which hosts hold each role, and the cluster's members.
+    /// The apps the host runs.
+    pub apps: Vec<App>,
+    /// The roles the host holds.
     #[serde(default)]
-    pub topology: Topology,
-    /// The builder's inputs, on the builder's host.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roles: Roles,
+}
+
+/// The roles a host holds, each with the inputs lock resolves for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roles {
+    /// Whether the host holds the log.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub log: bool,
+    /// Whether the host is an object host.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub object: bool,
+    /// The provisioner's inputs, on the provisioner's host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioner: Option<Provisioner>,
+    /// The builder's inputs, on a builder's host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<Builder>,
+}
+
+/// Returns whether `value` is false, which TOML omits.
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Input {
     /// Returns the input of `host`, a host of `declaration`: the generic system's input on the
-    /// host's platform, with the host's name, what its selections compose, the cluster's topology,
-    /// and on the builder's host the builder's inputs.
+    /// host's platform, with the host's name, what its selections compose, its apps and its roles.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
-        let builder = match host.roles().get(&Role::Builder) {
-            Some(Inputs::Builder(builder)) => Some(builder.as_ref().clone()),
-            _ => None,
-        };
         Input {
             name: Some(host.name().clone()),
             modules: host.modules().to_vec(),
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
-            topology: declaration.topology(),
-            builder,
+            apps: host.apps().to_vec(),
+            roles: host.roles().values().cloned().collect(),
             ..Input::generic(declaration, host.platform())
         }
     }
@@ -94,9 +111,32 @@ impl Input {
             packages: BTreeSet::new(),
             users: Vec::new(),
             files: Vec::new(),
-            topology: Topology::default(),
-            builder: None,
+            apps: Vec::new(),
+            roles: Roles::default(),
         }
+    }
+}
+
+impl FromIterator<Inputs> for Roles {
+    /// Returns the roles whose inputs `inputs` holds.
+    fn from_iter<I: IntoIterator<Item = Inputs>>(inputs: I) -> Self {
+        inputs
+            .into_iter()
+            .fold(Roles::default(), |roles, inputs| match inputs {
+                Inputs::Log => Roles { log: true, ..roles },
+                Inputs::Object => Roles {
+                    object: true,
+                    ..roles
+                },
+                Inputs::Provisioner(provisioner) => Roles {
+                    provisioner: Some(*provisioner),
+                    ..roles
+                },
+                Inputs::Builder(builder) => Roles {
+                    builder: Some(builder),
+                    ..roles
+                },
+            })
     }
 }
 
@@ -168,5 +208,20 @@ mod tests {
             "generic",
             &Input::generic(&declaration, Platform::Aarch64Linux),
         );
+    }
+
+    // An input refuses a field its grammar does not name.
+    #[test]
+    fn input_refuses_an_unknown_field() {
+        let server = fs::read_to_string(here().join("local-server.toml")).expect("the input");
+        assert!(server.parse::<Input>().is_ok());
+        for edited in [
+            format!("topology = {{}}\n{server}"),
+            server.replacen("[roles]\n", "[roles]\nrepositories = []\n", 1),
+        ] {
+            assert_ne!(edited, server);
+            let refusal = edited.parse::<Input>().expect_err(&edited);
+            assert!(matches!(refusal, Error::Input(_)), "{refusal}");
+        }
     }
 }

@@ -1,0 +1,11 @@
+name = "dev-5"
+platform = "aarch64-linux"
+nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
+state-version = "26.11"
+modules = ["features/base/firewall.nix", "features/base/openssh.nix"]
+packages = []
+users = []
+files = []
+apps = []
+
+[roles]
