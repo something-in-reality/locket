@@ -28,7 +28,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "filesystem"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "http",
  "wasip3",
@@ -279,14 +279,14 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "spin"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "wasip3",
 ]
 
 [[package]]
 name = "status"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "http",
  "wasip3",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "topics"
-version = "0.43.0"
+version = "0.44.0"
 dependencies = [
  "http",
  "wasip3",
