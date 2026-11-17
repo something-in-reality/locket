@@ -1,9 +1,17 @@
-//! protocol: the records the cluster's system runs on. The builder appends a [`Deploy`] per host,
-//! the system that host should run and the closure that holds it, and each host appends a
-//! [`Status`], the system it does run.
+//! protocol: what the log means. A running host understands records and nothing else of a
+//! declaration, so the records carry everything a role's authority rests on.
 //!
-//! Each record is a `log::Payload` on its topic, and encodes through `identity`'s `Format`: the
-//! version, then postcard's encoding of the value.
+//! - The records: the operator appends a [`Declaration`] naming the published directory, the
+//!   belmont it pins and the cluster's [`Topology`]; a builder appends a [`Deploy`] per host; each
+//!   host appends a [`Status`]; the provisioner appends a [`Provision`]. Each is a `log::Payload`
+//!   on its own topic, encoded through `identity`'s `Format`.
+//! - The topology decides who writes each topic ([`log::Access`]), which endpoints a host admits,
+//!   and which hosts hold blobs. A credential's bootstrap topology answers the same before the log
+//!   holds a `Declaration`.
+//! - The folds, one per topic: [`Newest`], [`Deploys`] and [`Statuses`], each
+//!   `Default + Extend<Record<T>>` and idempotent under redelivery.
+//! - The decisions: pure functions of the folds that read time only from records, so a recorded
+//!   log replays to the same decisions.
 //!
 //! # Examples
 //!
@@ -22,49 +30,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use gix_hash::ObjectId;
-use identity::{Format, Host, Id};
-use log::Payload;
-use nix::System;
-use object::Closure;
-use serde::{Deserialize, Serialize};
+mod decision;
+mod error;
+mod fold;
+mod record;
+mod topology;
 
-/// The system one host should run: the builder's record, one per host, of the system the infra
-/// commit it built declares, and the closure in the object store that holds it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Deploy {
-    /// The host that runs the system.
-    pub host: Id<Host>,
-    /// The infra commit that declares the system, which the root signed.
-    pub commit: ObjectId,
-    /// The system.
-    pub system: System,
-    /// The system's closure, which pins every byte of it.
-    pub closure: Closure,
-}
-
-impl Format for Deploy {
-    const NAME: &'static str = "a deploy";
-}
-
-impl Payload for Deploy {
-    const TOPIC: &'static str = "deploy";
-}
-
-/// The system a host runs: the host's record of the system it switched to, or the reason the
-/// switch failed. Its author is the host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Status {
-    /// The system the host switched to, or tried to.
-    pub system: System,
-    /// Whether the switch succeeded, or why it failed.
-    pub result: Result<(), String>,
-}
-
-impl Format for Status {
-    const NAME: &'static str = "a status";
-}
-
-impl Payload for Status {
-    const TOPIC: &'static str = "status";
-}
+pub use decision::{Overview, built, keep, missing, overview, provisioned, switch};
+pub use error::{Error, Result};
+pub use fold::{Deploys, Newest, Statuses};
+pub use record::{Declaration, Deploy, Provision, Status};
+pub use topology::{App, Roles, Topology};
