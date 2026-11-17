@@ -1,7 +1,6 @@
 //! The crate's error, one variant per failure: a malformed name, id or root seed file, sealed bytes
-//! that fail authentication, a signature that fails to verify, persisted bytes of an unknown
-//! version or that fail to decode, a missing systemd credentials directory, and a failed read or
-//! write.
+//! that fail authentication, persisted bytes of an unknown version or that fail to decode, a
+//! missing systemd credentials directory, and a failed read or write.
 
 use std::path::PathBuf;
 
@@ -49,19 +48,6 @@ pub enum Error {
         "expected bytes sealed to this seed with this associated data, found bytes that do not open"
     )]
     Open,
-    /// The SSH signature fails to verify as this id's under this namespace.
-    ///
-    /// A signature by another key, one under another namespace, and one over other bytes are one
-    /// refusal; the source names which check failed.
-    #[error(
-        "expected an SSH signature by this id under namespace `{namespace}`, found one that does not verify"
-    )]
-    Signature {
-        /// The namespace the signature was verified under.
-        namespace: String,
-        /// What ssh-key's verification refused.
-        source: ssh_key::Error,
-    },
     /// The bytes are a version of a persisted format newer than this crate reads.
     #[error("expected {format} of version {latest} or older, found version {found}")]
     Version {

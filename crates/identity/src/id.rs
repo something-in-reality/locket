@@ -1,6 +1,5 @@
-//! [`Id`]: the public half of a [`Seed`](crate::Seed), its endpoint id typed by level. A lock
-//! records ids, a credential carries them, the network dials the endpoint id inside, and the root's
-//! id verifies an SSH signature.
+//! [`Id`]: the public half of a [`Seed`](crate::Seed), its endpoint id typed by level. A
+//! credential carries ids, and the network dials and authenticates the endpoint id inside.
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -8,11 +7,9 @@ use std::str::FromStr;
 
 use iroh_base::EndpointId;
 use serde::{Deserialize, Serialize};
-use ssh_key::public::Ed25519PublicKey;
-use ssh_key::{PublicKey, SshSig};
 
 use crate::error::{Error, Result};
-use crate::level::{Level, Root};
+use crate::level::Level;
 
 /// The public half of a [`Seed<L>`](crate::Seed): its endpoint id, typed by level.
 ///
@@ -45,32 +42,6 @@ impl<L: Level> Id<L> {
             endpoint_id,
             level: PhantomData,
         }
-    }
-}
-
-impl Id<Root> {
-    /// Verifies `signature` as the root's SSH signature over `message` under `namespace`, as
-    /// [`Seed::sign`](crate::Seed::sign) makes one.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Signature`] when the signature names another key or another namespace, or fails
-    /// to verify over `message`.
-    pub fn verify(self, namespace: &str, message: &[u8], signature: &SshSig) -> Result<()> {
-        PublicKey::from(self)
-            .verify(namespace, message, signature)
-            .map_err(|source| Error::Signature {
-                namespace: namespace.to_owned(),
-                source,
-            })
-    }
-}
-
-/// Returns the root's id in SSH's form: an `ssh-ed25519` public key, which `to_openssh` writes as a
-/// repository registers it.
-impl From<Id<Root>> for PublicKey {
-    fn from(id: Id<Root>) -> Self {
-        PublicKey::from(Ed25519PublicKey(*id.endpoint_id.as_bytes()))
     }
 }
 

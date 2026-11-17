@@ -195,7 +195,7 @@ impl Credential {
         &self.contents.names
     }
 
-    /// Returns the root's id, which signs every commit the cluster's builder deploys.
+    /// Returns the id of the root seed the cluster derives from.
     #[must_use]
     pub fn root(&self) -> Id<Root> {
         self.contents.root
