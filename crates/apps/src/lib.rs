@@ -14,14 +14,16 @@
 //! The WIT is the crate's `wit/` directory. A guest, on `wasip3` and `wit-bindgen`:
 //!
 //! ```ignore
-//! wit_bindgen::generate!({ path: "wit", world: "belmont:app/imports" });
+//! // Built for `wasm32-wasip3`; `apps/status` is a whole app.
+//! wit_bindgen::generate!({ path: "wit", world: "belmont:app/imports", generate_all });
 //! use wasip3::http::types::{ErrorCode, Request, Response};
 //! struct App;
 //! wasip3::http::service::export!(App);
 //! impl wasip3::exports::http::handler::Guest for App {
 //!     async fn handle(_: Request) -> Result<Response, ErrorCode> {
 //!         let statuses = belmont::cluster::cluster::statuses(0).collect().await;
-//!         wasip3::http_compat::http_into_wasi_response(format!("{} statuses", statuses.len()))
+//!         let body = format!("{} statuses", statuses.len());
+//!         wasip3::http_compat::http_into_wasi_response(http::Response::new(body))
 //!     }
 //! }
 //! ```
