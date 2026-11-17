@@ -30,7 +30,15 @@ use crate::settings::Settings;
 #[command(
     name = "belmont",
     version,
-    about = "Declared clusters of NixOS hosts.\n\nAlone, prints each host: declared, deployed, running.",
+    about = "Declared clusters of NixOS hosts",
+    override_usage = "belmont                    each host: declared, deployed, running
+       belmont lock               check, resolve, seal, publish
+       belmont build <host>       the image for a new machine
+       belmont exec [[<user>@]<host> [-- <command>]]
+       belmont read <topic> [--follow]
+       belmont secret <path>      seal a secret from standard input
+       belmont seed new           create the root seed",
+    help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}{after-help}",
     after_help = "Settings:\n  \
         BELMONT_INFRA    the infra directory [default: the current directory]\n  \
         BELMONT_SEED     the root seed [default: $XDG_CONFIG_HOME/belmont/seed]\n  \
@@ -44,36 +52,41 @@ struct Arguments {
 /// The verbs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Check, resolve, seal, publish
+    /// check, resolve, seal, publish
     Lock,
-    /// The image for a new machine
+    /// the image for a new machine
     Build {
         /// The host the machine becomes
+        #[arg(value_name = "host")]
         host: Name,
     },
-    /// Run a command or open a session on a host; alone, list each host's sessions
-    #[command(override_usage = "belmont exec [[<user>@]<host> [-- <command>...]]")]
+    /// run a command or open a session on a host; alone, list each host's sessions
+    #[command(override_usage = "belmont exec [[<user>@]<host> [-- <command>]]")]
     Exec {
         /// The host, as `<host>` or `<user>@<host>`; the user defaults to the local user's name
+        #[arg(value_name = "[<user>@]<host>")]
         target: Option<Target>,
         /// The command to run, its standard streams wired to this terminal's
-        #[arg(last = true, requires = "target")]
+        #[arg(last = true, requires = "target", value_name = "command")]
         command: Vec<String>,
     },
-    /// Print a topic's records, one per line
+    /// print a topic's records, one per line
+    #[command(override_usage = "belmont read <topic> [--follow]")]
     Read {
         /// The topic: `declaration`, `deploy`, `status`, `provision` or an app's `app/<name>/...`
+        #[arg(value_name = "topic")]
         topic: String,
         /// Keep printing records as the log stores them
         #[arg(long)]
         follow: bool,
     },
-    /// Seal a secret from standard input
+    /// seal a secret from standard input
     Secret {
         /// The intake's path in the infra directory, ending in `.secret`
+        #[arg(value_name = "path")]
         path: ::lock::Intake,
     },
-    /// The root seed
+    /// the root seed
     Seed {
         #[command(subcommand)]
         command: Seed,
@@ -83,7 +96,7 @@ enum Command {
 /// What `belmont seed` does.
 #[derive(Debug, Subcommand)]
 enum Seed {
-    /// Create the root seed
+    /// create the root seed
     New,
 }
 
