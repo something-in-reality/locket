@@ -450,6 +450,47 @@ async fn the_collector_keeps_what_entries_name() {
     b.stop().await;
 }
 
+// A host's two homes each sync with their own peers: A's second home reaches its peer C, and B,
+// a peer of A's first home that holds the second home's key, receives none of it, and every
+// host refuses a sync of a document it lacks and keeps running.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_document_syncs_with_its_own_peers() {
+    let lookup = MemoryLookup::new();
+    let (mut a, mut b, mut c) = (Side::new("a", 1), Side::new("b", 2), Side::new("c", 3));
+    let other = tempfile::tempdir().unwrap();
+    write(&other.path().join(IGNORE), "", 0o644);
+    let homes = vec![
+        a.config(a.root.path(), 7, &[b.id()]),
+        a.config(other.path(), 8, &[c.id()]),
+    ];
+    a.start_homes(&lookup, homes).await;
+    for side in [&mut b, &mut c] {
+        let home = side.config(side.root.path(), 8, &[a.id()]);
+        side.start_homes(&lookup, vec![home]).await;
+    }
+
+    write(&other.path().join("notes"), "for c\n", 0o644);
+    eventually("notes on c", || {
+        read(&c.path("notes")).as_deref() == Some("for c\n")
+    })
+    .await;
+    // B's write schedules B's sync with A, which A refuses.
+    write(&b.path("from-b"), "for nobody\n", 0o644);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !b.path("notes").exists(),
+        "b received a home it is no peer of"
+    );
+    for side in [&a, &b, &c] {
+        let task = &side.running.as_ref().expect("a running host").2;
+        assert!(!task.is_finished(), "the homes of {} ended", side.name);
+    }
+
+    a.stop().await;
+    b.stop().await;
+    c.stop().await;
+}
+
 /// Returns the bytes the files below `path` hold, by their allocated blocks.
 fn disk_usage(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt as _;

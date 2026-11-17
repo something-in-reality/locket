@@ -39,8 +39,8 @@
 //! # Sync
 //!
 //! A host syncs each document with each of its peers by iroh-docs' set reconciliation: at the
-//! start, after every entry the host writes, and with each full pass. It serves a sync request
-//! from the homes' peers alone.
+//! start, after every entry the host writes, and with each full pass. It serves a peer's sync of
+//! a document only when the peer is one of that document's peers.
 
 mod error;
 mod server;

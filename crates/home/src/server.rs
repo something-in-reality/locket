@@ -255,7 +255,7 @@ impl Server {
     }
 
     /// Returns the docs protocol, for [`DOCS_ALPN`](crate::DOCS_ALPN), which syncs a document
-    /// with the homes' peers and refuses every other request.
+    /// with that document's peers and refuses every other request.
     #[must_use]
     pub fn docs(&self) -> impl ProtocolHandler + use<> {
         Peers {
@@ -288,9 +288,9 @@ impl Server {
     }
 }
 
-/// The docs protocol over the host's documents: a sync request is served when its endpoint is
-/// one of the homes' peers, as they are when the request arrives. Its shutdown is the docs
-/// engine's.
+/// The docs protocol over the host's documents: a sync request for one of them is served when
+/// its endpoint is one of that document's peers, as they are when the request arrives. Its
+/// shutdown is the docs engine's.
 #[derive(Debug, Clone)]
 struct Peers {
     docs: Docs,
@@ -306,7 +306,7 @@ impl ProtocolHandler for Peers {
         let allowed = move |namespace: NamespaceId, endpoint: EndpointId| {
             let allowed = documents
                 .iter()
-                .any(|(_, peers)| peers.borrow().contains(&endpoint));
+                .any(|(id, peers)| *id == namespace && peers.borrow().contains(&endpoint));
             if !allowed {
                 tracing::debug!(%endpoint, %namespace, "refused a sync request");
             }
