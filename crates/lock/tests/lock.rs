@@ -386,15 +386,15 @@ fn cases() -> Vec<Case> {
         ),
         removed(
             "a sealed copy of a home's key",
-            "clusters/dev/secrets/dev-3/home dyl",
+            "clusters/dev/secrets/dev-3/home/dyl",
             missing_copy,
-            "secrets/dev-3/home dyl, found none",
+            "secrets/dev-3/home/dyl, found none",
         ),
         removed(
             "a sealed copy of the tunnel's secret",
-            "clusters/dev/secrets/local-server/provision tunnel",
+            "clusters/dev/secrets/local-server/provision/tunnel",
             missing_copy,
-            "secrets/local-server/provision tunnel, found none",
+            "secrets/local-server/provision/tunnel, found none",
         ),
         removed(
             "a sealed copy of a provider's token",
@@ -407,13 +407,13 @@ fn cases() -> Vec<Case> {
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join("clusters/dev/secrets/local-server/provision tunnel"),
+                    dir.join("clusters/dev/secrets/local-server/provision/tunnel"),
                     b"\x00plaintext",
                 )
                 .expect("the copy");
             }),
             |error| matches!(error, Error::Sealed { .. }),
-            "secrets/local-server/provision tunnel: expected sealed bytes",
+            "secrets/local-server/provision/tunnel: expected sealed bytes",
         ),
         removed(
             "the lock",
@@ -696,15 +696,104 @@ fn directory_is_the_tree_less_what_ignore_files_exclude() {
     );
 }
 
-// A host's credential carries the root's id, its cluster's, the log's host's and the object
-// hosts', and only the root the lock was authored under mints one.
+/// The cluster's operator endpoint ids, as the known-answer root derives them.
+fn operators() -> Vec<identity::EndpointId> {
+    known_root()
+        .child(&name("dev"))
+        .operator_keys()
+        .map(|key| key.public())
+        .to_vec()
+}
+
+// The fixture's topology is its committed rendering, which reads back as itself, and names each
+// role's hosts, each app's hosts and domain, and the operator's endpoints. `BLESS=1` rewrites it.
+#[test]
+fn topology_is_the_known_answer() {
+    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+    let topology = declaration.topology().expect("the topology");
+    let path = tests().join("topology.toml");
+    let rendered = toml::to_string(&topology).expect("the rendering");
+    if std::env::var_os("BLESS").is_some() {
+        fs::write(&path, &rendered).expect("blessing");
+    }
+    let committed = fs::read_to_string(&path).expect("the committed topology");
+    assert_eq!(committed, rendered, "BLESS=1 rewrites {}", path.display());
+    let read: protocol::Topology = toml::from_str(&committed).expect("the topology reads back");
+    assert_eq!(read, topology);
+
+    let cluster = known_root().child(&name("dev"));
+    let id = |host: &str| cluster.child(&name(host)).id();
+    assert_eq!(
+        topology
+            .hosts()
+            .iter()
+            .map(|(name, id)| (name.as_str(), *id))
+            .collect::<Vec<_>>(),
+        [
+            ("dev-3", id("dev-3")),
+            ("dev-5", id("dev-5")),
+            ("local-server", id("local-server"))
+        ]
+    );
+    let roles = topology.roles();
+    assert_eq!(roles.log, name("local-server"));
+    assert_eq!(roles.provisioner, Some(name("local-server")));
+    assert_eq!(
+        roles.object,
+        BTreeSet::from([name("dev-3"), name("local-server")])
+    );
+    assert_eq!(roles.builder, [name("local-server"), name("dev-3")]);
+    let apps: Vec<_> = topology
+        .apps()
+        .iter()
+        .map(|(name, app)| (name.as_str(), app.hosts.len(), app.domain.as_deref()))
+        .collect();
+    assert_eq!(
+        apps,
+        [
+            ("notes", 2, None),
+            ("status", 1, Some("status.example.dev"))
+        ]
+    );
+    assert_eq!(
+        topology.operators(),
+        &operators().into_iter().collect::<BTreeSet<_>>()
+    );
+}
+
+// An intake that an ignore file excludes is no part of the declaration: it is never sealed, and
+// nothing places it.
+#[tokio::test]
+async fn ignored_intake_is_never_sealed() {
+    let dir = fixture_copy();
+    fs::write(dir.path().join(".gitignore"), "credentials.secret\n").expect("an ignore file");
+    let declaration = relock(dir.path(), &RefCell::default())
+        .await
+        .expect("the lock");
+    for host in declaration.hosts() {
+        assert!(
+            host.files()
+                .iter()
+                .all(|file| !file.destination.ends_with("credentials")),
+            "{}",
+            host.name()
+        );
+        let copy = dir.path().join(format!(
+            "clusters/dev/secrets/{}/users/dyl/home/.config/git/credentials.secret",
+            host.name()
+        ));
+        assert!(!copy.exists(), "{}", copy.display());
+    }
+}
+
+// A host's credential carries its cluster's id, the log's host's, the object hosts' and the
+// operator's endpoints, and only the root the lock was authored under mints one.
 #[test]
 fn credential_is_minted_under_the_lock_root() {
     let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
     let root = known_root();
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration.credential(&root, host).expect("a credential");
-    assert_eq!(credential.root(), root.id());
     assert_eq!(credential.cluster(), declaration.id());
     let cluster = root.child(&name("dev"));
     assert_eq!(credential.seed().id(), cluster.child(&name("dev-3")).id());
@@ -713,6 +802,7 @@ fn credential_is_minted_under_the_lock_root() {
     let mut object = vec![server, cluster.child(&name("dev-3")).id()];
     object.sort();
     assert_eq!(credential.bootstrap().object, object);
+    assert_eq!(credential.bootstrap().operators, operators());
     let refusal = declaration
         .credential(&Seed::<Root>::generate(), host)
         .expect_err("another root");

@@ -1,6 +1,6 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, the ids of the cluster and its hosts, and the [`Home`] the directory
-//! was locked from. TOML, with a `version` read first and an unknown one refused by number.
+//! flake reference it names, the ids of the cluster, its operator's endpoints and its hosts, and
+//! the [`Home`] the directory was locked from. TOML, with a `version` read first and an unknown one refused by number.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Component, Path};
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id, Name};
+use identity::{Cluster, EndpointId, Host, Id, Name};
 use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,7 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lock {
     pub(crate) cluster: Id<Cluster>,
+    pub(crate) operators: Vec<EndpointId>,
     pub(crate) home: Option<Home>,
     pub(crate) pins: Pins,
     pub(crate) hosts: BTreeMap<Name, Id<Host>>,
@@ -97,11 +98,13 @@ struct Persisted {
     hosts: BTreeMap<Name, Id<Host>>,
 }
 
-/// The cluster's table: its id.
+/// The cluster's table: its id, and its operator's endpoint ids in the order the cluster seed
+/// derives them.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClusterTable {
     id: Id<Cluster>,
+    operators: Vec<EndpointId>,
 }
 
 /// A pin as written, under its reference.
@@ -196,6 +199,7 @@ impl FromStr for Lock {
             .collect();
         Ok(Lock {
             cluster: cluster.id,
+            operators: cluster.operators,
             home,
             pins,
             hosts,
@@ -208,7 +212,10 @@ impl fmt::Display for Lock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let persisted = Persisted {
             version: VERSION,
-            cluster: ClusterTable { id: self.cluster },
+            cluster: ClusterTable {
+                id: self.cluster,
+                operators: self.operators.clone(),
+            },
             home: self.home.clone(),
             pins: self
                 .pins
@@ -335,12 +342,14 @@ mod tests {
     fn lock() -> impl Strategy<Value = Lock> {
         (
             id::<Cluster>(),
+            proptest::collection::vec(id::<Cluster>(), 0..3),
             home(),
             proptest::collection::vec(pin(), 0..4),
             btree_map(name(), id::<Host>(), 0..4),
         )
-            .prop_map(|(cluster, home, pins, hosts)| Lock {
+            .prop_map(|(cluster, operators, home, pins, hosts)| Lock {
                 cluster,
+                operators: operators.into_iter().map(EndpointId::from).collect(),
                 home,
                 pins: pins
                     .into_iter()
@@ -381,6 +390,7 @@ mod tests {
     fn document_refuses_what_its_grammar_does_not_name() {
         let lock = Lock {
             cluster: hex_id([1; 32]).parse().expect("an id"),
+            operators: Vec::new(),
             home: None,
             pins: Pins::new(),
             hosts: BTreeMap::new(),

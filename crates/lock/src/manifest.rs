@@ -39,8 +39,6 @@ pub const CLUSTERS: &str = "clusters";
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    /// The infra directory the cluster sits in.
-    pub(crate) infra: PathBuf,
     /// The cluster's directory, `<infra>/clusters/<name>`.
     pub(crate) dir: PathBuf,
     /// The cluster's name: its directory's.
@@ -282,7 +280,6 @@ impl Manifest {
         let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
             directory: tree::directory(&infra)?,
-            infra,
             dir,
             name,
             document,

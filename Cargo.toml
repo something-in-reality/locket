@@ -7,7 +7,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.36.0"
+version = "0.37.0"
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
@@ -88,7 +88,6 @@ iroh = "1.0.0"
 iroh-blobs = { version = "0.103", default-features = false, features = ["rpc"] }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
 bao-tree = "0.16"
-iroh-mdns-address-lookup = "0.4.0"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "0.17"
 irpc-iroh = "0.17"
@@ -96,9 +95,6 @@ irpc-iroh = "0.17"
 fjall = "3.1"
 # A record's time, the log's clock at append.
 jiff = { version = "0.2", features = ["serde"] }
-# gix's object id with its serde form, which a record carries; the version gix depends on, and
-# the hash belmont's repositories use, whose variant comes first in the id's encoding.
-gix-hash = { version = "0.27", features = ["serde", "sha1"] }
 # A service's events, to systemd's journal.
 tracing-journald = "0.3"
 # A service binary's command line.

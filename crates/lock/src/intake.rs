@@ -8,6 +8,7 @@ use std::path::{Component, Path};
 use std::str::FromStr;
 
 use identity::{Name, Root, Sealed, Seed};
+use nix::FileSystemObject;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -82,12 +83,22 @@ impl Intake {
         Ok(())
     }
 
-    /// Opens the intake's file below `infra` under `root`, with its path as associated data.
-    pub(crate) fn open(&self, root: &Seed<Root>, infra: &Path) -> Result<Zeroizing<Vec<u8>>> {
-        let path = infra.join(&self.0);
-        let bytes = fs_err::read(&path)?;
-        let sealed = Sealed::try_from(bytes.as_slice()).map_err(|source| Error::Sealed {
-            path: path.clone(),
+    /// Opens the intake's file within `infra`, the infra directory, under `root`, with its path
+    /// as associated data.
+    pub(crate) fn open(
+        &self,
+        root: &Seed<Root>,
+        infra: &FileSystemObject,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let path = Path::new(&self.0);
+        let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infra, path) else {
+            return Err(Error::declared(format!(
+                "expected the intake {}, found none",
+                self.0
+            )));
+        };
+        let sealed = Sealed::try_from(contents.as_slice()).map_err(|source| Error::Sealed {
+            path: path.to_owned(),
             source,
         })?;
         root.open(&[self.0.as_bytes()], &sealed).map_err(|_| {

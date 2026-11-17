@@ -47,7 +47,7 @@ pub struct Provisioner {
 }
 
 /// The purpose under which the cluster seed derives the tunnel's secret.
-pub const TUNNEL: &str = "provision tunnel";
+pub const TUNNEL: &str = "provision/tunnel";
 
 /// The builder's inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

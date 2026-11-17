@@ -3,6 +3,8 @@
 //!
 //! The client reconnects on its own: a writer reopens and is authorized again, a subscription
 //! resumes after the last record it yielded, and both wait between attempts, doubling the wait.
+//! A subscription and a fold skip a record whose payload is a newer version of its format than
+//! this build reads, logging it at `warn`.
 
 use std::convert::Infallible;
 use std::iter;
@@ -85,7 +87,7 @@ impl Log {
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
-    /// writers, or the topic is outside the log's table.
+    /// writers, or the topic's name is outside the log's bounds.
     pub async fn writer<T: Payload>(&self) -> Result<Writer<T>> {
         let opened = open(&self.client, T::TOPIC).await?;
         Ok(Writer {
@@ -98,9 +100,9 @@ impl Log {
     /// Returns `T`'s topic from `from`: every record already stored, then each live record as it
     /// is stored.
     ///
-    /// The stream resumes after its last record across reconnects. It ends with its first error:
-    /// the log refusing the subscription, a payload failing to decode, or [`Error::Wiped`] when
-    /// the log was wiped.
+    /// The stream resumes after its last record across reconnects, and skips a record of a newer
+    /// version than `T` reads. It ends with its first error: the log refusing the subscription, a
+    /// payload failing to decode, or [`Error::Wiped`] when the log was wiped.
     pub fn subscribe<T: Payload>(
         &self,
         from: Offset,
@@ -110,7 +112,11 @@ impl Log {
             let mut subscription = subscription?;
             let record = loop {
                 match subscription.recv().await {
-                    Ok(Event::Record(record)) => break record.decode::<T>(),
+                    Ok(Event::Record(record)) => match decode::<T>(record) {
+                        Ok(Some(record)) => break Ok(record),
+                        Ok(None) => {}
+                        Err(error) => break Err(error),
+                    },
                     Ok(Event::CaughtUp) => {}
                     Ok(Event::Wiped) => break Err(Error::Wiped),
                     Err(error) => break Err(error),
@@ -127,12 +133,13 @@ impl Log {
     /// The returned receiver holds only complete values: it exists once every record stored as
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
     /// the log was wiped, the topic is folded again from `S::default()` and replaces the value
-    /// once complete. A task extends the value until every receiver is dropped.
+    /// once complete. A task extends the value until every receiver is dropped. A record of a
+    /// newer version than `T` reads is skipped.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// stored record fails to decode as `T`.
+    /// stored record fails to decode as `T` for a reason other than its version.
     pub async fn fold<T, S>(&self) -> Result<watch::Receiver<S>>
     where
         T: Payload,
@@ -338,7 +345,7 @@ impl Subscription {
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// record fails to decode as `T`.
+    /// record fails to decode as `T` for a reason other than its version.
     async fn history<T, S>(&mut self) -> Result<S>
     where
         T: Payload,
@@ -347,7 +354,7 @@ impl Subscription {
         let mut folded = S::default();
         loop {
             match self.recv().await? {
-                Event::Record(record) => folded.extend(iter::once(record.decode()?)),
+                Event::Record(record) => folded.extend(decode::<T>(record)?),
                 Event::CaughtUp => return Ok(folded),
                 Event::Wiped => folded = S::default(),
             }
@@ -368,14 +375,35 @@ where
     loop {
         match subscription.recv().await? {
             Event::Record(record) => {
-                let record = record.decode::<T>()?;
-                sender.send_modify(|folded| folded.extend(iter::once(record)));
+                if let Some(record) = decode::<T>(record)? {
+                    sender.send_modify(|folded| folded.extend(iter::once(record)));
+                }
             }
             Event::CaughtUp => {}
             Event::Wiped => {
                 sender.send_replace(subscription.history::<T, S>().await?);
             }
         }
+    }
+}
+
+/// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
+/// a newer version of `T`'s format than this build reads.
+///
+/// # Errors
+///
+/// [`Error::Payload`] when the payload fails to decode for another reason.
+fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
+    match record.decode::<T>() {
+        Ok(record) => Ok(Some(record)),
+        Err(Error::Payload {
+            offset,
+            source: source @ identity::Error::Version { .. },
+        }) => {
+            warn!(topic = T::TOPIC, %offset, error = %source, "skipping a record of a newer version");
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 

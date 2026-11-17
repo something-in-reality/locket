@@ -25,6 +25,38 @@ impl Payload for Note {
     const TOPIC: &'static str = "note";
 }
 
+/// A note of a format version newer than [`Note`] reads, on [`Note`]'s topic: its encoding
+/// declares version 2.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Newer(String);
+
+impl Format for Newer {
+    const NAME: &'static str = "a newer note";
+
+    /// Writes version 2, as postcard writes an enum's second variant, then the value.
+    fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![1];
+        bytes.extend(&Note(self.0.clone()).encode()[1..]);
+        bytes
+    }
+}
+
+impl Payload for Newer {
+    const TOPIC: &'static str = Note::TOPIC;
+}
+
+/// A note on one app's topic, which the app's prefix names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Check(String);
+
+impl Format for Check {
+    const NAME: &'static str = "a check";
+}
+
+impl Payload for Check {
+    const TOPIC: &'static str = "app/status/checks";
+}
+
 /// Binds an endpoint under `key` on loopback alone, with relays disabled, finding others through
 /// `lookup`.
 async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
@@ -155,4 +187,133 @@ async fn writer_appends_and_readers_follow() {
     assert_eq!((stored.author, stored.payload), (id, Note("local".into())));
 
     router.shutdown().await.expect("the router stops");
+}
+
+// A fold and a subscription skip a record of a newer version and continue with the next; a writer
+// of a prefix writes a topic it begins, and an endpoint outside the prefix's writers is refused;
+// a replaced table authorizes the next writer, and a writer already open keeps writing; and a topic
+// nobody has written reads as empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn readers_skip_newer_versions_and_access_is_replaced() {
+    let key = |seed: u8| SecretKey::from_bytes(&[seed; 32]);
+    let (app, other) = (key(2), key(3));
+    let (app_id, other_id) = (app.public(), other.public());
+    let lookup = MemoryLookup::new();
+    let store = tempfile::tempdir().expect("a directory");
+    let host = endpoint(key(1), &lookup).await;
+    lookup.add_endpoint_info(host.addr());
+    let id = host.id();
+    let access = Access::from_iter([(Note::TOPIC, [app_id]), ("app/status/", [app_id])]);
+    let server = Server::open(store.path(), access).expect("the store");
+    let router = Router::builder(host)
+        .accept(log::ALPN, server.clone())
+        .spawn();
+    let app = Log::new(endpoint(app, &lookup).await, id);
+    let other = Log::new(endpoint(other, &lookup).await, id);
+
+    let mut notes = app.writer::<Note>().await.expect("a writer");
+    let mut newer = app.writer::<Newer>().await.expect("a writer");
+    notes.append(&Note("one".into())).await.expect("an append");
+    newer
+        .append(&Newer("from a newer build".into()))
+        .await
+        .expect("an append");
+    let two = notes.append(&Note("two".into())).await.expect("an append");
+    let mut folded = other
+        .fold::<Note, Vec<Record<Note>>>()
+        .await
+        .expect("the fold");
+    assert_eq!(texts(&folded.borrow()), ["one", "two"]);
+    newer
+        .append(&Newer("live, from a newer build".into()))
+        .await
+        .expect("an append");
+    notes
+        .append(&Note("three".into()))
+        .await
+        .expect("an append");
+    let live = folded
+        .wait_for(|notes| notes.len() == 3)
+        .await
+        .expect("a live record")
+        .clone();
+    assert_eq!(texts(&live), ["one", "two", "three"]);
+    let subscribed: Vec<Record<Note>> = other
+        .subscribe::<Note>(Offset::default())
+        .take(3)
+        .map(|note| note.expect("a record"))
+        .collect()
+        .await;
+    assert_eq!(subscribed, live);
+    assert!(subscribed.iter().any(|note| note.offset == two));
+
+    let check = app
+        .writer::<Check>()
+        .await
+        .expect("a writer of the app's prefix")
+        .append(&Check("ok".into()))
+        .await
+        .expect("an append");
+    let refusal = other
+        .writer::<Check>()
+        .await
+        .expect_err("an endpoint outside the prefix's writers");
+    assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+    let stored = pin!(other.subscribe::<Check>(Offset::default()))
+        .next()
+        .await
+        .expect("a record")
+        .expect("a record");
+    assert_eq!((stored.offset, stored.author), (check, app_id));
+
+    server.set_access(Access::from_iter([(Note::TOPIC, [other_id])]));
+    let four = notes
+        .append(&Note("four, by the open writer".into()))
+        .await
+        .expect("the open writer keeps its authorization");
+    let refusal = app
+        .writer::<Note>()
+        .await
+        .expect_err("a writer the replaced table drops");
+    assert!(matches!(refusal, Error::Refused { .. }), "{refusal}");
+    let five = other
+        .writer::<Note>()
+        .await
+        .expect("a writer the replaced table names")
+        .append(&Note("five".into()))
+        .await
+        .expect("an append");
+    let folded = folded
+        .wait_for(|notes| notes.len() == 5)
+        .await
+        .expect("live records")
+        .clone();
+    assert_eq!(
+        folded
+            .iter()
+            .map(|note| note.offset)
+            .skip(3)
+            .collect::<Vec<_>>(),
+        [four, five]
+    );
+
+    let empty = other
+        .fold::<Unwritten, Vec<Record<Unwritten>>>()
+        .await
+        .expect("the fold of a topic nobody wrote");
+    assert!(empty.borrow().is_empty());
+
+    router.shutdown().await.expect("the router stops");
+}
+
+/// A payload of a topic nobody writes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Unwritten;
+
+impl Format for Unwritten {
+    const NAME: &'static str = "an unwritten record";
+}
+
+impl Payload for Unwritten {
+    const TOPIC: &'static str = "unwritten";
 }
