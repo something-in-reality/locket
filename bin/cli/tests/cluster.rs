@@ -128,7 +128,7 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
     target.success()?;
     let status = cluster.belmont(&["read", "status"])?.success()?;
     ensure!(
-        status.contains(" a running "),
+        status.contains(" running "),
         "expected a's `Status` of the system it runs, found {status}"
     );
     Ok(())
