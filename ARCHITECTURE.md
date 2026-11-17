@@ -272,11 +272,12 @@ pub struct Record<T> {
   part.
 - Converge is level-triggered and pure in its decision. When the system the host runs differs
   from the one its newest successful `Deploy` names, and the log holds no failed `Status` for
-  that system, it installs the closure and starts the switch as a transient systemd unit. The
+  that system newer than that `Deploy`, it installs the closure and starts the switch as a
+  transient systemd unit. A new `Deploy` of a system re-arms a switch that failed. The
   unit sets the system profile, switches, and waits a bound for the new process to confirm that
   it serves; a switch that fails or goes unconfirmed switches back to the generation before. The
-  process appends `Status` when the system it runs, or a failed switch, is one the log does not
-  yet hold.
+  process appends `Status` when the system it runs, or a failed switch since the newest `Deploy`
+  of that system, is one the log does not yet hold.
 - A builder's pass is a function of the newest `Declaration` and the `Deploy` fold: install the
   declaration, run the pinned evaluator, and for each host whose evaluated system differs from
   its `Deploy` for this declaration, build it, add its closure, and append `Deploy`. A failed
