@@ -19,7 +19,9 @@ use tokio::sync::{Mutex, watch};
 use tracing::{debug, info};
 
 use crate::error::{Error, Result};
-use crate::protocol::{Command, Exec, Input, List, Message, Output, Protocol, Session, Size, Status};
+use crate::protocol::{
+    Command, Exec, Input, List, Message, Output, Protocol, Session, Size, Status,
+};
 use shpool::Shpool;
 
 /// The size of one read from a command's output or a terminal.
@@ -128,9 +130,7 @@ impl Server {
             info!(user, ?command, "exec");
             match command {
                 Command::Run(argv) => run(&user, &argv, &tx, rx).await,
-                Command::Session { size, term } => {
-                    self.session(&user, size, &term, &tx, rx).await
-                }
+                Command::Session { size, term } => self.session(&user, size, &term, &tx, rx).await,
             }
         };
         let output = match status.await {
@@ -235,9 +235,7 @@ async fn run(
             program: PathBuf::from(command.as_std().get_program()),
             source,
         })?;
-    let group = child
-        .id()
-        .and_then(|id| Pid::from_raw(id.try_into().ok()?));
+    let group = child.id().and_then(|id| Pid::from_raw(id.try_into().ok()?));
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");

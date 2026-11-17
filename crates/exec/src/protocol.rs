@@ -181,7 +181,10 @@ mod tests {
             },
         });
         let list = Protocol::List(List { user: "dyl".into() });
-        assert_eq!(golden(&run), "000364796c00020465636 86f03612062".replace(' ', ""));
+        assert_eq!(
+            golden(&run),
+            "000364796c00020465636 86f03612062".replace(' ', "")
+        );
         assert_eq!(golden(&session), "0004726f6f7401287805787465726d");
         assert_eq!(golden(&list), "010364796c");
         assert_eq!(golden(&Input::Stdin(b"ls\r".to_vec())), "00036c730d");
@@ -219,8 +222,14 @@ mod tests {
     fn exit_code_follows_the_shell() {
         let code = |status| format!("{:?}", ExitCode::from(status));
         assert_eq!(code(Status::Code(3)), format!("{:?}", ExitCode::from(3)));
-        assert_eq!(code(Status::Signal(15)), format!("{:?}", ExitCode::from(143)));
-        assert_eq!(code(Status::Code(300)), format!("{:?}", ExitCode::from(255)));
+        assert_eq!(
+            code(Status::Signal(15)),
+            format!("{:?}", ExitCode::from(143))
+        );
+        assert_eq!(
+            code(Status::Code(300)),
+            format!("{:?}", ExitCode::from(255))
+        );
         assert!(Status::Code(0).success());
         assert!(!Status::Signal(9).success());
     }

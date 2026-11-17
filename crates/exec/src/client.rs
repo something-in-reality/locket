@@ -98,10 +98,7 @@ impl Client {
             user: user.to_owned(),
             command: Command::Run(argv),
         };
-        let (inputs, outputs) = client
-            .bidi_streaming(request, BUFFER, BUFFER)
-            .await
-            .map_err(irpc::Error::from)?;
+        let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
         let status = tokio::select! {
             status = receive(outputs, stdout, stderr) => status,
             Err(error) = send(&inputs, stdin) => Err(error),
@@ -141,10 +138,7 @@ impl Client {
             user: user.to_owned(),
             command: Command::Session { size, term },
         };
-        let (inputs, outputs) = client
-            .bidi_streaming(request, BUFFER, BUFFER)
-            .await
-            .map_err(irpc::Error::from)?;
+        let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
         let resizes = async {
             while window.recv().await.is_some() {
                 let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
@@ -232,7 +226,10 @@ async fn receive(
 
 /// Sends what `stdin` yields, then [`Input::Eof`], and then waits: the stream stays open, since
 /// its end tells the host the client left. Returns only when sending or reading fails.
-async fn send(inputs: &mpsc::Sender<Input>, mut stdin: impl AsyncRead + Unpin) -> Result<Infallible> {
+async fn send(
+    inputs: &mpsc::Sender<Input>,
+    mut stdin: impl AsyncRead + Unpin,
+) -> Result<Infallible> {
     let mut buffer = vec![0; CHUNK];
     loop {
         let read = stdin.read(&mut buffer).await?;

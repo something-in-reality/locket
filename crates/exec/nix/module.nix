@@ -81,10 +81,20 @@ in
     systemd.tmpfiles.settings."10-shpool" = lib.listToAttrs (
       lib.concatMap (
         user:
-        map (path: lib.nameValuePair path { d = { inherit user; mode = "0700"; }; }) [
-          (runtime user)
-          "${runtime user}/shpool"
-        ]
+        map
+          (
+            path:
+            lib.nameValuePair path {
+              d = {
+                inherit user;
+                mode = "0700";
+              };
+            }
+          )
+          [
+            (runtime user)
+            "${runtime user}/shpool"
+          ]
       ) users
     );
 

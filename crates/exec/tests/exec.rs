@@ -110,26 +110,45 @@ async fn commands_run_as_the_user() {
     let host = Host::serve(&user, runtime.path()).await;
     let client = host.client(2).await;
 
-    let ran = run(&client, &user, &["sh", "-c", "echo out; echo err >&2; exit 3"], b"")
-        .await
-        .expect("a command");
+    let ran = run(
+        &client,
+        &user,
+        &["sh", "-c", "echo out; echo err >&2; exit 3"],
+        b"",
+    )
+    .await
+    .expect("a command");
     assert_eq!(ran.status, Status::Code(3));
-    assert_eq!((&ran.stdout[..], &ran.stderr[..]), (&b"out\n"[..], &b"err\n"[..]));
+    assert_eq!(
+        (&ran.stdout[..], &ran.stderr[..]),
+        (&b"out\n"[..], &b"err\n"[..])
+    );
 
     let ran = run(&client, &user, &["tr", "a-z", "A-Z"], b"piped\ninput")
         .await
         .expect("a command");
-    assert_eq!((ran.status, &ran.stdout[..]), (Status::Code(0), &b"PIPED\nINPUT"[..]));
+    assert_eq!(
+        (ran.status, &ran.stdout[..]),
+        (Status::Code(0), &b"PIPED\nINPUT"[..])
+    );
 
     let argument = r#"$HOME; * 'single' "double"  two  spaces \ $(id)"#;
     let ran = run(&client, &user, &["printf", "%s|%s", argument, "a b"], b"")
         .await
         .expect("a command");
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), format!("{argument}|a b"));
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{argument}|a b")
+    );
 
-    let ran = run(&client, &user, &["head", "-c", "10000000", "/dev/zero"], b"")
-        .await
-        .expect("a command");
+    let ran = run(
+        &client,
+        &user,
+        &["head", "-c", "10000000", "/dev/zero"],
+        b"",
+    )
+    .await
+    .expect("a command");
     assert_eq!(ran.stdout.len(), 10_000_000);
     assert!(ran.stdout.iter().all(|&byte| byte == 0));
 
@@ -153,7 +172,10 @@ async fn commands_run_as_the_user() {
         .err()
         .expect("a stranger refused");
     let chain = chain(&refused);
-    assert!(chain.contains("expected one of the operator's endpoints"), "{chain}");
+    assert!(
+        chain.contains("expected one of the operator's endpoints"),
+        "{chain}"
+    );
     let id = SecretKey::from_bytes(&[3; 32]).public();
     host.operators.send_modify(|operators| {
         operators.insert(id);
@@ -218,7 +240,8 @@ impl Terminal {
             while !self.seen.contains(needle) {
                 let read = self.master.read(&mut buffer).await.expect("the terminal");
                 assert!(read > 0, "the terminal closed");
-                self.seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                self.seen
+                    .push_str(&String::from_utf8_lossy(&buffer[..read]));
             }
         };
         timeout(WAIT, read)
@@ -259,7 +282,8 @@ async fn sessions(client: &Client, user: &str, expected: &[(&str, bool)]) {
     panic!("expected the sessions {expected:?}, found {found:?}");
 }
 
-/// The user's shpool daemon, killed on drop, with a shell that reads no rc files.
+/// The user's shpool daemon, killed on drop, with a shell that reads no rc files and starts with
+/// the test's PATH.
 async fn shpool(user: &str, runtime: &Path) -> tokio::process::Child {
     let bash = which::which("bash").expect("bash on PATH");
     let config = runtime.join("config.toml");
@@ -267,8 +291,9 @@ async fn shpool(user: &str, runtime: &Path) -> tokio::process::Child {
         &config,
         format!(
             "prompt_prefix = \"\"\nkeybinding = []\nnodaemonize = true\nshell = \"{}\"\nnorc = \
-             true\n[env]\nHISTFILE = \"/dev/null\"\nPS1 = \"$ \"\n",
-            bash.display()
+             true\ninitial_path = \"{}\"\n[env]\nHISTFILE = \"/dev/null\"\nPS1 = \"$ \"\n",
+            bash.display(),
+            std::env::var("PATH").expect("PATH"),
         ),
     )
     .expect("the configuration");
@@ -350,11 +375,15 @@ async fn sessions_outlive_their_clients() {
             }
         }
     };
-    timeout(WAIT, resized).await.expect("the remote terminal resized");
+    timeout(WAIT, resized)
+        .await
+        .expect("the remote terminal resized");
 
     let cooked = rustix::termios::tcgetattr(&second.pts).expect("the terminal's mode");
     assert!(
-        !cooked.local_modes.contains(rustix::termios::LocalModes::ICANON),
+        !cooked
+            .local_modes
+            .contains(rustix::termios::LocalModes::ICANON),
         "the client's terminal is in raw mode"
     );
     second.type_line("exit 7").await;
@@ -366,7 +395,9 @@ async fn sessions_outlive_their_clients() {
     assert_eq!(status, Status::Code(7));
     let restored = rustix::termios::tcgetattr(&second.pts).expect("the terminal's mode");
     assert!(
-        restored.local_modes.contains(rustix::termios::LocalModes::ICANON),
+        restored
+            .local_modes
+            .contains(rustix::termios::LocalModes::ICANON),
         "the client's terminal leaves raw mode"
     );
     sessions(&lister, &user, &[("2", false)]).await;
