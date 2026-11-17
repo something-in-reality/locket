@@ -99,7 +99,7 @@ bao-tree = "0.17"
 # sweeps live entry values; this is its `main` on iroh-blobs 0.104 (n0-computer/iroh-docs#123).
 # Move to the first crates.io release of iroh-docs that requires iroh-blobs 0.104 or later.
 iroh-docs = { git = "https://github.com/arkavo-com/iroh-docs", rev = "b92abe495eefd93b89a8546844af1f25341cd458", default-features = false, features = ["fs-store"] }
-# The home document's live sync: one topic per document, joined through the home's peers.
+# The gossip instance iroh-docs' engine takes; the homes join no topic.
 iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }
 # A home's file events, debounced, with renames stitched and rescans reported.
 notify-debouncer-full = "0.7"

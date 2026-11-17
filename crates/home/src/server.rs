@@ -130,8 +130,9 @@ impl Builder {
         self
     }
 
-    /// Spawns gossip and docs on `endpoint` over `store`, which collects with the callback of
-    /// this builder's handler, and opens each home's document as its host's author.
+    /// Spawns the docs engine on `endpoint` over `store`, which collects with the callback of
+    /// this builder's handler, and opens each home's document as its host's author, ready to
+    /// sync.
     ///
     /// # Errors
     ///
