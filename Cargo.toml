@@ -8,7 +8,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.40.0"
+version = "0.41.0"
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
@@ -37,6 +37,7 @@ lock = { path = "crates/lock" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }
+home = { path = "crates/home" }
 protocol = { path = "crates/protocol" }
 provision = { path = "crates/provision" }
 serde = { version = "1", features = ["derive"] }
@@ -90,9 +91,17 @@ iroh = "1.0.0"
 iroh-mdns-address-lookup = "0.4"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
 # through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
-iroh-blobs = { version = "0.103", default-features = false, features = ["rpc"] }
+iroh-blobs = { version = "0.104.1", default-features = false, features = ["rpc"] }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
-bao-tree = "0.16"
+bao-tree = "0.17"
+# A user's home document. A git revision: iroh-docs 0.101.0 requires iroh-blobs 0.103, whose collector
+# sweeps live entry values; this is its `main` on iroh-blobs 0.104 (n0-computer/iroh-docs#123).
+# Move to the first crates.io release of iroh-docs that requires iroh-blobs 0.104 or later.
+iroh-docs = { git = "https://github.com/arkavo-com/iroh-docs", rev = "b92abe495eefd93b89a8546844af1f25341cd458", default-features = false, features = ["fs-store"] }
+# The home document's live sync: one topic per document, joined through the home's peers.
+iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }
+# A home's file events, debounced, with renames stitched and rescans reported.
+notify-debouncer-full = "0.7"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "0.17"
 irpc-iroh = "0.17"
