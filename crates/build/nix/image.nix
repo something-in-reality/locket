@@ -59,6 +59,7 @@ in
   system.build.image = lib.mkForce (
     config.image.repart.image.overrideAttrs (previous: {
       postPatch = (previous.postPatch or "") + ''
+        chmod -R u+w $amendedRepartDefinitionsDir
         for definition in $amendedRepartDefinitionsDir/*.conf; do
           while IFS= read -r line; do
             source=''${line#CopyFiles=}
