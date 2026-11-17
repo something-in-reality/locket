@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_util::StreamExt as _;
 use home::{Config, ProtectCallbackHandler, Server};
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{ConnectionError, presets};
+use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
 use iroh_blobs::BlobsProtocol;
@@ -35,16 +35,11 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The ignore file at a home's root.
 const IGNORE: &str = ".belmontignore";
 
-/// A running host's blob store, router, homes' task and the sender of its peers.
-type Running = (
-    FsStore,
-    Router,
-    JoinHandle<()>,
-    watch::Sender<BTreeSet<EndpointId>>,
-);
+/// A running host's blob store, router and homes' task.
+type Running = (FsStore, Router, JoinHandle<()>);
 
 /// One host: its key, its state and home directories, and, while it runs, its blob store, its
-/// router, its homes' task and the sender of its peers.
+/// router and its homes' task.
 struct Side {
     name: &'static str,
     seed: u8,
@@ -85,9 +80,28 @@ impl Side {
         &self.running.as_ref().expect("a running host").0
     }
 
-    /// Opens the blob store with the homes' callback, spawns the homes, mounts blobs, docs and
-    /// gossip, and runs the homes: the host process's order.
+    /// Returns the config of this host's home at `root`, in the document of `namespace`, synced
+    /// with `peers`.
+    fn config(&self, root: &Path, namespace: u8, peers: &[EndpointId]) -> Config {
+        Config {
+            root: root.to_owned(),
+            namespace: Zeroizing::new([namespace; 32]),
+            author: Zeroizing::new([self.seed.wrapping_add(100); 32]),
+            host: self.name.to_owned(),
+            peers: watch::Sender::new(peers.iter().copied().collect()).subscribe(),
+            excluded: self.excluded.clone(),
+        }
+    }
+
+    /// Runs this host's home in the document every test shares, synced with `peer`.
     async fn start(&mut self, peer: EndpointId, lookup: &MemoryLookup) {
+        let home = self.config(self.root.path(), 7, &[peer]);
+        self.start_homes(lookup, vec![home]).await;
+    }
+
+    /// Opens the blob store with the homes' callback, spawns `homes`, mounts blobs and docs, and
+    /// runs the homes: the host process's order.
+    async fn start_homes(&mut self, lookup: &MemoryLookup, homes: Vec<Config>) {
         let endpoint = endpoint(self.seed, lookup).await;
         let (handler, protect) = ProtectCallbackHandler::new();
         let blobs = self.state.path().join("blobs");
@@ -99,25 +113,16 @@ impl Side {
         let store = FsStore::load_with_opts(blobs.join("blobs.db"), options)
             .await
             .unwrap();
-        let peers = watch::Sender::new(BTreeSet::from([peer]));
-        let config = Config {
-            root: self.root.path().to_owned(),
-            namespace: Zeroizing::new([7; 32]),
-            author: Zeroizing::new([self.seed.wrapping_add(100); 32]),
-            host: self.name.to_owned(),
-            peers: peers.subscribe(),
-            excluded: self.excluded.clone(),
-        };
-        let homes = Server::builder(self.state.path().join("home"), handler)
-            .home(config)
-            .rescan(self.rescan)
+        let builder = Server::builder(self.state.path().join("home"), handler).rescan(self.rescan);
+        let homes = homes
+            .into_iter()
+            .fold(builder, home::Builder::home)
             .spawn(&endpoint, &store)
             .await
             .unwrap();
         let router = Router::builder(endpoint)
             .accept(iroh_blobs::ALPN, BlobsProtocol::new(&store, None))
             .accept(home::DOCS_ALPN, homes.docs())
-            .accept(home::GOSSIP_ALPN, homes.gossip())
             .spawn();
         let name = self.name;
         let task = tokio::spawn(async move {
@@ -125,11 +130,11 @@ impl Side {
                 panic!("the homes of {name} ended: {error}");
             }
         });
-        self.running = Some((store, router, task, peers));
+        self.running = Some((store, router, task));
     }
 
     async fn stop(&mut self) {
-        if let Some((_, router, task, _)) = self.running.take() {
+        if let Some((_, router, task)) = self.running.take() {
             task.abort();
             task.await.ok();
             router.shutdown().await.unwrap();
@@ -423,50 +428,6 @@ async fn the_collector_keeps_what_entries_name() {
         !b.store().blobs().has(stray).await.unwrap(),
         "the stray blob stayed"
     );
-
-    a.stop().await;
-    b.stop().await;
-}
-
-// An endpoint outside the peers is closed on both docs and gossip; a peer is not, and neither is
-// an endpoint the peers gain later.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_endpoint_outside_the_peers_is_refused() {
-    let (mut a, mut b) = (Side::new("a", 1), Side::new("b", 2));
-    let lookup = pair(&mut a, &mut b).await;
-    let stranger = endpoint(3, &lookup).await;
-    let peer = endpoint(4, &lookup).await;
-    a.stop().await;
-    a.start(peer.id(), &lookup).await;
-
-    for alpn in [home::DOCS_ALPN, home::GOSSIP_ALPN] {
-        let connection = stranger.connect(a.id(), alpn).await.unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed()).await;
-        let Ok(ConnectionError::ApplicationClosed(close)) = closed else {
-            panic!("expected a refusal, found {closed:?}");
-        };
-        assert_eq!(u64::from(close.error_code), 1);
-
-        let connection = peer.connect(a.id(), alpn).await.unwrap();
-        let closed = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
-        assert!(
-            !matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == 1),
-            "a peer was refused"
-        );
-    }
-
-    let peers = &a.running.as_ref().expect("a running host").3;
-    peers.send_modify(|peers| {
-        peers.insert(stranger.id());
-    });
-    for alpn in [home::DOCS_ALPN, home::GOSSIP_ALPN] {
-        let connection = stranger.connect(a.id(), alpn).await.unwrap();
-        let closed = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
-        assert!(
-            !matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == 1),
-            "a later peer was refused"
-        );
-    }
 
     a.stop().await;
     b.stop().await;

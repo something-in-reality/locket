@@ -56,6 +56,13 @@ const BOOT: Duration = Duration::from_mins(5);
 /// How long a declaration takes to reach a host: built, installed and switched to.
 const CONVERGE: Duration = Duration::from_mins(45);
 
+/// The number of home edits made on each host in checkpoint 9.
+const EDITS: u32 = 10;
+
+/// How long a home edit takes to reach the other host, from the start of the command that makes
+/// it to the end of the command that sees it.
+const EDIT: Duration = Duration::from_secs(20);
+
 /// How long one `belmont` command takes, unless its call names another bound.
 const COMMAND: Duration = Duration::from_mins(5);
 
@@ -328,7 +335,8 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 9: with a `.belmontignore` admitting `code`, a file written in the user's home on
-/// `a` reaches `b` with its mode, an edit on `b` returns to `a`, and a file outside `code` stays.
+/// `a` reaches `b` with its mode, [`EDITS`] edits in each direction, alternating, each reach the
+/// other host within [`EDIT`] of the command that makes it, and a file outside `code` stays.
 fn home(cluster: &mut Cluster) -> Result<()> {
     let (on_a, on_b) = (format!("{USER}@a"), format!("{USER}@b"));
     let write = "printf '/*\\n!/.belmontignore\\n!/code\\n' > ~/.belmontignore && mkdir -p ~/code \
@@ -340,12 +348,26 @@ fn home(cluster: &mut Cluster) -> Result<()> {
         let note = cluster.exec(&on_b, &["sh", "-c", shown])?;
         Ok((note.status.success() && note.stdout == "750\nwritten on a\n").then_some(()))
     })?;
-    let edit = "printf 'edited on b\\n' >> ~/code/note";
-    cluster.exec(&on_b, &["sh", "-c", edit])?.success()?;
-    cluster.eventually("b's edit on a", Duration::from_mins(10), |cluster| {
-        let note = cluster.exec(&on_a, &["sh", "-c", "cat ~/code/note"])?;
-        Ok((note.stdout == "written on a\nedited on b\n").then_some(()))
-    })?;
+    for round in 1..=EDITS {
+        for (from, to) in [(&on_b, &on_a), (&on_a, &on_b)] {
+            let line = format!("edit {round} from {from}");
+            let edit = format!("printf '{line}\\n' >> ~/code/note");
+            let arrived = format!(
+                "timeout {} sh -c 'until [ \"$(tail -n 1 ~/code/note)\" = \"{line}\" ]; do sleep \
+                 0.1; done'",
+                EDIT.as_secs()
+            );
+            let start = Instant::now();
+            cluster.exec(from, &["sh", "-c", &edit])?.success()?;
+            let waited = cluster.exec(to, &["sh", "-c", &arrived])?;
+            let elapsed = start.elapsed();
+            ensure!(
+                waited.status.success() && elapsed <= EDIT,
+                "expected `{line}` on {to} within {EDIT:?}, found it after {elapsed:?} ({waited})"
+            );
+            writeln!(cluster.log, "`{line}` reached {to} after {elapsed:?}")?;
+        }
+    }
     let outside = cluster.exec(&on_b, &["sh", "-c", "test -e ~/outside"])?;
     ensure!(
         !outside.status.success(),

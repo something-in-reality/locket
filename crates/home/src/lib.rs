@@ -33,8 +33,14 @@
 //! # The host process
 //!
 //! [`ProtectCallbackHandler::new`] comes first: its callback goes to the blob store's collector.
-//! [`Server::builder`] then spawns docs and gossip on the store, the router mounts
-//! [`Server::docs`] and [`Server::gossip`], and [`Server::run`] runs every home.
+//! [`Server::builder`] then spawns the docs engine on the store, the router mounts
+//! [`Server::docs`], and [`Server::run`] runs every home.
+//!
+//! # Sync
+//!
+//! A host syncs each document with each of its peers by iroh-docs' set reconciliation: at the
+//! start, after every entry the host writes, and with each full pass. It serves a sync request
+//! from the homes' peers alone.
 
 mod error;
 mod server;
@@ -44,6 +50,4 @@ mod version;
 pub use error::{Error, Result};
 /// The ALPN the home documents sync on: iroh-docs' own protocol.
 pub use iroh_docs::ALPN as DOCS_ALPN;
-/// The ALPN of the home documents' live updates: iroh-gossip's own protocol.
-pub use iroh_gossip::ALPN as GOSSIP_ALPN;
 pub use server::{Builder, Config, ProtectCallbackHandler, Server};
