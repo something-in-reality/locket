@@ -33,7 +33,13 @@ pub(super) async fn reconcile(
             )),
         },
     );
-    let observed = pass.reconcile::<CfdTunnel, _>(account, &[declared]).await?;
+    let tunnels = Tunnels {
+        account,
+        name: &tunnel.name,
+    };
+    let observed = pass
+        .reconcile::<CfdTunnel, _>(&tunnels, &[declared])
+        .await?;
     let Some(held) = observed.iter().find(|held| held.key == tunnel.name) else {
         return Ok(None);
     };
@@ -116,14 +122,23 @@ impl Resource for CfdTunnel {
     }
 }
 
-impl InAccount<'_> {
+/// The tunnels of an account named `name`: the caller's tunnel, whose token alone the pass reads.
+struct Tunnels<'a> {
+    /// The account.
+    account: &'a InAccount<'a>,
+    /// The tunnel's name.
+    name: &'a str,
+}
+
+impl Tunnels<'_> {
     /// Returns the secret of the tunnel `id`, read from its token.
     async fn tunnel_secret(&self, id: &types::TunnelTunnelId) -> Result<types::TunnelTunnelSecret> {
         let operation = format!("get the token of tunnel {}", id.0);
         let token = self
+            .account
             .client
             .cloudflare_tunnel_get_a_cloudflare_tunnel_token()
-            .account_id(self.id)
+            .account_id(self.account.id)
             .tunnel_id(id.clone())
             .send()
             .await
@@ -138,14 +153,16 @@ impl InAccount<'_> {
     }
 }
 
-impl Api<CfdTunnel> for InAccount<'_> {
+impl Api<CfdTunnel> for Tunnels<'_> {
     async fn list(&self) -> Result<Vec<<CfdTunnel as Resource>::Observed>> {
         let tunnels = paginate(|page| async move {
             let response = self
+                .account
                 .client
                 .cloudflare_tunnel_list_cloudflare_tunnels()
-                .account_id(self.id)
+                .account_id(self.account.id)
                 .is_deleted(false)
+                .name(types::TunnelTunnelName(self.name.to_owned()))
                 .page(i64::from(page))
                 .send()
                 .await
@@ -157,8 +174,11 @@ impl Api<CfdTunnel> for InAccount<'_> {
             ))
         })
         .await?;
-        let mut listed = Vec::with_capacity(tunnels.len());
-        for tunnel in tunnels {
+        let mut listed = Vec::new();
+        for tunnel in tunnels
+            .into_iter()
+            .filter(|tunnel| tunnel.name.as_ref().is_some_and(|name| name.0 == self.name))
+        {
             let id = tunnel
                 .id
                 .as_ref()
@@ -176,9 +196,10 @@ impl Api<CfdTunnel> for InAccount<'_> {
     }
 
     async fn create(&self, declared: &<CfdTunnel as Resource>::Declared) -> Result<()> {
-        self.client
+        self.account
+            .client
             .cloudflare_tunnel_create_a_cloudflare_tunnel()
-            .account_id(self.id)
+            .account_id(self.account.id)
             .body(declared.model.clone())
             .send()
             .await
@@ -191,9 +212,10 @@ impl Api<CfdTunnel> for InAccount<'_> {
         observed: &<CfdTunnel as Resource>::Observed,
         declared: &<CfdTunnel as Resource>::Declared,
     ) -> Result<()> {
-        self.client
+        self.account
+            .client
             .cloudflare_tunnel_update_a_cloudflare_tunnel()
-            .account_id(self.id)
+            .account_id(self.account.id)
             .tunnel_id(observed.id.as_str())
             .body(types::CloudflareTunnelUpdateACloudflareTunnelBody {
                 name: Some(declared.model.name.clone()),

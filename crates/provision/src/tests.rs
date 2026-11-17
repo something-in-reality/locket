@@ -363,13 +363,13 @@ async fn a_second_pass_over_the_resulting_state_plans_nothing_and_leaves_another
         [list(json!([foreign_object(), tunnel_object()]))],
     )
     .await;
-    exchanges(
-        &server,
-        "GET",
-        &format!("{}/{FOREIGN}/token", tunnels_path()),
-        [tunnel_token(&[9; 32])],
-    )
-    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{FOREIGN}/token", tunnels_path())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(tunnel_token(&[9; 32])))
+        .expect(0)
+        .named("the token of another cluster's tunnel")
+        .mount(&server)
+        .await;
     zone_and_token(&server).await;
     exchanges(
         &server,
