@@ -98,6 +98,9 @@ pub enum Error {
     /// A key or a seal failed in `identity`.
     #[error(transparent)]
     Identity(#[from] identity::Error),
+    /// The topology refused the hosts its roles or apps name.
+    #[error(transparent)]
+    Topology(#[from] protocol::Error),
     /// nix failed to resolve a pin.
     #[error(transparent)]
     Nix(#[from] nix::Error),

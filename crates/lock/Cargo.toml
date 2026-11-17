@@ -13,6 +13,8 @@ nix.workspace = true
 # The path an `io::Error` drops, folded back in where the read happens.
 fs-err.workspace = true
 identity.workspace = true
+# The topology a `Declaration` record carries.
+protocol.workspace = true
 # The infra directory less what its ignore files exclude.
 ignore.workspace = true
 serde.workspace = true

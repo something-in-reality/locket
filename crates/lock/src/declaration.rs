@@ -7,8 +7,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use identity::{Bootstrap, Credential, Id, Name, Names, Root, Sealed, Seed};
+use identity::{Bootstrap, Credential, EndpointId, Id, Name, Names, Root, Sealed, Seed};
 use nix::{FileSystemObject, FlakeRef};
+use protocol::Topology;
 use zeroize::Zeroizing;
 
 use crate::app::App;
@@ -47,6 +48,7 @@ const SECRETS: &str = "secrets";
 pub struct Declaration {
     name: Name,
     id: Id<identity::Cluster>,
+    operators: Vec<EndpointId>,
     nixpkgs: Pin,
     belmont: Pin,
     state_version: String,
@@ -100,6 +102,7 @@ impl Declaration {
             roles: document.roles.clone(),
             name: manifest.name,
             id: lock.cluster,
+            operators: lock.operators,
             hosts,
         })
     }
@@ -161,6 +164,47 @@ impl Declaration {
             .map(|name| &self.hosts[name])
     }
 
+    /// Returns the cluster's topology: each host's name and id, the hosts of each role, each app's
+    /// hosts and domain, and the operator's endpoints.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Topology`] when a role or an app names a host the declaration lacks, which
+    /// [`Declaration::open`] refuses first.
+    pub fn topology(&self) -> Result<Topology> {
+        let hosts = self
+            .hosts
+            .iter()
+            .map(|(name, host)| (name.clone(), host.id))
+            .collect();
+        let Roles {
+            log,
+            provisioner,
+            object,
+            builder,
+        } = self.roles.clone();
+        let roles = protocol::Roles {
+            log,
+            provisioner,
+            object,
+            builder: builder.0,
+        };
+        let mut apps: BTreeMap<Name, protocol::App> = BTreeMap::new();
+        for host in self.hosts.values() {
+            for app in &host.apps {
+                apps.entry(app.name.clone())
+                    .or_insert_with(|| protocol::App {
+                        hosts: BTreeSet::new(),
+                        domain: app.domain.clone(),
+                    })
+                    .hosts
+                    .insert(host.name.clone());
+            }
+        }
+        let operators = self.operators.iter().copied().collect();
+        Ok(Topology::new(hosts, roles, apps, operators)?)
+    }
+
     /// Mints the credential `host` boots with, under `root`.
     ///
     /// # Errors
@@ -184,6 +228,7 @@ impl Declaration {
         let bootstrap = Bootstrap {
             log: id(&self.roles.log),
             object,
+            operators: self.operators.clone(),
         };
         Ok(Credential::new(root, names, bootstrap))
     }
@@ -261,6 +306,7 @@ impl Manifest {
         let copies = self.seal(root, &cluster, &seeds, &pins, home.as_ref())?;
         let lock = Lock {
             cluster: cluster.id(),
+            operators: cluster.operator_keys().map(|key| key.public()).to_vec(),
             home,
             pins,
             hosts: seeds
@@ -295,7 +341,7 @@ impl Manifest {
                 if !plaintexts.contains_key(source) {
                     let opened = match plaintext {
                         Plaintext::Intake(source) => {
-                            source.parse::<Intake>()?.open(root, &self.infra)?
+                            source.parse::<Intake>()?.open(root, &self.directory)?
                         }
                         Plaintext::Key(purpose) => {
                             Zeroizing::new(cluster.derive_key(purpose).to_vec())

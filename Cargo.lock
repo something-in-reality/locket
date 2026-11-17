@@ -2515,6 +2515,7 @@ dependencies = [
  "ignore",
  "nix",
  "proptest",
+ "protocol",
  "serde",
  "strum",
  "tempfile",

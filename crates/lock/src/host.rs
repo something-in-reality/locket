@@ -185,10 +185,10 @@ pub struct User {
 
 impl User {
     /// Returns the purpose under which the cluster seed derives the key of `user`'s home
-    /// document: `home <user>`.
+    /// document: `home/<user>`.
     #[must_use]
     pub fn purpose(user: &UserName) -> String {
-        format!("home {user}")
+        format!("home/{user}")
     }
 }
 
