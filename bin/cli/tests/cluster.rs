@@ -357,6 +357,7 @@ fn home(cluster: &mut Cluster) -> Result<()> {
 /// Checkpoint 11: the `status` app of the belmont under test, declared on `a`, answers
 /// `status.localhost` on `a` with both hosts, and on `b` through `a`; an unknown name is a 404.
 fn apps(cluster: &mut Cluster) -> Result<()> {
+    let before = cluster.overview()?;
     let lock = fs_err::read_to_string(cluster.infra().join("cluster.lock"))?;
     let source = lock
         .lines()
@@ -372,7 +373,6 @@ fn apps(cluster: &mut Cluster) -> Result<()> {
             "{declaration}\n[apps.status]\nsource = \"path:{source}#status\"\nhosts  = [\"a\"]\n"
         ),
     )?;
-    let before = cluster.overview()?;
     cluster.belmont(&["lock"])?.success()?;
     cluster.eventually("a's system with the app", CONVERGE, |cluster| {
         let a = cluster.overview()?.remove("a").context("a's row")?;
