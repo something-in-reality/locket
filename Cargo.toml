@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/*",
+  "bin/cli",
   "bin/host/*",
 ]
 
@@ -30,6 +31,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 build = { path = "crates/build" }
+exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
 lock = { path = "crates/lock" }
 log = { path = "crates/log" }
@@ -83,6 +85,8 @@ proptest = "1"
 tempfile = "3"
 iroh-base = { version = "1.0.0", features = ["key"] }
 iroh = "1.0.0"
+# Peers on the local network, found over multicast DNS.
+iroh-mdns-address-lookup = "0.4"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
 # through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
 iroh-blobs = { version = "0.103", default-features = false, features = ["rpc"] }

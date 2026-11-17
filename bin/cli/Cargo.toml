@@ -1,0 +1,41 @@
+[package]
+name = "belmont"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# The image a new machine boots, and the systems `lock` evaluates.
+build.workspace = true
+clap.workspace = true
+# Commands and sessions on a host.
+exec.workspace = true
+fs-err.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+identity.workspace = true
+iroh.workspace = true
+iroh-mdns-address-lookup.workspace = true
+jiff.workspace = true
+lock.workspace = true
+log.workspace = true
+nix.workspace = true
+# The store `lock` serves the declaration's closure from, in memory.
+object = { workspace = true, features = ["server"] }
+protocol.workspace = true
+# The out-link that roots an image while `build` stamps it.
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# The hash a closure is, in the tests' records.
+iroh-blobs.workspace = true
+
+[[bin]]
+name = "belmont"
+path = "src/main.rs"

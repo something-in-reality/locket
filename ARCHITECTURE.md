@@ -221,6 +221,8 @@ impl Log {
     pub async fn fold<T: Payload, S>(&self) -> Result<watch::Receiver<S>>
     where
         S: Default + Extend<Record<T>> + Send + Sync + 'static;
+    pub async fn history(&self, topic: &str, from: Offset) -> Result<Vec<Record<Vec<u8>>>>;
+    pub fn follow(&self, topic: &str, from: Offset) -> impl Stream<Item = Result<Record<Vec<u8>>>>;
 }
 
 pub struct Record<T> {
@@ -231,6 +233,7 @@ pub struct Record<T> {
 }
 ```
 
+- `history` and `follow` read a topic named at run time, each payload as stored: `belmont read`.
 - A writer is the capability, authorized once when it opens. Appends are at least once, so a
   fold's `S` extends idempotently.
 - One global sequence of offsets spans every topic. The log holds every record.
@@ -375,7 +378,9 @@ belmont seed new           create the root seed
 
 - The CLI finds the declaration in the current directory, or where `BELMONT_INFRA` names, and the
   root seed in belmont's configuration directory, or where `BELMONT_SEED` names. With one cluster
-  declared it needs no cluster name.
+  declared it needs no cluster name, and `BELMONT_CLUSTER` names one otherwise.
+- Each `belmont` process binds the first operator key no other process on its machine holds, by
+  an exclusive lock on the key's file in the user's runtime directory.
 - The operator appends `Declaration` and nothing else.
 
 ## Later
