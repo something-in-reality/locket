@@ -1,5 +1,7 @@
 //! The system records: [`Declaration`], [`Deploy`], [`Status`] and [`Provision`], each a
-//! `Format` on its own topic.
+//! `Format` on its own topic, and each `Display` as one line.
+
+use std::fmt;
 
 use identity::{Format, Host, Id};
 use log::{Offset, Payload};
@@ -86,4 +88,62 @@ impl Format for Provision {
 
 impl Payload for Provision {
     const TOPIC: &'static str = "provision";
+}
+
+impl fmt::Display for Declaration {
+    /// Writes `<source> as <closure>, belmont <belmont>, hosts <name> <name>...`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} as {}, belmont {}, hosts",
+            self.source, self.closure, self.belmont
+        )?;
+        for name in self.topology.hosts().keys() {
+            write!(f, " {name}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Deploy {
+    /// Writes `<host> from declaration <offset>: <system> as <closure>`, or
+    /// `<host> from declaration <offset> failed: <error>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} from declaration {}", self.host, self.declaration)?;
+        match &self.result {
+            Ok((system, closure)) => write!(f, ": {system} as {closure}"),
+            Err(error) => write!(f, " failed: {}", error.escape_debug()),
+        }
+    }
+}
+
+impl fmt::Display for Status {
+    /// Writes `running <system>`, or `failed to switch to <system>: <error>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.result {
+            Ok(()) => write!(f, "running {}", self.system),
+            Err(error) => write!(
+                f,
+                "failed to switch to {}: {}",
+                self.system,
+                error.escape_debug()
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Provision {
+    /// Writes `provisioned declaration <offset>`, or
+    /// `failed to provision declaration <offset>: <error>`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.result {
+            Ok(()) => write!(f, "provisioned declaration {}", self.declaration),
+            Err(error) => write!(
+                f,
+                "failed to provision declaration {}: {}",
+                self.declaration,
+                error.escape_debug()
+            ),
+        }
+    }
 }
