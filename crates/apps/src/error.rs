@@ -1,5 +1,5 @@
-//! The crate's error: the components' directory unreadable, an entry other than a component, and
-//! the listener failing.
+//! The crate's error: the components' directory unreadable, an entry other than a component, the
+//! log past a request's deadline, and the listener failing.
 
 use std::path::PathBuf;
 
@@ -27,6 +27,9 @@ pub enum Error {
     /// The linker refused an interface of an app's world.
     #[error("linking an app's world")]
     Linker(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A call to the log outlasted its request's deadline.
+    #[error("the log did not answer before the request's deadline")]
+    LogDeadline,
     /// The listener failed to accept a connection.
     #[error("accepting an HTTP connection")]
     Accept(#[source] std::io::Error),

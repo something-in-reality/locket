@@ -173,15 +173,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "topics"
-version = "0.41.0"
-dependencies = [
- "http",
- "wasip3",
- "wit-bindgen",
-]
-
-[[package]]
 name = "macro-string"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,6 +278,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "spin"
+version = "0.41.0"
+dependencies = [
+ "wasip3",
+]
+
+[[package]]
 name = "status"
 version = "0.41.0"
 dependencies = [
@@ -324,6 +322,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "topics"
+version = "0.41.0"
+dependencies = [
+ "http",
+ "wasip3",
+ "wit-bindgen",
 ]
 
 [[package]]
@@ -442,7 +449,7 @@ dependencies = [
  "anyhow",
  "bitflags",
  "indexmap",
- "log 0.4.35",
+ "log",
  "serde",
  "serde_derive",
  "serde_json",
@@ -462,7 +469,7 @@ dependencies = [
  "hashbrown",
  "id-arena",
  "indexmap",
- "log 0.4.35",
+ "log",
  "semver",
  "serde",
  "serde_derive",

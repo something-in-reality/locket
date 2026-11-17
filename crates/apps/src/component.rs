@@ -5,18 +5,22 @@
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::error::Error;
 use futures_util::{Stream, StreamExt as _, stream};
 use identity::Name;
 use log::{Log, Offset, Payload, Record};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::sync::oneshot;
+use tokio::time::error::Elapsed;
+use tokio::time::{Instant, Sleep};
 use wasmtime::component::{
     Access, Accessor, Component, Destination, HasSelf, Linker, ResourceTable, StreamProducer,
     StreamReader, StreamResult, TaskGroupId, VecBuffer,
 };
-use wasmtime::{Engine, Store, StoreContextMut};
+use wasmtime::{Config, Engine, Store, StoreContextMut};
 use wasmtime_wasi::{HostMonotonicClock, HostWallClock, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::handler::{
     HandlerState, Instance, ProxyPre, ShouldAccept, WorkerExpiration, WorkerState, WorkerStatus,
@@ -47,6 +51,26 @@ use bindings::belmont::log::log as wit;
 /// The seed of every instance's generators.
 const SEED: u64 = 0;
 
+/// The period of the engine's epoch, the unit a deadline interrupts a running component in.
+const TICK: Duration = Duration::from_millis(10);
+
+/// Returns an engine whose epoch advances every [`TICK`] while the engine lives, so a store's
+/// epoch deadline interrupts its running component.
+pub(crate) fn engine() -> wasmtime::Result<Engine> {
+    let engine = Engine::new(Config::new().epoch_interruption(true))?;
+    let weak = engine.weak();
+    std::thread::Builder::new()
+        .name("apps-epoch".to_owned())
+        .spawn(move || {
+            while let Some(engine) = weak.upgrade() {
+                engine.increment_epoch();
+                drop(engine);
+                std::thread::sleep(TICK);
+            }
+        })?;
+    Ok(engine)
+}
+
 /// Returns the linker of an app's world: `belmont:log`, `belmont:cluster`, `wasi:http/types`,
 /// and `wasi:cli`, `wasi:clocks` and `wasi:random`. A component importing anything else fails to
 /// prepare against it.
@@ -70,15 +94,18 @@ pub(crate) struct App {
     pre: ProxyPre<State>,
     log: Log,
     topics: String,
+    deadline: Duration,
 }
 
 impl App {
-    /// Compiles the component at `path` as the app `name` and links it with `linker`.
+    /// Compiles the component at `path` as the app `name` and links it with `linker`. Each
+    /// request has `deadline` to complete, the component's run and its calls to the log both.
     pub(crate) fn new(
         linker: &Linker<State>,
         path: &Path,
         name: &Name,
         log: Log,
+        deadline: Duration,
     ) -> wasmtime::Result<App> {
         let engine = linker.engine().clone();
         let component = Component::from_file(&engine, path)?;
@@ -88,16 +115,20 @@ impl App {
             pre: ProxyPre::P3(pre),
             log,
             topics: format!("app/{name}/"),
+            deadline,
         })
     }
 }
 
 impl HandlerState for App {
     type StoreData = State;
-    type WorkerExpiration = Unbounded;
+    type WorkerExpiration = Expiration;
     type WorkerState = OneRequest;
 
-    async fn instantiate(&self) -> wasmtime::Result<Instance<State, Unbounded, OneRequest>> {
+    /// Returns a fresh instance, whose one request ends at its deadline: the epoch interrupts its
+    /// running component, and each call to the log times out.
+    async fn instantiate(&self) -> wasmtime::Result<Instance<State, Expiration, OneRequest>> {
+        let deadline = Instant::now() + self.deadline;
         let wasi = WasiCtx::builder()
             .inherit_stdout()
             .inherit_stderr()
@@ -112,31 +143,41 @@ impl HandlerState for App {
             wasi,
             http: WasiHttpCtx::new(),
             hooks: Hooks,
+            failure: None,
             belmont: Belmont {
                 log: self.log.clone(),
                 topics: self.topics.clone(),
+                deadline,
             },
         };
         let mut store = Store::new(&self.engine, state);
+        store.set_epoch_deadline(ticks(self.deadline));
+        store.epoch_deadline_trap();
         let proxy = self.pre.instantiate_async(&mut store).await?;
         Ok(Instance {
             store,
             proxy,
             view: State::http,
-            expiration: Unbounded,
+            expiration: Expiration(Box::pin(tokio::time::sleep_until(deadline + 2 * TICK))),
             state: OneRequest,
         })
     }
 }
 
-/// One instance's store data: its resource table, and the context of each interface it imports.
+/// One instance's store data: its resource table, the context of each interface it imports, and
+/// where its request learns why the instance failed.
 pub(crate) struct State {
     table: ResourceTable,
     wasi: WasiCtx,
     http: WasiHttpCtx,
     hooks: Hooks,
+    failure: Option<Failure>,
     belmont: Belmont,
 }
+
+/// Where a request learns the error its instance failed with, which `ProxyHandler::handle`
+/// reports only as a trap or panic.
+pub(crate) type Failure = oneshot::Sender<wasmtime::Error>;
 
 impl WasiView for State {
     fn ctx(&mut self) -> WasiCtxView<'_> {
@@ -212,7 +253,7 @@ pub(crate) struct OneRequest;
 
 impl WorkerState for OneRequest {
     type StoreData = State;
-    type RequestData = ();
+    type RequestData = Failure;
 
     fn should_accept_request(&self, _concurrent: usize, total: usize) -> ShouldAccept {
         if total == 0 {
@@ -224,39 +265,48 @@ impl WorkerState for OneRequest {
 
     fn on_request_start(
         &self,
-        _store: StoreContextMut<'_, State>,
-        (): (),
+        mut store: StoreContextMut<'_, State>,
+        failure: Failure,
         _task_group: TaskGroupId,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + Sync>> {
+        store.data_mut().failure = Some(failure);
         Box::pin(std::future::pending())
     }
 
-    fn drop(&self, _store: Store<State>, result: wasmtime::Result<()>) {
-        if let Err(error) = result {
-            tracing::warn!(error = %format!("{error:#}"), "an app's instance failed");
+    fn drop(&self, store: Store<State>, result: wasmtime::Result<()>) {
+        if let (Err(error), Some(failure)) = (result, store.into_data().failure) {
+            _ = failure.send(error);
         }
     }
 }
 
-/// A worker's expiration: it never fires, as [`OneRequest`] bounds the instance's life.
-pub(crate) struct Unbounded;
+/// Returns the epoch ticks within `deadline`, rounded up.
+fn ticks(deadline: Duration) -> u64 {
+    u64::try_from(deadline.as_nanos().div_ceil(TICK.as_nanos())).unwrap_or(u64::MAX)
+}
 
-impl WorkerExpiration for Unbounded {
+/// A worker's expiration: two ticks past its request's deadline, when the epoch has interrupted
+/// the component and every call to the log has timed out. `ProxyHandler` polls it outside the
+/// store's event loop, so it ends an instance whose loop is blocked.
+pub(crate) struct Expiration(Pin<Box<Sleep>>);
+
+impl WorkerExpiration for Expiration {
     fn poll(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
         _status: WorkerStatus,
-        _start: Instant,
+        _start: std::time::Instant,
     ) -> Poll<()> {
-        Poll::Pending
+        self.0.as_mut().poll(cx)
     }
 }
 
-/// The host's side of `belmont:log` and `belmont:cluster` for one instance: the log, and the
-/// prefix of the app's own topics.
+/// The host's side of `belmont:log` and `belmont:cluster` for one instance: the log, the prefix
+/// of the app's own topics, and the request's deadline.
 struct Belmont {
     log: Log,
     topics: String,
+    deadline: Instant,
 }
 
 /// Records as an instance reads them: each item converted, the stream trapping the guest on an
@@ -267,7 +317,11 @@ impl Belmont {
     /// Returns `topic`'s records from `from` to its current end, each payload as stored.
     fn read(&self, topic: String, from: u64) -> Records<Record<Vec<u8>>> {
         let log = self.log.clone();
-        history(async move { log.history(&topic, Offset::from(from)).await })
+        let deadline = self.deadline;
+        history(async move {
+            let history = log.history(&topic, Offset::from(from));
+            tokio::time::timeout_at(deadline, history).await
+        })
     }
 
     /// Returns `T`'s topic from `from` to its current end, each record decoded and converted. A
@@ -294,16 +348,18 @@ impl Belmont {
     }
 }
 
-/// Returns the records `history` resolves to, one at a time.
+/// Returns the records `history` resolves to, one at a time. The log's error, or its deadline
+/// passing, ends the stream with an error, which traps the guest.
 fn history<F>(history: F) -> Records<Record<Vec<u8>>>
 where
-    F: Future<Output = log::Result<Vec<Record<Vec<u8>>>>> + Send + 'static,
+    F: Future<Output = Result<log::Result<Vec<Record<Vec<u8>>>>, Elapsed>> + Send + 'static,
 {
     stream::once(history)
         .flat_map(|records| {
             let records: Vec<_> = match records {
-                Ok(records) => records.into_iter().map(Ok).collect(),
-                Err(error) => vec![Err(wasmtime::Error::new(error))],
+                Ok(Ok(records)) => records.into_iter().map(Ok).collect(),
+                Ok(Err(error)) => vec![Err(wasmtime::Error::new(error))],
+                Err(Elapsed { .. }) => vec![Err(wasmtime::Error::new(Error::LogDeadline))],
             };
             stream::iter(records)
         })
@@ -330,20 +386,25 @@ impl<T> wit::HostWithStore<T> for HasSelf<Belmont> {
         topic: String,
         payload: Vec<u8>,
     ) -> wasmtime::Result<Result<u64, String>> {
-        let (log, topics) = accessor.with(|mut store| {
+        let (log, topics, deadline) = accessor.with(|mut store| {
             let belmont = store.get();
-            (belmont.log.clone(), belmont.topics.clone())
+            (
+                belmont.log.clone(),
+                belmont.topics.clone(),
+                belmont.deadline,
+            )
         });
         if !topic.starts_with(&topics) {
             return Ok(Err(format!(
                 "expected a topic under `{topics}`, found `{topic}`"
             )));
         }
+        // TODO: keep a writer per topic across appends; each append opens one.
         let appended = async { log.open(&topic).await?.append(&payload).await };
-        Ok(appended
+        let appended = tokio::time::timeout_at(deadline, appended)
             .await
-            .map(u64::from)
-            .map_err(|error| error.to_string()))
+            .map_err(|Elapsed { .. }| wasmtime::Error::new(Error::LogDeadline))?;
+        Ok(appended.map(u64::from).map_err(|error| error.to_string()))
     }
 }
 

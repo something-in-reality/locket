@@ -1,11 +1,11 @@
 //! The component host over a log in process: two hosts, `server` and `dev`, each with its own
 //! iroh endpoint on loopback, HTTP listener and components, serving the components built from
-//! `apps/` that `BELMONT_APPS_COMPONENTS` holds: `status`, and the fixtures `topics` and
-//! `filesystem`.
+//! `apps/`: `status`, and the fixtures `topics` and `filesystem`.
+
+mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::Path;
 
 use apps::Apps;
 use identity::{EndpointId, Host, Id, Name, SecretKey};
@@ -19,8 +19,7 @@ use nix::{StorePath, System};
 use object::Closure;
 use protocol::{App, Declaration, Deploy, Newest, Roles, Status, Topology};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 /// The system each host is declared to run.
@@ -91,12 +90,11 @@ impl Member {
         declarations: watch::Receiver<Newest<Declaration>>,
         components: &[(&str, &str)],
     ) -> Member {
-        let built = std::env::var("BELMONT_APPS_COMPONENTS")
-            .expect("BELMONT_APPS_COMPONENTS names the built components");
+        let built = support::components();
         let directory = tempfile::tempdir().expect("a directory");
         for (app, fixture) in components {
             std::fs::copy(
-                Path::new(&built).join(format!("{fixture}.wasm")),
+                built.join(format!("{fixture}.wasm")),
                 directory.path().join(format!("{app}.wasm")),
             )
             .expect("a component");
@@ -127,26 +125,7 @@ impl Member {
 
     /// Returns the status and body of `GET <path>` with the host name `host`.
     async fn get(&self, host: &str, path: &str) -> (u16, String) {
-        let mut stream = TcpStream::connect(self.address)
-            .await
-            .expect("a connection");
-        let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .expect("a request");
-        let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .await
-            .expect("a response");
-        let (head, body) = response.split_once("\r\n\r\n").expect("a head and a body");
-        let status = head
-            .split(' ')
-            .nth(1)
-            .and_then(|status| status.parse().ok())
-            .expect("a status");
-        (status, body.to_owned())
+        support::get(self.address, host, path).await
     }
 }
 

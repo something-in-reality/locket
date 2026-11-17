@@ -1,14 +1,11 @@
 # apps' flake outputs: each app's component, built from the workspace under apps/ for
-# wasm32-wasip3, as a package whose output is its one `.wasm` file (`packages.<system>.status`);
-# and the components the crate's tests serve, as one directory in BELMONT_APPS_COMPONENTS, in the
-# nextest sandbox and the dev shell both.
+# wasm32-wasip3, as a package whose output is its one `.wasm` file (`packages.<system>.status`).
 { ... }:
 {
   perSystem =
     {
       craneLib,
       lib,
-      pkgs,
       ...
     }:
     let
@@ -50,21 +47,8 @@
             '';
           }
         );
-      components = pkgs.linkFarm "belmont-apps-components" (
-        map
-          (name: {
-            name = "${name}.wasm";
-            path = component name;
-          })
-          [
-            "status"
-            "topics"
-            "filesystem"
-          ]
-      );
     in
     {
       packages.status = component "status";
-      workspace.env.BELMONT_APPS_COMPONENTS = "${components}";
     };
 }

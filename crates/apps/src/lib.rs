@@ -36,6 +36,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{StatusCode, header};
@@ -50,14 +51,16 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use log::Log;
 use protocol::{Declaration, Newest, Topology};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tracing::{debug, warn};
-use wasmtime::Engine;
 use wasmtime_wasi_http::WasiBody;
 use wasmtime_wasi_http::handler::ProxyHandler;
 
 use crate::component::App;
 pub use crate::error::{Error, Result};
+
+/// The bound on each request a component answers: its run, and each of its calls to the log.
+const DEADLINE: Duration = Duration::from_secs(30);
 
 /// The ALPN requests forwarded between hosts run on: HTTP/1.1 over each bidirectional stream.
 pub const ALPN: &[u8] = b"belmont/apps/1";
@@ -96,6 +99,8 @@ struct Inner {
     apps: BTreeMap<Name, std::result::Result<ProxyHandler<App>, String>>,
     endpoint: Endpoint,
     declarations: watch::Receiver<Newest<Declaration>>,
+    /// The bound on each request this host's components answer.
+    deadline: Duration,
 }
 
 impl fmt::Debug for Apps {
@@ -135,8 +140,20 @@ impl Apps {
         endpoint: Endpoint,
         declarations: watch::Receiver<Newest<Declaration>>,
     ) -> Result<Apps> {
-        let linker =
-            component::linker(&Engine::default()).map_err(|error| Error::Linker(error.into()))?;
+        Apps::with_deadline(components, log, endpoint, declarations, DEADLINE)
+    }
+
+    /// Returns [`Apps::new`]'s host, each request bounded by `deadline`.
+    fn with_deadline(
+        components: &Path,
+        log: Log,
+        endpoint: Endpoint,
+        declarations: watch::Receiver<Newest<Declaration>>,
+        deadline: Duration,
+    ) -> Result<Apps> {
+        let linker = component::engine()
+            .and_then(|engine| component::linker(&engine))
+            .map_err(|error| Error::Linker(error.into()))?;
         let entries = std::fs::read_dir(components).map_err(|source| Error::Components {
             path: components.to_owned(),
             source,
@@ -155,7 +172,7 @@ impl Apps {
                 .and(path.file_stem())
                 .and_then(|stem| stem.to_str()?.parse::<Name>().ok())
                 .ok_or_else(|| Error::Name { path: path.clone() })?;
-            let app = App::new(&linker, &path, &name, log.clone())
+            let app = App::new(&linker, &path, &name, log.clone(), deadline)
                 .map(ProxyHandler::new)
                 .map_err(|error| {
                     let error = format!("{error:#}");
@@ -168,6 +185,7 @@ impl Apps {
             apps,
             endpoint,
             declarations,
+            deadline,
         })))
     }
 
@@ -206,13 +224,15 @@ impl Apps {
             Route::Local(name) => match &self.0.apps[&name] {
                 Ok(handler) => {
                     let request = request.map(|body| body.map_err(Into::into).boxed_unsync());
-                    handler.handle((), request).await.unwrap_or_else(|error| {
-                        warn!(app = %name, error = %format!("{error:#}"), "the app failed");
-                        text(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("app `{name}` failed: {error:#}"),
-                        )
-                    })
+                    let start = Instant::now();
+                    let (failure, failed) = oneshot::channel();
+                    match handler.handle(failure, request).await {
+                        Ok(response) => response,
+                        Err(error) => {
+                            let error = failed.await.unwrap_or(error);
+                            self.failed(&name, &error, start.elapsed())
+                        }
+                    }
                 }
                 Err(error) => text(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -227,6 +247,31 @@ impl Apps {
             }),
             Route::Answer(status, reason) => text(status, reason),
         }
+    }
+
+    /// Returns the response of app `name` whose instance failed with `error` after `elapsed`: 504
+    /// past the deadline, naming the log when a call to it timed out and the component otherwise,
+    /// and 500 with the error before it.
+    fn failed(&self, name: &Name, error: &wasmtime::Error, elapsed: Duration) -> Response {
+        warn!(app = %name, error = %format!("{error:#}"), "the app failed");
+        let deadline = self.0.deadline;
+        let log = error
+            .chain()
+            .any(|cause| matches!(cause.downcast_ref(), Some(Error::LogDeadline)));
+        let waiting = if log {
+            "the log"
+        } else if elapsed >= deadline {
+            "the component"
+        } else {
+            return text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("app `{name}` failed: {error:#}"),
+            );
+        };
+        text(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("app `{name}` passed its deadline of {deadline:?} waiting on {waiting}"),
+        )
     }
 
     /// Returns where `request` goes, by its host name under the newest declaration's topology.
@@ -285,6 +330,7 @@ impl Apps {
         host: EndpointId,
         request: http::Request<Incoming>,
     ) -> std::result::Result<Response, Box<dyn std::error::Error + Send + Sync>> {
+        // TODO: keep a connection per host across forwarded requests; each request dials one.
         let connection = self.0.endpoint.connect(host, ALPN).await?;
         let (send, receive) = connection.open_bi().await?;
         let io = TokioIo::new(tokio::io::join(receive, send));
@@ -349,3 +395,6 @@ fn text(status: StatusCode, reason: String) -> Response {
     );
     response
 }
+
+#[cfg(test)]
+mod tests;
