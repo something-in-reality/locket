@@ -195,7 +195,12 @@ in
         # that rewrote them would move every hash the fixture pins. Its
         # fragments are a declaration's, and one of them is deliberately empty:
         # under features/ an empty fragment is a package and nothing else.
-        settings.global.excludes = [ "crates/lock/tests/fixture/**" ];
+        # The end-to-end test's infra directory is a data repo too: an empty fragment names a
+        # package.
+        settings.global.excludes = [
+          "crates/lock/tests/fixture/**"
+          "tests/cluster/infra/features/*/default.nix"
+        ];
       };
     };
 }
