@@ -1,6 +1,6 @@
 //! The crate against a real tree, through its public surface. `tests/fixture/` is an infra
 //! directory whose intakes, `cluster.lock` and sealed copies are what authoring writes under the
-//! known-answer root, with the prefetch stubbed. `BLESS=1` re-authors them.
+//! known-answer root, with the resolution stubbed. `BLESS=1` re-authors them.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -33,22 +33,19 @@ const INTAKES: [(&str, &[u8]); 3] = [
     ),
 ];
 
-/// The resolution of each reference the fixture names, as the stubbed prefetch answers it.
-const RESOLUTIONS: [(&str, &str, &str); 3] = [
+/// The locked reference of each reference the fixture names, as the stubbed resolution answers it.
+const RESOLUTIONS: [(&str, &str); 3] = [
     (
         "github:012-dev/belmont",
-        "8d70653a2305f76bba65abd233e9fd2c9d0a5519",
-        "sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc=",
+        "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D",
     ),
     (
         "github:NixOS/nixpkgs/nixos-unstable",
-        "3ec636362e1816bc2f0888fa0fa2c69f1bc9e504",
-        "sha256-rZLrzrC6i+jnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw=",
+        "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D",
     ),
     (
         "github:012-dev/notes",
-        "da67096a3b9bf56a91d16901293e51ba5b49a27e",
-        "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "github:012-dev/notes/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D",
     ),
 ];
 
@@ -74,16 +71,15 @@ fn known_root() -> Seed<Root> {
     Seed::load(&path).expect("the known-answer root")
 }
 
-/// Returns the pin the stubbed prefetch resolves `reference` to.
+/// Returns the pin the stubbed resolution resolves `reference` to.
 fn pinned(reference: &str) -> Pin {
-    let (_, revision, hash) = RESOLUTIONS
+    let (_, locked) = RESOLUTIONS
         .iter()
-        .find(|(known, _, _)| *known == reference)
+        .find(|(known, _)| *known == reference)
         .expect("a reference the fixture names");
     Pin {
         reference: FlakeRef::from(reference.to_owned()),
-        revision: (*revision).to_owned(),
-        hash: hash.parse().expect("a NAR hash"),
+        locked: FlakeRef::from((*locked).to_owned()),
     }
 }
 
@@ -157,7 +153,7 @@ fn fixture_copy() -> tempfile::TempDir {
 }
 
 /// Locks the cluster in `dir` under the known-answer root, from dyl's home, recording each
-/// reference the stubbed prefetch resolves in `calls`.
+/// reference the stubbed resolution resolves in `calls`.
 async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
         .lock(
@@ -733,7 +729,11 @@ fn topology_is_the_known_answer() {
             .iter()
             .map(|(name, id)| (name.as_str(), *id))
             .collect::<Vec<_>>(),
-        [("dev-3", id("dev-3")), ("local-server", id("local-server"))]
+        [
+            ("dev-3", id("dev-3")),
+            ("dev-5", id("dev-5")),
+            ("local-server", id("local-server"))
+        ]
     );
     let roles = topology.roles();
     assert_eq!(roles.log, name("local-server"));

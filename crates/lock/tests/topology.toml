@@ -2,6 +2,7 @@ operators = ["0dfb047ae4a003be610ca0b93e38893eea0b19db6cdea8a7baafbcab216a8fb8",
 
 [hosts]
 dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+dev-5 = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942"
 local-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 
 [roles]

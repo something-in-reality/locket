@@ -2,17 +2,20 @@
 #
 # The input is build's host input, read with builtins.fromTOML. Its name is the hostname, absent
 # for the generic system; its platform is nixpkgs.hostPlatform; its nixpkgs pin is the package set
-# the system builds from, with belmont's packages from the same set; its state-version is
-# system.stateVersion; its modules are imported from infra; its packages are installed; its users
-# become normal users; its files become tmpfiles rules; and the whole input is services.belmont's,
-# the host's process. TOML has no null, so an omitted field reads as `host.<field> or null`. Infra
-# is read one file at a time, so the system changes only with the files its input names.
+# the system builds from; its state-version is system.stateVersion; its modules are imported from
+# infra; its packages are installed; its users become normal users; its files become tmpfiles
+# rules; each app it runs is built from its pinned source; a builder's emulated systems run under
+# binfmt; and the whole input is services.belmont's, the host's process. belmont's own packages
+# are this flake's, so every closure holds the belmont-nixos a builder builds to evaluate, and this
+# flake's source. TOML has no null, so an omitted field reads as `host.<field> or <default>`.
+# Infra is read one file at a time, so the system changes only with the files its input names.
 { self }:
 host: infra:
 let
   nixpkgs = builtins.fetchTree host.nixpkgs;
   lib = import "${nixpkgs}/lib";
   name = host.name or null;
+  roles = host.roles or { };
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
   # refuses the leading period a placed file's name may carry.
@@ -42,10 +45,15 @@ let
         ];
       };
 
+  # The component an app builds to: the package its pinned source names, one file.
+  component =
+    app:
+    (builtins.getFlake app.source.locked).packages.${host.platform}.${app.attribute or "default"};
+
   # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
-  # file is, and for a file placed as infra holds it, an `L+` rule linking it to its store copy.
-  # The host's process writes each sealed copy into its directory. One directory stated by two
-  # files must state one mode and owner.
+  # file is, and an `L+` rule linking it to its store copy, or for a link into the locked
+  # directory, to the file there. The host's process writes each sealed copy into its directory.
+  # One directory stated by two files must state one mode and owner.
   rules =
     file:
     lib.listToAttrs (
@@ -62,6 +70,9 @@ let
     )
     // lib.optionalAttrs (file ? source) {
       ${file.destination}."L+".argument = "${source file.source}";
+    }
+    // lib.optionalAttrs (file ? link) {
+      ${file.destination}."L+".argument = file.link;
     };
 
   # The input's fields as NixOS options.
@@ -72,17 +83,25 @@ let
       nixpkgs.overlays = [ self.overlays.default ];
       networking.hostName = lib.mkIf (name != null) name;
       system.stateVersion = host.state-version;
-      users.users = lib.genAttrs host.users (_: {
-        isNormalUser = true;
-      });
+      system.extraDependencies = [ self.outPath ];
+      users.users = lib.listToAttrs (
+        map (user: lib.nameValuePair user.name { isNormalUser = true; }) host.users
+      );
       environment.systemPackages = map (
         package:
         pkgs.${package} or (throw "infra selects the package `${package}`, which nixpkgs does not define")
       ) host.packages;
       systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
+      boot.binfmt.emulatedSystems = roles.builder.emulated-systems or [ ];
       services.belmont = {
         enable = true;
         input = host;
+        apps = pkgs.linkFarm "belmont-apps" (
+          map (app: {
+            name = "${app.name}.wasm";
+            path = component app;
+          }) host.apps
+        );
       };
     };
 in

@@ -1,7 +1,7 @@
 //! [`Tree`]: a directory in the store, pinned by its NAR hash.
 
 use crate::daemon::Daemon;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::file_system_object::FileSystemObject;
 use crate::nar_hash::NarHash;
 use crate::store_path::StorePath;
@@ -38,6 +38,23 @@ impl Tree {
     /// [`Error::Refused`](crate::Error::Refused) when the daemon fails to add it.
     pub async fn add(daemon: &mut Daemon, tree: &FileSystemObject) -> Result<Tree> {
         let path_info = daemon.add_to_store(NAME, &tree.to_nar()).await?;
+        Ok(Tree::new(path_info.store_path, path_info.nar_hash))
+    }
+
+    /// Returns the tree the store holds at `store_path`, pinned by the NAR hash the store records
+    /// of it, through `daemon`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Absent`] when the store lacks the path, and [`Error::Daemon`],
+    /// [`Error::Protocol`] and [`Error::Refused`] when the daemon fails to answer.
+    pub async fn query(daemon: &mut Daemon, store_path: &StorePath) -> Result<Tree> {
+        let path_info = daemon
+            .query_path_info(store_path)
+            .await?
+            .ok_or_else(|| Error::Absent {
+                store_path: store_path.clone(),
+            })?;
         Ok(Tree::new(path_info.store_path, path_info.nar_hash))
     }
 

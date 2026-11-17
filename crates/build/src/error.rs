@@ -1,8 +1,9 @@
-//! The crate's error: the declaration or a repository refusing, nix failing to evaluate or to
-//! answer, a built image departing from the layout image.nix writes, a disk failing to write, and a
-//! host input breaking its grammar.
+//! The crate's error: the declaration refusing, nix failing to evaluate or to answer, the pinned
+//! evaluator failing or breaking its contract, a built image departing from the layout image.nix
+//! writes, a disk failing to write, and a host input breaking its grammar.
 
 use std::path::PathBuf;
+use std::process::ExitStatus;
 
 /// The result of a `build` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -11,15 +12,31 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A file or directory failed to read or write.
+    /// A file or directory failed to read or write, or a program failed to run.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The declaration or a repository refused.
+    /// The declaration refused.
     #[error(transparent)]
     Lock(Box<lock::Error>),
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
+    /// The pinned evaluator exited unsuccessfully.
+    #[error("expected `{command}` to succeed, found it exiting with {status}")]
+    Evaluator {
+        /// The command line.
+        command: String,
+        /// How it exited.
+        status: ExitStatus,
+    },
+    /// A line of the evaluator's output breaks the contract.
+    #[error("expected {expected}, found `{found}`")]
+    Evaluation {
+        /// What a line holds.
+        expected: &'static str,
+        /// The line.
+        found: String,
+    },
     /// A built image's `repart-output.json` fails to parse as systemd-repart's description of the
     /// disk.
     #[error("reading {} as systemd-repart's description of the disk", .path.display())]

@@ -31,7 +31,7 @@ pub trait Output: Sized {
 /// `out` output builds, which identifies the output before it is built.
 ///
 /// [`Expression::evaluate`](crate::Expression::evaluate) returns one, and [`Derivation::build`]
-/// realises it into a `T`.
+/// realises it into a `T`. [`Derivation::new`] names one an evaluation in another process wrote.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Derivation<T> {
     drv_path: StorePath,
@@ -41,12 +41,19 @@ pub struct Derivation<T> {
 
 impl<T: Output> Derivation<T> {
     /// Returns the derivation of the `.drv` file `drv_path`, whose `out` output is `out_path`.
-    pub(crate) fn new(drv_path: StorePath, out_path: StorePath) -> Self {
+    #[must_use]
+    pub fn new(drv_path: StorePath, out_path: StorePath) -> Self {
         Derivation {
             drv_path,
             out_path,
             output: PhantomData,
         }
+    }
+
+    /// Returns the store path of the `.drv` file.
+    #[must_use]
+    pub fn drv_path(&self) -> &StorePath {
+        &self.drv_path
     }
 
     /// Returns the store path of the `out` output.

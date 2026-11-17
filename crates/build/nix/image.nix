@@ -1,11 +1,10 @@
 # A system's disk image, `system.build.image`: the raw GPT disk systemd-repart writes in the build
 # sandbox, which `build::Image::stamp` copies with a host's credential.
 #
-# The ESP holds systemd-boot at the fallback path, one entry booting the system as generation 1,
-# and the kernel and initrd under the names systemd-boot-builder.py gives them. The pool holds the
-# system's closure and its registration. On first boot nix's database loads the registration, and
-# the system becomes the first generation of the system profile. The first switch rewrites the ESP
-# with systemd-boot-builder.py's own entries.
+# The ESP holds systemd-boot at the fallback path, one entry booting the system, and its kernel and
+# initrd. The pool holds the system's closure, nix's database of it, and the system profile with
+# the system as its first generation, so the first boot is an ordinary boot. The first switch
+# rewrites the ESP with systemd-boot-builder.py's own entries and collects the image's.
 {
   config,
   lib,
@@ -20,23 +19,36 @@ let
   kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
   initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
 
-  # The ESP's path systemd-boot-builder.py copies a store file to.
-  efi =
-    file:
-    builtins.unsafeDiscardStringContext "/EFI/nixos/${baseNameOf (dirOf file)}-${baseNameOf file}.efi";
-
-  # The entry that boots the system as generation 1.
-  entry = pkgs.writeText "nixos-generation-1.conf" ''
+  # The entry that boots the system.
+  entry = pkgs.writeText "nixos.conf" ''
     title ${config.system.nixos.distroName}
     sort-key ${config.boot.loader.systemd-boot.sortKey}
     version Generation 1
-    linux ${efi kernel}
-    initrd ${efi initrd}
+    linux /EFI/nixos/kernel.efi
+    initrd /EFI/nixos/initrd.efi
     options init=${toplevel}/init ${toString config.boot.kernelParams}
   '';
 
-  # The closure's store paths with their hashes and references, as `nix-store --load-db` reads them.
-  registration = "${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/registration";
+  # /nix/var/nix of the pool: the database of the system's closure, with each registration time
+  # fixed so equal systems build equal images, and the system profile's first generation. As
+  # nixpkgs' dockerTools builds a layer's database.
+  state =
+    pkgs.runCommand "nix-state"
+      {
+        nativeBuildInputs = [
+          pkgs.buildPackages.nix
+          pkgs.buildPackages.sqlite
+        ];
+      }
+      ''
+        export NIX_REMOTE=local?root=$PWD USER=nobody
+        nix-store --load-db < ${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/registration
+        sqlite3 nix/var/nix/db/db.sqlite "UPDATE ValidPaths SET registrationTime = $SOURCE_DATE_EPOCH"
+        mkdir -p $out/profiles
+        mv nix/var/nix/db $out/db
+        ln -s ${toplevel} $out/profiles/system-1-link
+        ln -s system-1-link $out/profiles/system
+      '';
 in
 {
   imports = [ "${modulesPath}/image/repart.nix" ];
@@ -51,9 +63,9 @@ in
         contents = {
           "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
             "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
-          "/loader/entries/nixos-generation-1.conf".source = entry;
-          ${efi kernel}.source = kernel;
-          ${efi initrd}.source = initrd;
+          "/loader/entries/nixos.conf".source = entry;
+          "/EFI/nixos/kernel.efi".source = kernel;
+          "/EFI/nixos/initrd.efi".source = initrd;
         };
         repartConfig = {
           Type = "esp";
@@ -66,28 +78,16 @@ in
       "20-pool" = {
         storePaths = [ toplevel ];
         contents = {
-          "/nix-path-registration".source = registration;
+          "/nix/var/nix".source = state;
           # The machine id's file, empty until systemd writes the id on first boot.
           "/etc/machine-id".source = pkgs.emptyFile;
         };
         repartConfig = config.systemd.repart.partitions."20-pool" // {
           Minimize = "guess";
+          # The sources of the binds filesystem.nix mounts beside /nix.
+          MakeDirectories = "/var /home";
         };
       };
     };
   };
-
-  # On first boot, before systemd starts: the registration loads into nix's database, the system
-  # becomes the system profile's first generation, and the registration is removed. Each step
-  # runs only once the one before it succeeds.
-  boot.postBootCommands = ''
-    if [ -f /pool/nix-path-registration ]; then
-      (
-        set -euo pipefail
-        ${config.nix.package.out}/bin/nix-store --load-db < /pool/nix-path-registration
-        ${config.nix.package.out}/bin/nix-env --profile /nix/var/nix/profiles/system --set /run/current-system
-        rm /pool/nix-path-registration
-      )
-    fi
-  '';
 }

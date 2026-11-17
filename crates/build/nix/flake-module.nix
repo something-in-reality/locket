@@ -1,5 +1,5 @@
-# build's flake outputs: `lib.compose`, which every build evaluates from the tree of the belmont
-# revision a cluster's lock pins.
+# build's flake outputs: `lib.compose`, which the belmont a declaration pins evaluates for each of
+# its hosts.
 { self, ... }:
 {
   flake.lib.compose = import ./compose.nix { inherit self; };

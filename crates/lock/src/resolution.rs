@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 use std::str::FromStr;
 
 use identity::{Cluster, EndpointId, Host, Id, Name};
-use nix::{FlakeRef, NarHash};
+use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -23,9 +23,6 @@ const VERSION: u32 = 1;
 
 /// The line `cluster.lock` opens with.
 const HEADER: &str = "# Written by `belmont lock`: the resolutions of cluster.toml.\n";
-
-/// The flake reference schemes whose path holds the branch or revision as its third segment.
-const ARCHIVES: [&str; 3] = ["github", "gitlab", "sourcehut"];
 
 /// Each pin of a lock, by its reference's text.
 pub(crate) type Pins = BTreeMap<String, Pin>;
@@ -43,7 +40,7 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 ///
 /// if let Some(lock) = Lock::read("infra/clusters/dev")? {
 ///     for pin in lock.pins() {
-///         println!("{} at {}", pin.reference, pin.revision);
+///         println!("{} at {}", pin.reference, pin.locked);
 ///     }
 /// }
 /// # Ok::<(), lock::Error>(())
@@ -57,19 +54,17 @@ pub struct Lock {
     pub(crate) hosts: BTreeMap<Name, Id<Host>>,
 }
 
-/// A flake reference the declaration names, resolved once: the revision it locked to and the NAR
-/// hash of that tree.
+/// A flake reference the declaration names, resolved once to the reference nix locks it to.
 ///
-/// `From<&Pin> for FlakeRef` returns the reference locked to the pin.
+/// `From<&Pin> for FlakeRef` returns the locked reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     /// The reference as the declaration names it, without an attribute.
     pub reference: FlakeRef,
-    /// The revision it resolved to.
-    pub revision: String,
-    /// The NAR hash of the tree at that revision, which a fetch is held to.
-    pub hash: NarHash,
+    /// The reference nix locked it to, as `nix flake metadata` writes it: a revision in place of
+    /// a branch, and the NAR hash a fetch is held to.
+    pub locked: FlakeRef,
 }
 
 /// The directory a lock was read from, as a place in a user's home: a plain file placed in that
@@ -116,8 +111,7 @@ struct ClusterTable {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resolution {
-    revision: String,
-    hash: NarHash,
+    locked: FlakeRef,
 }
 
 /// The one key read before the rest of the document.
@@ -195,11 +189,10 @@ impl FromStr for Lock {
         } = toml::from_str(text).map_err(refused)?;
         let pins = pins
             .into_iter()
-            .map(|(reference, Resolution { revision, hash })| {
+            .map(|(reference, Resolution { locked })| {
                 let pin = Pin {
                     reference: FlakeRef::from(reference.clone()),
-                    revision,
-                    hash,
+                    locked,
                 };
                 (reference, pin)
             })
@@ -229,8 +222,7 @@ impl fmt::Display for Lock {
                 .iter()
                 .map(|(reference, pin)| {
                     let resolution = Resolution {
-                        revision: pin.revision.clone(),
-                        hash: pin.hash,
+                        locked: pin.locked.clone(),
                     };
                     (reference.clone(), resolution)
                 })
@@ -244,52 +236,23 @@ impl fmt::Display for Lock {
 }
 
 impl Pin {
-    /// Resolves `reference` to its newest revision and that tree's NAR hash, with one
-    /// `nix flake prefetch`.
+    /// Resolves `reference` to the reference nix locks it to, with one `nix flake metadata`.
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] when nix locks the reference to no revision, and [`Error::Nix`] when the
-    /// prefetch fails.
+    /// [`Error::Nix`] when nix fails to resolve it.
     pub async fn resolve(reference: &FlakeRef) -> Result<Self> {
-        let prefetched = reference.prefetch().await?;
-        let revision = prefetched.rev.ok_or_else(|| {
-            Error::value("a reference nix locks to a revision", reference.to_string())
-        })?;
         Ok(Pin {
             reference: reference.clone(),
-            revision,
-            hash: *prefetched.tree.nar_hash(),
+            locked: reference.metadata().await?.locked,
         })
     }
 }
 
 impl From<&Pin> for FlakeRef {
-    /// Returns the reference locked to the pin: its revision as `rev`, in place of a branch, and
-    /// its NAR hash as `narHash`.
+    /// Returns the reference locked to the pin.
     fn from(pin: &Pin) -> Self {
-        let text = pin.reference.to_string();
-        let (url, query) = text.split_once('?').unwrap_or((&text, ""));
-        let (url, branch) = match url.split_once(':') {
-            Some((scheme, path)) if ARCHIVES.contains(&scheme) => {
-                let repository = path.splitn(3, '/').take(2).collect::<Vec<_>>().join("/");
-                (format!("{scheme}:{repository}"), "ref=")
-            }
-            _ => (url.to_owned(), "rev="),
-        };
-        let mut parameters: Vec<String> = query
-            .split('&')
-            .filter(|parameter| {
-                !parameter.is_empty()
-                    && !parameter.starts_with(branch)
-                    && !parameter.starts_with("rev=")
-                    && !parameter.starts_with("narHash=")
-            })
-            .map(str::to_owned)
-            .collect();
-        parameters.push(format!("rev={}", pin.revision));
-        parameters.push(format!("narHash={}", pin.hash));
-        FlakeRef::from(format!("{url}?{}", parameters.join("&")))
+        pin.locked.clone()
     }
 }
 
@@ -364,16 +327,10 @@ mod tests {
     }
 
     fn pin() -> impl Strategy<Value = Pin> {
-        (
-            "github:[a-z]{1,8}/[a-z]{1,8}",
-            "[0-9a-f]{40}",
-            any::<[u8; 32]>(),
-        )
-            .prop_map(|(reference, revision, hash)| Pin {
-                reference: FlakeRef::from(reference),
-                revision,
-                hash: NarHash::from(hash),
-            })
+        ("github:[a-z]{1,8}/[a-z]{1,8}", "[0-9a-f]{40}").prop_map(|(reference, revision)| Pin {
+            locked: FlakeRef::from(format!("{reference}/{revision}?narHash=sha256-AAAA%3D")),
+            reference: FlakeRef::from(reference),
+        })
     }
 
     fn home() -> impl Strategy<Value = Option<Home>> {
@@ -444,40 +401,10 @@ mod tests {
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
             format!("{text}[home]\nuser = \"dyl\"\npath = \"../infra\"\n"),
             format!("{text}[pins.\"github:a/b\"]\nrevision = \"x\"\n"),
+            format!("{text}[pins.\"github:a/b\"]\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"),
         ] {
             let refusal = edited.parse::<Lock>().expect_err(&edited);
             assert!(matches!(refusal, Error::Toml { .. }), "{refusal}");
-        }
-    }
-
-    // The locked reference replaces a branch with the revision and adds the NAR hash, as nix's
-    // flake reference grammar spells each scheme.
-    #[test]
-    fn locked_reference_names_the_revision_and_hash() {
-        let hash = NarHash::from([9; 32]);
-        let locked = |reference: &str| {
-            FlakeRef::from(&Pin {
-                reference: FlakeRef::from(reference.to_owned()),
-                revision: "abc".into(),
-                hash,
-            })
-            .to_string()
-        };
-        for (reference, expected) in [
-            (
-                "github:NixOS/nixpkgs/nixos-unstable",
-                format!("github:NixOS/nixpkgs?rev=abc&narHash={hash}"),
-            ),
-            (
-                "github:012-dev/belmont?dir=apps",
-                format!("github:012-dev/belmont?dir=apps&rev=abc&narHash={hash}"),
-            ),
-            (
-                "git+https://example.com/notes?ref=main",
-                format!("git+https://example.com/notes?ref=main&rev=abc&narHash={hash}"),
-            ),
-        ] {
-            assert_eq!(locked(reference), expected, "{reference}");
         }
     }
 }
