@@ -322,7 +322,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belmont-nixos"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "build",
@@ -333,7 +333,7 @@ dependencies = [
  "iroh-blobs",
  "jiff",
  "lock",
- "log 0.38.0",
+ "log 0.39.0",
  "nix",
  "object",
  "protocol",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "fatfs",
  "flate2",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "exec"
-version = "0.36.0"
+version = "0.39.0"
 dependencies = [
  "bytes",
  "exec",
@@ -1895,7 +1895,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "aes 0.9.3",
  "aes-siv",
@@ -2534,7 +2534,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -2568,7 +2568,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "log"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "fjall",
  "futures-util",
@@ -2578,7 +2578,7 @@ dependencies = [
  "irpc",
  "irpc-iroh",
  "jiff",
- "log 0.38.0",
+ "log 0.39.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -2959,7 +2959,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anstream",
  "base64 0.22.1",
@@ -3223,7 +3223,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -3652,13 +3652,13 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "hex",
  "identity",
  "iroh-blobs",
  "jiff",
- "log 0.38.0",
+ "log 0.39.0",
  "nix",
  "object",
  "serde",
@@ -3668,7 +3668,7 @@ dependencies = [
 
 [[package]]
 name = "provision"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
