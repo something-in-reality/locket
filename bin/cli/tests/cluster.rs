@@ -30,7 +30,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 type Checkpoint = fn(&mut Cluster) -> Result<()>;
 
 /// The checkpoints, in order.
-const CHECKPOINTS: [(&str, Checkpoint); 8] = [
+const CHECKPOINTS: [(&str, Checkpoint); 10] = [
     ("1. build", build),
     ("2. the first host", first_host),
     ("3. publish", publish),
@@ -39,6 +39,8 @@ const CHECKPOINTS: [(&str, Checkpoint); 8] = [
     ("6. a change", change),
     ("7. a bad change", bad_change),
     ("8. a reboot", reboot),
+    ("9. home sync", home),
+    ("11. apps", apps),
 ];
 
 /// The cluster's guests: name, the last byte of the mesh interface's MAC address, memory in MiB,
@@ -208,7 +210,12 @@ fn change(cluster: &mut Cluster) -> Result<()> {
     let before = cluster.overview()?;
     fs_err::create_dir_all(cluster.infra_root().join("features/hello"))?;
     fs_err::write(cluster.infra_root().join("features/hello/default.nix"), "")?;
-    cluster.declare("b", "features", "[\"vm\"]", "[\"vm\", \"hello\"]")?;
+    cluster.declare(
+        "b",
+        "features",
+        "[\"vm\", \"curl\"]",
+        "[\"vm\", \"curl\", \"hello\"]",
+    )?;
     cluster.belmont(&["lock"])?.success()?;
     cluster.eventually("b's new system", CONVERGE, |cluster| {
         let overview = cluster.overview()?;
@@ -319,6 +326,88 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
             "expected the log to hold every `{topic}` record it held before the reboots"
         );
     }
+    Ok(())
+}
+
+/// Checkpoint 9: with a `.belmontignore` admitting `code`, a file written in the user's home on
+/// `a` reaches `b` with its mode, an edit on `b` returns to `a`, and a file outside `code` stays.
+fn home(cluster: &mut Cluster) -> Result<()> {
+    let (on_a, on_b) = (format!("{USER}@a"), format!("{USER}@b"));
+    let write = "printf '/*\\n!/.belmontignore\\n!/code\\n' > ~/.belmontignore && mkdir -p ~/code \
+                 && printf 'written on a\\n' > ~/code/note && chmod 750 ~/code/note \
+                 && printf 'stays on a\\n' > ~/outside";
+    cluster.exec(&on_a, &["sh", "-c", write])?.success()?;
+    let shown = "stat -c %a ~/code/note && cat ~/code/note";
+    cluster.eventually("a's note on b", Duration::from_mins(10), |cluster| {
+        let note = cluster.exec(&on_b, &["sh", "-c", shown])?;
+        Ok((note.status.success() && note.stdout == "750\nwritten on a\n").then_some(()))
+    })?;
+    let edit = "printf 'edited on b\\n' >> ~/code/note";
+    cluster.exec(&on_b, &["sh", "-c", edit])?.success()?;
+    cluster.eventually("b's edit on a", Duration::from_mins(10), |cluster| {
+        let note = cluster.exec(&on_a, &["cat", "code/note"])?;
+        Ok((note.stdout == "written on a\nedited on b\n").then_some(()))
+    })?;
+    let outside = cluster.exec(&on_b, &["test", "-e", "outside"])?;
+    ensure!(
+        !outside.status.success(),
+        "expected ~/outside to stay on a, found it on b"
+    );
+    Ok(())
+}
+
+/// Checkpoint 11: the `status` app of the belmont under test, declared on `a`, answers
+/// `status.localhost` on `a` with both hosts, and on `b` through `a`; an unknown name is a 404.
+fn apps(cluster: &mut Cluster) -> Result<()> {
+    let lock = fs_err::read_to_string(cluster.infra().join("cluster.lock"))?;
+    let source = lock
+        .lines()
+        .find_map(|line| line.strip_prefix("locked = \"path:"))
+        .and_then(|rest| rest.split('?').next())
+        .context("the belmont pin's source in cluster.lock")?
+        .to_owned();
+    let path = cluster.infra().join("cluster.toml");
+    let declaration = fs_err::read_to_string(&path)?;
+    fs_err::write(
+        &path,
+        format!(
+            "{declaration}\n[apps.status]\nsource = \"path:{source}#status\"\nhosts  = [\"a\"]\n"
+        ),
+    )?;
+    let before = cluster.overview()?;
+    cluster.belmont(&["lock"])?.success()?;
+    cluster.eventually("a's system with the app", CONVERGE, |cluster| {
+        let a = cluster.overview()?.remove("a").context("a's row")?;
+        Ok((a.agree && a.running != before["a"].running).then_some(()))
+    })?;
+    for guest in ["a", "b"] {
+        let page = cluster.exec(
+            &format!("root@{guest}"),
+            &["curl", "--silent", "--fail", "http://status.localhost/"],
+        )?;
+        let page = page.success()?;
+        ensure!(
+            page.contains("a") && page.contains("b"),
+            "expected the status page on {guest} to name both hosts, found {page}"
+        );
+    }
+    let unknown = cluster.exec(
+        "root@b",
+        &[
+            "curl",
+            "--silent",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code}",
+            "http://unknown.localhost/",
+        ],
+    )?;
+    let code = unknown.success()?;
+    ensure!(
+        code == "404",
+        "expected 404 for an unknown app, found {code}"
+    );
     Ok(())
 }
 
