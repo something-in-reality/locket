@@ -1,11 +1,9 @@
 //! The crate's error: a file a home holds failing to read or write, the docs store, the blob
-//! store, a fetch from the peers, the file watcher, a version's encoding, and an endpoint outside
-//! the peers.
+//! store, a fetch from the peers, the file watcher, and a version's encoding.
 
 use std::error::Error as StdError;
 use std::path::PathBuf;
 
-use iroh::EndpointId;
 use iroh_blobs::Hash;
 
 /// The result of a `home` operation.
@@ -49,12 +47,6 @@ pub enum Error {
     /// A blob an entry names failed to decode as a version.
     #[error(transparent)]
     Version(#[from] identity::Error),
-    /// An endpoint outside every home's peers connected.
-    #[error("expected one of the homes' peers, found {endpoint}")]
-    Refused {
-        /// The endpoint.
-        endpoint: EndpointId,
-    },
 }
 
 impl Error {

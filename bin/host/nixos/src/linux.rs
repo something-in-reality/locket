@@ -199,9 +199,7 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
                 homes = homes.home(home_config(user, &input.files, &credential, sets.peers())?);
             }
             let homes = homes.spawn(&endpoint, store.as_ref()).await?;
-            router = router
-                .accept(home::DOCS_ALPN, homes.docs())
-                .accept(home::GOSSIP_ALPN, homes.gossip());
+            router = router.accept(home::DOCS_ALPN, homes.docs());
             Some(homes)
         }
         None => None,

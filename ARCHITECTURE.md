@@ -329,6 +329,9 @@ pub struct Record<T> {
   time; the other is kept beside the path as `<name>.conflict-<host>`.
 - One reconcile serves every cause: a file watcher's event, a remote entry, the start, and a
   periodic full pass, which is the backstop for whatever the live events miss.
+- A host syncs the document with each of the user's other hosts by iroh-docs' set
+  reconciliation: at the start, after every entry it writes, and with each full pass. A failed
+  sync runs again after a doubling wait.
 - What syncs is what the home's ignore file admits, `.belmontignore` at its root, in gitignore
   syntax, with every `.gitignore` below respected. Without that file nothing syncs. The
   destination of a sealed file never syncs.

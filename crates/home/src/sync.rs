@@ -1,5 +1,6 @@
 //! One home on one host: [`Home`], which keeps its directory and its document in step through
-//! [`Home::reconcile`], the one path every change takes.
+//! [`Home::reconcile`], the one path every change takes, and its document in step with each
+//! peer's through iroh-docs' set reconciliation, run after every entry this host writes.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -14,15 +15,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use identity::Format as _;
 use ignore::WalkBuilder;
-use iroh::{EndpointAddr, EndpointId};
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::api::downloader::Downloader;
+use iroh_docs::actor::SyncHandle;
 use iroh_docs::api::Doc;
 use iroh_docs::engine::LiveEvent;
+use iroh_docs::net::ConnectError;
 use iroh_docs::store::Query;
-use iroh_docs::{AuthorId, Entry};
+use iroh_docs::{AuthorId, Entry, NamespaceId};
 use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 use tokio::io::AsyncWriteExt as _;
@@ -46,6 +49,10 @@ const CHUNK: usize = CONCURRENCY * 8;
 
 /// The largest blob read as a [`Version`].
 const VERSION_LIMIT: u64 = 64 * 1024;
+
+/// The first wait before a failed sync with a peer runs again; each further failure doubles it,
+/// up to the full pass's period.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// A change that touches paths, relative to the root. Local changes order first.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -240,11 +247,6 @@ fn is_temporary(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with(".belmont.") && name.ends_with(".tmp"))
 }
 
-/// Returns the addresses of `peers`, by id alone.
-fn addresses(peers: &BTreeSet<EndpointId>) -> Vec<EndpointAddr> {
-    peers.iter().copied().map(EndpointAddr::new).collect()
-}
-
 /// One home on one host: its directory, its document, this host's author, and the peers it
 /// syncs with.
 #[derive(Debug)]
@@ -255,6 +257,9 @@ pub(crate) struct Home {
     pub(crate) host: String,
     pub(crate) author: AuthorId,
     pub(crate) doc: Doc,
+    /// The docs store, which runs the document's sync with a peer.
+    pub(crate) sync: SyncHandle,
+    pub(crate) endpoint: Endpoint,
     pub(crate) store: Store,
     pub(crate) versions: Versions,
     pub(crate) downloader: Downloader,
@@ -267,22 +272,30 @@ pub(crate) struct Home {
 
 impl Home {
     /// Runs the home: reconciles every path at the start, each path a change on disk or another
-    /// host's entry touches, and every path again each `rescan`, after a sync with each peer.
-    /// Returns only when it fails to subscribe, sync or watch.
+    /// host's entry touches, and every path again each `rescan`; and syncs the document with
+    /// each peer at the start, after each entry this host writes, and each `rescan`. Returns only
+    /// when it fails to subscribe or watch.
     pub(crate) async fn run(self) -> Result<()> {
         let (changed, changes) = mpsc::unbounded_channel();
+        let (scheduled, _) = watch::channel(());
 
         // The docs actor waits on a full subscriber, so the events drain into the queue.
         let events = self.doc.subscribe().await?;
         let remote = changed.clone();
         let author = self.author;
+        let written = scheduled.clone();
         let drain = events.try_for_each(move |event| {
-            if let LiveEvent::InsertRemote { entry, .. } = event
-                && entry.author() != author
-                && let Some(path) = path(entry.key())
-            {
-                let change = Change::Remote(path, entry.author(), entry.content_hash());
-                remote.send(change).ok();
+            match event {
+                LiveEvent::InsertLocal { .. } => {
+                    written.send_replace(());
+                }
+                LiveEvent::InsertRemote { entry, .. } if entry.author() != author => {
+                    if let Some(path) = path(entry.key()) {
+                        let change = Change::Remote(path, entry.author(), entry.content_hash());
+                        remote.send(change).ok();
+                    }
+                }
+                _ => {}
             }
             std::future::ready(Ok(()))
         });
@@ -308,14 +321,21 @@ impl Home {
         watcher.watch(&self.root, RecursiveMode::Recursive)?;
 
         let drain = async { drain.await.map_err(Error::from) };
-        tokio::try_join!(drain, self.work(changes)).map(|_| ())
+        let synced = async {
+            self.synced(&scheduled).await;
+            Ok(())
+        };
+        tokio::try_join!(drain, self.work(changes, &scheduled), synced).map(|_| ())
     }
 
     /// Works the queue of `changes`, local ones first, a chunk at a time, and adds a full pass
-    /// after a sync with the peers at the start and each `rescan`, and syncs again whenever the
-    /// peers change. Returns only when a sync fails.
-    async fn work(&self, mut changes: mpsc::UnboundedReceiver<Change>) -> Result<()> {
-        let mut peers = self.peers.clone();
+    /// at the start and each `rescan`, each with a sync with the peers through `scheduled`.
+    /// Returns only when a reconcile fails outside a path.
+    async fn work(
+        &self,
+        mut changes: mpsc::UnboundedReceiver<Change>,
+        scheduled: &watch::Sender<()>,
+    ) -> Result<()> {
         let mut ticks = tokio::time::interval(self.rescan);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pending = BTreeSet::new();
@@ -324,13 +344,8 @@ impl Home {
                 tokio::select! {
                     Some(change) = changes.recv() => { pending.insert(change); }
                     _ = ticks.tick() => {
-                        let addresses = addresses(&peers.borrow_and_update());
-                        self.doc.start_sync(addresses).await?;
+                        scheduled.send_replace(());
                         pending.insert(Change::Local(PathBuf::new()));
-                    }
-                    Ok(()) = peers.changed() => {
-                        let addresses = addresses(&peers.borrow_and_update());
-                        self.doc.start_sync(addresses).await?;
                     }
                 }
             }
@@ -343,6 +358,43 @@ impl Home {
             };
             let chunk = std::mem::replace(&mut pending, rest);
             pending.extend(self.touch(chunk).await?);
+        }
+    }
+
+    /// Keeps one [`sync_with`] loop per peer, following the peers, each notified by `scheduled`.
+    async fn synced(&self, scheduled: &watch::Sender<()>) {
+        let mut peers = self.peers.clone();
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut loops: HashMap<EndpointId, tokio::task::AbortHandle> = HashMap::new();
+        loop {
+            let current = peers.borrow_and_update().clone();
+            loops.retain(|peer, task| {
+                let kept = current.contains(peer);
+                if !kept {
+                    task.abort();
+                }
+                kept
+            });
+            for peer in current {
+                loops.entry(peer).or_insert_with(|| {
+                    let mut scheduled = scheduled.subscribe();
+                    scheduled.mark_changed();
+                    tasks.spawn(sync_with(
+                        self.endpoint.clone(),
+                        self.sync.clone(),
+                        self.doc.id(),
+                        peer,
+                        scheduled,
+                        self.rescan,
+                    ))
+                });
+            }
+            while tasks.try_join_next().is_some() {}
+            if peers.changed().await.is_err() {
+                // The peers are final: the loops run until `scheduled` closes.
+                while tasks.join_next().await.is_some() {}
+                return;
+            }
         }
     }
 
@@ -766,6 +818,36 @@ impl Home {
             .map(|name| full.with_file_name(name))
             .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
             .unwrap_or_else(|| full.with_file_name(base))
+    }
+}
+
+/// Syncs the document `namespace` with `peer` each time `scheduled` changes, however often it
+/// changed while a sync ran, and again after a failed sync, waiting [`RETRY`], doubled per
+/// failure up to `rescan`. Returns when `scheduled`'s sender is dropped.
+async fn sync_with(
+    endpoint: Endpoint,
+    sync: SyncHandle,
+    namespace: NamespaceId,
+    peer: EndpointId,
+    mut scheduled: watch::Receiver<()>,
+    rescan: Duration,
+) {
+    let mut retry = RETRY;
+    while scheduled.changed().await.is_ok() {
+        let address = EndpointAddr::new(peer);
+        match iroh_docs::net::connect_and_sync(&endpoint, &sync, namespace, address, None).await {
+            // The dialing side reports the close of a finished sync as a failure (iroh-docs #122).
+            Ok(_) | Err(ConnectError::Close { .. }) => retry = RETRY,
+            Err(error) => {
+                tracing::debug!(%peer, "syncing failed: {error:#}");
+                tokio::select! {
+                    () = tokio::time::sleep(retry) => {}
+                    _ = scheduled.changed() => {}
+                }
+                scheduled.mark_changed();
+                retry = (retry * 2).min(rescan);
+            }
+        }
     }
 }
 

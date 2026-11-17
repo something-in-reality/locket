@@ -1,6 +1,6 @@
 //! A host's homes: [`ProtectCallbackHandler`], made before the blob store; [`Builder`], which
-//! spawns docs and gossip on the store; and [`Server`], which serves both protocols to the homes'
-//! peers and runs every home.
+//! spawns the docs engine on the store; and [`Server`], which serves each document's sync to that
+//! document's peers and runs every home.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -10,15 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::try_join_all;
-use iroh::endpoint::{Accepting, Connection};
+use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::{ProtectCb, ProtectOutcome};
+use iroh_docs::actor::SyncHandle;
+use iroh_docs::engine::{DefaultAuthorStorage, Engine};
+use iroh_docs::net::{AbortReason, AcceptOutcome};
 use iroh_docs::protocol::Docs;
-use iroh_docs::store::DownloadPolicy;
-use iroh_docs::{Author, Capability, NamespaceSecret};
+use iroh_docs::{Author, Capability, NamespaceId, NamespaceSecret};
 use iroh_gossip::net::Gossip;
 use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
@@ -29,9 +31,6 @@ use crate::sync::{Home, Versions};
 /// The period of the full pass and the sync with each peer that back the live events. A pass
 /// that finds nothing changed costs about 0.2 s at 20,000 files.
 const RESCAN: Duration = Duration::from_mins(5);
-
-/// The error code a connection from outside the peers is closed with.
-const REFUSED: u32 = 1;
 
 /// A request of the collector: the hashes the docs entries protect, answered with the content
 /// hashes the versions among them name.
@@ -131,8 +130,9 @@ impl Builder {
         self
     }
 
-    /// Spawns gossip and docs on `endpoint` over `store`, which collects with the callback of
-    /// this builder's handler, and opens each home's document as its host's author.
+    /// Spawns the docs engine on `endpoint` over `store`, which collects with the callback of
+    /// this builder's handler, and opens each home's document as its host's author, ready to
+    /// sync.
     ///
     /// # Errors
     ///
@@ -143,14 +143,22 @@ impl Builder {
         tokio::fs::create_dir_all(&docs_dir)
             .await
             .map_err(Error::io(&docs_dir))?;
-        let gossip = Gossip::builder().spawn(endpoint.clone());
-        let docs = Docs::persistent(docs_dir)
-            .protect_handler(self.handler.docs)
-            .spawn(endpoint.clone(), store.clone(), gossip.clone())
-            .await?;
-        let versions = Versions::new(store.clone());
         let downloader = store.downloader(endpoint);
-        let mut peers = Vec::with_capacity(self.homes.len());
+        // The engine takes a gossip instance; no document joins a topic, so it stays idle.
+        let engine = Engine::spawn(
+            endpoint.clone(),
+            Gossip::builder().spawn(endpoint.clone()),
+            iroh_docs::store::Store::persistent(docs_dir.join("docs.redb"))?,
+            store.clone(),
+            downloader.clone(),
+            DefaultAuthorStorage::Persistent(docs_dir.join("default-author")),
+            Some(self.handler.docs),
+        )
+        .await?;
+        let sync = engine.sync.clone();
+        let docs = Docs::new(engine);
+        let versions = Versions::new(store.clone());
+        let mut documents = Vec::with_capacity(self.homes.len());
         let mut homes = Vec::with_capacity(self.homes.len());
         for config in self.homes {
             let author = Author::from_bytes(&config.author);
@@ -158,19 +166,20 @@ impl Builder {
             docs.author_import(author).await?;
             let secret = NamespaceSecret::from_bytes(&config.namespace);
             let doc = docs.import_namespace(Capability::Write(secret)).await?;
-            doc.set_download_policy(DownloadPolicy::NothingExcept(Vec::new()))
-                .await?;
+            sync.set_sync(doc.id(), true).await?;
             let root = tokio::fs::canonicalize(&config.root)
                 .await
                 .map_err(Error::io(&config.root))?;
             let metadata = tokio::fs::metadata(&root).await.map_err(Error::io(&root))?;
-            peers.push(config.peers.clone());
+            documents.push((doc.id(), config.peers.clone()));
             homes.push(Home {
                 owner: (metadata.uid(), metadata.gid()),
                 root,
                 host: config.host,
                 author: id,
                 doc,
+                sync: sync.clone(),
+                endpoint: endpoint.clone(),
                 store: store.clone(),
                 versions: versions.clone(),
                 downloader: downloader.clone(),
@@ -182,8 +191,8 @@ impl Builder {
         }
         Ok(Server {
             docs,
-            gossip,
-            peers: Arc::from(peers),
+            sync,
+            documents: Arc::from(documents),
             homes,
             versions,
             requests: self.handler.requests,
@@ -191,13 +200,13 @@ impl Builder {
     }
 }
 
-/// A host's homes: iroh-docs and iroh-gossip on the host's endpoint and blob store, and each
-/// home's sync between its directory and its document.
+/// A host's homes: iroh-docs on the host's endpoint and blob store, and each home's sync between
+/// its directory and its document.
 ///
 /// # Examples
 ///
 /// The host process opens the blob store with the handler's callback, spawns the homes on it,
-/// mounts their protocols, and runs them:
+/// mounts their protocol, and runs them:
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -219,7 +228,6 @@ impl Builder {
 /// let router = Router::builder(endpoint)
 ///     .accept(iroh_blobs::ALPN, BlobsProtocol::new(&store, None))
 ///     .accept(home::DOCS_ALPN, homes.docs())
-///     .accept(home::GOSSIP_ALPN, homes.gossip())
 ///     .spawn();
 /// homes.run().await?;
 /// # Ok(())
@@ -228,8 +236,8 @@ impl Builder {
 #[derive(Debug)]
 pub struct Server {
     docs: Docs,
-    gossip: Gossip,
-    peers: Arc<[watch::Receiver<BTreeSet<EndpointId>>]>,
+    sync: SyncHandle,
+    documents: Arc<[(NamespaceId, watch::Receiver<BTreeSet<EndpointId>>)]>,
     homes: Vec<Home>,
     versions: Versions,
     requests: mpsc::Receiver<Request>,
@@ -247,23 +255,14 @@ impl Server {
         }
     }
 
-    /// Returns the docs protocol, for [`DOCS_ALPN`](crate::DOCS_ALPN), which accepts the homes'
-    /// peers and closes every other connection.
+    /// Returns the docs protocol, for [`DOCS_ALPN`](crate::DOCS_ALPN), which syncs a document
+    /// with that document's peers and refuses every other request.
     #[must_use]
     pub fn docs(&self) -> impl ProtocolHandler + use<> {
         Peers {
-            protocol: self.docs.clone(),
-            peers: Arc::clone(&self.peers),
-        }
-    }
-
-    /// Returns the gossip protocol, for [`GOSSIP_ALPN`](crate::GOSSIP_ALPN), which accepts the
-    /// homes' peers and closes every other connection.
-    #[must_use]
-    pub fn gossip(&self) -> impl ProtocolHandler + use<> {
-        Peers {
-            protocol: self.gossip.clone(),
-            peers: Arc::clone(&self.peers),
+            docs: self.docs.clone(),
+            sync: self.sync.clone(),
+            documents: Arc::clone(&self.documents),
         }
     }
 
@@ -271,7 +270,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// The first home's failure to subscribe to, sync or watch its home.
+    /// The first home's failure to subscribe to or watch its home.
     pub async fn run(self) -> Result<()> {
         let Server {
             homes,
@@ -290,36 +289,41 @@ impl Server {
     }
 }
 
-/// A protocol that accepts the endpoints of `peers` alone: the peers of any home, as they are
-/// when the connection opens.
+/// The docs protocol over the host's documents: a sync request for one of them is served when
+/// its endpoint is one of that document's peers, as they are when the request arrives. Its
+/// shutdown is the docs engine's.
 #[derive(Debug, Clone)]
-struct Peers<P> {
-    protocol: P,
-    peers: Arc<[watch::Receiver<BTreeSet<EndpointId>>]>,
+struct Peers {
+    docs: Docs,
+    sync: SyncHandle,
+    documents: Arc<[(NamespaceId, watch::Receiver<BTreeSet<EndpointId>>)]>,
 }
 
-impl<P: ProtocolHandler> ProtocolHandler for Peers<P> {
-    /// Returns the connection when its endpoint is a peer, and closes it otherwise.
-    async fn on_accepting(&self, accepting: Accepting) -> Result<Connection, AcceptError> {
-        let connection = self.protocol.on_accepting(accepting).await?;
-        let endpoint = connection.remote_id();
-        if self
-            .peers
-            .iter()
-            .any(|peers| peers.borrow().contains(&endpoint))
-        {
-            Ok(connection)
-        } else {
-            connection.close(REFUSED.into(), b"not a peer");
-            Err(AcceptError::from_err(Error::Refused { endpoint }))
-        }
-    }
-
+impl ProtocolHandler for Peers {
+    /// Serves the connection's sync request, or refuses it as iroh-docs refuses a document it
+    /// lacks.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        self.protocol.accept(connection).await
+        let documents = Arc::clone(&self.documents);
+        let allowed = move |namespace: NamespaceId, endpoint: EndpointId| {
+            let allowed = documents
+                .iter()
+                .any(|(id, peers)| *id == namespace && peers.borrow().contains(&endpoint));
+            if !allowed {
+                tracing::debug!(%endpoint, %namespace, "refused a sync request");
+            }
+            std::future::ready(if allowed {
+                AcceptOutcome::Allow
+            } else {
+                AcceptOutcome::Reject(AbortReason::NotFound)
+            })
+        };
+        iroh_docs::net::handle_connection(self.sync.clone(), connection, allowed, None)
+            .await
+            .map_err(AcceptError::from_err)?;
+        Ok(())
     }
 
     async fn shutdown(&self) {
-        self.protocol.shutdown().await;
+        self.docs.shutdown().await;
     }
 }
