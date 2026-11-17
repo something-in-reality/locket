@@ -1,6 +1,6 @@
-//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, a
-//! subscription yields one topic's records, decoded or as stored, and a fold keeps a value of one
-//! topic current.
+//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, its
+//! payloads encoded or as given, a subscription yields one topic's records, decoded or as stored,
+//! and a fold keeps a value of one topic current.
 //!
 //! The client reconnects on its own: a writer reopens and is authorized again, a subscription
 //! resumes after the last record it yielded, and both wait between attempts, doubling the wait.
@@ -90,12 +90,18 @@ impl Log {
     /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
     /// writers, or the topic's name is outside the log's bounds.
     pub async fn writer<T: Payload>(&self) -> Result<Writer<T>> {
-        let opened = open(&self.client, T::TOPIC).await?;
-        Ok(Writer {
-            client: self.client.clone(),
-            opened: Some(opened),
-            payload: PhantomData,
-        })
+        Writer::open(self.client.clone(), T::TOPIC).await
+    }
+
+    /// Opens a writer of `topic`, whose payloads the log stores as given, as [`Log::writer`]
+    /// opens a payload's topic.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when the log refuses the writer: this endpoint is outside the topic's
+    /// writers, or the topic's name is outside the log's bounds.
+    pub async fn open(&self, topic: &str) -> Result<Writer<Vec<u8>>> {
+        Writer::open(self.client.clone(), topic).await
     }
 
     /// Returns `T`'s topic from `from`: every record already stored, then each live record as it
@@ -169,10 +175,12 @@ impl Log {
     }
 }
 
-/// A writer of `T`'s topic: the capability to append, which the log authorized when it opened.
+/// A writer of one topic: the capability to append, which the log authorized when it opened.
+/// `Writer<T>` appends `T`s to `T`'s topic, and `Writer<Vec<u8>>` appends payloads as given.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
+    topic: String,
     opened: Option<Opened>,
     payload: PhantomData<fn(&T)>,
 }
@@ -196,7 +204,38 @@ impl<T: Payload> Writer<T> {
     /// [`Error::Refused`] when the log refuses the writer as it reopens, and [`Error::Protocol`]
     /// when the log answers outside its protocol.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
-        let bytes = payload.encode();
+        self.send(payload.encode()).await
+    }
+}
+
+impl Writer<Vec<u8>> {
+    /// Appends `payload` as given and returns its offset, as [`Writer::append`] appends a
+    /// payload's encoding.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when the log refuses the writer as it reopens, and [`Error::Protocol`]
+    /// when the log answers outside its protocol.
+    pub async fn append(&mut self, payload: &[u8]) -> Result<Offset> {
+        self.send(payload.to_vec()).await
+    }
+}
+
+impl<T> Writer<T> {
+    /// Opens a writer of `topic`.
+    async fn open(client: irpc::Client<Protocol>, topic: &str) -> Result<Self> {
+        let opened = open(&client, topic).await?;
+        Ok(Writer {
+            client,
+            topic: topic.to_owned(),
+            opened: Some(opened),
+            payload: PhantomData,
+        })
+    }
+
+    /// Sends `bytes` until the log answers with their offset, reopening the writer when its
+    /// stream ends.
+    async fn send(&mut self, bytes: Vec<u8>) -> Result<Offset> {
         let mut backoff = Backoff::default();
         loop {
             let Opened {
@@ -204,7 +243,7 @@ impl<T: Payload> Writer<T> {
                 mut answers,
             } = match self.opened.take() {
                 Some(opened) => opened,
-                None => open(&self.client, T::TOPIC).await?,
+                None => open(&self.client, &self.topic).await?,
             };
             let answer = match payloads.send(bytes.clone()).await {
                 Ok(()) => answers.recv().await.ok().flatten(),
@@ -229,7 +268,7 @@ impl<T: Payload> Writer<T> {
                     });
                 }
                 None => {
-                    debug!(topic = T::TOPIC, "the writer's stream ended; reopening it");
+                    debug!(topic = %self.topic, "the writer's stream ended; reopening it");
                     backoff.wait().await;
                 }
             }

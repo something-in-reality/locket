@@ -1,0 +1,36 @@
+[package]
+name = "apps"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+identity.workspace = true
+iroh.workspace = true
+log.workspace = true
+protocol.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
+tracing.workspace = true
+wasmtime.workspace = true
+wasmtime-wasi.workspace = true
+wasmtime-wasi-http.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+# The log served in process, and its records' types.
+log = { workspace = true, features = ["server"] }
+nix.workspace = true
+object.workspace = true
+iroh-blobs.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
