@@ -102,8 +102,12 @@ enum Seed {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Errors reach the terminal through `run`'s result; `RUST_LOG` turns on the libraries' events.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::OFF.into())
+        .from_env_lossy();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(filter)
         .with_writer(io::stderr)
         .init();
     match run(Arguments::parse()).await {
