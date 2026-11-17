@@ -314,15 +314,20 @@ pub struct Record<T> {
   returns.
 - A home is one iroh-docs document per user. Its key is a purpose key the cluster seed derives by
   the user's name, sealed to each host that selects the user; each host writes as its own author.
+  The document's protocols answer only the user's other hosts.
 - An entry's key is a path below the home, and its content is a version: a regular file's
-  content hash, size and mode, a link's target, or a removal, with the version it replaced. File
-  content is a blob in the host's store, which `home` fetches and protects from the collector.
-- A version that replaces the one a host holds applies to the disk. Two versions that replace the
-  same one are concurrent: the later takes the path and the other is kept beside it, named for
-  the host that wrote it.
+  content hash, size and permission bits, a link's target, or a removal, with the file's time and
+  a version vector over the hosts. File content is a blob in the host's store, which `home`
+  fetches and protects from the collector.
+- Each host writes the version it holds: its own edits, and its acknowledgement of a version it
+  applied. A version that dominates the one a host holds applies to the disk. Two concurrent
+  versions resolve the same way on every host: a present file over a removal, then the later
+  time; the other is kept beside the path as `<name>.conflict-<host>`.
+- One reconcile serves every cause: a file watcher's event, a remote entry, the start, and a
+  periodic full pass, which is the backstop for whatever the live events miss.
 - What syncs is what the home's ignore file admits, `.belmontignore` at its root, in gitignore
-  syntax, with every `.gitignore` below respected. The file itself syncs. The destination of a
-  sealed file never syncs.
+  syntax, with every `.gitignore` below respected. Without that file nothing syncs. The
+  destination of a sealed file never syncs.
 - A selected user's whole home survives a reboot; the admitted part of it also exists on the
   user's other hosts.
 
