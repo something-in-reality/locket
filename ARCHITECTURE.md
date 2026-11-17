@@ -146,9 +146,9 @@ domain = "status.example.dev"
   - `Derivation::build` realises the `T` through the daemon and roots it at its out-link.
   - `Image::stamp` writes a `Disk`, the image holding the host's credential.
 - The belmont a declaration pins evaluates it. `belmont lock` and `belmont build` are that
-  belmont. A builder builds the pinned `belmont-nixos` from the cluster's own package set, the
-  binary every system's closure holds, and runs its `evaluate`, which prints the derivation of
-  each host the builder builds for. The grammar, the tree walk, the host input and `lib.compose`
+  belmont. A builder builds the pinned belmont's `belmont-nixos` package, the binary every
+  system's closure holds, and runs its `evaluate`, which prints the derivation of each host the
+  builder builds for. The grammar, the tree walk, the host input and `lib.compose`
   are always one version's.
 - The flake exports the composition as `lib.compose host infra`. Every evaluation goes through
   one constant expression. It reads infra one file at a time, so a change outside a host's
