@@ -6,6 +6,9 @@
 # dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. A late
 # pass over the first declaration deploys a stale system for dev-3, which changes nothing. dev-2,
 # removed, still reports; nothing reads it. The provision of the second declaration fails.
+#
+# The operator then locks again: a third declaration, the same topology, and the builder deploys
+# dev-3's failed system once more. dev-3 retries the switch, and it fails a second time.
 
 [[declaration]]
 offset = 0
@@ -174,8 +177,45 @@ time = "2026-11-02T10:30:00Z"
 author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
 system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
 
+[[declaration]]
+offset = 19
+time = "2026-11-03T08:00:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+source = "/nix/store/88888888888888888888888888888888-source"
+closure = "1010101010101010101010101010101010101010101010101010101010101010"
+belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
+
+[declaration.topology]
+operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
+roles = { log = "server", provisioner = "server", object = ["server"], builder = ["server", "dev-1"] }
+apps.status = { hosts = ["server", "dev-3"], domain = "status.example.dev" }
+
+[declaration.topology.hosts]
+server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[[deploy]]
+offset = 20
+time = "2026-11-03T08:10:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 19
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+closure = "0202020202020202020202020202020202020202020202020202020202020202"
+
+[[status]]
+offset = 21
+time = "2026-11-03T08:15:00Z"
+author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+
+# The decisions over the log up to offset 18, the end of the second declaration's records.
+#
 # The provisioner: the newest provision names the second declaration, and failed.
 [decisions]
+at = 18
 provisioned = false
 
 # Converge: dev-3 stays on its first system, whose successor failed to switch; server switches to
@@ -375,3 +415,35 @@ writes = false
 endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
 topic = "deploy"
 writes = false
+
+# The retry. After the third declaration's Deploy of dev-3's failed system, the failed switch is
+# older than the newest Deploy naming that system: dev-3 switches again, and a second failure is
+# missing from the log.
+[[retry]]
+at = 20
+
+[[retry.switch]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+closure = "0202020202020202020202020202020202020202020202020202020202020202"
+
+[[retry.missing]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+missing = true
+
+# Once the second failure is appended, converge stops again until the next Deploy of the system.
+[[retry]]
+at = 21
+
+[[retry.switch]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[retry.missing]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+missing = false

@@ -153,7 +153,9 @@ impl Server {
     }
 
     /// Sends the topic's records from the offset asked for: every record below the log's end as
-    /// the subscription opens, the catch-up marker, then each record as it is stored. A store
+    /// the subscription opens, the catch-up marker, then each record as it is stored. A
+    /// subscription reads and never creates storage: a topic nobody has written reads as empty
+    /// until its first append. A store
     /// failure ends the stream unanswered, and the subscriber subscribes again.
     async fn subscribe(&self, author: EndpointId, subscribe: WithChannels<Subscribe, Protocol>) {
         let WithChannels {
@@ -165,13 +167,6 @@ impl Server {
             tx.send(Item::Refused(reason)).await.ok();
             return;
         }
-        let keyspace = match self.store.keyspace(&topic) {
-            Ok(keyspace) => keyspace,
-            Err(error) => {
-                warn!(%author, topic, %error, "opening the topic's keyspace");
-                return;
-            }
-        };
         let id = self.store.id();
         let (opened, mut next) = match log {
             Some(followed) if followed != id => (Item::Wiped(id), Offset::default()),
@@ -183,7 +178,7 @@ impl Server {
             return;
         }
         loop {
-            let records = match self.store.read(&keyspace, next, history).await {
+            let records = match self.store.read(&topic, next, history).await {
                 Ok(records) => records,
                 Err(error) => {
                     warn!(%author, topic, %error, "reading the store");
