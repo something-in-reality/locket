@@ -260,6 +260,23 @@ async fn a_file_arrives_with_its_mode_and_an_edit_fast_forwards() {
     b.stop().await;
 }
 
+// Thirty-two pairs of hosts start at once, and each host writes a file as it starts: every file
+// reaches the other host of its pair by the sync its write schedules, well before the full pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_written_as_hosts_start_arrive_under_load() {
+    let pairs = (0..32u8).map(|n| async move {
+        let (mut a, mut b) = (Side::new("a", 10 + 2 * n), Side::new("b", 11 + 2 * n));
+        pair(&mut a, &mut b).await;
+        write(&a.path("from-a"), "a\n", 0o644);
+        write(&b.path("from-b"), "b\n", 0o644);
+        eventually("a's file on b", || b.path("from-a").exists()).await;
+        eventually("b's file on a", || a.path("from-b").exists()).await;
+        a.stop().await;
+        b.stop().await;
+    });
+    futures_util::future::join_all(pairs).await;
+}
+
 // Three edits on A while B is away reach B as A's latest entry, and B fast-forwards by the
 // version vector, with no conflict copy.
 #[tokio::test(flavor = "multi_thread")]
