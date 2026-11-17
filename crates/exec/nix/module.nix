@@ -1,9 +1,10 @@
 # services.belmont.exec: the sessions exec attaches to, one shpool daemon per user.
 #
 # Each user the host declares, and root, gets `shpool@<user>.socket`, listening at
-# /run/shpool/<user>/shpool/shpool.socket, which starts `shpool@<user>.service` as that user on
-# the first request. The daemon's XDG_RUNTIME_DIR is /run/shpool/<user>, the directory exec's
-# server reaches it through, and its settings are /etc/shpool/config.toml. The daemon's unit is
+# /run/shpool/<user>/shpool.socket, which starts `shpool@<user>.service` as that user on the first
+# request. Every shpool command names that socket with `--socket`. The daemon's environment is
+# systemd's for a service of `User=<user>`, and its settings are /etc/shpool/config.toml; the
+# shells it starts get the environment shpool derives from the user's passwd entry and settings. The daemon's unit is
 # left running across a switch, so a deploy and a restart of belmont leave sessions alone. The
 # unit serving exec, belmont.service, gets `shpool` and util-linux's `runuser` on its PATH.
 {
@@ -17,7 +18,8 @@ let
   shpool = pkgs.callPackage ./shpool.nix { };
   toml = pkgs.formats.toml { };
   users = lib.unique (cfg.users ++ [ "root" ]);
-  runtime = user: "/run/shpool/${user}";
+  directory = user: "/run/shpool/${user}";
+  socket = user: "${directory user}/shpool.socket";
 in
 {
   options.services.belmont.exec = {
@@ -46,7 +48,7 @@ in
       "shpool@" = {
         description = "shpool's socket for %i";
         socketConfig = {
-          ListenStream = "${runtime "%i"}/shpool/shpool.socket";
+          ListenStream = socket "%i";
           SocketUser = "%i";
           SocketMode = "0600";
         };
@@ -66,10 +68,9 @@ in
     systemd.services."shpool@" = {
       description = "shpool, holding %i's terminal sessions";
       restartIfChanged = false;
-      environment.XDG_RUNTIME_DIR = runtime "%i";
       serviceConfig = {
         User = "%i";
-        ExecStart = "${lib.getExe shpool} daemon";
+        ExecStart = "${lib.getExe shpool} --socket ${socket "%i"} daemon";
         # upstream's own unit: the shells get SIGHUP, and the daemon has two seconds to stop.
         KillMode = "mixed";
         SendSIGHUP = true;
@@ -77,24 +78,16 @@ in
       };
     };
 
-    # Each user's runtime directory, which the daemon binds its events socket in.
+    # Each user's socket directory, which the daemon binds its events socket in.
     systemd.tmpfiles.settings."10-shpool" = lib.listToAttrs (
-      lib.concatMap (
+      map (
         user:
-        map
-          (
-            path:
-            lib.nameValuePair path {
-              d = {
-                inherit user;
-                mode = "0700";
-              };
-            }
-          )
-          [
-            (runtime user)
-            "${runtime user}/shpool"
-          ]
+        lib.nameValuePair (directory user) {
+          d = {
+            inherit user;
+            mode = "0700";
+          };
+        }
       ) users
     );
 

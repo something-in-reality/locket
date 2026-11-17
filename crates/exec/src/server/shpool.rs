@@ -25,39 +25,40 @@ impl From<Size> for pty_process::Size {
     }
 }
 
-/// A user's shpool: the `shpool` program, run as the user against the daemon whose
-/// `XDG_RUNTIME_DIR` is `runtime`, so its socket is `<runtime>/shpool/shpool.socket`.
+/// A user's shpool: the `shpool` program, run as the user against the daemon listening on
+/// `socket`.
 #[derive(Debug)]
 pub(crate) struct Shpool<'a> {
     user: &'a str,
-    runtime: PathBuf,
+    socket: PathBuf,
     program: PathBuf,
 }
 
 impl<'a> Shpool<'a> {
-    /// Returns `user`'s shpool, whose daemon's runtime directory is `<runtime>/<user>`.
+    /// Returns `user`'s shpool, whose daemon listens on `<sockets>/<user>/shpool.socket`.
     ///
     /// # Errors
     ///
     /// [`Error::Program`] when `shpool` is absent from the server's PATH.
-    pub(crate) fn new(runtime: &Path, user: &'a str) -> Result<Shpool<'a>> {
+    pub(crate) fn new(sockets: &Path, user: &'a str) -> Result<Shpool<'a>> {
         let program = which::which("shpool").map_err(|source| Error::Program {
             program: "shpool",
             source: source.into(),
         })?;
         Ok(Shpool {
             user,
-            runtime: runtime.join(user),
+            socket: sockets.join(user).join("shpool.socket"),
             program,
         })
     }
 
-    /// Returns `shpool --no-daemonize` as the user, against the user's daemon: a request never
-    /// starts a daemon of its own.
+    /// Returns `shpool --socket <socket> --no-daemonize` as the user: a request reaches the
+    /// user's daemon and never starts one of its own.
     fn command(&self) -> Result<tokio::process::Command> {
         let mut command = as_user(self.user, &self.program)?;
         command
-            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .arg("--socket")
+            .arg(&self.socket)
             .arg("--no-daemonize");
         Ok(command)
     }
@@ -82,7 +83,7 @@ impl<'a> Shpool<'a> {
         if !output.status.success() {
             return Err(Error::Shpool {
                 user: self.user.to_owned(),
-                socket: self.runtime.join("shpool/shpool.socket"),
+                socket: self.socket.clone(),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             });
         }

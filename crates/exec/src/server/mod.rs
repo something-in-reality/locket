@@ -28,13 +28,13 @@ use shpool::Shpool;
 const CHUNK: usize = 16 * 1024;
 
 /// exec's service: the endpoints it answers, the users it runs as, and the directory holding each
-/// user's shpool runtime directory.
+/// user's shpool socket.
 ///
 /// It answers a connection only from an endpoint in `operators` as the connection opens, and
 /// closes any other with the reason. A request names a user among `users`, or root. A command runs
 /// in the user's login environment; a session attaches `shpool` to the daemon whose
-/// `XDG_RUNTIME_DIR` is `<runtime>/<user>`, which the exec NixOS module runs as
-/// `shpool@<user>.service` with `runtime` at `/run/shpool`.
+/// socket is `<sockets>/<user>/shpool.socket`, which the exec NixOS module runs as
+/// `shpool@<user>.service` with `sockets` at `/run/shpool`.
 ///
 /// As root, the service runs every program through `runuser --user`; as another user, it serves
 /// that user alone.
@@ -62,23 +62,23 @@ const CHUNK: usize = 16 * 1024;
 pub struct Server {
     operators: watch::Receiver<BTreeSet<EndpointId>>,
     users: Arc<BTreeSet<String>>,
-    runtime: Arc<Path>,
+    sockets: Arc<Path>,
     attaching: Arc<Mutex<()>>,
 }
 
 impl Server {
     /// Returns the service answering the endpoints `operators` holds as each connection opens,
-    /// for `users` and root, with each user's shpool runtime directory under `runtime`.
+    /// for `users` and root, with each user's shpool socket under `sockets`.
     #[must_use]
     pub fn new(
         operators: watch::Receiver<BTreeSet<EndpointId>>,
         users: BTreeSet<String>,
-        runtime: impl Into<PathBuf>,
+        sockets: impl Into<PathBuf>,
     ) -> Server {
         Server {
             operators,
             users: Arc::new(users),
-            runtime: Arc::from(runtime.into()),
+            sockets: Arc::from(sockets.into()),
             attaching: Arc::default(),
         }
     }
@@ -109,7 +109,7 @@ impl Server {
         } = list;
         let sessions = async {
             let user = self.user(user)?;
-            let sessions = Shpool::new(&self.runtime, &user)?.list().await?;
+            let sessions = Shpool::new(&self.sockets, &user)?.list().await?;
             Ok::<_, Error>(sessions.into_iter().map(Session::from).collect())
         };
         let answer = sessions.await.map_err(|error| error.reason());
@@ -155,7 +155,7 @@ impl Server {
         tx: &mpsc::Sender<Output>,
         mut rx: mpsc::Receiver<Input>,
     ) -> Result<Option<Status>> {
-        let shpool = Shpool::new(&self.runtime, user)?;
+        let shpool = Shpool::new(&self.sockets, user)?;
         let (mut child, pty) = {
             let _attaching = self.attaching.lock().await;
             shpool.attach(size, term).await?

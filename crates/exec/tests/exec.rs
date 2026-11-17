@@ -1,7 +1,7 @@
 //! exec in process: a server on one iroh endpoint and clients on others, every endpoint on
 //! loopback with relays disabled. The server runs as the test's own user, so every command and
 //! shpool request runs without `runuser`; the virtual-machine test covers the switch as root.
-//! The user's shpool daemon runs from the test with a runtime directory of its own.
+//! The user's shpool daemon runs from the test, on a socket of its own, in the test's environment.
 
 #![cfg(target_os = "linux")]
 
@@ -49,16 +49,16 @@ struct Host {
 }
 
 impl Host {
-    /// Serves exec for `user` and the operator endpoint of seed 2, with shpool runtime
-    /// directories under `runtime`.
-    async fn serve(user: &str, runtime: &Path) -> Host {
+    /// Serves exec for `user` and the operator endpoint of seed 2, with each user's shpool
+    /// socket under `sockets`.
+    async fn serve(user: &str, sockets: &Path) -> Host {
         let lookup = MemoryLookup::new();
         let endpoint = endpoint(1, &lookup).await;
         lookup.add_endpoint_info(endpoint.addr());
         let id = endpoint.id();
         let operator = SecretKey::from_bytes(&[2; 32]).public();
         let (operators, receiver) = watch::channel(BTreeSet::from([operator]));
-        let server = Server::new(receiver, BTreeSet::from([user.to_owned()]), runtime);
+        let server = Server::new(receiver, BTreeSet::from([user.to_owned()]), sockets);
         let router = Router::builder(endpoint).accept(exec::ALPN, server).spawn();
         Host {
             _router: router,
@@ -106,8 +106,8 @@ async fn run(client: &Client, user: &str, argv: &[&str], stdin: &[u8]) -> exec::
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_run_as_the_user() {
     let user = own_user();
-    let runtime = tempfile::tempdir().expect("a directory");
-    let host = Host::serve(&user, runtime.path()).await;
+    let sockets = tempfile::tempdir().expect("a directory");
+    let host = Host::serve(&user, sockets.path()).await;
     let client = host.client(2).await;
 
     let ran = run(
@@ -282,11 +282,11 @@ async fn sessions(client: &Client, user: &str, expected: &[(&str, bool)]) {
     panic!("expected the sessions {expected:?}, found {found:?}");
 }
 
-/// The user's shpool daemon, killed on drop, with a shell that reads no rc files and starts with
-/// the test's PATH.
-async fn shpool(user: &str, runtime: &Path) -> tokio::process::Child {
+/// The user's shpool daemon on `<sockets>/<user>/shpool.socket`, killed on drop, in the test's
+/// environment, with a shell that reads no rc files and starts with the test's PATH.
+async fn shpool(user: &str, sockets: &Path) -> tokio::process::Child {
     let bash = which::which("bash").expect("bash on PATH");
-    let config = runtime.join("config.toml");
+    let config = sockets.join("config.toml");
     std::fs::write(
         &config,
         format!(
@@ -297,16 +297,18 @@ async fn shpool(user: &str, runtime: &Path) -> tokio::process::Child {
         ),
     )
     .expect("the configuration");
-    let directory = runtime.join(user);
+    let directory = sockets.join(user);
+    std::fs::create_dir(&directory).expect("the socket's directory");
+    let socket = directory.join("shpool.socket");
     let daemon = tokio::process::Command::new("shpool")
+        .arg("--socket")
+        .arg(&socket)
         .arg("--config-file")
         .arg(&config)
         .arg("daemon")
-        .env("XDG_RUNTIME_DIR", &directory)
         .kill_on_drop(true)
         .spawn()
         .expect("shpool's daemon");
-    let socket = directory.join("shpool/shpool.socket");
     for _ in 0..200 {
         if socket.exists() {
             return daemon;
@@ -319,13 +321,14 @@ async fn shpool(user: &str, runtime: &Path) -> tokio::process::Child {
 // Without its daemon, a user's sessions are refused with the unit to start. With it: a shell
 // answers; a killed client leaves its session detached; a second client lands in it with its
 // state; a third, while the second is attached, gets a new session; the listing shows both with
-// their states; a resize reaches the remote terminal; the shell's exit is the client's status,
+// their states; the session's XDG_RUNTIME_DIR is the test's own, not shpool's directory; a
+// resize reaches the remote terminal; the shell's exit is the client's status,
 // and the terminal leaves raw mode.
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_outlive_their_clients() {
     let user = own_user();
-    let runtime = tempfile::tempdir().expect("a directory");
-    let host = Host::serve(&user, runtime.path()).await;
+    let sockets = tempfile::tempdir().expect("a directory");
+    let host = Host::serve(&user, sockets.path()).await;
     let lister = host.client(2).await;
 
     let refused = lister.list(&user).await.expect_err("no daemon");
@@ -333,7 +336,7 @@ async fn sessions_outlive_their_clients() {
         matches!(&refused, Error::Refused { reason } if reason.contains(&format!("systemctl start shpool@{user}.socket"))),
         "{refused}"
     );
-    let _daemon = shpool(&user, runtime.path()).await;
+    let _daemon = shpool(&user, sockets.path()).await;
     sessions(&lister, &user, &[]).await;
 
     let mut first = Terminal::open(host.client(2).await, &user);
@@ -341,6 +344,9 @@ async fn sessions_outlive_their_clients() {
         .type_line("MARK=alpha; echo session-$SHPOOL_SESSION_NAME $((6 * 7))")
         .await;
     first.expect("session-1 42").await;
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    first.type_line("echo runtime-[$XDG_RUNTIME_DIR]").await;
+    first.expect(&format!("runtime-[{runtime}]")).await;
     sessions(&lister, &user, &[("1", true)]).await;
     first.kill().await;
     sessions(&lister, &user, &[("1", false)]).await;

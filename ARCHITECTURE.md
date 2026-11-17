@@ -294,8 +294,9 @@ pub struct Record<T> {
 - `belmont exec <host> -- <command>` runs the argument vector on the host, with its input and
   output piped and its exit status returned. It ends with its connection.
 - `belmont exec <host>` opens the user's login shell in a terminal as a session. A session
-  outlives its connection: `belmont exec <host>` attaches to the first detached session when
-  there is one and starts a new one otherwise. `belmont exec` alone lists each host's sessions.
+  outlives its connection: `belmont exec <host>` attaches to the most recently detached session
+  when there is one and starts a new one otherwise. `belmont exec` alone lists each host's
+  sessions.
 - The wire is typed streams over one iroh connection: a request that starts a command or attaches
   a session, input and terminal sizes one way, output and the exit status the other. Exec answers
   the operator's endpoints only; there is no second authentication.
