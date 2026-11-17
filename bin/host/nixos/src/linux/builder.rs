@@ -5,7 +5,9 @@
 //! this builder, and for each host it prints, unless `protocol::built`, builds the system rooted
 //! at an out-link in the state directory, adds its closure to the blob store, and appends a
 //! `Deploy`. A failed build appends a `Deploy` holding the error, and the pass fails, so it runs
-//! again after a backoff; a `Deploy` equal to the host's newest is appended once.
+//! again after a backoff; a `Deploy` equal to the host's newest is appended once. Any other
+//! failure, of the daemon's connection, the blob store or the log, fails the pass and appends
+//! nothing.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -33,7 +35,7 @@ const EVALUATE: Duration = Duration::from_mins(30);
 /// The longest the deploy fold takes to hold a `Deploy` this builder appended.
 const FOLDED: Duration = Duration::from_mins(1);
 
-/// The longest one system takes to build and add to the blob store.
+/// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
 
 /// A builder: its host and platform, the cluster it builds, its directory, the blob store its
@@ -193,10 +195,18 @@ impl Builder {
             if protocol::built(deploys, host, declaration, out_path) {
                 continue;
             }
-            let built = self.build(&evaluation, daemon).await;
-            let result = match &built {
-                Ok((system, tag)) => Ok((system.clone(), Closure::from(tag.hash()))),
-                Err(error) => Err(format!("{error:#}")),
+            let result = match self.build(&evaluation, daemon).await? {
+                Ok(system) => {
+                    let tag = self.store.add(system.store_path(), daemon).await?;
+                    let closure = Closure::from(tag.hash());
+                    self.tags.insert(host, tag);
+                    Ok((system, closure))
+                }
+                Err(error) => {
+                    warn!(%host, %error, "building");
+                    failed = Some(anyhow::anyhow!(error.clone()));
+                    Err(error)
+                }
             };
             let deploy = Deploy {
                 host,
@@ -215,38 +225,33 @@ impl Builder {
                 self.appended = Some((host, offset));
                 info!(%host, %offset, result = ?deploy.result, "deployed");
             }
-            match built {
-                Ok((_, tag)) => {
-                    self.tags.insert(host, tag);
-                }
-                Err(error) => {
-                    warn!(%host, error = format!("{error:#}"), "building");
-                    failed = Some(error);
-                }
-            }
         }
         failed.map_or(Ok(()), Err)
     }
 
-    /// Builds the system of `evaluation`, rooted at its host's out-link, and adds its closure to
-    /// the blob store, held by the tag it returns.
+    /// Builds the system of `evaluation`, rooted at its host's out-link. Returns the build's own
+    /// failure inside `Ok`: the daemon refusing the build, or the build outlasting [`BUILD`],
+    /// which a `Deploy` records.
+    ///
+    /// # Errors
+    ///
+    /// Any other failure, such as the daemon's connection breaking, which fails the pass.
     async fn build(
         &self,
         evaluation: &Evaluation,
         daemon: &mut Daemon,
-    ) -> Result<(System, TempTag)> {
-        let built = async {
-            let out_link = self.dir.join("systems").join(evaluation.host.to_string());
-            let system = evaluation.derivation.build(daemon, &out_link).await?;
-            let tag = self.store.add(system.store_path(), daemon).await?;
-            Ok::<_, anyhow::Error>((system, tag))
-        };
-        tokio::time::timeout(BUILD, built).await.with_context(|| {
-            format!(
+    ) -> Result<Result<System, String>> {
+        let out_link = self.dir.join("systems").join(evaluation.host.to_string());
+        let built = evaluation.derivation.build(daemon, &out_link);
+        match tokio::time::timeout(BUILD, built).await {
+            Ok(Ok(system)) => Ok(Ok(system)),
+            Ok(Err(refused @ nix::Error::Refused { .. })) => Ok(Err(refused.to_string())),
+            Ok(Err(error)) => Err(error.into()),
+            Err(_) => Ok(Err(format!(
                 "building {} outlasted {BUILD:?}",
                 evaluation.derivation.out_path()
-            )
-        })?
+            ))),
+        }
     }
 }
 

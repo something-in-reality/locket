@@ -386,6 +386,7 @@ fn home(cluster: &mut Cluster) -> Result<()> {
 
 /// Checkpoint 11: the `status` app of the belmont under test, declared on `a`, answers
 /// `status.localhost` on `a` with both hosts, and on `b` through `a`; an unknown name is a 404.
+/// `a` switches itself, which restarts its builder mid-pass, and the log holds no failed `Deploy`.
 fn apps(cluster: &mut Cluster) -> Result<()> {
     let before = cluster.overview()?;
     let lock = fs_err::read_to_string(cluster.infra().join("cluster.lock"))?;
@@ -419,6 +420,15 @@ fn apps(cluster: &mut Cluster) -> Result<()> {
             "expected the status page on {guest} to name both hosts, found {page}"
         );
     }
+    let deploys = cluster.belmont(&["read", "deploy"])?.success()?;
+    let failed: Vec<&str> = deploys
+        .lines()
+        .filter(|line| line.contains(" failed: "))
+        .collect();
+    ensure!(
+        failed.is_empty(),
+        "expected a's switch of itself to leave no failed `Deploy`, found {failed:?}"
+    );
     let unknown = cluster.exec(
         "root@b",
         &[
