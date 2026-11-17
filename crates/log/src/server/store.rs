@@ -28,6 +28,10 @@ const ID: &[u8] = b"id";
 /// The prefix of a topic's keyspace name.
 const TOPIC: &str = "topic.";
 
+/// The longest topic, in bytes: fjall names a keyspace in at most 255 bytes, and a topic's
+/// keyspace name is [`TOPIC`] and the topic.
+pub(crate) const MAX_TOPIC: usize = 255 - TOPIC.len();
+
 /// How many appends wait for the writer thread.
 const QUEUE: usize = 1024;
 

@@ -7,15 +7,21 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-gix-hash.workspace = true
 identity.workspace = true
+# `Record`, `Offset`, `Payload` and `Access`: the log's vocabulary.
 log.workspace = true
+# `StorePath`, `System` and `FlakeRef`, which records carry.
 nix.workspace = true
-# The closure a Deploy names.
+# `Closure`, which records name.
 object.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
-# The hash a closure is, built for the known answer.
+# The hash a closure is, built for the known answers.
 iroh-blobs.workspace = true
+# The replayed log and a topology, read from TOML.
+toml.workspace = true
+# A recorded time in the replayed log.
+jiff.workspace = true

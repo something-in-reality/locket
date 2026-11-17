@@ -1,6 +1,6 @@
-//! The crate's error: the blob store failing, a holder failing to serve a closure, a closure
-//! departing from its layout, nix's daemon refusing a path, an empty list of holders to fetch a
-//! closure from, and a disk without room for a closure.
+//! The crate's error: the blob store failing, a provider failing to serve or report a closure, a
+//! closure departing from its layout, nix's daemon refusing a path, a list of providers without
+//! one to dial, and a disk without room for a closure.
 
 use identity::EndpointId;
 use iroh::endpoint::ConnectError;
@@ -18,23 +18,33 @@ pub enum Error {
     /// The blob store failed.
     #[error(transparent)]
     Store(#[from] iroh_blobs::api::Error),
-    /// A holder of closures was unreachable.
+    /// A provider of closures was unreachable.
     #[error("connecting to {provider}")]
     Connect {
-        /// The holder.
+        /// The provider.
         provider: EndpointId,
         /// What the connection refused.
         source: ConnectError,
     },
-    /// A holder failed to serve a closure's blobs.
+    /// A provider failed to serve a closure's blobs.
     #[error("expected {provider} to serve closure {closure}")]
     Fetch {
         /// The closure.
         closure: Closure,
-        /// The holder.
+        /// The provider.
         provider: EndpointId,
         /// What the transfer refused.
         source: GetError,
+    },
+    /// A peer's observation of a closure's blob failed before the peer held it whole.
+    #[error("observing closure {closure} on {provider}")]
+    Observe {
+        /// The closure.
+        closure: Closure,
+        /// The peer.
+        provider: EndpointId,
+        /// What the observation refused.
+        source: std::io::Error,
     },
     /// A closure's metadata fails to decode.
     #[error("reading the metadata of closure {closure}")]
@@ -55,9 +65,9 @@ pub enum Error {
     /// nix refused.
     #[error(transparent)]
     Nix(#[from] nix::Error),
-    /// A closure the store lacks has an empty list of holders to fetch it from.
-    #[cfg(feature = "server")]
-    #[error("expected a holder to fetch closure {closure} from, found none")]
+    /// A closure the caller lacks has no provider to dial: the list is empty or names only the
+    /// caller's own endpoint.
+    #[error("expected a provider of closure {closure} besides this endpoint, found none")]
     NoProvider {
         /// The closure.
         closure: Closure,
@@ -89,6 +99,12 @@ pub enum Error {
 
 impl From<iroh_blobs::api::RequestError> for Error {
     fn from(error: iroh_blobs::api::RequestError) -> Self {
+        Error::Store(error.into())
+    }
+}
+
+impl From<iroh_blobs::api::ExportBaoError> for Error {
+    fn from(error: iroh_blobs::api::ExportBaoError) -> Self {
         Error::Store(error.into())
     }
 }

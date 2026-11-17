@@ -22,7 +22,8 @@
 //!
 //! let log = cluster.child(&"dev-1".parse()?).id();
 //! let names = Names { cluster: "dev".parse()?, host };
-//! let credential = Credential::new(&root, names, Bootstrap { log, object: vec![] });
+//! let bootstrap = Bootstrap { log, object: vec![], operators: vec![] };
+//! let credential = Credential::new(&root, names, bootstrap);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
 //! ```

@@ -34,12 +34,14 @@ let
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; the fixtures under each crate's tests/ must
-          # survive it, since the tests read them.
+          # survive it, since the tests read them, and so must the schema provision's build script
+          # generates its Cloudflare client from.
           filter =
             path: type:
             (lib.hasInfix "/crates/nix/tests/" path)
             || (lib.hasInfix "/crates/build/tests/" path)
             || (lib.hasInfix "/crates/lock/tests/" path)
+            || (lib.hasInfix "/crates/provision/cloudflare/" path)
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;

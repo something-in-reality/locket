@@ -11,9 +11,6 @@
 mod admission;
 mod blobs;
 mod builder;
-mod fold;
-#[cfg(test)]
-mod replay;
 
 use std::env;
 use std::path::PathBuf;

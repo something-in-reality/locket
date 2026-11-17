@@ -10,7 +10,7 @@ use identity::EndpointId;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use irpc::WithChannels;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
 use crate::access::Access;
@@ -18,16 +18,18 @@ use crate::client::Log;
 use crate::error::Result;
 use crate::offset::Offset;
 use crate::protocol::{Answer, Item, Message, Open, Protocol, Subscribe};
-use store::{READ, Store};
+use store::{MAX_TOPIC, READ, Store};
 
 /// How many requests wait for the service from a client in process.
 const QUEUE: usize = 64;
 
 /// The log's service: the access table it enforces, and the store it serves.
 ///
-/// Every endpoint its host admits reads every topic. The author of every record is the endpoint
-/// of the connection its writer opened on, and its time is the log's clock, which holds or
-/// advances from each offset to the next. The service holds every record.
+/// Every endpoint its host admits reads every topic, and a topic nobody has written reads as
+/// empty. A writer opens when the access table names its endpoint as the topic's writer, and stays
+/// authorized until it closes, across a replacement of the table. The author of every record is
+/// the endpoint of the connection its writer opened on, and its time is the log's clock, which
+/// holds or advances from each offset to the next. The service holds every record.
 ///
 /// # Examples
 ///
@@ -49,7 +51,7 @@ const QUEUE: usize = 64;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Server {
-    access: Arc<Access>,
+    access: Arc<watch::Sender<Access>>,
     store: Store,
 }
 
@@ -63,9 +65,15 @@ impl Server {
     /// departs from the layout it writes.
     pub fn open(dir: impl AsRef<Path>, access: Access) -> Result<Server> {
         Ok(Server {
-            access: Arc::new(access),
+            access: Arc::new(watch::Sender::new(access)),
             store: Store::open(dir.as_ref())?,
         })
+    }
+
+    /// Replaces the access table. Each writer opened after the call is authorized under `access`;
+    /// a writer already open keeps its authorization until it closes.
+    pub fn set_access(&self, access: Access) {
+        self.access.send_replace(access);
     }
 
     /// Completes once the store stops writing: a commit failed, and fjall refuses every write
@@ -112,8 +120,11 @@ impl Server {
             mut rx,
             ..
         } = open;
-        if !self.access.writes(author, &topic) {
-            let reason = format!("expected a writer of `{topic}`, found {author}");
+        let refusal = refusal(&topic).or_else(|| {
+            let writes = self.access.borrow().writes(author, &topic);
+            (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
+        });
+        if let Some(reason) = refusal {
             tx.send(Answer::Refused(reason)).await.ok();
             return;
         }
@@ -150,8 +161,7 @@ impl Server {
             tx,
             ..
         } = subscribe;
-        if !self.access.contains(&topic) {
-            let reason = format!("expected a topic of the log's, found `{topic}`");
+        if let Some(reason) = refusal(&topic) {
             tx.send(Item::Refused(reason)).await.ok();
             return;
         }
@@ -204,6 +214,13 @@ impl Server {
             }
         }
     }
+}
+
+/// Returns why the log refuses `topic` as a name, when it does: a topic is 1 to [`MAX_TOPIC`]
+/// bytes.
+fn refusal(topic: &str) -> Option<String> {
+    (topic.is_empty() || topic.len() > MAX_TOPIC)
+        .then(|| format!("expected a topic of 1 to {MAX_TOPIC} bytes, found `{topic}`"))
 }
 
 impl ProtocolHandler for Server {
