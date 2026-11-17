@@ -53,10 +53,12 @@ in
       before = [ "boot-complete.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # nix for the store and evaluation, systemd for the switch's transient unit, and the
-      # tunnel's connector on the provisioner's host.
+      # nix for the store and evaluation, git for the git inputs nix fetches as it evaluates,
+      # systemd for the switch's transient unit, and the tunnel's connector on the provisioner's
+      # host.
       path = [
         config.nix.package
+        pkgs.git
         config.systemd.package
       ]
       ++ lib.optional (roles ? provisioner) pkgs.cloudflared;
