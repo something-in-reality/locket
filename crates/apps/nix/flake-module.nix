@@ -21,7 +21,7 @@
       args = {
         inherit src;
         pname = "belmont-apps";
-        version = "0.41.0";
+        version = (lib.importTOML (root + "/apps/Cargo.toml")).workspace.package.version;
         cargoLock = root + "/apps/Cargo.lock";
         cargoToml = root + "/apps/Cargo.toml";
         postUnpack = ''
