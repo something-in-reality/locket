@@ -44,6 +44,7 @@
           toolchainModule
           ./bin/host/nixos/nix/flake-module.nix
           ./crates/build/nix/flake-module.nix
+          ./crates/exec/nix/flake-module.nix
           ./crates/nix/nix/flake-module.nix
         ];
 

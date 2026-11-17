@@ -1,0 +1,51 @@
+[package]
+name = "exec"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The exec service on Linux: commands through a login shell, sessions through each user's shpool.
+server = ["dep:pty-process", "dep:serde_json", "dep:shpool-protocol", "dep:which"]
+
+[dependencies]
+# A terminal's input, read on a thread, as the reader a command's stdin is.
+bytes.workspace = true
+futures-util.workspace = true
+iroh.workspace = true
+irpc.workspace = true
+irpc-iroh.workspace = true
+# The client's raw mode and window size; the server's hangup of a command's process group.
+rustix = { workspace = true, features = ["termios", "process"] }
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "signal", "sync", "fs", "rt"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# A pseudo-terminal on tokio, its child a session leader with the terminal as controlling tty.
+pty-process = { version = "0.5.4", features = ["async"], optional = true }
+# The sessions `shpool list --json` prints.
+serde_json = { workspace = true, optional = true }
+shpool-protocol = { version = "0.4.4", optional = true }
+# `shpool` and `runuser` resolved on the server's PATH, the absolute programs a cleared
+# environment runs.
+which = { version = "8", optional = true }
+
+[dev-dependencies]
+hex.workspace = true
+# The golden bytes of the wire format, as irpc encodes it.
+postcard = { workspace = true, features = ["alloc"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The integration test serves exec in process, and drives each session client through a
+# pseudo-terminal of its own.
+exec = { path = ".", features = ["server"] }
+pty-process = { version = "0.5.4", features = ["async"] }
+rustix = { workspace = true, features = ["termios", "process"] }
+tempfile.workspace = true
+which = "8"
