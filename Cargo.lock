@@ -2078,7 +2078,6 @@ dependencies = [
  "faster-hex",
  "gix-error",
  "gix-features",
- "serde",
  "sha1dc",
 ]
 
@@ -4914,14 +4913,16 @@ dependencies = [
 name = "protocol"
 version = "0.35.0"
 dependencies = [
- "gix-hash",
  "hex",
  "identity",
  "iroh-blobs",
+ "jiff",
  "log 0.35.0",
  "nix 0.35.0",
  "object",
  "serde",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]

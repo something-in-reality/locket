@@ -1,0 +1,377 @@
+# A recorded log of the fixture cluster and the decisions it replays to.
+#
+# The first declaration names server (the log, the provisioner, the object host and the builder),
+# dev-1, dev-2 and dev-3. Every host deploys and switches; the first provision fails, the second
+# succeeds. The second declaration removes dev-2 and makes dev-1 a builder of its own system.
+# dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. A late
+# pass over the first declaration deploys a stale system for dev-3, which changes nothing. dev-2,
+# removed, still reports; nothing reads it. The provision of the second declaration fails.
+
+[[declaration]]
+offset = 0
+time = "2026-11-01T09:00:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+source = "/nix/store/00000000000000000000000000000000-source"
+closure = "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+belmont = "github:012-dev/belmont/1111111111111111111111111111111111111111"
+
+[declaration.topology]
+operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
+roles = { log = "server", provisioner = "server", object = ["server"], builder = ["server"] }
+apps.status = { hosts = ["server"], domain = "status.example.dev" }
+
+[declaration.topology.hosts]
+server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+dev-2 = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[[deploy]]
+offset = 1
+time = "2026-11-01T09:10:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+declaration = 0
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+closure = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+
+[[deploy]]
+offset = 2
+time = "2026-11-01T09:10:01Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 0
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+closure = "0101010101010101010101010101010101010101010101010101010101010101"
+
+[[deploy]]
+offset = 3
+time = "2026-11-01T09:10:02Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 0
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+closure = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
+[[deploy]]
+offset = 4
+time = "2026-11-01T09:10:03Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+declaration = 0
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+closure = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+
+[[provision]]
+offset = 5
+time = "2026-11-01T09:11:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 0
+error = "zone not found"
+
+[[status]]
+offset = 6
+time = "2026-11-01T09:14:00Z"
+author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+
+[[status]]
+offset = 7
+time = "2026-11-01T09:15:00Z"
+author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[status]]
+offset = 8
+time = "2026-11-01T09:16:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+
+[[status]]
+offset = 9
+time = "2026-11-01T09:17:00Z"
+author = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+
+[[provision]]
+offset = 10
+time = "2026-11-01T09:20:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 0
+
+[[declaration]]
+offset = 11
+time = "2026-11-02T10:00:00Z"
+author = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+source = "/nix/store/99999999999999999999999999999999-source"
+closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+belmont = "github:012-dev/belmont/2222222222222222222222222222222222222222"
+
+[declaration.topology]
+operators = ["d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"]
+roles = { log = "server", provisioner = "server", object = ["server"], builder = ["server", "dev-1"] }
+apps.status = { hosts = ["server", "dev-3"], domain = "status.example.dev" }
+
+[declaration.topology.hosts]
+server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+dev-1 = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+
+[[deploy]]
+offset = 12
+time = "2026-11-02T10:10:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 11
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+closure = "0202020202020202020202020202020202020202020202020202020202020202"
+
+# dev-1 builds its own system, and the build fails.
+[[deploy]]
+offset = 13
+time = "2026-11-02T10:12:00Z"
+author = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+declaration = 11
+error = "builder for nixos-system-dev-1-26.11 failed with exit code 1"
+
+[[status]]
+offset = 14
+time = "2026-11-02T10:15:00Z"
+author = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "activation failed"
+
+[[deploy]]
+offset = 15
+time = "2026-11-02T10:16:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 11
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+
+# A late pass over the first declaration.
+[[deploy]]
+offset = 16
+time = "2026-11-02T10:17:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 0
+system = "/nix/store/55555555555555555555555555555555-nixos-system-dev-3-26.11"
+closure = "0505050505050505050505050505050505050505050505050505050505050505"
+
+[[provision]]
+offset = 17
+time = "2026-11-02T10:20:00Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 11
+error = "rate limited"
+
+[[status]]
+offset = 18
+time = "2026-11-02T10:30:00Z"
+author = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+
+# The provisioner: the newest provision names the second declaration, and failed.
+[decisions]
+provisioned = false
+
+# Converge: dev-3 stays on its first system, whose successor failed to switch; server switches to
+# its second; dev-1 stays on its first system, since its newest build failed, and a dev-1 booted
+# from its image switches to that system.
+[[decisions.switch]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+
+[[decisions.switch]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+running = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+
+[[decisions.switch]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+running = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+
+[[decisions.switch]]
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+running = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+
+[[decisions.switch]]
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+running = "/nix/store/ffffffffffffffffffffffffffffffff-nixos-system-dev-1-26.11"
+system = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+closure = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+
+# Converge: which statuses the log is missing. A failed switch the log holds is held whatever its
+# error.
+[[decisions.missing]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+missing = false
+
+[[decisions.missing]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+error = "the new process did not confirm"
+missing = false
+
+[[decisions.missing]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+system = "/nix/store/33333333333333333333333333333333-nixos-system-dev-3-26.11"
+error = "activation failed"
+missing = true
+
+[[decisions.missing]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+missing = true
+
+[[decisions.missing]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+missing = false
+
+# The builder: a host's system for the second declaration is built when its Deploy for it
+# succeeded with that path. The stale Deploy, dev-1's failed build, and a Deploy for the first
+# declaration build nothing.
+[[decisions.built]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 11
+out-path = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+built = true
+
+[[decisions.built]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 11
+out-path = "/nix/store/55555555555555555555555555555555-nixos-system-dev-3-26.11"
+built = false
+
+[[decisions.built]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 0
+out-path = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+built = false
+
+[[decisions.built]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 11
+out-path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+built = true
+
+[[decisions.built]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+declaration = 11
+out-path = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
+built = false
+
+[[decisions.built]]
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+declaration = 11
+out-path = "/nix/store/dddddddddddddddddddddddddddddddd-nixos-system-dev-1-26.11"
+built = false
+
+# The keep sets. server, the object host, keeps the second declaration's closure and, for each
+# host the second declaration names, its newest successful deploy's closure and the closure of
+# the system it runs: server's second and first, dev-1's first, dev-3's second and first. The
+# first declaration, removed dev-2's closure and the stale closure are kept by none. dev-1, a
+# builder, keeps the same for dev-1, whose newest Deploy it authored. dev-3 holds nothing.
+[[decisions.keep]]
+holder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+closures = [
+  "0101010101010101010101010101010101010101010101010101010101010101",
+  "0202020202020202020202020202020202020202020202020202020202020202",
+  "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+  "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+  "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+  "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+]
+
+[[decisions.keep]]
+holder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+closures = ["0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"]
+
+[[decisions.keep]]
+holder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+closures = []
+
+# The overview, by the offsets of each host's newest Deploy and Status. dev-2 is gone.
+[[decisions.overview]]
+host = "dev-1"
+declared = 13
+running = 9
+
+[[decisions.overview]]
+host = "dev-3"
+declared = 12
+running = 14
+
+[[decisions.overview]]
+host = "server"
+declared = 15
+running = 8
+
+# What the second declaration's topology decides: dev-2 is neither admitted nor a writer.
+[decisions.topology]
+admitted = [
+  "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7",
+  "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
+  "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+  "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb",
+]
+holders = [
+  "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596",
+  "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98",
+]
+
+[[decisions.topology.writes]]
+endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+topic = "declaration"
+writes = true
+
+[[decisions.topology.writes]]
+endpoint = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+topic = "deploy"
+writes = true
+
+[[decisions.topology.writes]]
+endpoint = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+topic = "deploy"
+writes = false
+
+[[decisions.topology.writes]]
+endpoint = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+topic = "status"
+writes = true
+
+[[decisions.topology.writes]]
+endpoint = "0e8eebffd90a9ee9ebf78cd93be7b3ddefb372be0a918f416636dde9e5ff165c"
+topic = "status"
+writes = false
+
+[[decisions.topology.writes]]
+endpoint = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+topic = "provision"
+writes = true
+
+[[decisions.topology.writes]]
+endpoint = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+topic = "provision"
+writes = false
+
+[[decisions.topology.writes]]
+endpoint = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+topic = "app/status/checks"
+writes = true
+
+[[decisions.topology.writes]]
+endpoint = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+topic = "app/status/checks"
+writes = false
+
+[[decisions.topology.writes]]
+endpoint = "d252a4666ac7d8850a67a5c03e803fc0686e0feafdc3456fbc6633c39f117ee7"
+topic = "deploy"
+writes = false
