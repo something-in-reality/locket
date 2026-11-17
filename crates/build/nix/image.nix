@@ -53,6 +53,28 @@ in
 {
   imports = [ "${modulesPath}/image/repart.nix" ];
 
+  # systemd-repart's CopyFiles= follows a source that is a symlink, so a store path that is a
+  # symlink would land as a copy of its target and fail its registered NAR hash. Each such path's
+  # CopyFiles= becomes a MakeSymlinks= of the same link.
+  system.build.image = lib.mkForce (
+    config.image.repart.image.overrideAttrs (previous: {
+      postPatch = (previous.postPatch or "") + ''
+        for definition in $amendedRepartDefinitionsDir/*.conf; do
+          while IFS= read -r line; do
+            source=''${line#CopyFiles=}
+            source=''${source%%:*}
+            if [[ $line == CopyFiles=/nix/store/* && -L $source ]]; then
+              echo "MakeSymlinks=$source:$(readlink "$source")"
+            else
+              echo "$line"
+            fi
+          done < "$definition" > "$definition.new"
+          mv "$definition.new" "$definition"
+        done
+      '';
+    })
+  );
+
   image.repart = {
     enable = true;
     name = "disk";
