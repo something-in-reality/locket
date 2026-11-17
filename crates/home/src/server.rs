@@ -74,7 +74,8 @@ pub struct ProtectCallbackHandler {
 impl ProtectCallbackHandler {
     /// Returns the handler, for [`Server::builder`], and the callback, for the blob store's
     /// collector. The callback protects every version a docs entry names and every content a
-    /// version names. A collection is skipped until the [`Server`] runs, and after it ends.
+    /// version names. A collection waits for the [`Server`] to run, and is skipped once it is
+    /// dropped.
     #[must_use]
     pub fn new() -> (ProtectCallbackHandler, ProtectCb) {
         let (docs, entries) = iroh_docs::engine::ProtectCallbackHandler::new();

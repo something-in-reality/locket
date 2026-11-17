@@ -206,6 +206,18 @@ fn path(key: &[u8]) -> Option<PathBuf> {
         .map(|bytes| PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
+/// Returns the path a change at `path` touches: an ignore file's directory, whose inclusion it
+/// decides, and `path` itself otherwise.
+fn touched(path: &Path) -> PathBuf {
+    let ignore = path
+        .file_name()
+        .is_some_and(|name| name == IGNORE || name == ".gitignore");
+    match path.parent() {
+        Some(directory) if ignore => directory.to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
 /// Returns the temporary path a file is written to before it is renamed to `path`.
 fn temporary(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -270,7 +282,7 @@ impl Home {
                 }
                 for path in &event.paths {
                     if let Ok(relative) = path.strip_prefix(&root) {
-                        local.send(Change::Local(relative.to_owned())).ok();
+                        local.send(Change::Local(touched(relative))).ok();
                     }
                 }
             }
@@ -318,11 +330,10 @@ impl Home {
     /// excluded, or that is on disk and the ignore rules exclude, stays as it is. Returns the
     /// conflict copies it wrote, as local changes.
     async fn touch(&self, changes: BTreeSet<Change>) -> Result<BTreeSet<Change>> {
-        let touched: Vec<PathBuf> = changes
+        let touched = changes
             .iter()
-            .filter_map(|change| match change {
-                Change::Local(path) => Some(path.clone()),
-                Change::Remote(_) => None,
+            .map(|change| match change {
+                Change::Local(path) | Change::Remote(path) => path.clone(),
             })
             .collect();
         let included = self.scan(touched).await?;
@@ -636,5 +647,31 @@ impl Home {
             .map(|name| full.with_file_name(name))
             .find(|candidate| std::fs::symlink_metadata(candidate).is_err())
             .unwrap_or_else(|| full.with_file_name(base))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A key is the path's bytes then a NUL byte, so that no key prefixes another, and a key
+    // without the NUL names no path.
+    #[test]
+    fn keys_end_in_nul() {
+        assert_eq!(key(Path::new("notes")), b"notes\0");
+        assert!(!key(Path::new("notes.txt")).starts_with(&key(Path::new("notes"))));
+        assert_eq!(path(b"code/a\0"), Some(PathBuf::from("code/a")));
+        assert_eq!(path(b"code/a"), None);
+    }
+
+    // A change to an ignore file touches its directory; any other change touches its path.
+    #[test]
+    fn an_ignore_file_touches_its_directory() {
+        assert_eq!(touched(Path::new(IGNORE)), PathBuf::new());
+        assert_eq!(touched(Path::new("code/.gitignore")), PathBuf::from("code"));
+        assert_eq!(
+            touched(Path::new("code/main.rs")),
+            PathBuf::from("code/main.rs")
+        );
     }
 }

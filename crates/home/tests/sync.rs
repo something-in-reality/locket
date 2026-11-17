@@ -24,8 +24,9 @@ use zeroize::Zeroizing;
 /// The interval the stores collect at.
 const COLLECT: Duration = Duration::from_millis(500);
 
-/// The period of the full pass in these tests.
-const RESCAN: Duration = Duration::from_secs(5);
+/// The period of the full pass in these tests: longer than [`PATIENCE`], so that every change
+/// arrives by the live events or the start's pass.
+const RESCAN: Duration = Duration::from_secs(60);
 
 /// The longest a change takes to reach the other host in these tests.
 const PATIENCE: Duration = Duration::from_secs(20);
