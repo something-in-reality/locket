@@ -112,16 +112,20 @@ pub fn keep(
 }
 
 /// One host's line of the overview: its newest `Deploy`, the system declared for it or that
-/// build's error, and its newest `Status`, the system it runs or that switch's error. Each record
-/// carries its time.
+/// build's error; its newest successful `Status`, the system it runs; and its failed switch to
+/// the declared system, which converge holds back from until the next `Deploy` of that system.
+/// Each record carries its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Overview<'a> {
     /// The host's id.
     pub host: Id<Host>,
     /// The host's newest `Deploy`.
     pub declared: Option<&'a Record<Deploy>>,
-    /// The host's newest `Status`.
+    /// The host's newest successful `Status`.
     pub running: Option<&'a Record<Status>>,
+    /// The host's newest `Status`, when it is a failed switch to the system of its newest
+    /// successful `Deploy` that converge holds.
+    pub failed: Option<&'a Record<Status>>,
 }
 
 /// Returns the overview of each host the newest declaration's topology names, by name.
@@ -138,10 +142,22 @@ pub fn overview<'a>(
         .into_iter()
         .flatten()
         .map(|(name, &host)| {
+            let target = deploys
+                .succeeded(host)
+                .and_then(|deploy| deploy.payload.result.as_ref().ok())
+                .map(|(system, _)| system);
+            let failed = statuses.get(host).filter(|status| {
+                status.payload.result.is_err()
+                    && target.is_some_and(|system| {
+                        status.payload.system == *system
+                            && held_failure(deploys, statuses, host, system)
+                    })
+            });
             let overview = Overview {
                 host,
                 declared: deploys.get(host),
-                running: statuses.get(host),
+                running: statuses.succeeded(host),
+                failed,
             };
             (name, overview)
         })
