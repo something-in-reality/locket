@@ -1,5 +1,5 @@
 //! A host: what `cluster.toml` declares of it (where it exists, its architecture, what it selects
-//! from the three roots), and [`Host`], what it resolves to with the ids `cluster.lock` records.
+//! from the three roots), and [`Host`], what it resolves to with what `cluster.lock` records.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -9,8 +9,9 @@ use nix::Platform;
 use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Serialize};
 
+use crate::app::App;
 use crate::error::{Error, Result};
-use crate::placement::File;
+use crate::placement::{File, SealedCopy};
 use crate::role::{Inputs, Role};
 use crate::tree::{Root, RootName};
 
@@ -92,7 +93,7 @@ fn carried<'a>(
 }
 
 /// A host of the cluster, resolved: its name and id, where it exists and what it builds for, the
-/// roles it holds with their inputs, and what its selections compose.
+/// roles it holds with their inputs, what its selections compose, its users, and the apps it runs.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,8 +105,9 @@ pub struct Host {
     pub(crate) roles: BTreeMap<Role, Inputs>,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
-    pub(crate) users: Vec<UserName>,
+    pub(crate) users: Vec<User>,
     pub(crate) files: Vec<File>,
+    pub(crate) apps: Vec<App>,
 }
 
 impl Host {
@@ -139,7 +141,7 @@ impl Host {
         &self.roles
     }
 
-    /// Returns the `.nix` fragments its selections name, repository-relative, in placement order.
+    /// Returns the `.nix` fragments its selections name, infra-relative, in placement order.
     #[must_use]
     pub fn modules(&self) -> &[String] {
         &self.modules
@@ -151,9 +153,9 @@ impl Host {
         &self.packages
     }
 
-    /// Returns the users it carries.
+    /// Returns the users it carries, in the order the host declares them.
     #[must_use]
-    pub fn users(&self) -> &[UserName] {
+    pub fn users(&self) -> &[User] {
         &self.users
     }
 
@@ -161,6 +163,32 @@ impl Host {
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
+    }
+
+    /// Returns the apps it runs, in the order of their names.
+    #[must_use]
+    pub fn apps(&self) -> &[App] {
+        &self.apps
+    }
+}
+
+/// A user a host carries, and the key of the user's home document sealed to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct User {
+    /// The user's name.
+    pub name: UserName,
+    /// The home document's key, the cluster seed's purpose key [`User::purpose`], sealed with the
+    /// purpose as both parts of its associated data.
+    pub home: SealedCopy,
+}
+
+impl User {
+    /// Returns the purpose under which the cluster seed derives the key of `user`'s home
+    /// document: `home <user>`.
+    #[must_use]
+    pub fn purpose(user: &UserName) -> String {
+        format!("home {user}")
     }
 }
 

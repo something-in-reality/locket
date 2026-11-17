@@ -1,23 +1,25 @@
-//! The data repository's tree, and the walk over it: one selection under one root becomes the
-//! modules nix imports, the packages it resolves by name, and the files it places. The walk runs
-//! once, in Rust, and nix reads its result as given.
+//! The infra directory, read as nix's store models it, and the walk over it: one selection under
+//! one root becomes the modules nix imports, the packages it resolves by name, and the files it
+//! places. The walk runs once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::ops::Index;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use ignore::WalkBuilder;
+use nix::FileSystemObject;
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr};
-use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
 use crate::host::Selected;
 use crate::intake;
 
-/// One of the data repository's three roots. A selection names a directory at the top level of
+/// One of the infra directory's three roots. A selection names a directory at the top level of
 /// one of them, and the root decides what the selection means. Each is spelled as its directory.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Display, EnumString, IntoStaticStr,
@@ -94,17 +96,17 @@ impl Tree {
 pub(crate) struct Selections(BTreeMap<Root, BTreeMap<String, Selection>>);
 
 impl Selections {
-    /// Walks each selection in `selected` below `repository` that is yet to be walked, and keeps
-    /// it.
+    /// Walks each selection in `selected` within `infra`, the infra directory, that is yet to be
+    /// walked, and keeps it.
     pub(crate) fn walk<'a>(
         &mut self,
-        repository: &Path,
+        infra: &FileSystemObject,
         selected: impl IntoIterator<Item = Selected<'a>>,
     ) -> Result<()> {
         for Selected { root, name, .. } in selected {
             let walked = self.0.entry(root).or_default();
             if !walked.contains_key(name) {
-                walked.insert(name.to_owned(), selection(repository, root, name)?);
+                walked.insert(name.to_owned(), selection(infra, root, name)?);
             }
         }
         Ok(())
@@ -128,7 +130,7 @@ impl Index<(Root, &str)> for Selections {
 /// and the files it places.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Selection {
-    /// The `.nix` fragments, repository-relative. A leaf is its directory.
+    /// The `.nix` fragments, infra-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The leaf-convention package names, under `features/` alone.
     pub(crate) packages: Vec<String>,
@@ -136,10 +138,10 @@ pub(crate) struct Selection {
     pub(crate) files: Vec<Placement>,
 }
 
-/// One placed file: its source in the repository, and where the tree places it.
+/// One placed file: its source in the infra directory, and where the tree places it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Placement {
-    /// The file's repository-relative path.
+    /// The file's infra-relative path.
     pub(crate) source: String,
     /// Where the tree places it, before a `~` is expanded onto the users that carry it.
     pub(crate) destination: Destination,
@@ -183,18 +185,19 @@ pub(crate) fn places(root: Root, tree: Tree, carried: bool) -> bool {
     root == Root::Users || carried || tree == Tree::Root
 }
 
-/// Walks `root/name` under `repository`: its modules, its packages and its placements.
-fn selection(repository: &Path, root: Root, name: &str) -> Result<Selection> {
+/// Walks `root/name` within `infra`: its modules, its packages and its placements.
+fn selection(infra: &FileSystemObject, root: Root, name: &str) -> Result<Selection> {
     let top: &'static str = root.into();
-    let dir = repository.join(top).join(name);
-    if !dir.is_dir() {
+    let dir = Path::new(top).join(name);
+    let Some(object @ FileSystemObject::Directory(_)) = within(infra, &dir) else {
         return Err(Error::declared(format!(
             "expected a directory `{name}` at the top level of {root}/, found none"
         )));
-    }
-    let files = walk(&dir)?;
+    };
+    let mut files = Vec::new();
+    walk(object, &dir, &mut files)?;
     let (mut modules, mut packages) = (Vec::new(), Vec::new());
-    for item in items(repository, &dir, name, root, &files)? {
+    for item in items(&dir, name, root, &files) {
         match item {
             Item::Module(path) => modules.push(path),
             Item::Package(name) => packages.push(name),
@@ -203,8 +206,20 @@ fn selection(repository: &Path, root: Root, name: &str) -> Result<Selection> {
     Ok(Selection {
         modules,
         packages,
-        files: placements(repository, &dir, &files)?,
+        files: placements(&dir, &files),
     })
+}
+
+/// Returns the object at `path` within `directory`.
+pub(crate) fn within<'a>(
+    directory: &'a FileSystemObject,
+    path: &Path,
+) -> Option<&'a FileSystemObject> {
+    path.iter()
+        .try_fold(directory, |object, name| match object {
+            FileSystemObject::Directory(entries) => entries.get(name),
+            FileSystemObject::Regular { .. } | FileSystemObject::Symlink { .. } => None,
+        })
 }
 
 /// One file of a selection, as the walk read it.
@@ -219,7 +234,7 @@ struct File {
 /// What the walk classifies a selection's tree to.
 #[derive(Debug)]
 enum Item {
-    /// A `.nix` fragment or a leaf directory, repository-relative.
+    /// A `.nix` fragment or a leaf directory, infra-relative.
     Module(String),
     /// A package name nix resolves against `pkgs`.
     Package(String),
@@ -237,13 +252,7 @@ const DEFAULT: &str = "default.nix";
 /// name; one holding several is a group, importing every fragment and walking every subdirectory.
 /// A leaf's subdirectories are its own implementation. `home/` and `root/` are placement wherever
 /// they sit.
-fn items(
-    repository: &Path,
-    dir: &Path,
-    name: &str,
-    root: Root,
-    files: &[File],
-) -> Result<Vec<Item>> {
+fn items(dir: &Path, name: &str, root: Root, files: &[File]) -> Vec<Item> {
     let (fragments, subdirs) = children(dir, files);
     let leaf = fragments.iter().all(|file| named(&file.path) == DEFAULT);
 
@@ -255,19 +264,19 @@ fn items(
                 found.extend(root.package(fragment.trim_end_matches(NIX)));
             }
         } else if leaf {
-            found.push(Item::Module(relative(repository, dir)?));
+            found.push(Item::Module(relative(dir)));
         } else {
-            found.push(Item::Module(relative(repository, &file.path)?));
+            found.push(Item::Module(relative(&file.path)));
         }
     }
     if leaf {
         found.extend(root.package(name));
-        return Ok(found);
+        return found;
     }
     for (subdir, below) in subdirs {
-        found.extend(items(repository, &subdir, &named(&subdir), root, below)?);
+        found.extend(items(&subdir, &named(&subdir), root, below));
     }
-    Ok(found)
+    found
 }
 
 /// Returns the `.nix` fragments `dir` holds and the subdirectories below it, each with the files it
@@ -307,7 +316,7 @@ fn named(path: &Path) -> Cow<'_, str> {
 
 /// Returns every file the selection places, in walk order: a `home/` tree at `~`, a `root/` tree
 /// at `/`, a sealed file's suffix off its destination.
-fn placements(repository: &Path, dir: &Path, files: &[File]) -> Result<Vec<Placement>> {
+fn placements(dir: &Path, files: &[File]) -> Vec<Placement> {
     files
         .iter()
         .filter_map(|file| tree_of(dir, &file.path).map(|(tree, below)| (&file.path, tree, below)))
@@ -318,14 +327,14 @@ fn placements(repository: &Path, dir: &Path, files: &[File]) -> Result<Vec<Place
             } else {
                 &below
             };
-            Ok(Placement {
-                source: relative(repository, path)?,
+            Placement {
+                source: relative(path),
                 destination: match tree {
                     Tree::Home => Destination::Home(placed.to_owned()),
                     Tree::Root => Destination::Absolute(placed.to_owned()),
                 },
                 sealed,
-            })
+            }
         })
         .collect()
 }
@@ -341,39 +350,115 @@ fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     Some((tree, components.as_path().to_string_lossy().into_owned()))
 }
 
-/// Walks `dir`: every file below it, sorted per directory. A file is kept, a `.nix` fragment read,
-/// a directory descended, and anything else refused where it sits, because nix reads fragments
-/// and placed files as regular files.
-fn walk(dir: &Path) -> Result<Vec<File>> {
-    let mut files = Vec::new();
-    for entry in WalkDir::new(dir).sort_by_file_name() {
-        let entry = entry.map_err(std::io::Error::from)?;
-        let kind = entry.file_type();
-        if kind.is_dir() {
-            continue;
+/// Appends every regular file of `object`, at `path`, to `files`, sorted per directory. A `.nix`
+/// fragment's contents are read for emptiness, and a link is refused where it sits, because nix
+/// reads fragments and placed files as regular files.
+fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result<()> {
+    match object {
+        FileSystemObject::Directory(entries) => {
+            for (name, entry) in entries {
+                walk(entry, &path.join(name), files)?;
+            }
         }
-        if !kind.is_file() {
+        FileSystemObject::Regular { contents, .. } => files.push(File {
+            path: path.to_owned(),
+            empty: path.extension().is_some_and(|extension| extension == "nix")
+                && contents.trim_ascii().is_empty(),
+        }),
+        FileSystemObject::Symlink { .. } => {
             return Err(Error::declared(format!(
-                "expected a file or a directory, found the {} `{}`",
+                "expected a file or a directory, found the symbolic link `{}`",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Returns an infra-relative path as the input writes it.
+fn relative(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// Returns the infra directory at `path` as nix's store models it, less what its ignore files
+/// exclude: `.gitignore` and `.ignore` files, with git's semantics, at every depth below `path`.
+/// Hidden files are kept, and every `.git` is left out.
+///
+/// # Errors
+///
+/// [`Error::Ignore`] when the walk or an ignore file fails, [`Error::Io`] when a file or a link
+/// fails to read, and [`Error::Declared`] when the directory holds a file of another kind than a
+/// regular file, a link or a directory.
+///
+/// # Examples
+///
+/// ```
+/// use nix::FileSystemObject;
+///
+/// let infra = tempfile::tempdir()?;
+/// std::fs::write(infra.path().join(".gitignore"), "result\n")?;
+/// std::fs::write(infra.path().join("result"), "built")?;
+/// let FileSystemObject::Directory(entries) = lock::directory(infra.path())? else {
+///     unreachable!("a directory reads as one");
+/// };
+/// assert_eq!(entries.keys().collect::<Vec<_>>(), [".gitignore"]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn directory(path: impl AsRef<Path>) -> Result<FileSystemObject> {
+    let path = path.as_ref();
+    let mut root = BTreeMap::new();
+    let walk = WalkBuilder::new(path)
+        .hidden(false)
+        .parents(false)
+        .git_global(false)
+        .git_exclude(false)
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for entry in walk {
+        let entry = entry?;
+        let Ok(relative) = entry.path().strip_prefix(path) else {
+            continue;
+        };
+        let Some(name) = relative.file_name() else {
+            continue;
+        };
+        let kind = entry.file_type().expect("a walked entry has a type");
+        let object = if kind.is_dir() {
+            FileSystemObject::Directory(BTreeMap::new())
+        } else if kind.is_symlink() {
+            FileSystemObject::Symlink {
+                target: fs_err::read_link(entry.path())?,
+            }
+        } else if kind.is_file() {
+            FileSystemObject::Regular {
+                executable: entry.metadata()?.permissions().mode() & 0o100 != 0,
+                contents: fs_err::read(entry.path())?,
+            }
+        } else {
+            return Err(Error::declared(format!(
+                "expected a file, a link or a directory, found the {} `{}`",
                 kind_of(kind),
                 entry.path().display()
             )));
-        }
-        let path = entry.into_path();
-        let empty = path.extension().is_some_and(|extension| extension == "nix")
-            && fs_err::read(&path)?.trim_ascii().is_empty();
-        files.push(File { path, empty });
+        };
+        let parent = relative.parent().unwrap_or(Path::new(""));
+        let entries = parent
+            .iter()
+            .fold(&mut root, |entries, name| match entries.get_mut(name) {
+                Some(FileSystemObject::Directory(entries)) => entries,
+                _ => unreachable!("the walk yields a directory before what it holds"),
+            });
+        entries.insert(OsString::from(name), object);
     }
-    Ok(files)
+    Ok(FileSystemObject::Directory(root))
 }
 
 /// Returns what a directory entry is, for a refusal that names it.
 fn kind_of(kind: std::fs::FileType) -> &'static str {
     use std::os::unix::fs::FileTypeExt as _;
 
-    if kind.is_symlink() {
-        "symbolic link"
-    } else if kind.is_fifo() {
+    if kind.is_fifo() {
         "named pipe"
     } else if kind.is_socket() {
         "socket"
@@ -384,21 +469,6 @@ fn kind_of(kind: std::fs::FileType) -> &'static str {
     } else {
         "special file"
     }
-}
-
-/// Returns `path` relative to the repository, as the input writes it.
-fn relative(repository: &Path, path: &Path) -> Result<String> {
-    Ok(path
-        .strip_prefix(repository)
-        .map_err(|_| {
-            Error::declared(format!(
-                "expected a path under {}, found {}",
-                repository.display(),
-                path.display()
-            ))
-        })?
-        .to_string_lossy()
-        .into_owned())
 }
 
 #[cfg(test)]
@@ -413,12 +483,17 @@ mod tests {
 
     #[test]
     fn group_imports_its_fragments_and_a_leaf_names_itself() {
-        let repository = tempfile::tempdir().expect("a directory");
-        write(repository.path(), "features/shell/tmux.nix", "{ }\n");
-        write(repository.path(), "features/shell/zsh/default.nix", "{ }\n");
-        write(repository.path(), "features/shell/eza.nix", "\n");
-        write(repository.path(), "features/shell/zsh/home/.zshrc", "z\n");
-        let shell = selection(repository.path(), Root::Features, "shell").expect("the selection");
+        let infra = tempfile::tempdir().expect("a directory");
+        write(infra.path(), "features/shell/tmux.nix", "{ }\n");
+        write(infra.path(), "features/shell/zsh/default.nix", "{ }\n");
+        write(infra.path(), "features/shell/eza.nix", "\n");
+        write(infra.path(), "features/shell/zsh/home/.zshrc", "z\n");
+        let shell = selection(
+            &directory(infra.path()).expect("the directory"),
+            Root::Features,
+            "shell",
+        )
+        .expect("the selection");
         assert_eq!(
             shell.modules,
             ["features/shell/tmux.nix", "features/shell/zsh"]
@@ -432,24 +507,21 @@ mod tests {
     // named `.secret` alone is placed as it is.
     #[test]
     fn placement_is_the_trees_position() {
-        let repository = tempfile::tempdir().expect("a directory");
-        write(repository.path(), "settings/base/root/etc/issue", "012\n");
+        let infra = tempfile::tempdir().expect("a directory");
+        write(infra.path(), "settings/base/root/etc/issue", "012\n");
+        write(infra.path(), "settings/base/git/home/.gitconfig", "[]\n");
         write(
-            repository.path(),
-            "settings/base/git/home/.gitconfig",
-            "[]\n",
-        );
-        write(
-            repository.path(),
+            infra.path(),
             "settings/base/root/var/lib/token.secret",
             "sealed\n",
         );
-        write(
-            repository.path(),
-            "settings/base/root/etc/.secret",
-            "plain\n",
-        );
-        let base = selection(repository.path(), Root::Settings, "base").expect("the selection");
+        write(infra.path(), "settings/base/root/etc/.secret", "plain\n");
+        let base = selection(
+            &directory(infra.path()).expect("the directory"),
+            Root::Settings,
+            "base",
+        )
+        .expect("the selection");
         let placed: Vec<_> = base
             .files
             .iter()
@@ -486,11 +558,16 @@ mod tests {
 
     #[test]
     fn link_anywhere_in_a_selection_is_refused() {
-        let repository = tempfile::tempdir().expect("a directory");
-        write(repository.path(), "features/dev/default.nix", "{ }\n");
-        let at = repository.path().join("features/dev/linked");
+        let infra = tempfile::tempdir().expect("a directory");
+        write(infra.path(), "features/dev/default.nix", "{ }\n");
+        let at = infra.path().join("features/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let refusal = selection(repository.path(), Root::Features, "dev").expect_err("a link");
+        let refusal = selection(
+            &directory(infra.path()).expect("the directory"),
+            Root::Features,
+            "dev",
+        )
+        .expect_err("a link");
         assert!(
             refusal.to_string().contains("found the symbolic link"),
             "{refusal}"
@@ -499,8 +576,13 @@ mod tests {
 
     #[test]
     fn absent_selection_names_its_root() {
-        let repository = tempfile::tempdir().expect("a directory");
-        let refusal = selection(repository.path(), Root::Features, "ghost").expect_err("absent");
+        let infra = tempfile::tempdir().expect("a directory");
+        let refusal = selection(
+            &directory(infra.path()).expect("the directory"),
+            Root::Features,
+            "ghost",
+        )
+        .expect_err("absent");
         assert!(
             refusal
                 .to_string()

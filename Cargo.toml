@@ -54,18 +54,8 @@ thiserror = "2"
 fs-err = "3"
 hex = "0.4"
 getrandom = "0.3"
-walkdir = "2"
-# `parallel` makes gix's handles `Send` and `Sync`: a repository opens once and its handle reaches
-# the blocking pool.
-gix = { version = "0.88", default-features = false, features = [
-  "blocking-network-client",
-  "dirwalk",
-  "parallel",
-  "sha1",
-] }
-gix-pack = { version = "0.75", default-features = false, features = ["generate"] }
-russh = { version = "0.63.3", default-features = false, features = ["ring"] }
-ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["alloc", "ed25519"] }
+# `.gitignore` semantics over a directory walk: the infra directory as `belmont lock` reads it.
+ignore = "0.4"
 base64 = "0.22"
 # The ESP's FAT filesystem, read and written in place. `chrono` off: every entry carries the DOS
 # epoch, so equal inputs write equal bytes.

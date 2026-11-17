@@ -1,26 +1,22 @@
 # The crate's fixture cluster, exercising the grammar end to end: a feature group holding a
 # fragment, an empty fragment naming a package and a leaf subtree with a home placement; a
 # settings selection carrying a root-owned sealed file; a user with a home tree and a sealed file
-# of their own; every role; and both locations, on two hosts, one carrying a user and one carrying
-# none. tests/lock.rs holds cluster.lock and secrets/ to be what authoring writes from this tree
-# under the known-answer root (BLESS=1 re-authors them).
+# of their own, on both hosts; both single roles and both list roles, with two builders of
+# different platforms; an app with a domain, from belmont's own source, and one without; a
+# provider with its token; and both locations. tests/lock.rs holds cluster.lock and secrets/ to be
+# what authoring writes from this tree under the known-answer root, with dyl's home holding the
+# directory at `infra` (BLESS=1 re-authors them).
 
 [cluster]
 nixpkgs       = "nixos-unstable"
+belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
-[repositories.infra]
-url      = "git@github.com:012-dev/infra.git"
-host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-
-[repositories.belmont]
-url      = "git@github.com:012-dev/belmont.git"
-host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-
 [roles]
-log     = ["dev-3"]
-object  = ["local-server"]
-builder = ["local-server"]
+log         = "local-server"
+provisioner = "local-server"
+object      = ["local-server", "dev-3"]
+builder     = ["local-server", "dev-3"]
 
 [nixos.hosts]
 dev-3 = {
@@ -35,4 +31,14 @@ local-server = {
   architecture = "x86_64",
   features     = ["base"],
   settings     = ["tuning"],
+  users        = ["dyl"],
 }
+
+[apps.status]
+source = "github:012-dev/belmont#status"
+hosts  = ["local-server"]
+domain = "status.example.dev"
+
+[apps.notes]
+source = "github:012-dev/notes"
+hosts  = ["dev-3", "local-server"]
