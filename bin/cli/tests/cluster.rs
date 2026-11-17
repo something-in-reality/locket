@@ -337,10 +337,10 @@ fn home(cluster: &mut Cluster) -> Result<()> {
     let edit = "printf 'edited on b\\n' >> ~/code/note";
     cluster.exec(&on_b, &["sh", "-c", edit])?.success()?;
     cluster.eventually("b's edit on a", Duration::from_mins(10), |cluster| {
-        let note = cluster.exec(&on_a, &["cat", "code/note"])?;
+        let note = cluster.exec(&on_a, &["sh", "-c", "cat ~/code/note"])?;
         Ok((note.stdout == "written on a\nedited on b\n").then_some(()))
     })?;
-    let outside = cluster.exec(&on_b, &["test", "-e", "outside"])?;
+    let outside = cluster.exec(&on_b, &["sh", "-c", "test -e ~/outside"])?;
     ensure!(
         !outside.status.success(),
         "expected ~/outside to stay on a, found it on b"
