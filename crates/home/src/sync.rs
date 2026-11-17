@@ -358,6 +358,9 @@ impl Home {
                         paths.insert(path);
                     }
                 }
+                // The echo of this host's own write, or of a read it published, changes nothing:
+                // another host's entry arrives as its own change.
+                Change::Local(under) if self.holds(&under) => {}
                 Change::Local(under) => {
                     let mut entries: BTreeMap<PathBuf, BTreeMap<AuthorId, Hash>> = included
                         .iter()
@@ -532,6 +535,14 @@ impl Home {
         last.get(path).is_some_and(|last| {
             last.entries == *entries
                 && Disk::read(&self.root.join(path)).is_ok_and(|disk| disk == last.disk)
+        })
+    }
+
+    /// Returns whether the disk at `path` holds what this host last reconciled there.
+    fn holds(&self, path: &Path) -> bool {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.get(path).is_some_and(|last| {
+            Disk::read(&self.root.join(path)).is_ok_and(|disk| disk == last.disk)
         })
     }
 

@@ -25,8 +25,9 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::sync::{Home, Versions};
 
-/// The period of the full pass and the sync with each peer that back the live events.
-const RESCAN: Duration = Duration::from_mins(10);
+/// The period of the full pass and the sync with each peer that back the live events. A pass
+/// that finds nothing changed costs about 0.2 s at 20,000 files.
+const RESCAN: Duration = Duration::from_mins(5);
 
 /// The error code a connection from outside the peers is closed with.
 const REFUSED: u32 = 1;
@@ -122,7 +123,7 @@ impl Builder {
     }
 
     /// Sets the period of the full pass and the sync with each peer that back the live events:
-    /// ten minutes unless set.
+    /// five minutes unless set.
     #[must_use]
     pub fn rescan(mut self, period: Duration) -> Builder {
         self.rescan = period;

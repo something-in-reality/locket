@@ -471,7 +471,8 @@ async fn blobs(store: &FsStore) -> usize {
 }
 
 // Imports `FILES` (20,000 by default) files of 512 to 8,191 bytes on A, then syncs them to B,
-// and reports the times and the stores' sizes. Run with `--release --ignored --nocapture`.
+// and reports the times and the stores' sizes. `RESCAN` sets the full pass's period in seconds,
+// whose cost `RUST_LOG=home=debug` reports. Run with `--release --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measures; run on demand"]
 async fn scale() {
@@ -483,9 +484,10 @@ async fn scale() {
     let files: usize = std::env::var("FILES").map_or(20_000, |n| n.parse().unwrap());
     let lookup = MemoryLookup::new();
     let (mut a, mut b) = (Side::new("a", 1), Side::new("b", 2));
+    let rescan = std::env::var("RESCAN").map_or(3600, |n| n.parse().unwrap());
     for side in [&mut a, &mut b] {
         side.collect = Duration::from_hours(1);
-        side.rescan = Duration::from_hours(1);
+        side.rescan = Duration::from_secs(rescan);
     }
     let mut bytes = 0;
     for n in 0..files {
