@@ -5,6 +5,10 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = false;
 
+  # Automatic Boot Assessment: each new entry carries a boot counter, and an entry whose boots
+  # never reach boot-complete.target is skipped for the generation before.
+  boot.loader.systemd-boot.bootCounting.enable = true;
+
   # The 1 GiB ESP holds the newest four generations, and nix's garbage collector runs daily over
   # generations older than a week, so the ESP and /nix stay bounded. The current generation is
   # always kept.

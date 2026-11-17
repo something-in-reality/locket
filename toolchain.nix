@@ -97,14 +97,13 @@ in
     }
   );
 
-  # belmont's host packages built from the package set this overlay extends: a host's system
-  # carries them from its own nixpkgs pin.
+  # belmont's host packages as this flake's own `packages` builds them for the package set's
+  # platform, so a host's system carries the binaries a builder builds from the same pin.
   config.flake.overlays.default =
     final: _:
-    let
-      workspace = workspaceFor final;
-    in
-    lib.mapAttrs (_: package: package workspace) hostPackages;
+    lib.mapAttrs (
+      name: _: inputs.self.packages.${final.stdenv.hostPlatform.system}.${name}
+    ) hostPackages;
 
   config.perSystem =
     { config, system, ... }:
