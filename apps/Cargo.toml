@@ -1,0 +1,19 @@
+# The apps: WebAssembly components built for `wasm32-wasip3`, a workspace of their own beside
+# belmont's, with their own lock file. `fixtures/` holds the components `apps`' tests serve.
+[workspace]
+resolver = "3"
+members = ["status", "fixtures/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.40.0"
+
+[workspace.dependencies]
+http = "1"
+# WASI 0.3's bindings: the `wasi:http/handler` export, and `http` conversions for its types.
+wasip3 = { version = "0.10.0", features = ["http-compat"] }
+# belmont's WIT, generated with the async runtime wasip3 uses.
+wit-bindgen = "0.63.0"
+
+[profile.release]
+opt-level = "s"

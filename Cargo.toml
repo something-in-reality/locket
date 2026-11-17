@@ -136,6 +136,28 @@ syn = "3"
 regress = "0.12"
 chrono = "0.4"
 uuid = { version = "1", features = ["serde"] }
+# The component host: Cranelift, components, and the async component model behind WASI 0.3.
+wasmtime = { version = "50.0.2", default-features = false, features = [
+  "component-model-async",
+  "cranelift",
+  "parallel-compilation",
+  "runtime",
+  "std",
+] }
+# WASI 0.3's `wasi:cli`, `wasi:clocks` and `wasi:random`, which Rust's std imports.
+wasmtime-wasi = { version = "50.0.2", default-features = false, features = ["p3"] }
+# `wasi:http@0.3`'s types and its serving loop, `handler::ProxyHandler`; the outgoing client off.
+wasmtime-wasi-http = { version = "50.0.2", default-features = false, features = [
+  "component-model-async",
+  "p3",
+] }
+# The apps' HTTP/1 listener, and requests forwarded over an iroh stream.
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+# The seeded generator a component's `wasi:random` reads, of wasmtime-wasi's `rand`.
+rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 # HTTP for a provider's API, over rustls with the provider the caller configures: ring, as iroh's.
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
