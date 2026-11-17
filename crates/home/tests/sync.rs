@@ -42,6 +42,7 @@ struct Side {
     state: TempDir,
     root: TempDir,
     collect: Duration,
+    rescan: Duration,
     excluded: BTreeSet<PathBuf>,
     running: Option<(FsStore, Router, JoinHandle<()>)>,
 }
@@ -55,6 +56,7 @@ impl Side {
             state: tempfile::tempdir().unwrap(),
             root: tempfile::tempdir().unwrap(),
             collect: COLLECT,
+            rescan: RESCAN,
             excluded: BTreeSet::new(),
             running: None,
         };
@@ -98,7 +100,7 @@ impl Side {
         };
         let homes = Server::builder(self.state.path().join("home"), handler)
             .home(config)
-            .rescan(RESCAN)
+            .rescan(self.rescan)
             .spawn(&endpoint, &store)
             .await
             .unwrap();
@@ -481,8 +483,10 @@ async fn scale() {
     let files: usize = std::env::var("FILES").map_or(20_000, |n| n.parse().unwrap());
     let lookup = MemoryLookup::new();
     let (mut a, mut b) = (Side::new("a", 1), Side::new("b", 2));
-    a.collect = Duration::from_hours(1);
-    b.collect = Duration::from_hours(1);
+    for side in [&mut a, &mut b] {
+        side.collect = Duration::from_hours(1);
+        side.rescan = Duration::from_hours(1);
+    }
     let mut bytes = 0;
     for n in 0..files {
         let mut content = vec![0; 8192];

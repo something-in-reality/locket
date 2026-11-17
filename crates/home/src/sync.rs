@@ -2,7 +2,7 @@
 //! [`Home::reconcile`], the one path every change takes.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -52,8 +52,17 @@ const VERSION_LIMIT: u64 = 64 * 1024;
 enum Change {
     /// The disk changed at or below the path.
     Local(PathBuf),
-    /// Another host wrote an entry for the path, naming the version of this hash.
-    Remote(PathBuf, Hash),
+    /// An author wrote an entry for the path, naming the version of this hash.
+    Remote(PathBuf, AuthorId, Hash),
+}
+
+/// What this host last reconciled at a path: what the disk held, the hash of the version this
+/// host held, and the hash each author's entry named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Last {
+    disk: Disk,
+    held: Hash,
+    entries: BTreeMap<AuthorId, Hash>,
 }
 
 /// The versions a host has read, by hash, over the blob store that holds them. Versions are
@@ -245,9 +254,8 @@ pub(crate) struct Home {
     pub(crate) peers: Vec<EndpointId>,
     pub(crate) excluded: BTreeSet<PathBuf>,
     pub(crate) rescan: Duration,
-    /// For each path, what the disk held when this host last read or wrote it, and the hash of
-    /// the version it held then.
-    pub(crate) last: Mutex<HashMap<PathBuf, (Disk, Hash)>>,
+    /// For each path, what this host last reconciled there.
+    pub(crate) last: Mutex<HashMap<PathBuf, Last>>,
 }
 
 impl Home {
@@ -266,7 +274,8 @@ impl Home {
                 && entry.author() != author
                 && let Some(path) = path(entry.key())
             {
-                remote.send(Change::Remote(path, entry.content_hash())).ok();
+                let change = Change::Remote(path, entry.author(), entry.content_hash());
+                remote.send(change).ok();
             }
             std::future::ready(Ok(()))
         });
@@ -336,7 +345,7 @@ impl Home {
         let touched = changes
             .iter()
             .map(|change| match change {
-                Change::Local(path) | Change::Remote(path, _) => path.clone(),
+                Change::Local(path) | Change::Remote(path, ..) => path.clone(),
             })
             .collect();
         let start = std::time::Instant::now();
@@ -344,30 +353,33 @@ impl Home {
         let mut paths = BTreeSet::new();
         for change in changes {
             match change {
-                // An acknowledgement of the version this host holds changes nothing.
-                Change::Remote(path, hash) => {
-                    if self.last(&path).is_none_or(|(_, held)| held != hash) {
+                Change::Remote(path, author, hash) => {
+                    if !self.acknowledged(&path, author, hash) {
                         paths.insert(path);
                     }
                 }
-                // The echo of this host's own write, or a read it published, changes nothing.
-                Change::Local(under)
-                    if self.last(&under).is_some_and(|(disk, _)| {
-                        Disk::read(&self.root.join(&under)).is_ok_and(|now| now == disk)
-                    }) => {}
                 Change::Local(under) => {
-                    let below = included.iter().filter(|path| path.starts_with(&under));
-                    paths.extend(below.cloned());
+                    let mut entries: BTreeMap<PathBuf, BTreeMap<AuthorId, Hash>> = included
+                        .iter()
+                        .filter(|path| path.starts_with(&under))
+                        .map(|path| (path.clone(), BTreeMap::new()))
+                        .collect();
                     let prefix = under.as_os_str().as_bytes().to_vec();
-                    let entries = self.doc.get_many(Query::key_prefix(prefix)).await?;
-                    let mut entries = std::pin::pin!(entries);
-                    while let Some(entry) = entries.try_next().await? {
+                    let listed = self.doc.get_many(Query::key_prefix(prefix)).await?;
+                    let mut listed = std::pin::pin!(listed);
+                    while let Some(entry) = listed.try_next().await? {
                         if let Some(path) = path(entry.key())
                             && path.starts_with(&under)
                         {
-                            paths.insert(path);
+                            let authors = entries.entry(path).or_default();
+                            authors.insert(entry.author(), entry.content_hash());
                         }
                     }
+                    let changed = entries
+                        .into_iter()
+                        .filter(|(path, entries)| !self.unchanged(path, entries))
+                        .map(|(path, _)| path);
+                    paths.extend(changed);
                 }
             }
         }
@@ -481,8 +493,13 @@ impl Home {
             return Ok(None);
         };
         let mine = mine.as_ref();
+        let mut entries: BTreeMap<AuthorId, Hash> = entries
+            .iter()
+            .map(|entry| (entry.author(), entry.content_hash()))
+            .collect();
         if let Some(mine) = mine.filter(|mine| mine.hash == target.hash) {
-            self.record(path, disk, mine.hash);
+            entries.insert(self.author, mine.hash);
+            self.record(path, disk, mine.hash, entries);
             return Ok(None);
         }
         let conflict = mine
@@ -494,30 +511,53 @@ impl Home {
             })
             .map(|_| self.conflict(&full));
         let mine = mine.map(|mine| &mine.version);
-        if !self
+        let Some(written) = self
             .apply(&full, mine, &target.version, conflict.as_deref())
             .await?
-        {
+        else {
             return Ok(None);
-        }
+        };
         self.doc
             .set_hash(self.author, key, target.hash, target.len)
             .await?;
-        self.record(path, Disk::read(&full)?, target.hash);
+        entries.insert(self.author, target.hash);
+        self.record(path, written, target.hash, entries);
         Ok(conflict.and_then(|conflict| Some(conflict.strip_prefix(&self.root).ok()?.to_owned())))
     }
 
-    /// Returns what the disk held at `path` when this host last read or wrote it, and the hash of
-    /// the version it held then.
-    fn last(&self, path: &Path) -> Option<(Disk, Hash)> {
+    /// Returns whether `path` holds what this host last reconciled there: the same disk state
+    /// and the same entry of every author.
+    fn unchanged(&self, path: &Path, entries: &BTreeMap<AuthorId, Hash>) -> bool {
         let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        last.get(path).cloned()
+        last.get(path).is_some_and(|last| {
+            last.entries == *entries
+                && Disk::read(&self.root.join(path)).is_ok_and(|disk| disk == last.disk)
+        })
     }
 
-    /// Records that the disk holds `disk` at `path`, and this host the version of `hash`.
-    fn record(&self, path: &Path, disk: Disk, hash: Hash) {
+    /// Returns whether `author`'s entry of `hash` at `path` names the version this host holds, and
+    /// records the entry when it does.
+    fn acknowledged(&self, path: &Path, author: AuthorId, hash: Hash) -> bool {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        last.insert(path.to_owned(), (disk, hash));
+        match last.get_mut(path) {
+            Some(last) if last.held == hash => {
+                last.entries.insert(author, hash);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Records that `path` holds `disk`, this host the version of `held`, and each author the
+    /// entry `entries` names.
+    fn record(&self, path: &Path, disk: Disk, held: Hash, entries: BTreeMap<AuthorId, Hash>) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = Last {
+            disk,
+            held,
+            entries,
+        };
+        last.insert(path.to_owned(), record);
     }
 
     /// Publishes what the disk holds at `path` as this host's next version after `mine`.
@@ -570,14 +610,14 @@ impl Home {
 
     /// Writes `version` to `full` when the disk still holds `mine`: the new file goes to a
     /// temporary path, the file the disk holds is renamed to `conflict`, then the new file
-    /// replaces it. Returns whether it wrote.
+    /// replaces it. Returns what it wrote, as the disk holds it, or `None` when the disk changed.
     async fn apply(
         &self,
         full: &Path,
         mine: Option<&Version>,
         version: &Version,
         conflict: Option<&Path>,
-    ) -> Result<bool> {
+    ) -> Result<Option<Disk>> {
         let temporary = temporary(full);
         if let Some(parent) = full.parent() {
             tokio::fs::create_dir_all(parent)
@@ -615,8 +655,12 @@ impl Home {
         if !Disk::read(full)?.holds(mine) {
             tracing::debug!(path = %full.display(), "the disk changed before the write");
             tokio::fs::remove_file(&temporary).await.ok();
-            return Ok(false);
+            return Ok(None);
         }
+        let written = match version.node {
+            Node::Removed => Disk::Absent,
+            _ => Disk::read(&temporary)?,
+        };
         if let Some(conflict) = conflict {
             tokio::fs::rename(full, conflict)
                 .await
@@ -631,7 +675,7 @@ impl Home {
                 .await
                 .map_err(Error::io(full))?,
         }
-        Ok(true)
+        Ok(Some(written))
     }
 
     /// Returns the version `entry` names, fetched from the peers when the store lacks it.
