@@ -4,8 +4,8 @@
 //! future, or both, and decides from the log's folds through `protocol`'s pure functions. The
 //! process starts its parts in this order:
 //!
-//! 1. Start: journal logging, the host input from `--config`, the credential systemd hands it, and
-//!    `$STATE_DIRECTORY`.
+//! 1. Start: journal logging at `info`, the host input from `--config`, the credential systemd
+//!    hands it, and `$STATE_DIRECTORY`.
 //! 2. Admission: the endpoint, bound under the host's key with n0's preset and mDNS, admitting
 //!    what the newest `Declaration` names, and the bootstrap's before one is read.
 //! 3. The log, on the log's host: its server on the router, its access table following the newest
@@ -145,9 +145,13 @@ async fn evaluate(declaration: &StorePath, cluster: &Name, builder: Id<Host>) ->
 
 /// Runs the host's parts until systemd stops the process or a part fails.
 async fn serve(config: &Path, apps: &Path) -> Result<()> {
-    // 1. Start.
+    // 1. Start. Events at `info` and above reach the journal, or those `RUST_LOG` names.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
+        .from_env_lossy();
     tracing_subscriber::registry()
         .with(tracing_journald::layer().context("connecting to the journal")?)
+        .with(filter)
         .init();
     let input: Input = fs_err::read_to_string(config)?
         .parse()
