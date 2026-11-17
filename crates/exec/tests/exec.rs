@@ -74,9 +74,12 @@ impl Host {
     }
 }
 
-/// Returns the test's own user, the one the server serves.
+/// Returns the test's own user, the one the server serves: its effective user's name.
 fn own_user() -> String {
-    std::env::var("USER").expect("USER names the test's user")
+    uzers::get_current_username()
+        .expect("the test's user has a passwd entry")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The output of a command run to its end.

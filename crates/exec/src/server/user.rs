@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use tokio::process::Command;
+use uzers::os::unix::UserExt as _;
 
 use crate::error::{Error, Result};
 
@@ -21,8 +22,8 @@ const PASSWD_VARIABLES: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 /// only the user's `HOME`, `USER` and `LOGNAME`.
 ///
 /// As root, the command is `runuser --user <user> -- <program>`. As another user, it is `program`
-/// itself, with those variables from the server's own environment, and only for the server's own
-/// user.
+/// itself, only for the server's own user, the passwd entry of its effective user id, with those
+/// variables from that entry, as `runuser` sets them.
 ///
 /// # Errors
 ///
@@ -41,19 +42,24 @@ pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
             .arg(program);
         return Ok(command);
     }
-    let own = std::env::var("USER").unwrap_or_default();
-    if user != own {
+    let entry = uzers::get_user_by_uid(rustix::process::geteuid().as_raw());
+    let own = entry
+        .as_ref()
+        .map(|entry| entry.name().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Some(entry) = entry.filter(|_| user == own) else {
         return Err(Error::Switch {
             user: user.to_owned(),
             own,
         });
-    }
+    };
+    let [home, name, logname] = PASSWD_VARIABLES;
     let mut command = Command::new(program);
-    command.env_clear().envs(
-        PASSWD_VARIABLES
-            .iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?))),
-    );
+    command
+        .env_clear()
+        .env(home, entry.home_dir())
+        .env(name, &own)
+        .env(logname, &own);
     Ok(command)
 }
 
