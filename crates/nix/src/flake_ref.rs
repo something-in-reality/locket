@@ -1,4 +1,4 @@
-//! [`FlakeRef`]: the text nix resolves an input from, and the prefetch that fetches one.
+//! [`FlakeRef`]: the text nix resolves an input from, and the resolution that locks one.
 
 use std::fmt;
 
@@ -7,7 +7,7 @@ use serde_with::SerializeDisplay;
 
 use crate::command::{nix, run};
 use crate::error::Result;
-use crate::prefetched::Prefetched;
+use crate::metadata::Metadata;
 use crate::tree::Tree;
 
 /// A flake reference: the text nix resolves an input from, as `github:NixOS/nixpkgs/nixos-unstable`.
@@ -18,16 +18,16 @@ use crate::tree::Tree;
 pub struct FlakeRef(String);
 
 impl FlakeRef {
-    /// Fetches the reference into the store with `nix flake prefetch`, and returns the tree and
-    /// what the reference locked to.
+    /// Resolves the reference with `nix flake metadata`, which fetches its tree into the store, and
+    /// returns the tree and the reference nix locks it to.
     ///
     /// # Errors
     ///
     /// [`Error::Io`](crate::Error::Io) and [`Error::Exit`](crate::Error::Exit) when nix fails, and
     /// [`Error::Json`](crate::Error::Json) when it answers in another shape.
-    pub async fn prefetch(&self) -> Result<Prefetched> {
+    pub async fn metadata(&self) -> Result<Metadata> {
         run(
-            nix().args(["flake", "prefetch", "--json"]).arg(&self.0),
+            nix().args(["flake", "metadata", "--json"]).arg(&self.0),
             &[],
         )
         .await?
