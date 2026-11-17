@@ -8,6 +8,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The component host and the HTTP listener.
+apps.workspace = true
 # The cloudflared token: the tunnel's credentials as base64 of JSON.
 base64.workspace = true
 # The pinned evaluator's calling half, its evaluating half for `evaluate`, and the host input.
@@ -16,6 +18,8 @@ clap.workspace = true
 # exec's service, on the router.
 exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
+# Each user's home, synced between the hosts that carry the user.
+home.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds a closure the builder adds until the keep set tags it.
@@ -33,11 +37,13 @@ secrecy.workspace = true
 serde_json.workspace = true
 # The opened secrets, each written whole before it replaces its path.
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
 tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber.workspace = true
 uzers.workspace = true
+# The home document's key, zeroed on drop.
+zeroize.workspace = true
 
 [dev-dependencies]
 jiff.workspace = true
