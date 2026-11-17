@@ -1,0 +1,10 @@
+[package]
+name = "spin"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasip3.workspace = true

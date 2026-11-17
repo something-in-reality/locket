@@ -42,9 +42,19 @@ let
             || (lib.hasInfix "/crates/build/tests/" path)
             || (lib.hasInfix "/crates/lock/tests/" path)
             || (lib.hasInfix "/crates/provision/cloudflare/" path)
+            # The WIT apps' bindings read at compile time, and the apps its tests build.
+            || (lib.hasInfix "/crates/apps/wit" path)
+            || (lib.hasInfix "/apps/" path && !(lib.hasInfix "/apps/target" path))
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
+        # The apps' workspace has its own lock; apps' tests build it with cargo, offline.
+        cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+          cargoLockList = [
+            ./Cargo.lock
+            ./apps/Cargo.lock
+          ];
+        };
       };
       args = commonArgs // {
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
@@ -114,6 +124,8 @@ in
     in
     {
       _module.args.pkgs = pkgs;
+      # crane over the workspace's toolchain, for a crate's nix building beyond the workspace.
+      _module.args.craneLib = workspace.craneLib;
 
       # The host packages built from the flake's own nixpkgs, and crane's dependency-only build,
       # which a fresh worktree on the same Cargo.lock substitutes.

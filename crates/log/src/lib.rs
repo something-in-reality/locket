@@ -9,7 +9,8 @@
 //! topic, which the log authorizes once, as it opens; [`Writer::append`] stores a payload at least
 //! once and returns its offset. [`Log::subscribe`] yields a topic's records from an offset, the
 //! history then live records, and [`Log::fold`] keeps a value of a topic current.
-//! [`Log::history`] and [`Log::follow`] read a topic named at run time, its payloads as stored.
+//! [`Log::history`] and [`Log::follow`] read a topic named at run time, its payloads as stored,
+//! and [`Log::open`] opens a writer of one, its payloads appended as given.
 //!
 //! A subscription and a fold skip a record whose payload is a newer version of its format than
 //! this build reads, so a reader keeps following a log that newer writers append to.
