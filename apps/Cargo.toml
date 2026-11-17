@@ -6,7 +6,7 @@ members = ["status", "fixtures/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.40.0"
+version = "0.41.0"
 
 [workspace.dependencies]
 http = "1"

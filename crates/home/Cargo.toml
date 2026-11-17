@@ -1,0 +1,41 @@
+[package]
+name = "home"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The error iroh-docs' API answers with, folded into the crate's own.
+anyhow.workspace = true
+futures-util.workspace = true
+# A version's persisted Format.
+identity.workspace = true
+# The walk of a home: `.gitignore` in every directory, `.belmontignore` above it.
+ignore.workspace = true
+iroh.workspace = true
+iroh-blobs.workspace = true
+iroh-docs.workspace = true
+iroh-gossip.workspace = true
+# The error iroh-blobs' status requests answer with.
+irpc.workspace = true
+notify-debouncer-full.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
+tracing.workspace = true
+# A home's keys, zeroed on drop.
+zeroize.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+# The integration tests hold each host's blob store on disk, with a short collector interval.
+iroh-blobs = { workspace = true, features = ["fs-store"] }
+# The scale test's file contents: deterministic bytes from an extendable output.
+blake3.workspace = true
+# The golden bytes of a version.
+hex.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber.workspace = true

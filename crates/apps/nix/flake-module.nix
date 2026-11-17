@@ -24,7 +24,7 @@
       args = {
         inherit src;
         pname = "belmont-apps";
-        version = "0.40.0";
+        version = "0.41.0";
         cargoLock = root + "/apps/Cargo.lock";
         cargoToml = root + "/apps/Cargo.toml";
         postUnpack = ''

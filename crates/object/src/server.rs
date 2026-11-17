@@ -1,7 +1,8 @@
 //! The blob store a host holds closures in: [`Store`], on disk or in memory, which adds a closure
 //! from nix's store, keeps the closures it is given under tags, fetches the ones it lacks,
 //! observes when a peer holds one, installs one from itself, and serves them, routed on
-//! [`ALPN`](crate::ALPN).
+//! [`ALPN`](crate::ALPN). The `iroh_blobs` store it wraps is shared with the host's other users of
+//! blobs through [`AsRef`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -23,18 +24,13 @@ use iroh_blobs::api::{Tag, TempTag};
 use iroh_blobs::get::request::get_hash_seq_and_sizes;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
-use iroh_blobs::provider::events::{
-    AbortReason, EventMask, EventSender, ProviderMessage, RequestMode,
-};
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::store::{GcConfig, ProtectCb, ProtectOutcome};
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash};
-use irpc::WithChannels;
 use nix::{Daemon, StorePath};
 use tokio::io::AsyncRead;
-use tokio::sync::mpsc;
 use tokio_util::io::ReaderStream;
 
 use crate::closure::{self, Closure, Metadata, Source};
@@ -43,17 +39,8 @@ use crate::error::{Error, Result};
 /// How often an on-disk store collects the blobs nothing holds.
 const COLLECT: Duration = Duration::from_hours(1);
 
-/// The provider events the store answers. iroh-blobs 0.103 decides every request kind by the `get`
-/// mode, so every request reaches [`answer`], which refuses a push and admits every other request.
-const EVENTS: EventMask = EventMask {
-    get: RequestMode::Intercept,
-    get_many: RequestMode::Intercept,
-    push: RequestMode::Disabled,
-    ..EventMask::DEFAULT
-};
-
-/// The provider events the store queues before a request waits for its answer.
-const QUEUE: usize = 32;
+/// The prefix of every tag [`Store::keep`] holds a closure under.
+const TAG: &str = "closure/";
 
 /// The length of the pipe a NAR crosses from the daemon into the store.
 const PIPE: usize = 64 * 1024;
@@ -71,7 +58,8 @@ const SEQUENCE: u64 = 32 << 20;
 /// protection callback holds, hourly.
 ///
 /// As a protocol handler the store serves what it holds to every endpoint the host admits and
-/// refuses every push, so blobs enter it by [`Store::add`] and [`Store::fetch`] alone. The
+/// refuses every push, iroh-blobs' default, so blobs enter it by [`Store::add`] and
+/// [`Store::fetch`] alone. The
 /// router's shutdown writes what the store holds in memory to disk and closes it.
 ///
 /// # Examples
@@ -167,12 +155,10 @@ impl Store {
         Store::new(&MemStore::new(), None)
     }
 
-    /// Returns the store over `blobs`, its protocol answered by [`answer`].
+    /// Returns the store over `blobs`.
     fn new(blobs: &iroh_blobs::api::Store, dir: Option<PathBuf>) -> Store {
-        let (events, received) = EventSender::channel(QUEUE, EVENTS);
-        tokio::spawn(answer(received));
         Store {
-            protocol: BlobsProtocol::new(blobs, Some(events)),
+            protocol: BlobsProtocol::new(blobs, None),
             dir,
         }
     }
@@ -221,8 +207,9 @@ impl Store {
             .await?)
     }
 
-    /// Holds exactly `closures` under tags, each named by its hash: tags each closure that lacks
-    /// its tag, then removes every other tag, so the collector takes what no closure holds.
+    /// Holds exactly `closures` under tags, each named `closure/<hash>`: tags each closure that
+    /// lacks its tag, then removes every other tag under that prefix, so the collector takes what
+    /// no closure holds. Tags outside the prefix stay.
     ///
     /// The tags of an on-disk store persist across a restart. A holder keeps a closure before it
     /// fetches it, so a closure it fetches is never untagged.
@@ -233,11 +220,11 @@ impl Store {
     pub async fn keep(&self, closures: &BTreeSet<Closure>) -> Result<()> {
         let wanted: BTreeMap<Tag, Closure> = closures
             .iter()
-            .map(|closure| (Tag::from(closure.to_string()), *closure))
+            .map(|closure| (Tag::from(format!("{TAG}{closure}")), *closure))
             .collect();
         let tags = self.protocol.tags();
         let mut held = BTreeSet::new();
-        let mut listed = tags.list().await?;
+        let mut listed = tags.list_prefix(TAG).await?;
         while let Some(tag) = listed.next().await {
             held.insert(tag?.name);
         }
@@ -445,21 +432,10 @@ fn union(protected: Vec<ProtectCb>) -> ProtectCb {
     })
 }
 
-/// Answers the store's provider events from `events` until the store closes: refuses each push
-/// and admits every other request.
-async fn answer(mut events: mpsc::Receiver<ProviderMessage>) {
-    while let Some(event) = events.recv().await {
-        match event {
-            ProviderMessage::PushRequestReceived(WithChannels { tx, .. }) => {
-                tx.send(Err(AbortReason::Permission)).await.ok();
-            }
-            ProviderMessage::GetRequestReceived(WithChannels { tx, .. })
-            | ProviderMessage::GetManyRequestReceived(WithChannels { tx, .. })
-            | ProviderMessage::ObserveRequestReceived(WithChannels { tx, .. }) => {
-                tx.send(Ok(())).await.ok();
-            }
-            _ => {}
-        }
+impl AsRef<iroh_blobs::api::Store> for Store {
+    /// Returns the `iroh_blobs` store this store wraps.
+    fn as_ref(&self) -> &iroh_blobs::api::Store {
+        self.protocol.store()
     }
 }
 
@@ -601,6 +577,23 @@ mod tests {
         assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &omitted_blobs).await, [false; 3]);
         assert_eq!(holds(&store, &[protected]).await, [true]);
+    }
+
+    // A keep removes the closure tags it omits and leaves a tag another user of the store set.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keep_holds_only_its_own_tags() {
+        let store = Store::memory();
+        let (kept, _, _held) = sequence(&store, [b"kept", b"kept nar"]).await;
+        let tags = store.protocol.tags();
+        tags.set("other", Hash::new(b"other")).await.expect("a tag");
+        store.keep(&BTreeSet::from([kept])).await.expect("kept");
+        store.keep(&BTreeSet::new()).await.expect("none kept");
+        let mut names = Vec::new();
+        let mut listed = tags.list().await.expect("the tags");
+        while let Some(tag) = listed.next().await {
+            names.push(tag.expect("a tag").name);
+        }
+        assert_eq!(names, [Tag::from("other")]);
     }
 
     // A push into the store is refused before a byte of it is written: the pusher's stream is
