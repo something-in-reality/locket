@@ -52,8 +52,8 @@ const VERSION_LIMIT: u64 = 64 * 1024;
 enum Change {
     /// The disk changed at or below the path.
     Local(PathBuf),
-    /// Another host wrote an entry for the path.
-    Remote(PathBuf),
+    /// Another host wrote an entry for the path, naming the version of this hash.
+    Remote(PathBuf, Hash),
 }
 
 /// The versions a host has read, by hash, over the blob store that holds them. Versions are
@@ -129,7 +129,7 @@ struct Held {
 
 /// What the disk holds at a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Disk {
+pub(crate) enum Disk {
     Regular { size: u64, mode: u32, time: u64 },
     Symlink { target: Vec<u8>, time: u64 },
     Absent,
@@ -245,6 +245,9 @@ pub(crate) struct Home {
     pub(crate) peers: Vec<EndpointId>,
     pub(crate) excluded: BTreeSet<PathBuf>,
     pub(crate) rescan: Duration,
+    /// For each path, what the disk held when this host last read or wrote it, and the hash of
+    /// the version it held then.
+    pub(crate) last: Mutex<HashMap<PathBuf, (Disk, Hash)>>,
 }
 
 impl Home {
@@ -263,7 +266,7 @@ impl Home {
                 && entry.author() != author
                 && let Some(path) = path(entry.key())
             {
-                remote.send(Change::Remote(path)).ok();
+                remote.send(Change::Remote(path, entry.content_hash())).ok();
             }
             std::future::ready(Ok(()))
         });
@@ -333,16 +336,25 @@ impl Home {
         let touched = changes
             .iter()
             .map(|change| match change {
-                Change::Local(path) | Change::Remote(path) => path.clone(),
+                Change::Local(path) | Change::Remote(path, _) => path.clone(),
             })
             .collect();
+        let start = std::time::Instant::now();
         let included = self.scan(touched).await?;
         let mut paths = BTreeSet::new();
         for change in changes {
             match change {
-                Change::Remote(path) => {
-                    paths.insert(path);
+                // An acknowledgement of the version this host holds changes nothing.
+                Change::Remote(path, hash) => {
+                    if self.last(&path).is_none_or(|(_, held)| held != hash) {
+                        paths.insert(path);
+                    }
                 }
+                // The echo of this host's own write, or a read it published, changes nothing.
+                Change::Local(under)
+                    if self.last(&under).is_some_and(|(disk, _)| {
+                        Disk::read(&self.root.join(&under)).is_ok_and(|now| now == disk)
+                    }) => {}
                 Change::Local(under) => {
                     let below = included.iter().filter(|path| path.starts_with(&under));
                     paths.extend(below.cloned());
@@ -367,7 +379,9 @@ impl Home {
                 && (included.contains(path)
                     || std::fs::symlink_metadata(self.root.join(path)).is_err())
         });
-        Ok(futures_util::stream::iter(paths)
+        let paths: Vec<PathBuf> = paths.collect();
+        let count = paths.len();
+        let conflicts = futures_util::stream::iter(paths)
             .map(|path| async move {
                 self.reconcile(&path).await.unwrap_or_else(|error| {
                     tracing::warn!(path = %path.display(), "reconciling failed: {error}");
@@ -377,7 +391,9 @@ impl Home {
             .buffer_unordered(CONCURRENCY)
             .filter_map(|conflict| std::future::ready(conflict.map(Change::Local)))
             .collect()
-            .await)
+            .await;
+        tracing::debug!(paths = count, elapsed = ?start.elapsed(), "reconciled");
+        Ok(conflicts)
     }
 
     /// Returns the regular files and symbolic links at or below one of `touched` the ignore rules
@@ -465,7 +481,8 @@ impl Home {
             return Ok(None);
         };
         let mine = mine.as_ref();
-        if mine.is_some_and(|mine| mine.hash == target.hash) {
+        if let Some(mine) = mine.filter(|mine| mine.hash == target.hash) {
+            self.record(path, disk, mine.hash);
             return Ok(None);
         }
         let conflict = mine
@@ -486,7 +503,21 @@ impl Home {
         self.doc
             .set_hash(self.author, key, target.hash, target.len)
             .await?;
+        self.record(path, Disk::read(&full)?, target.hash);
         Ok(conflict.and_then(|conflict| Some(conflict.strip_prefix(&self.root).ok()?.to_owned())))
+    }
+
+    /// Returns what the disk held at `path` when this host last read or wrote it, and the hash of
+    /// the version it held then.
+    fn last(&self, path: &Path) -> Option<(Disk, Hash)> {
+        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.get(path).cloned()
+    }
+
+    /// Records that the disk holds `disk` at `path`, and this host the version of `hash`.
+    fn record(&self, path: &Path, disk: Disk, hash: Hash) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        last.insert(path.to_owned(), (disk, hash));
     }
 
     /// Publishes what the disk holds at `path` as this host's next version after `mine`.

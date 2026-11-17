@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::try_join_all;
@@ -173,6 +173,7 @@ impl Builder {
                 peers: config.peers.into_iter().collect(),
                 excluded: config.excluded,
                 rescan: self.rescan,
+                last: Mutex::default(),
             });
         }
         Ok(Server {

@@ -149,11 +149,16 @@ async fn pair(a: &mut Side, b: &mut Side) -> MemoryLookup {
     lookup
 }
 
-/// Waits until `holds` returns true, and returns how long that took.
-async fn eventually(what: &str, mut holds: impl FnMut() -> bool) -> Duration {
+/// Waits until `holds` returns true, at most [`PATIENCE`], and returns how long that took.
+async fn eventually(what: &str, holds: impl FnMut() -> bool) -> Duration {
+    within(PATIENCE, what, holds).await
+}
+
+/// Waits until `holds` returns true, at most `patience`, and returns how long that took.
+async fn within(patience: Duration, what: &str, mut holds: impl FnMut() -> bool) -> Duration {
     let start = Instant::now();
     while !holds() {
-        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
+        assert!(start.elapsed() < patience, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     start.elapsed()
@@ -524,14 +529,15 @@ async fn scale() {
     }
     println!("sync to b: {:?}", start.elapsed());
 
-    let settle: u64 = std::env::var("SETTLE").map_or(60, |n| n.parse().unwrap());
+    // The edits right after the sync wait behind its echoes and acknowledgements, if any queue.
+    let settle: u64 = std::env::var("SETTLE").map_or(0, |n| n.parse().unwrap());
     tokio::time::sleep(Duration::from_secs(settle)).await;
     let mut latencies = Vec::new();
     for n in 0..10 {
         let content = format!("edit {n}\n");
         write(&a.path("d000/edited"), &content, 0o644);
         latencies.push(
-            eventually("an edit among the files", || {
+            within(Duration::from_secs(900), "an edit among the files", || {
                 read(&b.path("d000/edited")).as_deref() == Some(content.as_str())
             })
             .await,
@@ -543,6 +549,22 @@ async fn scale() {
         "edit a -> b with {files} files held: median {:?}, max {:?}",
         latencies[latencies.len() / 2],
         latencies[latencies.len() - 1]
+    );
+    // B restarts: its first full pass finds nothing changed, and an edit on A waits behind it.
+    b.stop().await;
+    let start = Instant::now();
+    b.start(a.id(), &lookup).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    write(&a.path("d000/edited"), "after the pass\n", 0o644);
+    within(
+        Duration::from_secs(900),
+        "an edit behind the full pass",
+        || read(&b.path("d000/edited")).as_deref() == Some("after the pass\n"),
+    )
+    .await;
+    println!(
+        "b's restart, a full pass with nothing changed, then an edit: {:?}",
+        start.elapsed()
     );
     for side in [&a, &b] {
         println!(
