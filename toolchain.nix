@@ -114,6 +114,8 @@ in
     in
     {
       _module.args.pkgs = pkgs;
+      # crane over the workspace's toolchain, for a crate's nix building beyond the workspace.
+      _module.args.craneLib = workspace.craneLib;
 
       # The host packages built from the flake's own nixpkgs, and crane's dependency-only build,
       # which a fresh worktree on the same Cargo.lock substitutes.
