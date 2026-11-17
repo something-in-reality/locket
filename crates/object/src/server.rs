@@ -517,8 +517,12 @@ mod tests {
     async fn collected(started: &mut UnboundedReceiver<()>) {
         while started.try_recv().is_ok() {}
         let two = async {
-            started.recv().await;
-            started.recv().await;
+            for _ in 0..2 {
+                started
+                    .recv()
+                    .await
+                    .expect("the collector reports each start");
+            }
         };
         tokio::time::timeout(Duration::from_secs(30), two)
             .await
