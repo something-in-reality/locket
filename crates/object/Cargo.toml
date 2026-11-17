@@ -7,8 +7,8 @@ edition.workspace = true
 workspace = true
 
 [features]
-# The blob store a host holds closures in: adding a system's closure, keeping the closures the log
-# references, fetching the ones it lacks, and serving them.
+# The blob store, on disk or in memory: adding a store path's closure, keeping the closures the log
+# references, fetching the ones it lacks, observing a peer, installing from itself, and serving.
 server = ["dep:rustix", "iroh-blobs/fs-store"]
 
 [dependencies]
@@ -33,7 +33,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
-# The integration test adds a closure to a store, serves it and fetches it.
+# The integration tests add closures to stores, serve, fetch, observe and install them.
 object = { path = ".", features = ["server"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] }

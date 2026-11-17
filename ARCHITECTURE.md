@@ -193,7 +193,7 @@ domain = "status.example.dev"
   `nix::PathInfo`, references first, then one NAR blob per path. A declaration is published as
   the closure of its store path, and a system as the closure of its toplevel. Equal closures add
   as equal hash sequences, and closures that share a path share its blob.
-- Blobs are pulled, never pushed. A record's author serves the closure the record names until an
+- Blobs are pulled, never pushed: the store refuses a push request. A record's author serves the closure the record names until an
   object host holds it: `belmont lock` returns once one does, and a builder keeps what it built.
 - A holder tags what it keeps before it fetches it, and fetches from the other holders and from
   the author of the record that names it. BLAKE3 verifies every blob as it streams.
