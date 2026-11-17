@@ -1,0 +1,16 @@
+# The end-to-end test's cluster: two x86_64 QEMU guests. `a` holds the log, the object store and
+# the only builder, and boots its own image; `b` holds no role and boots the generic image.
+
+[cluster]
+nixpkgs       = "nixos-unstable"
+belmont       = "github:012-dev/belmont"
+state-version = "26.11"
+
+[roles]
+log     = "a"
+object  = ["a"]
+builder = ["a"]
+
+[nixos.hosts]
+a = { location = "metal", architecture = "x86_64", features = ["qemu"], settings = ["console"], users = ["tester"] }
+b = { location = "metal", architecture = "x86_64", features = ["qemu"], settings = ["console"], users = ["tester"] }
