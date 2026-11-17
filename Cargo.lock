@@ -1558,6 +1558,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uzers",
  "which",
 ]
 
