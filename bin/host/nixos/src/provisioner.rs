@@ -17,7 +17,7 @@ use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use identity::{Credential, Name};
 use lock::placement::SealedCopy;
-use log::Writer;
+use log::{Log, Writer};
 use nix::Daemon;
 use protocol::{Declaration, Newest, Provision};
 use provision::{Credentials, Mode, Tunnel};
@@ -42,20 +42,22 @@ const RECONCILE: Duration = Duration::from_mins(10);
 const RESTART: Duration = Duration::from_secs(5);
 
 /// The provisioner: the cluster it provisions, the provider's token and the tunnel's secret,
-/// opened from the host input, its writer of `Provision`, and the token `cloudflared` runs the
-/// tunnel with, once a pass returns its credentials.
+/// opened from the host input, the log and its writer of `Provision`, which opens at the first
+/// append once a `Declaration` names the provisioner, and the token `cloudflared` runs the tunnel
+/// with, once a pass returns its credentials.
 #[derive(Debug)]
 pub(crate) struct Provisioner {
     cluster: Name,
     token: SecretString,
     secret: SecretSlice<u8>,
-    writer: Writer<Provision>,
+    log: Log,
+    writer: Option<Writer<Provision>>,
     tunnel: watch::Sender<Option<SecretString>>,
 }
 
 impl Provisioner {
-    /// Returns the provisioner of `inputs`, opened with `credential`'s seed, appending with
-    /// `writer`, and the tunnel token its passes send to [`connect`].
+    /// Returns the provisioner of `inputs`, opened with `credential`'s seed, appending to `log`,
+    /// and the tunnel token its passes send to [`connect`].
     ///
     /// # Errors
     ///
@@ -63,7 +65,7 @@ impl Provisioner {
     pub(crate) fn new(
         inputs: &lock::role::Provisioner,
         credential: &Credential,
-        writer: Writer<Provision>,
+        log: Log,
     ) -> Result<(Provisioner, watch::Receiver<Option<SecretString>>)> {
         let open = |copy: &SealedCopy| {
             let parts = copy.associated_data.each_ref().map(String::as_bytes);
@@ -81,7 +83,8 @@ impl Provisioner {
             cluster: credential.names().cluster.clone(),
             token: SecretString::from(token),
             secret: SecretSlice::from(secret.to_vec()),
-            writer,
+            log,
+            writer: None,
             tunnel,
         };
         Ok((provisioner, receiver))
@@ -146,7 +149,11 @@ impl Provisioner {
                 .map_err(|error| format!("{error:#}")),
         };
         if newest.as_ref() != Some(&provision) {
-            let offset = self.writer.append(&provision).await?;
+            let writer = match self.writer.take() {
+                Some(writer) => writer,
+                None => self.log.writer().await?,
+            };
+            let offset = self.writer.insert(writer).append(&provision).await?;
             info!(%offset, result = ?provision.result, "provisioned");
         }
         let token = token(&reconciled?)?;

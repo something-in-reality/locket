@@ -255,7 +255,7 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
             credential.names().cluster.clone(),
             &state,
             store.clone(),
-            log.writer::<Deploy>().await?,
+            log.clone(),
         )?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }
@@ -263,7 +263,7 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
     // 12. The provisioner.
     if let Some(inputs) = &input.roles.provisioner {
         let (provisioner, tunnel) =
-            provisioner::Provisioner::new(inputs, &credential, log.writer::<Provision>().await?)?;
+            provisioner::Provisioner::new(inputs, &credential, log.clone())?;
         let provisions = log.fold::<Provision, Newest<Provision>>().await?;
         tasks.spawn(provisioner.run(installer.clone(), declarations.clone(), provisions));
         tasks.spawn(provisioner::connect(tunnel));

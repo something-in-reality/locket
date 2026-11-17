@@ -16,7 +16,7 @@ use anyhow::{Context as _, Result};
 use build::{Evaluation, Evaluator};
 use identity::{Host, Id, Name};
 use iroh_blobs::api::TempTag;
-use log::{Offset, Writer};
+use log::{Log, Offset, Writer};
 use nix::{Daemon, Platform, System, Tree};
 use object::Closure;
 use object::server::Store;
@@ -34,8 +34,9 @@ const EVALUATE: Duration = Duration::from_mins(30);
 const BUILD: Duration = Duration::from_hours(6);
 
 /// A builder: its host and platform, the cluster it builds, its directory, the blob store its
-/// closures enter, its writer of `Deploy`, and the temporary tag holding each host's newest
-/// closure until the keep set tags it.
+/// closures enter, the log and its writer of `Deploy`, and the temporary tag holding each host's
+/// newest closure until the keep set tags it. The writer opens at the first append, since the log
+/// authorizes a builder once a `Declaration` names it.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
@@ -43,13 +44,14 @@ pub(crate) struct Builder {
     cluster: Name,
     dir: PathBuf,
     store: Store,
-    writer: Writer<Deploy>,
+    log: Log,
+    writer: Option<Writer<Deploy>>,
     tags: BTreeMap<Id<Host>, TempTag>,
 }
 
 impl Builder {
     /// Returns the builder `host` on `platform` of the cluster `cluster`, keeping its out-links
-    /// below `state`, adding closures to `store` and appending with `writer`.
+    /// below `state`, adding closures to `store` and appending to `log`.
     ///
     /// # Errors
     ///
@@ -60,7 +62,7 @@ impl Builder {
         cluster: Name,
         state: &Path,
         store: Store,
-        writer: Writer<Deploy>,
+        log: Log,
     ) -> Result<Builder> {
         let dir = state.join("builder");
         fs_err::create_dir_all(dir.join("systems"))?;
@@ -70,7 +72,8 @@ impl Builder {
             cluster,
             dir,
             store,
-            writer,
+            log,
+            writer: None,
             tags: BTreeMap::new(),
         })
     }
@@ -186,7 +189,11 @@ impl Builder {
                 .get(host)
                 .is_none_or(|newest| newest.payload != deploy)
             {
-                let offset = self.writer.append(&deploy).await?;
+                let writer = match self.writer.take() {
+                    Some(writer) => writer,
+                    None => self.log.writer().await?,
+                };
+                let offset = self.writer.insert(writer).append(&deploy).await?;
                 info!(%host, %offset, result = ?deploy.result, "deployed");
             }
             match built {
@@ -379,10 +386,23 @@ mod tests {
         .await
         .expect("the declaration's directory");
 
+        // The log authorizes the builder only after the builder is made, as a `Declaration`
+        // naming it does on a host's first boot.
         let state = tempfile::tempdir().expect("a directory");
-        let access = Access::from_iter([(Deploy::TOPIC, vec![builder.into()])]);
-        let server = Server::open(state.path().join("log"), access).expect("a log");
+        let server = Server::open(state.path().join("log"), Access::default()).expect("a log");
         let log = server.client(builder.into());
+        let store = Store::memory();
+        let cluster = "dev".parse().expect("a name");
+        let mut pass = Builder::new(
+            builder,
+            Platform::X86_64Linux,
+            cluster,
+            state.path(),
+            store,
+            log.clone(),
+        )
+        .expect("a builder");
+        server.set_access(Access::from_iter([(Deploy::TOPIC, vec![builder.into()])]));
         let mut writer = log.writer::<Deploy>().await.expect("a writer");
         let held_system = System::from(held.1.clone());
         let held_closure = Closure::from(iroh_blobs::Hash::new(b"held"));
@@ -400,17 +420,6 @@ mod tests {
             .expect("the deploys");
         let mut deploys = log.fold::<Deploy, Deploys>().await.expect("the fold");
 
-        let store = Store::memory();
-        let cluster = "dev".parse().expect("a name");
-        let mut pass = Builder::new(
-            builder,
-            Platform::X86_64Linux,
-            cluster,
-            state.path(),
-            store,
-            log.writer::<Deploy>().await.expect("a writer"),
-        )
-        .expect("a builder");
         let snapshot = deploys.borrow_and_update().clone();
         let refusal = pass
             .systems(&evaluator, &infra, declaration, &snapshot, &mut test.daemon)
