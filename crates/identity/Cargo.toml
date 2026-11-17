@@ -19,7 +19,6 @@ hex.workspace = true
 iroh-base.workspace = true
 postcard.workspace = true
 serde.workspace = true
-ssh-key.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 

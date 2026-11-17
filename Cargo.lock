@@ -2981,7 +2981,6 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
- "ssh-key",
  "tempfile",
  "thiserror 2.0.21",
  "zeroize",

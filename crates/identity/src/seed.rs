@@ -1,7 +1,6 @@
 //! [`Seed`]: 32 secret bytes at one level of the hierarchy, and every key derived from them. A
-//! seed derives its children by name, one ed25519 endpoint key and one AES-256-SIV sealing key,
-//! and the root derives a [`ReadKey`] per repository name, each under its own BLAKE3
-//! `derive_key` context. The root's endpoint key signs in SSH's form.
+//! seed derives its children by name, one ed25519 endpoint key, one AES-256-SIV sealing key and
+//! one 32-byte key per purpose, each under its own BLAKE3 `derive_key` context.
 
 use std::fmt;
 use std::io::Write as _;
@@ -10,15 +9,12 @@ use std::path::Path;
 
 use fs_err::os::unix::fs::OpenOptionsExt as _;
 use iroh_base::SecretKey;
-use ssh_key::private::Ed25519Keypair;
-use ssh_key::{HashAlg, PrivateKey, SshSig};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::id::Id;
 use crate::level::{Level, Parent, Root};
 use crate::name::Name;
-use crate::read_key::ReadKey;
 use crate::sealed::Sealed;
 
 /// The BLAKE3 `derive_key` context of a seed's ed25519 endpoint key.
@@ -27,16 +23,16 @@ const ENDPOINT_KEY: &str = "belmont 2026-10-01 endpoint key";
 /// The BLAKE3 `derive_key` context of a seed's 64-byte AES-256-SIV sealing key.
 const SEALING_KEY: &str = "belmont 2026-10-01 sealing key";
 
-/// The BLAKE3 `derive_key` context of a read key, which the root derives per repository name.
-const READ_KEY: &str = "belmont 2026-10-01 read key";
+/// The BLAKE3 `derive_key` context of a seed's purpose keys.
+const PURPOSE_KEY: &str = "belmont 2026-11-18 purpose key";
 
 /// 32 secret bytes at level `L` of the hierarchy, zeroized on drop.
 ///
 /// Every key in a cluster derives from one `Seed<Root>` through BLAKE3's `derive_key`. A seed
 /// derives the seeds of the next level by [`Name`] ([`Seed::child`]), one ed25519 endpoint key
-/// ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), and one AES-256-SIV key, which
-/// [`Seed::seal`] and [`Seed::open`] use. Derivation runs one way: computing a seed from its
-/// children or its keys is infeasible.
+/// ([`Seed::endpoint_key`]) and its public half ([`Seed::id`]), one AES-256-SIV key, which
+/// [`Seed::seal`] and [`Seed::open`] use, and one 32-byte key per purpose ([`Seed::derive_key`]).
+/// Derivation runs one way: computing a seed from its children or its keys is infeasible.
 ///
 /// A seed has one owner, and moves or is borrowed. Its bytes leave the crate only inside a
 /// [`Credential`](crate::Credential) or a new root seed file ([`Seed::create_new`]), and its
@@ -98,7 +94,7 @@ impl<L: Level> Seed<L> {
     /// ```
     #[must_use]
     pub fn endpoint_key(&self) -> SecretKey {
-        SecretKey::from_bytes(&self.endpoint_seed())
+        SecretKey::from_bytes(&derive(ENDPOINT_KEY, &[self.bytes.as_slice()]))
     }
 
     /// Returns this seed's id: the public half of [`Seed::endpoint_key`].
@@ -119,6 +115,32 @@ impl<L: Level> Seed<L> {
     #[must_use]
     pub fn id(&self) -> Id<L> {
         Id::new(self.endpoint_key().public())
+    }
+
+    /// Returns the 32-byte key this seed derives for `purpose`.
+    ///
+    /// The key is BLAKE3 `derive_key` under the crate's purpose key context over this seed's 32
+    /// bytes followed by the purpose's bytes. The seed's fixed length makes each (seed, purpose)
+    /// pair one distinct input, and the context separates every purpose key from the seed's
+    /// endpoint key, its sealing key and its children. A key reveals neither the seed nor the key
+    /// of another purpose.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use identity::{Root, Seed};
+    ///
+    /// let root = Seed::<Root>::generate();
+    /// let cluster = root.child(&"dev".parse()?);
+    /// let tunnel = cluster.derive_key("tunnel");
+    /// assert_eq!(tunnel, root.child(&"dev".parse()?).derive_key("tunnel"));
+    /// assert_ne!(tunnel, cluster.derive_key("home"));
+    /// assert_ne!(tunnel, root.child(&"prod".parse()?).derive_key("tunnel"));
+    /// # Ok::<(), identity::Error>(())
+    /// ```
+    #[must_use]
+    pub fn derive_key(&self, purpose: &str) -> Zeroizing<[u8; 32]> {
+        derive(PURPOSE_KEY, &[self.bytes.as_slice(), purpose.as_bytes()])
     }
 
     /// Seals `plaintext` under this seed, binding each part of `aad` as associated data.
@@ -177,11 +199,6 @@ impl<L: Level> Seed<L> {
         sealed.open(&self.sealing_key(), aad)
     }
 
-    /// Returns this seed's ed25519 endpoint key as its 32 secret bytes, RFC 8032's private key.
-    fn endpoint_seed(&self) -> Zeroizing<[u8; 32]> {
-        derive(ENDPOINT_KEY, &[self.bytes.as_slice()])
-    }
-
     /// Returns this seed's 64-byte AES-256-SIV key.
     fn sealing_key(&self) -> Zeroizing<[u8; 64]> {
         derive(SEALING_KEY, &[self.bytes.as_slice()])
@@ -217,70 +234,6 @@ impl<L: Parent> Seed<L> {
 }
 
 impl Seed<Root> {
-    /// Derives the read key named `name`: the ed25519 key a repository registers for read access.
-    ///
-    /// The key is BLAKE3 `derive_key` under its own context over the root's 32 bytes followed by
-    /// the name's bytes, so each name derives its own key, and holding one reveals neither the
-    /// root nor another name's key.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let infra = root.read_key(&"infra".parse()?);
-    /// assert_eq!(infra.public_key(), root.read_key(&"infra".parse()?).public_key());
-    /// assert_ne!(infra.public_key(), root.read_key(&"belmont".parse()?).public_key());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// Only the root derives a read key:
-    ///
-    /// ```compile_fail,E0599
-    /// use identity::{Root, Seed};
-    ///
-    /// let cluster = Seed::<Root>::generate().child(&"dev".parse()?);
-    /// let key = cluster.read_key(&"infra".parse()?);
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    #[must_use]
-    pub fn read_key(&self, name: &Name) -> ReadKey {
-        ReadKey::new(derive(
-            READ_KEY,
-            &[self.bytes.as_slice(), name.as_str().as_bytes()],
-        ))
-    }
-
-    /// Signs `message` with the root's endpoint key as an SSH signature (OpenSSH's SSHSIG) under
-    /// `namespace`, over the message's SHA-512 digest.
-    ///
-    /// Every signature begins with SSHSIG's preamble and names its namespace, so a signature made
-    /// for one namespace verifies in no other. [`Id::verify`] checks one.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use identity::{Root, Seed};
-    ///
-    /// let root = Seed::<Root>::generate();
-    /// let message = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n";
-    /// let signature = root.sign("git", message);
-    /// root.id().verify("git", message, &signature)?;
-    /// assert!(root.id().verify("file", message, &signature).is_err());
-    /// # Ok::<(), identity::Error>(())
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics when `namespace` is empty, which SSHSIG refuses.
-    #[must_use]
-    pub fn sign(&self, namespace: &str, message: &[u8]) -> SshSig {
-        PrivateKey::from(self)
-            .sign(namespace, HashAlg::Sha512, message)
-            .expect("an ed25519 key signs under a non-empty namespace")
-    }
-
     /// Returns a root seed of 32 bytes from the operating system's random source.
     ///
     /// The seed exists only in the returned value. [`Seed::create_new`] writes a new root seed
@@ -392,24 +345,6 @@ impl Seed<Root> {
     }
 }
 
-/// Returns the root's endpoint key in SSH's form: the key a repository registers for write access,
-/// which authenticates a push as the root and signs its commits.
-///
-/// # Examples
-///
-/// ```
-/// use identity::{Root, Seed};
-/// use ssh_key::{PrivateKey, PublicKey};
-///
-/// let root = Seed::<Root>::generate();
-/// assert_eq!(PrivateKey::from(&root).public_key(), &PublicKey::from(root.id()));
-/// ```
-impl From<&Seed<Root>> for PrivateKey {
-    fn from(root: &Seed<Root>) -> Self {
-        PrivateKey::from(Ed25519Keypair::from_seed(&root.endpoint_seed()))
-    }
-}
-
 impl<L: Level> fmt::Debug for Seed<L> {
     /// Writes the level and elides the bytes: `Seed<Host> { .. }`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -438,34 +373,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use iroh_base::EndpointId;
-    use proptest::collection::vec;
     use proptest::prelude::*;
-    use proptest::sample::Index;
-    use ssh_key::{LineEnding, PublicKey};
 
     use super::*;
     use crate::fixture::{self, ROOT};
     use crate::level::Cluster;
-
-    // Whether verification refused with a signature error.
-    fn refused(verified: &Result<()>) -> bool {
-        matches!(verified, Err(Error::Signature { .. }))
-    }
-
-    // The message the signing vector is made over: the first line of a commit object.
-    const MESSAGE: &[u8] = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n";
-
-    // The SSHSIG of `MESSAGE` under namespace `git` by the known-answer root's endpoint key,
-    // framed by hand from OpenSSH's PROTOCOL.sshsig over Python's `blake3` and `cryptography`
-    // Ed25519, and accepted by `ssh-keygen -Y verify` (OpenSSH_10.0p2).
-    const SIGNATURE: &str = "\
------BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg42Oj2SwoezO/zioVW0eaouEEZf
-Qp5ldKRxlI7OVjA2cAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
-AAAAQNMWc41/QhlKxlAEvvETlCz9a2Ied+cIWd9ElKIg5Gc1yS79G3CGZIbk1weIT7f/W5
-H/nWMZKnZ4HDkcesTOXgg=
------END SSH SIGNATURE-----
-";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a DNS label")
@@ -487,30 +399,20 @@ H/nWMZKnZ4HDkcesTOXgg=
         );
     }
 
+    // The vectors are b3sum's, independent of this crate:
+    // `b3sum --derive-key "belmont 2026-11-18 purpose key"` over the bytes 0 to 31 followed by
+    // the purpose.
     #[test]
-    fn signature_matches_the_known_answer() {
+    fn derive_key_matches_the_known_answer() {
         let root = fixture::known_root();
-        let signature = root.sign("git", MESSAGE);
         assert_eq!(
-            signature.to_pem(LineEnding::LF).expect("a PEM signature"),
-            SIGNATURE
+            hex::encode(*root.derive_key("tunnel")),
+            "2cf5a6a4292db9db0bf7b286698ed515fdafbd10a5aedafb1634c03413db8c6c"
         );
-        let known: SshSig = SIGNATURE.parse().expect("the vector parses");
-        root.id()
-            .verify("git", MESSAGE, &known)
-            .expect("the vector verifies");
-    }
-
-    // The root's id in SSH's form, as Python's encoding of RFC 4253 section 6.6 writes it.
-    #[test]
-    fn id_in_ssh_form_matches_the_known_answer() {
-        let root = fixture::known_root();
-        let public = PublicKey::from(root.id());
         assert_eq!(
-            public.to_openssh().expect("an OpenSSH public key"),
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIONjo9ksKHszv84qFVtHmqLhBGX0KeZXSkcZSOzlYwNn"
+            hex::encode(*root.derive_key("home")),
+            "2a02602fa1242a1c629442feed1d04d1bc063c3dd0a107bcb69a4cf7316f973f"
         );
-        assert_eq!(PrivateKey::from(&root).public_key(), &public);
     }
 
     #[test]
@@ -596,76 +498,33 @@ H/nWMZKnZ4HDkcesTOXgg=
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
 
+        // Distinct purposes on one seed and one purpose on distinct seeds derive distinct keys.
+        // The empty purpose gives the input of the endpoint and sealing keys, and a name gives
+        // the input of the child of that name, so the context alone separates those pairs.
         #[test]
-        fn signature_round_trips(seed in any::<[u8; 32]>(), message in vec(any::<u8>(), 0..256)) {
-            let seed = fixture::seed::<Root>(seed);
-            let signature = seed.sign("git", &message);
-            let pem = signature.to_pem(LineEnding::LF).expect("a PEM signature");
-            let read: SshSig = pem.parse().expect("the PEM parses");
-            prop_assert!(seed.id().verify("git", &message, &read).is_ok());
-        }
-
-        #[test]
-        fn flipped_bit_fails_to_verify(
-            seed in any::<[u8; 32]>(),
-            message in vec(any::<u8>(), 1..256),
-            index in any::<Index>(),
-            bit in 0..8u8,
-        ) {
-            let seed = fixture::seed::<Root>(seed);
-            let signature = seed.sign("git", &message);
-            let mut flipped = message.clone();
-            let at = index.index(flipped.len());
-            flipped[at] ^= 1 << bit;
-            let refusal = seed.id().verify("git", &flipped, &signature);
-            prop_assert!(refused(&refusal), "{refusal:?}");
-        }
-
-        #[test]
-        fn other_namespace_fails_to_verify(
-            seed in any::<[u8; 32]>(),
-            message in vec(any::<u8>(), 0..256),
-            namespace in "[a-z]{1,8}",
-        ) {
-            prop_assume!(namespace != "git");
-            let seed = fixture::seed::<Root>(seed);
-            let signature = seed.sign("git", &message);
-            let refusal = seed.id().verify(&namespace, &message, &signature);
-            prop_assert!(refused(&refusal), "{refusal:?}");
-            let signature = seed.sign(&namespace, &message);
-            let refusal = seed.id().verify("git", &message, &signature);
-            prop_assert!(refused(&refusal), "{refusal:?}");
-        }
-
-        #[test]
-        fn other_id_fails_to_verify(
+        fn derive_key_separates_purposes_seeds_and_derivations(
             seed in any::<[u8; 32]>(),
             other in any::<[u8; 32]>(),
-            message in vec(any::<u8>(), 0..256),
+            purpose in any::<String>(),
+            name in fixture::name(),
         ) {
-            prop_assume!(seed != other);
-            let signature = fixture::seed::<Root>(seed).sign("git", &message);
-            let refusal = fixture::seed::<Root>(other).id().verify("git", &message, &signature);
-            prop_assert!(refused(&refusal), "{refusal:?}");
-        }
-
-        // Each name derives its own read key, distinct from the root's endpoint key and from the
-        // endpoint key of the cluster the same name derives.
-        #[test]
-        fn read_key_separates_names_and_derivations(
-            root in any::<[u8; 32]>(),
-            a in fixture::name(),
-            b in fixture::name(),
-        ) {
-            prop_assume!(a != b);
-            let root = fixture::seed::<Root>(root);
-            let ed25519 = |key: PublicKey| key.key_data().ed25519().expect("an ed25519 key").0;
-            let keys = [
-                ed25519(root.read_key(&a).public_key()),
-                ed25519(root.read_key(&b).public_key()),
-                *EndpointId::from(root.id()).as_bytes(),
-                *EndpointId::from(root.child(&a).id()).as_bytes(),
+            prop_assume!(seed != other && !purpose.is_empty() && purpose != name.as_str());
+            let (seed, other) = (fixture::seed::<Root>(seed), fixture::seed::<Root>(other));
+            let purpose_keys = [
+                seed.derive_key(&purpose),
+                seed.derive_key(name.as_str()),
+                seed.derive_key(""),
+                other.derive_key(&purpose),
             ];
+            let endpoint_key = seed.endpoint_key().to_bytes();
+            let sealing_key = seed.sealing_key();
+            let (sealing_low, sealing_high) = sealing_key.split_at(32);
+            let child = seed.child(&name);
+            let keys: Vec<&[u8]> = purpose_keys
+                .iter()
+                .map(|key| key.as_slice())
+                .chain([endpoint_key.as_slice(), sealing_low, sealing_high, child.as_bytes()])
+                .collect();
             prop_assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
         }
 
