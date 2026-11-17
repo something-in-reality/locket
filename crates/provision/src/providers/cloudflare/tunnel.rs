@@ -97,12 +97,12 @@ struct Token {
 }
 
 /// A Cloudflare Tunnel, `cfd_tunnel` in the API's paths. Its secret updates in place; its name
-/// keys it and Cloudflare fixes its configuration source at creation.
+/// keys it and Cloudflare fixes its configuration source at creation. An account serves several
+/// clusters, each with its own tunnel, so a tunnel outside the declaration stays.
 struct CfdTunnel;
 
 impl Resource for CfdTunnel {
     const NAME: &'static str = "tunnel";
-    const PRUNE: bool = true;
     type Key = String;
     type Declared = Named<String, types::CloudflareTunnelCreateACloudflareTunnelBody>;
     type Observed = Named<String, Listed>;
@@ -202,17 +202,6 @@ impl Api<CfdTunnel> for InAccount<'_> {
             .send()
             .await
             .map_err(refused(format!("update tunnel {}", declared.key)))?;
-        Ok(())
-    }
-
-    async fn delete(&self, observed: &<CfdTunnel as Resource>::Observed) -> Result<()> {
-        self.client
-            .cloudflare_tunnel_delete_a_cloudflare_tunnel()
-            .account_id(self.id)
-            .tunnel_id(observed.id.as_str())
-            .send()
-            .await
-            .map_err(refused(format!("delete tunnel {}", observed.key)))?;
         Ok(())
     }
 }

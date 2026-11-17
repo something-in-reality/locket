@@ -18,10 +18,16 @@ def identified($fields): {
 # - DNS records are unions that typify generates as flattened structs, which deserialize to empty
 #   objects; each is an object with its identifying fields.
 # - The catch-all ingress rule of a tunnel has no hostname.
+# - A tunnel operation's 4XX body is the common failure; its schema intersects it with the success
+#   envelope, which typify generates as an empty enum that reads no body.
 # - Page numbers and sizes are plain integers; typify generates a number as a float, which the API
 #   refuses, and a bounded type for a minimum.
 def patched:
-  (.paths |= map_values(map_values(
+  (.paths |= with_entries(if (.key | contains("/cfd_tunnel")) then .value |= map_values(
+    if type == "object" and (.responses?["4XX"]) then
+      .responses["4XX"].content["application/json"].schema = {"$ref": "#/components/schemas/tunnel_api-response-common-failure"}
+    else . end) else . end))
+  | (.paths |= map_values(map_values(
     if type == "object" and has("parameters") then
       .parameters |= map(
         if ((.name? // "") | IN("page", "per_page")) and .schema.type? == "number"
@@ -38,7 +44,7 @@ def patched:
 # The operations kept, by path and method.
 def operations: {
   "/accounts/{account_id}/cfd_tunnel": ["get", "post"],
-  "/accounts/{account_id}/cfd_tunnel/{tunnel_id}": ["patch", "delete"],
+  "/accounts/{account_id}/cfd_tunnel/{tunnel_id}": ["patch"],
   "/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations": ["get", "put"],
   "/accounts/{account_id}/cfd_tunnel/{tunnel_id}/token": ["get"],
   "/zones": ["get", "post"],

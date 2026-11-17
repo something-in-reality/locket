@@ -15,6 +15,8 @@ use crate::{Declaration, Error, Mode, Tunnel};
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 const ZONE: &str = "023e105f4ecef8ad9ca31a8372d0c353";
 const TUNNEL: Uuid = Uuid::from_u128(0xf70ff985_a4ef_4643_bbbc_4a0ed4fc8415);
+/// The tunnel of another cluster served by the same account.
+const FOREIGN: Uuid = Uuid::from_u128(0x0c1e0c1e_a4ef_4643_bbbc_4a0ed4fc8415);
 const SECRET: [u8; 32] = [7; 32];
 const SERVICE: &str = "http://127.0.0.1:8080";
 const TIME: &str = "2026-11-17T00:00:00Z";
@@ -98,6 +100,14 @@ fn tunnel_object() -> Value {
         "deleted_at": null,
         "connections": [],
     })
+}
+
+/// Returns the tunnel `other` of another cluster as the API lists it.
+fn foreign_object() -> Value {
+    let mut tunnel = tunnel_object();
+    tunnel["id"] = json!(FOREIGN);
+    tunnel["name"] = json!("other");
+    tunnel
 }
 
 /// Returns the token of the tunnel `server` whose secret is `secret`.
@@ -344,13 +354,20 @@ async fn a_first_pass_creates_the_tunnel_its_routes_and_a_cname() {
 }
 
 #[tokio::test]
-async fn a_second_pass_over_the_resulting_state_plans_nothing() {
+async fn a_second_pass_over_the_resulting_state_plans_nothing_and_leaves_another_clusters_tunnel() {
     let server = MockServer::start().await;
     exchanges(
         &server,
         "GET",
         &tunnels_path(),
-        [list(json!([tunnel_object()]))],
+        [list(json!([foreign_object(), tunnel_object()]))],
+    )
+    .await;
+    exchanges(
+        &server,
+        "GET",
+        &format!("{}/{FOREIGN}/token", tunnels_path()),
+        [tunnel_token(&[9; 32])],
     )
     .await;
     zone_and_token(&server).await;
@@ -538,4 +555,33 @@ fn a_pass_is_send() {
     fn send<T: Send>(_: &T) {}
     let (declaration, token, tunnel) = (declaration(), token(), tunnel(&[]));
     send(&declaration.reconcile(&token, &tunnel, Mode::Plan));
+}
+
+#[tokio::test]
+async fn a_refused_tunnel_request_carries_the_status_and_cloudflares_messages() {
+    let server = MockServer::start().await;
+    exchanges(&server, "GET", &tunnels_path(), [list(json!([]))]).await;
+    Mock::given(method("POST"))
+        .and(path(tunnels_path()))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "success": false,
+            "errors": [{"code": 1013, "message": "tunnel_secret must be at least 32 bytes"}],
+            "messages": [],
+            "result": null,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = declaration()
+        .reconcile_at(&server.uri(), &token(), &tunnel(&[]), Mode::Apply)
+        .await
+        .unwrap_err();
+    let source = std::error::Error::source(&error).unwrap().to_string();
+    assert!(matches!(error, Error::Api { .. }), "{error}");
+    assert!(source.contains("400"), "{source}");
+    assert!(
+        source.contains("tunnel_secret must be at least 32 bytes"),
+        "{source}"
+    );
 }

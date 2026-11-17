@@ -495,54 +495,6 @@
         ],
         "type": "object"
       },
-      "tunnel_api-response-common-failure-2": {
-        "properties": {
-          "errors": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/tunnel_messages-2"
-              }
-            ],
-            "example": [
-              {
-                "code": 7003,
-                "message": "No route for the URI"
-              }
-            ],
-            "minLength": 1
-          },
-          "messages": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/tunnel_messages-2"
-              }
-            ],
-            "example": []
-          },
-          "result": {
-            "enum": [
-              null
-            ],
-            "nullable": true,
-            "type": "object"
-          },
-          "success": {
-            "description": "Whether the API call was successful.",
-            "enum": [
-              false
-            ],
-            "example": false,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "success",
-          "errors",
-          "messages",
-          "result"
-        ],
-        "type": "object"
-      },
       "tunnel_api-response-single-2": {
         "allOf": [
           {
@@ -1754,14 +1706,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/tunnel_cfd-tunnel-response-collection"
-                    },
-                    {
-                      "$ref": "#/components/schemas/tunnel_api-response-common-failure"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },
@@ -1849,14 +1794,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/tunnel_cfd-tunnel-response-single"
-                    },
-                    {
-                      "$ref": "#/components/schemas/tunnel_api-response-common-failure"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },
@@ -1883,75 +1821,6 @@
       }
     },
     "/accounts/{account_id}/cfd_tunnel/{tunnel_id}": {
-      "delete": {
-        "description": "Permanently deletes a Cloudflare Tunnel from an account. The tunnel must have no active connections.",
-        "operationId": "cloudflare-tunnel-delete-a-cloudflare-tunnel",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "account_id",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/tunnel_account_id"
-            }
-          },
-          {
-            "in": "path",
-            "name": "tunnel_id",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/tunnel_tunnel_id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/tunnel_cfd-tunnel-response-single"
-                }
-              }
-            },
-            "description": "Delete a Cloudflare Tunnel response"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/tunnel_cfd-tunnel-response-single"
-                    },
-                    {
-                      "$ref": "#/components/schemas/tunnel_api-response-common-failure"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Delete a Cloudflare Tunnel response failure"
-          }
-        },
-        "security": [
-          {
-            "api_token": []
-          }
-        ],
-        "summary": "Delete a Cloudflare Tunnel",
-        "tags": [
-          "Cloudflare Tunnel"
-        ],
-        "x-api-token-group": [
-          "Cloudflare One Connectors Write",
-          "Cloudflare One Connector: cloudflared Write",
-          "Cloudflare Tunnel Write"
-        ],
-        "x-fern-availability": "generally-available",
-        "x-fern-sdk-group-name": "tunnels",
-        "x-fern-sdk-method-name": "delete",
-        "x-forge-require-confirmation": "This operation permanently deletes a Cloudflare Tunnel."
-      },
       "patch": {
         "description": "Updates the name or secret of an existing Cloudflare Tunnel.",
         "operationId": "cloudflare-tunnel-update-a-cloudflare-tunnel",
@@ -2006,14 +1875,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/tunnel_cfd-tunnel-response-single"
-                    },
-                    {
-                      "$ref": "#/components/schemas/tunnel_api-response-common-failure"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },
@@ -2076,7 +1938,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/tunnel_api-response-common-failure-2"
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },
@@ -2160,7 +2022,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/tunnel_api-response-common-failure-2"
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },
@@ -2223,14 +2085,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "allOf": [
-                    {
-                      "$ref": "#/components/schemas/tunnel_tunnel_response_token"
-                    },
-                    {
-                      "$ref": "#/components/schemas/tunnel_api-response-common-failure"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/tunnel_api-response-common-failure"
                 }
               }
             },

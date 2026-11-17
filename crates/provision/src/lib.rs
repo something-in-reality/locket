@@ -16,13 +16,14 @@
 //!
 //! | Kind                   | Key                                    | Updates      | Prunes |
 //! |------------------------|----------------------------------------|--------------|--------|
-//! | `tunnel`               | its name                               | its secret   | yes    |
+//! | `tunnel`               | its name                               | its secret   | no     |
 //! | `tunnel_configuration` | its tunnel's name                      | its ingress  | no     |
 //! | `zone`                 | its name                               | no           | no     |
 //! | `dns_record`           | its type, name and content; a CNAME by its name | yes | yes, except read-only records |
 //!
-//! A kind that prunes deletes an object no declaration names, unattended: every tunnel but the
-//! caller's, and every record the zone files and hostnames leave out.
+//! An account serves several clusters, each with its own tunnel, so a tunnel outside the
+//! declaration stays. A zone is declared by one cluster and its file is the whole zone, so each
+//! record its file and the tunnel's hostnames leave out is deleted, unattended.
 //!
 //! # Examples
 //!
