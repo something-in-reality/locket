@@ -6,10 +6,13 @@
 //! response is a function of the request and the records read. A component importing anything
 //! else, such as `wasi:filesystem`, fails to load, and its app answers that error.
 //!
-//! Each request runs in a fresh instance; an app's state is a fold of what it reads. [`Apps`]
-//! serves HTTP on a listener and routes each request by its host name, `<app>.localhost` or the
-//! app's domain, to the app's component when this host runs it, and over iroh, on [`ALPN`], to the
-//! first of the app's hosts when it does not.
+//! Each request runs in a fresh instance; an app's state is a fold of what it reads. A request has
+//! thirty seconds: the engine's epoch interrupts a component still running, each call to the log
+//! times out, and the request answers 504 naming which it waited on.
+//!
+//! [`Apps`] serves HTTP on a listener and routes each request by its host name, `<app>.localhost`
+//! or the app's domain, to the app's component when this host runs it, and over iroh, on
+//! [`ALPN`], to the first of the app's hosts when it does not.
 //!
 //! The WIT is the crate's `wit/` directory. A guest, on `wasip3` and `wit-bindgen`:
 //!
