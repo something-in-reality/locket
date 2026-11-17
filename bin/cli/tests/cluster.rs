@@ -261,6 +261,12 @@ fn bad_change(cluster: &mut Cluster) -> Result<()> {
         "expected b back on {good}, found {running}"
     );
     let statuses = cluster.records("status", "b")?;
+    ensure!(
+        statuses
+            .last()
+            .is_some_and(|status| status.contains(" failed to switch to ")),
+        "expected b's newest `Status` to be the failed switch, found {statuses:?}"
+    );
     sleep(Duration::from_mins(3));
     ensure!(
         cluster.records("status", "b")? == statuses,
@@ -703,19 +709,13 @@ impl Cluster {
         Ok(shown)
     }
 
-    /// Returns `topic`'s records authored by `host`'s id, as `belmont read` prints them.
+    /// Returns `topic`'s records authored by `host`, as `belmont read` prints them once a
+    /// declaration names the author.
     fn records(&mut self, topic: &str, host: &str) -> Result<Vec<String>> {
-        let lock = fs_err::read_to_string(self.infra().join("cluster.lock"))?;
-        let id = lock
-            .lines()
-            .find_map(|line| line.strip_prefix(&format!("{host} = \"")))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .with_context(|| format!("{host}'s id in cluster.lock"))?
-            .to_owned();
         let records = self.belmont(&["read", topic])?.success()?;
         Ok(records
             .lines()
-            .filter(|line| line.split(' ').nth(2) == Some(id.as_str()))
+            .filter(|line| line.split(' ').nth(2) == Some(host))
             .map(str::to_owned)
             .collect())
     }
