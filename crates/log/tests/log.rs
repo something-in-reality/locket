@@ -149,6 +149,28 @@ async fn writer_appends_and_readers_follow() {
         .await;
     assert_eq!(texts(&resumed), ["two", "three"]);
 
+    let history = reading
+        .history(Note::TOPIC, two)
+        .await
+        .expect("the history");
+    let stored: Vec<Record<Vec<u8>>> = folded[1..]
+        .iter()
+        .map(|note| Record {
+            offset: note.offset,
+            time: note.time,
+            author: note.author,
+            payload: note.payload.encode(),
+        })
+        .collect();
+    assert_eq!(history, stored);
+    let followed: Vec<Record<Vec<u8>>> = reading
+        .follow(Note::TOPIC, two)
+        .take(2)
+        .map(|note| note.expect("a record"))
+        .collect()
+        .await;
+    assert_eq!(followed, stored);
+
     let dropped = appending.append(&Note("dropped".into())).now_or_never();
     assert!(
         dropped.is_none(),

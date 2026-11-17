@@ -1,5 +1,6 @@
 //! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, a
-//! subscription yields one topic's records, and a fold keeps a value of one topic current.
+//! subscription yields one topic's records, decoded or as stored, and a fold keeps a value of one
+//! topic current.
 //!
 //! The client reconnects on its own: a writer reopens and is authorized again, a subscription
 //! resumes after the last record it yielded, and both wait between attempts, doubling the wait.
@@ -107,24 +108,32 @@ impl Log {
         &self,
         from: Offset,
     ) -> impl Stream<Item = Result<Record<T>>> + Send + 'static {
-        let subscription = Subscription::new(self.client.clone(), T::TOPIC, from);
-        stream::unfold(Some(subscription), |subscription| async move {
-            let mut subscription = subscription?;
-            let record = loop {
-                match subscription.recv().await {
-                    Ok(Event::Record(record)) => match decode::<T>(record) {
-                        Ok(Some(record)) => break Ok(record),
-                        Ok(None) => {}
-                        Err(error) => break Err(error),
-                    },
-                    Ok(Event::CaughtUp) => {}
-                    Ok(Event::Wiped) => break Err(Error::Wiped),
-                    Err(error) => break Err(error),
-                }
-            };
-            let subscription = record.is_ok().then_some(subscription);
-            Some((record, subscription))
-        })
+        Subscription::new(self.client.clone(), T::TOPIC, from).into_stream(decode::<T>)
+    }
+
+    /// Returns `topic` from `from` as [`Log::subscribe`] returns a payload's topic, each record's
+    /// payload as the log stores it: a version, then the value.
+    ///
+    /// The stream ends with its first error: the log refusing the subscription, or
+    /// [`Error::Wiped`] when the log was wiped.
+    pub fn follow(
+        &self,
+        topic: &str,
+        from: Offset,
+    ) -> impl Stream<Item = Result<Record<Vec<u8>>>> + Send + 'static {
+        Subscription::new(self.client.clone(), topic, from).into_stream(stored)
+    }
+
+    /// Returns every record of `topic` stored from `from` as the request reaches the log, each
+    /// payload as the log stores it. When the log was wiped, the records are the new log's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when the log refuses the subscription.
+    pub async fn history(&self, topic: &str, from: Offset) -> Result<Vec<Record<Vec<u8>>>> {
+        Subscription::new(self.client.clone(), topic, from)
+            .history(stored)
+            .await
     }
 
     /// Folds `T`'s topic into an `S`, from its first record, and returns the folded value, which
@@ -146,7 +155,7 @@ impl Log {
         S: Default + Extend<Record<T>> + Send + Sync + 'static,
     {
         let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, Offset::default());
-        let folded = subscription.history::<T, S>().await?;
+        let folded = subscription.history(decode::<T>).await?;
         let (sender, receiver) = watch::channel(folded);
         tokio::spawn(async move {
             tokio::select! {
@@ -269,7 +278,7 @@ enum Event {
 #[derive(Debug)]
 struct Subscription {
     client: irpc::Client<Protocol>,
-    topic: &'static str,
+    topic: String,
     from: Offset,
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
@@ -278,10 +287,10 @@ struct Subscription {
 
 impl Subscription {
     /// Returns the subscription to `topic` from `from`, which subscribes on its first receive.
-    fn new(client: irpc::Client<Protocol>, topic: &'static str, from: Offset) -> Self {
+    fn new(client: irpc::Client<Protocol>, topic: &str, from: Offset) -> Self {
         Subscription {
             client,
-            topic,
+            topic: topic.to_owned(),
             from,
             log: None,
             items: None,
@@ -300,14 +309,14 @@ impl Subscription {
                 items
             } else {
                 let request = Subscribe {
-                    topic: self.topic.to_owned(),
+                    topic: self.topic.clone(),
                     from: self.from,
                     log: self.log,
                 };
                 match self.client.server_streaming(request, BUFFER).await {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
-                        debug!(topic = self.topic, %error, "subscribing");
+                        debug!(topic = %self.topic, %error, "subscribing");
                         self.backoff.wait().await;
                         continue;
                     }
@@ -331,7 +340,7 @@ impl Subscription {
                 Ok(Some(Item::CaughtUp)) => return Ok(Event::CaughtUp),
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
-                    debug!(topic = self.topic, "the subscription's stream ended");
+                    debug!(topic = %self.topic, "the subscription's stream ended");
                     self.items = None;
                     self.backoff.wait().await;
                 }
@@ -339,28 +348,54 @@ impl Subscription {
         }
     }
 
-    /// Folds the records up to the next catch-up marker into a fresh `S`, which a wipe starts
-    /// again from `S::default()`.
+    /// Folds the records up to the next catch-up marker, each as `decode` reads it, into a fresh
+    /// `S`, which a wipe starts again from `S::default()`.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// record fails to decode as `T` for a reason other than its version.
-    async fn history<T, S>(&mut self) -> Result<S>
+    /// [`Error::Refused`] when the log refuses the subscription, and whatever `decode` refuses.
+    async fn history<R, S>(&mut self, decode: Decode<R>) -> Result<S>
     where
-        T: Payload,
-        S: Default + Extend<Record<T>>,
+        S: Default + Extend<R>,
     {
         let mut folded = S::default();
         loop {
             match self.recv().await? {
-                Event::Record(record) => folded.extend(decode::<T>(record)?),
+                Event::Record(record) => folded.extend(decode(record)?),
                 Event::CaughtUp => return Ok(folded),
                 Event::Wiped => folded = S::default(),
             }
         }
     }
+
+    /// Returns the subscription's records, each as `decode` reads it, ending with the first error:
+    /// a refusal, a record `decode` refuses, or [`Error::Wiped`].
+    fn into_stream<R: Send + 'static>(
+        self,
+        decode: Decode<R>,
+    ) -> impl Stream<Item = Result<R>> + Send + 'static {
+        stream::unfold(Some(self), move |subscription| async move {
+            let mut subscription = subscription?;
+            let record = loop {
+                match subscription.recv().await {
+                    Ok(Event::Record(record)) => match decode(record) {
+                        Ok(Some(record)) => break Ok(record),
+                        Ok(None) => {}
+                        Err(error) => break Err(error),
+                    },
+                    Ok(Event::CaughtUp) => {}
+                    Ok(Event::Wiped) => break Err(Error::Wiped),
+                    Err(error) => break Err(error),
+                }
+            };
+            let subscription = record.is_ok().then_some(subscription);
+            Some((record, subscription))
+        })
+    }
 }
+
+/// Reads a stored record as a reader takes it: `None` skips the record.
+type Decode<R> = fn(Record<Vec<u8>>) -> Result<Option<R>>;
 
 /// Extends `sender`'s value with each live record, and replaces it with the new log's history
 /// once the log was wiped, until an error, which it returns.
@@ -381,7 +416,7 @@ where
             }
             Event::CaughtUp => {}
             Event::Wiped => {
-                sender.send_replace(subscription.history::<T, S>().await?);
+                sender.send_replace(subscription.history(decode::<T>).await?);
             }
         }
     }
@@ -405,6 +440,11 @@ fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
         }
         Err(error) => Err(error),
     }
+}
+
+/// Returns `record` as the log stores it.
+fn stored(record: Record<Vec<u8>>) -> Result<Option<Record<Vec<u8>>>> {
+    Ok(Some(record))
 }
 
 /// The wait before a reconnect: from [`BACKOFF`], doubling up to [`BACKOFF_MAX`].
