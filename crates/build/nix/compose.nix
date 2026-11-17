@@ -51,9 +51,10 @@ let
     (builtins.getFlake app.source.locked).packages.${host.platform}.${app.attribute or "default"};
 
   # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
-  # file is, and an `L+` rule linking it to its store copy, or for a link into the locked
-  # directory, to the file there. The host's process writes each sealed copy into its directory.
-  # One directory stated by two files must state one mode and owner.
+  # file is, and an `L+` rule linking it to its store copy; for a link into the locked directory,
+  # to the file there; and for a sealed copy, to the copy the host's process opens at the
+  # destination below /run/belmont/secrets. One directory stated by two files must state one
+  # mode and owner.
   rules =
     file:
     lib.listToAttrs (
@@ -73,6 +74,9 @@ let
     }
     // lib.optionalAttrs (file ? link) {
       ${file.destination}."L+".argument = file.link;
+    }
+    // lib.optionalAttrs (file ? copy) {
+      ${file.destination}."L+".argument = "/run/belmont/secrets${file.destination}";
     };
 
   # The input's fields as NixOS options.
