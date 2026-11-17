@@ -114,7 +114,8 @@ impl Store {
         self.end.clone()
     }
 
-    /// Returns the keyspace of `topic`'s records, created when absent.
+    /// Returns the keyspace of `topic`'s records, created when absent. Only an authorized writer
+    /// calls it, so only an append creates storage.
     pub(crate) fn keyspace(&self, topic: &str) -> Result<Keyspace> {
         Ok(self
             .db
@@ -150,15 +151,20 @@ impl Store {
         offset.await.unwrap_or_else(|_| Err(poisoned()))
     }
 
-    /// Returns up to [`READ`] of `keyspace`'s records from `from`, in order, below `end` when one
-    /// is given. An end at or below `from` gives an empty range.
+    /// Returns up to [`READ`] of `topic`'s records from `from`, in order, below `end` when one is
+    /// given. An end at or below `from` gives an empty range, and a topic without a keyspace,
+    /// which nobody has written, holds no records.
     pub(crate) async fn read(
         &self,
-        keyspace: &Keyspace,
+        topic: &str,
         from: Offset,
         end: Option<Offset>,
     ) -> Result<Vec<Record<Vec<u8>>>> {
-        let keyspace = keyspace.clone();
+        let name = format!("{TOPIC}{topic}");
+        if !self.db.keyspace_exists(&name) {
+            return Ok(Vec::new());
+        }
+        let keyspace = self.db.keyspace(&name, KeyspaceCreateOptions::default)?;
         let keys = (
             Bound::Included(from.to_key()),
             end.map_or(Bound::Unbounded, |end| {
