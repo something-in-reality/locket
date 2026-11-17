@@ -132,7 +132,11 @@ fn declared(deploy: &Deploy) -> String {
 fn running(status: &Status) -> String {
     match &status.result {
         Ok(()) => escape(&status.system),
-        Err(error) => format!("switch to {} failed: {}", escape(&status.system), escape(error)),
+        Err(error) => format!(
+            "switch to {} failed: {}",
+            escape(&status.system),
+            escape(error)
+        ),
     }
 }
 

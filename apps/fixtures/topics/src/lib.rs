@@ -37,7 +37,10 @@ impl wasip3::exports::http::handler::Guest for App {
                 Err(reason) => (StatusCode::FORBIDDEN, format!("{reason}\n")),
             }
         } else if path == "/time" {
-            (StatusCode::OK, format!("{:?}\n", std::time::SystemTime::now()))
+            (
+                StatusCode::OK,
+                format!("{:?}\n", std::time::SystemTime::now()),
+            )
         } else {
             (StatusCode::NOT_FOUND, format!("no route {path}\n"))
         };

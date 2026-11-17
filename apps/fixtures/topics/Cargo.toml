@@ -1,5 +1,5 @@
 [package]
-name = "log"
+name = "topics"
 edition.workspace = true
 version.workspace = true
 

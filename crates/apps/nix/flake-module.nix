@@ -58,7 +58,7 @@
           })
           [
             "status"
-            "log"
+            "topics"
             "filesystem"
           ]
       );
