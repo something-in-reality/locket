@@ -7,7 +7,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.35.0"
+version = "0.36.0"
 
 # The name crane gives the virtual workspace's builds, the dependency-only build among them.
 [workspace.metadata.crane]
