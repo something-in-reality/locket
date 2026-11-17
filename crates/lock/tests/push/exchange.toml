@@ -1,8 +1,0 @@
-# Produced once, offline, by record.py with git version 2.52.0: what `git receive-pack` writes
-# to a client. `empty` advertises a repository with no references, then reports a
-# created refs/heads/main; `declined` is the same with a pre-receive hook that exits 1;
-# `ahead` advertises refs/heads/main at 4be08f850d6060c151e9cf1ac6db0b1762a5359d.
-empty = "00b80000000000000000000000000000000000000000 capabilities^{}\u0000report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.52.0-Darwin\n0000"
-accepted = "000eunpack ok\n0017ok refs/heads/main\n0000"
-declined = "000eunpack ok\n0031ng refs/heads/main pre-receive hook declined\n0000"
-ahead = "00b84be08f850d6060c151e9cf1ac6db0b1762a5359d refs/heads/main\u0000report-status report-status-v2 delete-refs side-band-64k quiet atomic ofs-delta object-format=sha1 agent=git/2.52.0-Darwin\n0000"

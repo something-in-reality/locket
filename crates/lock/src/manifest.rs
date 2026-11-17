@@ -1,30 +1,31 @@
 //! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration an operator writes, parsed and
-//! held to the relations its grammar cannot state alone.
+//! held to the relations its grammar cannot state alone, with the infra directory it sits in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use identity::Name;
-use nix::Platform;
+use nix::{FileSystemObject, FlakeRef, Platform};
 use serde::Deserialize;
 
+use crate::app;
 use crate::error::{Error, Result};
 use crate::host::Declared;
-use crate::remote::{Remote, Repositories};
 use crate::role::Role;
+use crate::tree::{self, Selections};
 
 /// The file a cluster's declaration is written in.
 pub(crate) const MANIFEST: &str = "cluster.toml";
 
-/// The directory a data repository holds its clusters in: a cluster is
-/// `<repository>/clusters/<name>`.
+/// The directory an infra directory holds its clusters in: a cluster is `<infra>/clusters/<name>`.
 pub const CLUSTERS: &str = "clusters";
 
-/// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed.
+/// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed, with the infra directory it
+/// sits in as [`directory`](crate::directory) reads it.
 ///
-/// It names the nixpkgs branch the hosts build from and the NixOS release their state follows,
-/// the repositories the cluster depends on, each role with the hosts that hold it, and each NixOS
-/// host with its selections. [`Manifest::lock`] resolves it into a
+/// It names the nixpkgs branch the hosts build from, where belmont is fetched from, the NixOS
+/// release the hosts' state follows, each role with the hosts that hold it, each NixOS host with
+/// its selections, and each app. [`Manifest::lock`] resolves it into a
 /// [`Declaration`](crate::Declaration).
 ///
 /// # Examples
@@ -33,19 +34,19 @@ pub const CLUSTERS: &str = "clusters";
 /// use lock::Manifest;
 ///
 /// let manifest = Manifest::open("infra/clusters/dev")?;
-/// println!("{} builds from nixpkgs {}", manifest.name(), manifest.nixpkgs());
+/// println!("{} fetches belmont from {}", manifest.name(), manifest.belmont());
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    /// The data repository the cluster sits in.
-    pub(crate) repository: PathBuf,
-    /// The cluster's directory, `<repository>/clusters/<name>`.
+    /// The cluster's directory, `<infra>/clusters/<name>`.
     pub(crate) dir: PathBuf,
     /// The cluster's name: its directory's.
     pub(crate) name: Name,
     /// `cluster.toml`, parsed.
     pub(crate) document: Document,
+    /// The infra directory, less what its ignore files exclude.
+    pub(crate) directory: FileSystemObject,
 }
 
 /// `cluster.toml` as written.
@@ -53,82 +54,76 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     pub(crate) cluster: Cluster,
-    pub(crate) repositories: Repositories<Remote>,
-    #[serde(default)]
     pub(crate) roles: Roles,
     #[serde(default)]
     pub(crate) nixos: Nixos,
+    #[serde(default)]
+    pub(crate) apps: BTreeMap<Name, app::Declared>,
 }
 
 /// `[cluster]`: what holds for the whole cluster.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Cluster {
-    /// The nixpkgs branch the hosts build from, which the lock pins to a revision.
+    /// The nixpkgs branch the hosts build from.
     pub(crate) nixpkgs: String,
+    /// The flake reference belmont's commits are fetched from, without a revision.
+    pub(crate) belmont: FlakeRef,
     /// The NixOS release the hosts' state follows, their `system.stateVersion`.
     pub(crate) state_version: String,
 }
 
-/// `[roles]`: the hosts that hold each role, by name. The log and the builder hold one host each,
-/// and object hosts are replicas.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "BTreeMap<Role, Hosts>")]
+/// `[roles]`: the hosts that hold each role, by name. One host holds the log and at most one the
+/// provisioner; object hosts are a set, and builders an ordered list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Roles {
-    log: Option<Name>,
-    object: Vec<Name>,
-    builder: Option<Name>,
+    pub(crate) log: Name,
+    #[serde(default)]
+    pub(crate) provisioner: Option<Name>,
+    #[serde(default)]
+    pub(crate) object: BTreeSet<Name>,
+    #[serde(default)]
+    pub(crate) builder: Hosts,
 }
 
 impl Roles {
     /// Returns each role with each host that holds it, in the grammar's order.
     fn iter(&self) -> impl Iterator<Item = (Role, &Name)> {
-        let log = self.log.iter().map(|host| (Role::Log, host));
+        let log = std::iter::once((Role::Log, &self.log));
+        let provisioner = self
+            .provisioner
+            .iter()
+            .map(|host| (Role::Provisioner, host));
         let object = self.object.iter().map(|host| (Role::Object, host));
-        let builder = self.builder.iter().map(|host| (Role::Builder, host));
-        log.chain(object).chain(builder)
+        let builder = self.builder.0.iter().map(|host| (Role::Builder, host));
+        log.chain(provisioner).chain(object).chain(builder)
+    }
+
+    /// Returns the builder of a host on `platform`: the first builder whose own platform, as
+    /// `platform_of` returns it, is `platform`, else the first builder.
+    pub(crate) fn builder(
+        &self,
+        platform: Platform,
+        platform_of: impl Fn(&Name) -> Platform,
+    ) -> Option<&Name> {
+        let builders = &self.builder.0;
+        builders
+            .iter()
+            .find(|builder| platform_of(builder) == platform)
+            .or(builders.first())
     }
 }
 
-impl TryFrom<BTreeMap<Role, Hosts>> for Roles {
-    type Error = Error;
-
-    /// Takes each role's hosts, refusing more than one host for the log or the builder.
-    fn try_from(declared: BTreeMap<Role, Hosts>) -> Result<Self> {
-        let one = |role: Role, hosts: Vec<Name>| {
-            let count = hosts.len();
-            <[Name; 1]>::try_from(hosts)
-                .map(|[host]| Some(host))
-                .map_err(|_| {
-                    Error::declared(format!(
-                        "expected one host for role `{role}`, found {count}"
-                    ))
-                })
-        };
-        let mut roles = Roles::default();
-        for (role, Hosts(hosts)) in declared {
-            match role {
-                Role::Log => roles.log = one(role, hosts)?,
-                Role::Object => roles.object = hosts,
-                Role::Builder => roles.builder = one(role, hosts)?,
-            }
-        }
-        Ok(roles)
-    }
-}
-
-/// The hosts that hold a role: at least one, each once.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// Hosts named in order, each once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Vec<Name>")]
-pub(crate) struct Hosts(Vec<Name>);
+pub(crate) struct Hosts(pub(crate) Vec<Name>);
 
 impl TryFrom<Vec<Name>> for Hosts {
     type Error = Error;
 
     fn try_from(hosts: Vec<Name>) -> Result<Self> {
-        if hosts.is_empty() {
-            return Err(Error::declared("expected at least one host, found none"));
-        }
         let mut seen = BTreeSet::new();
         if let Some(twice) = hosts.iter().find(|host| !seen.insert(*host)) {
             return Err(Error::declared(format!(
@@ -148,13 +143,26 @@ pub(crate) struct Nixos {
 }
 
 impl Document {
-    /// Returns every platform the cluster's hosts build for.
-    pub(crate) fn platforms(&self) -> BTreeSet<Platform> {
-        self.nixos
-            .hosts
-            .values()
-            .map(|declared| declared.architecture.platform())
-            .collect()
+    /// Returns the nixpkgs flake reference of the declared branch.
+    pub(crate) fn nixpkgs(&self) -> FlakeRef {
+        FlakeRef::from(format!("github:NixOS/nixpkgs/{}", self.cluster.nixpkgs))
+    }
+
+    /// Returns every flake reference the declaration names: nixpkgs, belmont and each app's
+    /// source.
+    pub(crate) fn references(&self) -> impl Iterator<Item = FlakeRef> {
+        [self.nixpkgs(), self.cluster.belmont.clone()]
+            .into_iter()
+            .chain(self.apps.values().map(|app| app.source.reference.clone()))
+    }
+
+    /// Returns the platform the host `name` builds for.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the declaration holds no such host.
+    pub(crate) fn platform(&self, name: &Name) -> Platform {
+        self.nixos.hosts[name].architecture.platform()
     }
 
     /// Returns the roles `host` holds, in the grammar's order.
@@ -165,13 +173,32 @@ impl Document {
             .map(|(role, _)| role)
     }
 
+    /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
+    /// assigned to it other than its own.
+    pub(crate) fn emulated_systems(&self, builder: &Name) -> BTreeSet<Platform> {
+        let own = self.platform(builder);
+        self.nixos
+            .hosts
+            .keys()
+            .map(|host| self.platform(host))
+            .filter(|platform| {
+                *platform != own
+                    && self.roles.builder(*platform, |name| self.platform(name)) == Some(builder)
+            })
+            .collect()
+    }
+
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
         let branch = self.cluster.nixpkgs.as_str();
-        if gix::validate::reference::name_partial(branch.into()).is_err() || branch.contains('#') {
+        let plain = !branch.is_empty()
+            && branch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
+        if !plain {
             return Err(Error::declared(format!(
-                "expected a nixpkgs branch name in [cluster], a git branch name without the `#` a \
-                 flake reference reserves, found `{branch}`"
+                "expected a nixpkgs branch name in [cluster], of letters, digits, `.`, `_`, `-` \
+                 and `/`, found `{branch}`"
             )));
         }
         if self.nixos.hosts.is_empty() {
@@ -179,14 +206,18 @@ impl Document {
                 "expected at least one host in [nixos.hosts], found none",
             ));
         }
-        if let Some((role, host)) = self
-            .roles
-            .iter()
-            .find(|(_, host)| !self.nixos.hosts.contains_key(*host))
-        {
+        let undeclared = |host: &Name| !self.nixos.hosts.contains_key(host);
+        if let Some((role, host)) = self.roles.iter().find(|(_, host)| undeclared(host)) {
             return Err(Error::declared(format!(
                 "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
             )));
+        }
+        for (app, declared) in &self.apps {
+            if let Some(host) = declared.hosts.0.iter().find(|host| undeclared(host)) {
+                return Err(Error::declared(format!(
+                    "app `{app}` names host `{host}`, which [nixos.hosts] does not declare"
+                )));
+            }
         }
         for (host, declared) in &self.nixos.hosts {
             let mut seen = BTreeSet::new();
@@ -202,26 +233,38 @@ impl Document {
         }
         Ok(())
     }
+
+    /// Parses `text` as `cluster.toml`, read at `path`, and holds its relations.
+    fn parse(text: &str, path: &Path) -> Result<Self> {
+        let document: Document = toml::from_str(text).map_err(|source| Error::Toml {
+            path: path.to_owned(),
+            source,
+        })?;
+        document.validate()?;
+        Ok(document)
+    }
 }
 
 impl Manifest {
-    /// Reads the declaration of the cluster at `dir`, which is `<repository>/clusters/<name>`.
+    /// Reads the declaration of the cluster at `dir`, which is `<infra>/clusters/<name>`, and the
+    /// infra directory it sits in.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when the directory or `cluster.toml` fails to read, [`Error::Declared`] when
-    /// the directory is no cluster's or the declaration's relations fail to hold, and
+    /// [`Error::Io`] and [`Error::Ignore`] when the directory or `cluster.toml` fails to read,
+    /// [`Error::Declared`] when the directory is no cluster's, holds a file of another kind than a
+    /// regular file, a link or a directory, or the declaration's relations fail to hold, and
     /// [`Error::Toml`] when the document breaks the grammar.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = fs_err::canonicalize(dir.as_ref())?;
         let path = dir.join(MANIFEST);
-        let repository = dir
+        let infra = dir
             .parent()
             .filter(|parent| parent.file_name().is_some_and(|name| name == CLUSTERS))
             .and_then(Path::parent)
             .ok_or_else(|| {
                 Error::declared(format!(
-                    "expected a cluster at <repository>/{CLUSTERS}/<name>, found {}",
+                    "expected a cluster at <infra>/{CLUSTERS}/<name>, found {}",
                     dir.display()
                 ))
             })?
@@ -234,14 +277,9 @@ impl Manifest {
             .map_err(|error| {
                 Error::declared(format!("the cluster at {}: {error}", dir.display()))
             })?;
-        let text = fs_err::read_to_string(&path)?;
-        let document: Document = toml::from_str(&text).map_err(|source| Error::Toml {
-            path: path.clone(),
-            source,
-        })?;
-        document.validate()?;
+        let document = Document::parse(&fs_err::read_to_string(&path)?, &path)?;
         Ok(Manifest {
-            repository,
+            directory: tree::directory(&infra)?,
             dir,
             name,
             document,
@@ -254,10 +292,22 @@ impl Manifest {
         &self.name
     }
 
-    /// Returns the nixpkgs branch the cluster declares.
+    /// Returns the flake reference belmont's commits are fetched from: the reference of the
+    /// belmont pin [`Manifest::lock`] takes.
     #[must_use]
-    pub fn nixpkgs(&self) -> &str {
-        &self.document.cluster.nixpkgs
+    pub fn belmont(&self) -> &FlakeRef {
+        &self.document.cluster.belmont
+    }
+
+    /// Walks every selection the manifest's hosts name, once.
+    pub(crate) fn walk(&self) -> Result<Selections> {
+        let mut selections = Selections::default();
+        for (host, declared) in &self.document.nixos.hosts {
+            selections
+                .walk(&self.directory, declared.selected())
+                .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
+        }
+        Ok(selections)
     }
 }
 
@@ -265,14 +315,8 @@ impl Manifest {
 mod tests {
     use super::*;
 
-    // Parses a declaration as `Manifest::open` does, and holds its relations.
     fn parse(text: &str) -> Result<Document> {
-        let document: Document = toml::from_str(text).map_err(|source| Error::Toml {
-            path: MANIFEST.into(),
-            source,
-        })?;
-        document.validate()?;
-        Ok(document)
+        Document::parse(text, Path::new(MANIFEST))
     }
 
     // A refusal and its causes, as `tracing` renders one.
@@ -283,24 +327,14 @@ mod tests {
             .join(": ")
     }
 
-    const REPOSITORIES: &str = r#"
-        [repositories.infra]
-        url = "git@github.com:012-dev/infra.git"
-        host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-
-        [repositories.belmont]
-        url = "git@github.com:012-dev/belmont.git"
-        host-key = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-    "#;
-
-    // A declaration with `roles` and two hosts `a` and `b`.
-    fn with_roles(roles: &str) -> String {
+    // A declaration with `roles`, `apps`, and three hosts: `a` on aarch64, `b` and `c` on x86_64.
+    fn with(roles: &str, apps: &str) -> String {
         format!(
             r#"
             [cluster]
             nixpkgs = "nixos-unstable"
+            belmont = "github:012-dev/belmont"
             state-version = "26.11"
-            {REPOSITORIES}
             [roles]
             {roles}
             [nixos.hosts.a]
@@ -309,87 +343,169 @@ mod tests {
             [nixos.hosts.b]
             location = "metal"
             architecture = "x86_64"
+            [nixos.hosts.c]
+            location = "metal"
+            architecture = "x86_64"
+            {apps}
             "#
         )
     }
 
+    fn name(text: &str) -> Name {
+        text.parse().expect("a name")
+    }
+
     #[test]
-    fn roles_name_their_hosts_and_hold_to_their_counts() {
-        let document = parse(&with_roles(
-            r#"log = ["a"]
+    fn roles_name_their_hosts_and_hold_to_their_cardinality() {
+        let document = parse(&with(
+            r#"log = "a"
+               provisioner = "a"
                object = ["a", "b"]
                builder = ["b"]"#,
+            "",
         ))
         .expect("the declaration");
-        let a = "a".parse().expect("a name");
-        let held: Vec<_> = document.held(&a).collect();
-        assert_eq!(held, [Role::Log, Role::Object]);
+        let held: Vec<_> = document.held(&name("a")).collect();
+        assert_eq!(held, [Role::Log, Role::Provisioner, Role::Object]);
         for (roles, named) in [
             (
                 r#"log = ["a", "b"]"#,
-                "expected one host for role `log`, found 2",
+                "invalid type: sequence, expected a string",
             ),
-            (r"log = []", "expected at least one host, found none"),
+            (r#"object = ["a"]"#, "missing field `log`"),
             (
-                r#"object = ["a", "a"]"#,
-                "expected each host once, found `a` twice",
-            ),
-            (r#"builder = ["ghost"]"#, "names host `ghost`"),
-            (
-                r#"provisioner = ["a"]"#,
-                "expected a role: `log`, `object` or `builder`, found `provisioner`",
+                "log = \"a\"\nprovisioner = [\"a\"]",
+                "invalid type: sequence, expected a string",
             ),
             (
-                r#"log = { hosts = ["a"] }"#,
-                "invalid type: map, expected a sequence",
+                "log = \"a\"\nbuilder = [\"b\", \"b\"]",
+                "expected each host once, found `b` twice",
+            ),
+            (
+                "log = \"a\"\nbuilder = [\"ghost\"]",
+                "role `builder` names host `ghost`, which [nixos.hosts] does not declare",
+            ),
+            (
+                "log = \"ghost\"",
+                "role `log` names host `ghost`, which [nixos.hosts] does not declare",
+            ),
+            ("log = \"a\"\nstore = [\"a\"]", "unknown field `store`"),
+        ] {
+            let refusal = chain(&parse(&with(roles, "")).expect_err(roles));
+            assert!(refusal.contains(named), "{roles}: {refusal}");
+        }
+    }
+
+    // A host is built by the first builder of its own platform, else by the first builder, which
+    // then builds its platform under emulation.
+    #[test]
+    fn builder_is_the_first_of_the_hosts_platform() {
+        let document = parse(&with("log = \"a\"\nbuilder = [\"b\", \"c\", \"a\"]", ""))
+            .expect("the declaration");
+        let builder = |host: &str| {
+            let platform = document.platform(&name(host));
+            document
+                .roles
+                .builder(platform, |name| document.platform(name))
+                .cloned()
+        };
+        assert_eq!(builder("a"), Some(name("a")));
+        assert_eq!(builder("c"), Some(name("b")));
+        for host in ["a", "b", "c"] {
+            assert!(document.emulated_systems(&name(host)).is_empty(), "{host}");
+        }
+        let document =
+            parse(&with("log = \"a\"\nbuilder = [\"b\", \"c\"]", "")).expect("the declaration");
+        assert_eq!(
+            document.emulated_systems(&name("b")),
+            BTreeSet::from([Platform::Aarch64Linux])
+        );
+        assert!(document.emulated_systems(&name("c")).is_empty());
+        let document = parse(&with("log = \"a\"", "")).expect("the declaration");
+        assert_eq!(
+            document
+                .roles
+                .builder(Platform::X86_64Linux, |name| document.platform(name)),
+            None
+        );
+    }
+
+    #[test]
+    fn apps_name_their_source_and_declared_hosts() {
+        let document = parse(&with(
+            "log = \"a\"",
+            r#"[apps.status]
+               source = "github:012-dev/belmont#status"
+               hosts = ["a"]
+               domain = "status.example.dev"
+               [apps.notes]
+               source = "github:012-dev/notes"
+               hosts = ["a", "b"]"#,
+        ))
+        .expect("the declaration");
+        let references: Vec<_> = document.references().map(|r| r.to_string()).collect();
+        assert_eq!(
+            references,
+            [
+                "github:NixOS/nixpkgs/nixos-unstable",
+                "github:012-dev/belmont",
+                "github:012-dev/notes",
+                "github:012-dev/belmont",
+            ]
+        );
+        for (apps, named) in [
+            (
+                "[apps.status]\nsource = \"github:012-dev/belmont#status\"\nhosts = [\"ghost\"]",
+                "app `status` names host `ghost`, which [nixos.hosts] does not declare",
+            ),
+            (
+                "[apps.status]\nsource = \"github:012-dev/belmont\"\nhosts = [\"a\"]\nport = 80",
+                "unknown field `port`",
+            ),
+            (
+                "[apps.Status]\nsource = \"github:012-dev/belmont\"\nhosts = [\"a\"]",
+                "Status",
             ),
         ] {
-            let refusal = chain(&parse(&with_roles(roles)).expect_err(roles));
-            assert!(refusal.contains(named), "{roles}: {refusal}");
+            let refusal = chain(&parse(&with("log = \"a\"", apps)).expect_err(apps));
+            assert!(refusal.contains(named), "{apps}: {refusal}");
         }
     }
 
     #[test]
     fn declaration_refuses_what_its_grammar_does_not_name() {
-        for (body, named) in [
-            ("", "missing field `repositories`"),
+        let base = with("log = \"a\"", "");
+        for (from, to, named) in [
             (
-                "[cluster.services]\nlog = { hosts = [\"a\"] }",
-                "unknown field `services`",
+                "state-version",
+                "repositories = 1\nstate-version",
+                "unknown field `repositories`",
             ),
+            (
+                "belmont = \"github:012-dev/belmont\"",
+                "",
+                "missing field `belmont`",
+            ),
+            (
+                "architecture = \"aarch64\"",
+                "architecture = \"aarch64\"\nfeatures = [\"shell/tmux\"]",
+                "a top-level selection name",
+            ),
+            (
+                "architecture = \"aarch64\"",
+                "architecture = \"aarch64\"\nusers = [\"root\"]",
+                "other than `root`, found `root`",
+            ),
+            (
+                "architecture = \"aarch64\"",
+                "architecture = \"aarch64\"\nfeatures = [\"shell\", \"shell\"]",
+                "expected each name once in features, found `shell` twice",
+            ),
+            ("nixos-unstable", "nixos unstable", "nixpkgs branch name"),
         ] {
-            let text = format!(
-                "[cluster]\nnixpkgs = \"nixos-unstable\"\nstate-version = \"26.11\"\n{body}\n[nixos.hosts.a]\nlocation = \"metal\"\narchitecture = \"aarch64\"\n"
-            );
-            let refusal = chain(&parse(&text).expect_err(body));
-            assert!(refusal.contains(named), "{body}: {refusal}");
+            let text = base.replacen(from, to, 1);
+            let refusal = chain(&parse(&text).expect_err(to));
+            assert!(refusal.contains(named), "{to}: {refusal}");
         }
-        let nested = with_roles("").replace(
-            "architecture = \"aarch64\"",
-            "architecture = \"aarch64\"\nfeatures = [\"shell/tmux\"]",
-        );
-        let refusal = chain(&parse(&nested).expect_err("a nested selection"));
-        assert!(refusal.contains("a top-level selection name"), "{refusal}");
-        let root = with_roles("").replace(
-            "architecture = \"aarch64\"",
-            "architecture = \"aarch64\"\nusers = [\"root\"]",
-        );
-        let refusal = chain(&parse(&root).expect_err("the superuser"));
-        assert!(
-            refusal.contains("other than `root`, found `root`"),
-            "{refusal}"
-        );
-        let twice = with_roles("").replace(
-            "architecture = \"aarch64\"",
-            "architecture = \"aarch64\"\nfeatures = [\"shell\", \"shell\"]",
-        );
-        let refusal = chain(&parse(&twice).expect_err("a selection twice"));
-        assert!(
-            refusal.contains("expected each name once in features, found `shell` twice"),
-            "{refusal}"
-        );
-        let branch = with_roles("").replace("nixos-unstable", "nixos unstable");
-        let refusal = chain(&parse(&branch).expect_err("a branch with a space"));
-        assert!(refusal.contains("nixpkgs branch name"), "{refusal}");
     }
 }

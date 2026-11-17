@@ -1,0 +1,3 @@
+# Cloudflare's zones, in the vocabulary of its API. The provisioner reads this; lock reads only the
+# token beside it.
+[zones."example.dev"]
