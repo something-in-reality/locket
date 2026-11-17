@@ -215,8 +215,7 @@ mod tests {
     // host built by another builder boots the generic image.
     #[test]
     fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
-        let declaration =
-            Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+        let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
         let host = |name: &str| {
             declaration
                 .host(&name.parse().expect("a name"))
