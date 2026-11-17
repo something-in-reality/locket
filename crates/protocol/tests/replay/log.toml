@@ -337,7 +337,9 @@ closures = ["0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"]
 holder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 closures = []
 
-# The overview, by the offsets of each host's newest Deploy and Status. dev-2 is gone.
+# The overview, by the offsets of each host's newest Deploy, its newest successful Status, and
+# its held failed switch: dev-3 runs its first system, and its switch to the second failed.
+# dev-2 is gone.
 [[decisions.overview]]
 host = "dev-1"
 declared = 13
@@ -346,7 +348,8 @@ running = 9
 [[decisions.overview]]
 host = "dev-3"
 declared = 12
-running = 14
+running = 7
+failed = 14
 
 [[decisions.overview]]
 host = "server"

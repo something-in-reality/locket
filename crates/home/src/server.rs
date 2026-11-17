@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +20,7 @@ use iroh_docs::protocol::Docs;
 use iroh_docs::store::DownloadPolicy;
 use iroh_docs::{Author, Capability, NamespaceSecret};
 use iroh_gossip::net::Gossip;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -46,8 +47,8 @@ pub struct Config {
     pub author: Zeroizing<[u8; 32]>,
     /// This host's name, which its conflict copies carry.
     pub host: String,
-    /// The user's other hosts.
-    pub peers: BTreeSet<EndpointId>,
+    /// The user's other hosts, which follow the cluster's declaration.
+    pub peers: watch::Receiver<BTreeSet<EndpointId>>,
     /// The paths below the root that never sync: the destinations of sealed files.
     pub excluded: BTreeSet<PathBuf>,
 }
@@ -58,7 +59,7 @@ impl fmt::Debug for Config {
         f.debug_struct("Config")
             .field("root", &self.root)
             .field("host", &self.host)
-            .field("peers", &self.peers)
+            .field("peers", &*self.peers.borrow())
             .field("excluded", &self.excluded)
             .finish_non_exhaustive()
     }
@@ -149,7 +150,7 @@ impl Builder {
             .await?;
         let versions = Versions::new(store.clone());
         let downloader = store.downloader(endpoint);
-        let mut peers = BTreeSet::new();
+        let mut peers = Vec::with_capacity(self.homes.len());
         let mut homes = Vec::with_capacity(self.homes.len());
         for config in self.homes {
             let author = Author::from_bytes(&config.author);
@@ -162,8 +163,10 @@ impl Builder {
             let root = tokio::fs::canonicalize(&config.root)
                 .await
                 .map_err(Error::io(&config.root))?;
-            peers.extend(&config.peers);
+            let metadata = tokio::fs::metadata(&root).await.map_err(Error::io(&root))?;
+            peers.push(config.peers.clone());
             homes.push(Home {
+                owner: (metadata.uid(), metadata.gid()),
                 root,
                 host: config.host,
                 author: id,
@@ -171,7 +174,7 @@ impl Builder {
                 store: store.clone(),
                 versions: versions.clone(),
                 downloader: downloader.clone(),
-                peers: config.peers.into_iter().collect(),
+                peers: config.peers,
                 excluded: config.excluded,
                 rescan: self.rescan,
                 last: Mutex::default(),
@@ -180,7 +183,7 @@ impl Builder {
         Ok(Server {
             docs,
             gossip,
-            peers: Arc::new(peers),
+            peers: Arc::from(peers),
             homes,
             versions,
             requests: self.handler.requests,
@@ -226,7 +229,7 @@ impl Builder {
 pub struct Server {
     docs: Docs,
     gossip: Gossip,
-    peers: Arc<BTreeSet<EndpointId>>,
+    peers: Arc<[watch::Receiver<BTreeSet<EndpointId>>]>,
     homes: Vec<Home>,
     versions: Versions,
     requests: mpsc::Receiver<Request>,
@@ -287,11 +290,12 @@ impl Server {
     }
 }
 
-/// A protocol that accepts the endpoints of `peers` alone.
+/// A protocol that accepts the endpoints of `peers` alone: the peers of any home, as they are
+/// when the connection opens.
 #[derive(Debug, Clone)]
 struct Peers<P> {
     protocol: P,
-    peers: Arc<BTreeSet<EndpointId>>,
+    peers: Arc<[watch::Receiver<BTreeSet<EndpointId>>]>,
 }
 
 impl<P: ProtocolHandler> ProtocolHandler for Peers<P> {
@@ -299,7 +303,11 @@ impl<P: ProtocolHandler> ProtocolHandler for Peers<P> {
     async fn on_accepting(&self, accepting: Accepting) -> Result<Connection, AcceptError> {
         let connection = self.protocol.on_accepting(accepting).await?;
         let endpoint = connection.remote_id();
-        if self.peers.contains(&endpoint) {
+        if self
+            .peers
+            .iter()
+            .any(|peers| peers.borrow().contains(&endpoint))
+        {
             Ok(connection)
         } else {
             connection.close(REFUSED.into(), b"not a peer");

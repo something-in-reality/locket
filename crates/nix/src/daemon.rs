@@ -268,7 +268,7 @@ impl Daemon {
         path_info: &PathInfo,
         mut sink: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        let found = operation!(self, |stream| {
+        let found: Result<()> = operation!(self, |stream| {
             Request::new(Op::NarFromPath as u64)
                 .bytes(path_info.store_path.to_string())
                 .write(&mut stream)
@@ -288,17 +288,20 @@ impl Daemon {
             if nar.limit() != 0 {
                 return Err(Error::Daemon(io::ErrorKind::UnexpectedEof.into()));
             }
-            Ok(NarHash::from(<[u8; 32]>::from(hasher.finalize())))
-        })?;
+            // A NAR that fails its hash may outrun its recorded size, so the mismatch closes the
+            // connection with the bytes left unread.
+            let found = NarHash::from(<[u8; 32]>::from(hasher.finalize()));
+            if found != path_info.nar_hash {
+                return Err(Error::NarHash {
+                    store_path: path_info.store_path.clone(),
+                    expected: path_info.nar_hash,
+                    found,
+                });
+            }
+            Ok(())
+        });
         sink.shutdown().await.map_err(Error::Sink)?;
-        if found != path_info.nar_hash {
-            return Err(Error::NarHash {
-                store_path: path_info.store_path.clone(),
-                expected: path_info.nar_hash,
-                found,
-            });
-        }
-        Ok(())
+        found
     }
 
     /// Adds the path `path_info` describes to the store from `nar`, its NAR, which the daemon
@@ -583,6 +586,7 @@ async fn refusal(reader: &mut (impl AsyncRead + Unpin)) -> Result<Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use tokio::io::DuplexStream;
@@ -638,5 +642,28 @@ mod tests {
         .await
         .expect_err("an operation the daemon never answers");
         assert!(closed(dropped.query_path_info(&store_path).await));
+    }
+
+    // A NAR that fails its recorded hash closes the connection: the daemon's copy may be longer
+    // than the recorded size, and its rest is never read.
+    #[tokio::test]
+    async fn nar_failing_its_hash_closes_the_connection() {
+        let path_info = PathInfo {
+            store_path: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-hello"
+                .parse()
+                .expect("a store path"),
+            nar_hash: NarHash::from([0; 32]),
+            nar_size: 4,
+            references: BTreeSet::new(),
+        };
+        let (mut daemon, _server) = daemon(
+            Request::default()
+                .number(STDERR_LAST)
+                .bytes("nar, and more"),
+        )
+        .await;
+        let refusal = daemon.nar_from_path(&path_info, tokio::io::sink()).await;
+        assert!(matches!(refusal, Err(Error::NarHash { .. })), "{refusal:?}");
+        assert!(closed(daemon.query_path_info(&path_info.store_path).await));
     }
 }

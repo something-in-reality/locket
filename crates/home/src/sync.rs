@@ -26,7 +26,7 @@ use iroh_docs::{AuthorId, Entry};
 use notify_debouncer_full::notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, new_debouncer};
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::error::{Error, Result};
 use crate::version::{Node, Version};
@@ -240,18 +240,25 @@ fn is_temporary(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with(".belmont.") && name.ends_with(".tmp"))
 }
 
+/// Returns the addresses of `peers`, by id alone.
+fn addresses(peers: &BTreeSet<EndpointId>) -> Vec<EndpointAddr> {
+    peers.iter().copied().map(EndpointAddr::new).collect()
+}
+
 /// One home on one host: its directory, its document, this host's author, and the peers it
 /// syncs with.
 #[derive(Debug)]
 pub(crate) struct Home {
     pub(crate) root: PathBuf,
+    /// The user and group that own the home's root, and every file and directory it writes.
+    pub(crate) owner: (u32, u32),
     pub(crate) host: String,
     pub(crate) author: AuthorId,
     pub(crate) doc: Doc,
     pub(crate) store: Store,
     pub(crate) versions: Versions,
     pub(crate) downloader: Downloader,
-    pub(crate) peers: Vec<EndpointId>,
+    pub(crate) peers: watch::Receiver<BTreeSet<EndpointId>>,
     pub(crate) excluded: BTreeSet<PathBuf>,
     pub(crate) rescan: Duration,
     /// For each path, what this host last reconciled there.
@@ -279,7 +286,6 @@ impl Home {
             }
             std::future::ready(Ok(()))
         });
-        let peers: Vec<EndpointAddr> = self.peers.iter().copied().map(EndpointAddr::new).collect();
 
         let root = self.root.clone();
         let local = changed.clone();
@@ -302,16 +308,14 @@ impl Home {
         watcher.watch(&self.root, RecursiveMode::Recursive)?;
 
         let drain = async { drain.await.map_err(Error::from) };
-        tokio::try_join!(drain, self.work(changes, peers)).map(|_| ())
+        tokio::try_join!(drain, self.work(changes)).map(|_| ())
     }
 
     /// Works the queue of `changes`, local ones first, a chunk at a time, and adds a full pass
-    /// after a sync with `peers` at the start and each `rescan`. Returns only when a sync fails.
-    async fn work(
-        &self,
-        mut changes: mpsc::UnboundedReceiver<Change>,
-        peers: Vec<EndpointAddr>,
-    ) -> Result<()> {
+    /// after a sync with the peers at the start and each `rescan`, and syncs again whenever the
+    /// peers change. Returns only when a sync fails.
+    async fn work(&self, mut changes: mpsc::UnboundedReceiver<Change>) -> Result<()> {
+        let mut peers = self.peers.clone();
         let mut ticks = tokio::time::interval(self.rescan);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pending = BTreeSet::new();
@@ -320,8 +324,13 @@ impl Home {
                 tokio::select! {
                     Some(change) = changes.recv() => { pending.insert(change); }
                     _ = ticks.tick() => {
-                        self.doc.start_sync(peers.clone()).await?;
+                        let addresses = addresses(&peers.borrow_and_update());
+                        self.doc.start_sync(addresses).await?;
                         pending.insert(Change::Local(PathBuf::new()));
+                    }
+                    Ok(()) = peers.changed() => {
+                        let addresses = addresses(&peers.borrow_and_update());
+                        self.doc.start_sync(addresses).await?;
                     }
                 }
             }
@@ -631,9 +640,7 @@ impl Home {
     ) -> Result<Option<Disk>> {
         let temporary = temporary(full);
         if let Some(parent) = full.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(Error::io(parent))?;
+            self.create_dirs(parent).map_err(Error::io(parent))?;
         }
         match &version.node {
             Node::Regular { content, mode, .. } => {
@@ -650,6 +657,7 @@ impl Home {
                     file.flush().await?;
                     file.set_permissions(std::fs::Permissions::from_mode(*mode))
                         .await?;
+                    self.own(&temporary)?;
                     let time = UNIX_EPOCH + Duration::from_nanos(version.time);
                     file.into_std().await.set_modified(time)
                 };
@@ -660,6 +668,7 @@ impl Home {
                 tokio::fs::symlink(OsStr::from_bytes(target), &temporary)
                     .await
                     .map_err(Error::io(&temporary))?;
+                self.own(&temporary).map_err(Error::io(&temporary))?;
             }
             Node::Removed => {}
         }
@@ -689,6 +698,29 @@ impl Home {
         Ok(Some(written))
     }
 
+    /// Creates each missing directory from the root down to `dir`, owned as the root is.
+    fn create_dirs(&self, dir: &Path) -> std::io::Result<()> {
+        let Ok(relative) = dir.strip_prefix(&self.root) else {
+            return std::fs::create_dir_all(dir);
+        };
+        let mut path = self.root.clone();
+        for component in relative.components() {
+            path.push(component);
+            match std::fs::create_dir(&path) {
+                Ok(()) => self.own(&path)?,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `path`, itself and not a link's target, the owner of the home's root.
+    fn own(&self, path: &Path) -> std::io::Result<()> {
+        let (user, group) = self.owner;
+        std::os::unix::fs::lchown(path, Some(user), Some(group))
+    }
+
     /// Returns the version `entry` names, fetched from the peers when the store lacks it.
     async fn held(&self, entry: &Entry) -> Result<Held> {
         let hash = entry.content_hash();
@@ -714,8 +746,9 @@ impl Home {
         if self.store.blobs().has(hash).await? {
             return Ok(());
         }
+        let peers: Vec<EndpointId> = self.peers.borrow().iter().copied().collect();
         self.downloader
-            .download(hash, self.peers.clone())
+            .download(hash, peers)
             .await
             .map_err(|source| Error::Fetch {
                 hash,

@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::os::fd::AsFd;
 use std::time::Duration;
 
@@ -120,7 +120,8 @@ impl Client {
     ///
     /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
     /// user's shpool is not running. [`Error::Connect`] and [`Error::Connection`] as for
-    /// [`Client::run`]. [`Error::Io`] when `terminal` is no terminal or fails.
+    /// [`Client::run`]. [`Error::Io`] when `terminal` is no terminal or fails, and when its input
+    /// ends, as a terminal's does when it hangs up, which detaches the session.
     pub async fn session(&self, user: &str, terminal: impl AsFd) -> Result<Status> {
         let terminal = File::from(terminal.as_fd().try_clone_to_owned()?);
         let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
@@ -151,7 +152,10 @@ impl Client {
         };
         let status = tokio::select! {
             status = receive(outputs, output, tokio::io::sink()) => status,
-            Err(error) = send(&inputs, input) => Err(error),
+            sent = send(&inputs, input) => sent.and_then(|()| Err(Error::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the terminal closed, which detaches the session",
+            )))),
             Err(error) = resizes => Err(error),
         };
         connection.close(0u32.into(), b"");
@@ -224,12 +228,9 @@ async fn receive(
     }
 }
 
-/// Sends what `stdin` yields, then [`Input::Eof`], and then waits: the stream stays open, since
-/// its end tells the host the client left. Returns only when sending or reading fails.
-async fn send(
-    inputs: &mpsc::Sender<Input>,
-    mut stdin: impl AsyncRead + Unpin,
-) -> Result<Infallible> {
+/// Sends what `stdin` yields, then [`Input::Eof`], and returns. The stream stays open while
+/// `inputs` lives, since its end tells the host the client left.
+async fn send(inputs: &mpsc::Sender<Input>, mut stdin: impl AsyncRead + Unpin) -> Result<()> {
     let mut buffer = vec![0; CHUNK];
     loop {
         let read = stdin.read(&mut buffer).await?;
@@ -239,7 +240,7 @@ async fn send(
         };
         inputs.send(input).await.map_err(irpc::Error::from)?;
         if read == 0 {
-            return std::future::pending().await;
+            return Ok(());
         }
     }
 }
@@ -262,7 +263,7 @@ fn reader(mut terminal: File) -> impl AsyncRead + Unpin {
     let chunks = stream::poll_fn(move |context| {
         chunks
             .poll_recv(context)
-            .map(|chunk| chunk.map(Ok::<_, std::io::Error>))
+            .map(|chunk| chunk.map(Ok::<_, io::Error>))
     });
     StreamReader::new(chunks)
 }

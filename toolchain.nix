@@ -164,15 +164,16 @@ in
       };
 
       checks = {
-        # The whole suite, the cross-machine tests included: paired iroh endpoints live on the
-        # sandbox's loopback, and the sandbox carries every crate-declared binary and variable the
-        # dev shell does, so this check and a bare `cargo nextest run` in the dev shell are the
-        # same run.
+        # The suite under nextest's `sandbox` profile, the cross-machine tests included: paired
+        # iroh endpoints live on the sandbox's loopback, and the sandbox carries every
+        # crate-declared binary and variable the dev shell does. The profile leaves out the tests
+        # that need this machine's nix daemon, which `.config/nextest.toml` names; a bare
+        # `cargo nextest run` in the dev shell runs them too.
         nextest = workspace.craneLib.cargoNextest (
           workspace.args
           // config.workspace.env
           // {
-            cargoNextestExtraArgs = "--no-tests=pass";
+            cargoNextestExtraArgs = "--no-tests=pass --profile sandbox";
             nativeBuildInputs = config.workspace.tools;
           }
         );
@@ -194,7 +195,12 @@ in
         # that rewrote them would move every hash the fixture pins. Its
         # fragments are a declaration's, and one of them is deliberately empty:
         # under features/ an empty fragment is a package and nothing else.
-        settings.global.excludes = [ "crates/lock/tests/fixture/**" ];
+        # The end-to-end test's infra directory is a data repo too: an empty fragment names a
+        # package.
+        settings.global.excludes = [
+          "crates/lock/tests/fixture/**"
+          "tests/cluster/infra/features/*/default.nix"
+        ];
       };
     };
 }

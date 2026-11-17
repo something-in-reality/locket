@@ -47,8 +47,7 @@ let
 
   # The component an app builds to: the package its pinned source names, one file.
   component =
-    app:
-    (builtins.getFlake app.source.locked).packages.${host.platform}.${app.attribute or "default"};
+    app: (builtins.getFlake app.source.locked).packages.${host.platform}.${app.attribute or "default"};
 
   # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
   # file is, and an `L+` rule linking it to its store copy; for a link into the locked directory,

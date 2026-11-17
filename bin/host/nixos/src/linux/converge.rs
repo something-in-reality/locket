@@ -20,9 +20,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tracing::info;
 
-use crate::install::Installer;
-use crate::pass::Backoff;
-use crate::switch;
+use super::install::Installer;
+use super::pass::Backoff;
+use super::switch;
 
 /// The link to the system the host runs.
 const CURRENT_SYSTEM: &str = "/run/current-system";

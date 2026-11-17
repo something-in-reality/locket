@@ -1,6 +1,8 @@
 //! [`Sets`]: what the newest `Declaration` decides of this host's endpoint, derived in one place:
-//! the endpoints it admits, the operator's endpoints exec answers, and the log's access table.
-//! Before the log holds a `Declaration`, the credential's bootstrap topology decides each.
+//! the endpoints it admits, the operator's endpoints exec answers, the other hosts the homes sync
+//! with, the log's access table, and the declaration itself for the parts that read it before its
+//! fold opens. Before the log holds a `Declaration`, the credential's bootstrap topology decides
+//! each.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -15,18 +17,29 @@ use tokio::sync::watch;
 /// The dynamic sets of the newest `Declaration`, each a watch channel a part reads.
 #[derive(Debug)]
 pub(crate) struct Sets {
+    host: EndpointId,
     admitted: watch::Sender<BTreeSet<EndpointId>>,
     operators: watch::Sender<BTreeSet<EndpointId>>,
+    peers: watch::Sender<BTreeSet<EndpointId>>,
     access: watch::Sender<Access>,
+    declarations: watch::Sender<Newest<Declaration>>,
 }
 
 impl Sets {
-    /// Returns the sets `declarations` decides, or `bootstrap` before it holds a `Declaration`.
-    pub(crate) fn new(declarations: &Newest<Declaration>, bootstrap: &Bootstrap) -> Sets {
+    /// Returns the sets `declarations` decides for `host`, or `bootstrap` before it holds a
+    /// `Declaration`.
+    pub(crate) fn new(
+        host: EndpointId,
+        declarations: &Newest<Declaration>,
+        bootstrap: &Bootstrap,
+    ) -> Sets {
         Sets {
+            host,
             admitted: watch::Sender::new(declarations.admitted(bootstrap)),
             operators: watch::Sender::new(operators(declarations, bootstrap)),
+            peers: watch::Sender::new(peers(host, declarations, bootstrap)),
             access: watch::Sender::new(declarations.access(bootstrap)),
+            declarations: watch::Sender::new(declarations.clone()),
         }
     }
 
@@ -40,16 +53,28 @@ impl Sets {
         self.operators.subscribe()
     }
 
+    /// Returns the other hosts of the cluster.
+    pub(crate) fn peers(&self) -> watch::Receiver<BTreeSet<EndpointId>> {
+        self.peers.subscribe()
+    }
+
     /// Returns the log's access table.
     pub(crate) fn access(&self) -> watch::Receiver<Access> {
         self.access.subscribe()
+    }
+
+    /// Returns the newest `Declaration`, as the fold [`Sets::follow`] follows holds it.
+    pub(crate) fn declarations(&self) -> watch::Receiver<Newest<Declaration>> {
+        self.declarations.subscribe()
     }
 
     /// Replaces each set that `declarations` decides otherwise, notifying its readers.
     fn update(&self, declarations: &Newest<Declaration>, bootstrap: &Bootstrap) {
         replace(&self.admitted, declarations.admitted(bootstrap));
         replace(&self.operators, operators(declarations, bootstrap));
+        replace(&self.peers, peers(self.host, declarations, bootstrap));
         replace(&self.access, declarations.access(bootstrap));
+        self.declarations.send_replace(declarations.clone());
     }
 
     /// Follows the fold `declarations`, updating the sets on each change.
@@ -78,6 +103,33 @@ fn operators(declarations: &Newest<Declaration>, bootstrap: &Bootstrap) -> BTree
         || bootstrap.operators.iter().copied().collect(),
         |declaration| declaration.payload.topology.operators().clone(),
     )
+}
+
+/// Returns the hosts of the newest declaration's topology, or `bootstrap`'s log and object
+/// hosts, without `host`.
+fn peers(
+    host: EndpointId,
+    declarations: &Newest<Declaration>,
+    bootstrap: &Bootstrap,
+) -> BTreeSet<EndpointId> {
+    let hosts: BTreeSet<EndpointId> = match declarations.get() {
+        Some(declaration) => declaration
+            .payload
+            .topology
+            .hosts()
+            .values()
+            .copied()
+            .map(EndpointId::from)
+            .collect(),
+        None => bootstrap
+            .object
+            .iter()
+            .chain([&bootstrap.log])
+            .copied()
+            .map(EndpointId::from)
+            .collect(),
+    };
+    hosts.into_iter().filter(|peer| *peer != host).collect()
 }
 
 /// Sends `value` on `sender` when it differs from the value held.
@@ -172,9 +224,14 @@ mod tests {
             operators: vec![operator],
         };
         let (fold, declarations) = watch::channel(Newest::default());
-        let sets = Sets::new(&declarations.borrow(), &bootstrap);
-        let (mut admitted, mut operators, mut access) =
-            (sets.admitted(), sets.operators(), sets.access());
+        let sets = Sets::new(log.into(), &declarations.borrow(), &bootstrap);
+        let (mut admitted, mut operators, mut access, mut peers) = (
+            sets.admitted(),
+            sets.operators(),
+            sets.access(),
+            sets.peers(),
+        );
+        assert_eq!(*peers.borrow_and_update(), BTreeSet::from([object.into()]));
         assert_eq!(
             *admitted.borrow(),
             BTreeSet::from([log.into(), object.into(), operator])
@@ -193,6 +250,8 @@ mod tests {
         );
         operators.changed().await.expect("the operators change");
         assert_eq!(*operators.borrow_and_update(), BTreeSet::from([later]));
+        peers.changed().await.expect("the peers change");
+        assert_eq!(*peers.borrow_and_update(), BTreeSet::from([builder.into()]));
         access.changed().await.expect("the access table changes");
         assert!(access.borrow().writes(builder.into(), Deploy::TOPIC));
         assert!(access.borrow().writes(log.into(), Status::TOPIC));

@@ -18,6 +18,7 @@ use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use tempfile::TempDir;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
@@ -34,8 +35,16 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The ignore file at a home's root.
 const IGNORE: &str = ".belmontignore";
 
+/// A running host's blob store, router, homes' task and the sender of its peers.
+type Running = (
+    FsStore,
+    Router,
+    JoinHandle<()>,
+    watch::Sender<BTreeSet<EndpointId>>,
+);
+
 /// One host: its key, its state and home directories, and, while it runs, its blob store, its
-/// router and its homes' task.
+/// router, its homes' task and the sender of its peers.
 struct Side {
     name: &'static str,
     seed: u8,
@@ -44,7 +53,7 @@ struct Side {
     collect: Duration,
     rescan: Duration,
     excluded: BTreeSet<PathBuf>,
-    running: Option<(FsStore, Router, JoinHandle<()>)>,
+    running: Option<Running>,
 }
 
 impl Side {
@@ -90,12 +99,13 @@ impl Side {
         let store = FsStore::load_with_opts(blobs.join("blobs.db"), options)
             .await
             .unwrap();
+        let peers = watch::Sender::new(BTreeSet::from([peer]));
         let config = Config {
             root: self.root.path().to_owned(),
             namespace: Zeroizing::new([7; 32]),
             author: Zeroizing::new([self.seed.wrapping_add(100); 32]),
             host: self.name.to_owned(),
-            peers: BTreeSet::from([peer]),
+            peers: peers.subscribe(),
             excluded: self.excluded.clone(),
         };
         let homes = Server::builder(self.state.path().join("home"), handler)
@@ -115,11 +125,11 @@ impl Side {
                 panic!("the homes of {name} ended: {error}");
             }
         });
-        self.running = Some((store, router, task));
+        self.running = Some((store, router, task, peers));
     }
 
     async fn stop(&mut self) {
-        if let Some((_, router, task)) = self.running.take() {
+        if let Some((_, router, task, _)) = self.running.take() {
             task.abort();
             task.await.ok();
             router.shutdown().await.unwrap();
@@ -418,7 +428,8 @@ async fn the_collector_keeps_what_entries_name() {
     b.stop().await;
 }
 
-// An endpoint outside the peers is closed on both docs and gossip; a peer is not.
+// An endpoint outside the peers is closed on both docs and gossip; a peer is not, and neither is
+// an endpoint the peers gain later.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_endpoint_outside_the_peers_is_refused() {
     let (mut a, mut b) = (Side::new("a", 1), Side::new("b", 2));
@@ -441,6 +452,19 @@ async fn an_endpoint_outside_the_peers_is_refused() {
         assert!(
             !matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == 1),
             "a peer was refused"
+        );
+    }
+
+    let peers = &a.running.as_ref().expect("a running host").3;
+    peers.send_modify(|peers| {
+        peers.insert(stranger.id());
+    });
+    for alpn in [home::DOCS_ALPN, home::GOSSIP_ALPN] {
+        let connection = stranger.connect(a.id(), alpn).await.unwrap();
+        let closed = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
+        assert!(
+            !matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if u64::from(close.error_code) == 1),
+            "a later peer was refused"
         );
     }
 

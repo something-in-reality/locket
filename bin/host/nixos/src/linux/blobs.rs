@@ -12,8 +12,8 @@ use protocol::{Declaration, Deploys, Newest, Statuses};
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::install;
-use crate::pass::Backoff;
+use super::install;
+use super::pass::Backoff;
 
 /// The longest a fetch of one closure takes.
 const FETCH: Duration = Duration::from_hours(2);

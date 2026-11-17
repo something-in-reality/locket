@@ -8,7 +8,7 @@ workspace = true
 
 [features]
 # The exec service on Linux: commands through a login shell, sessions through each user's shpool.
-server = ["dep:pty-process", "dep:serde_json", "dep:shpool-protocol", "dep:which"]
+server = ["dep:pty-process", "dep:serde_json", "dep:shpool-protocol", "dep:uzers", "dep:which"]
 
 [dependencies]
 # A terminal's input, read on a thread, as the reader a command's stdin is.
@@ -31,6 +31,8 @@ pty-process = { version = "0.5.4", features = ["async"], optional = true }
 # The sessions `shpool list --json` prints.
 serde_json = { workspace = true, optional = true }
 shpool-protocol = { version = "0.4.4", optional = true }
+# The server's own user, from the passwd database.
+uzers = { workspace = true, optional = true }
 # `shpool` and `runuser` resolved on the server's PATH, the absolute programs a cleared
 # environment runs.
 which = { version = "8", optional = true }
@@ -48,4 +50,6 @@ exec = { path = ".", features = ["server"] }
 pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { workspace = true, features = ["termios", "process"] }
 tempfile.workspace = true
+# The test's own user, whom the server serves.
+uzers.workspace = true
 which = "8"

@@ -140,13 +140,15 @@ struct Keep {
     closures: BTreeSet<Closure>,
 }
 
-/// One host's overview, by the offsets of its newest `Deploy` and `Status`.
+/// One host's overview, by the offsets of its newest `Deploy`, its newest successful `Status`
+/// and its held failed switch.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Overview {
     host: Name,
     declared: Option<u64>,
     running: Option<u64>,
+    failed: Option<u64>,
 }
 
 /// What the newest declaration's topology decides.
@@ -321,6 +323,7 @@ fn overview_replays_to_the_known_answer() {
                 (*name).clone(),
                 overview.declared.map(|deploy| offset(deploy.offset)),
                 overview.running.map(|status| offset(status.offset)),
+                overview.failed.map(|status| offset(status.offset)),
             )
         })
         .collect();
@@ -328,7 +331,7 @@ fn overview_replays_to_the_known_answer() {
         .decisions
         .overview
         .iter()
-        .map(|case| (case.host.clone(), case.declared, case.running))
+        .map(|case| (case.host.clone(), case.declared, case.running, case.failed))
         .collect();
     assert_eq!(offsets, expected);
     for (name, overview) in &overview {

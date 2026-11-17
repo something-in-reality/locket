@@ -297,8 +297,8 @@ pub struct Record<T> {
 
 ## Exec
 
-- `belmont exec <host> -- <command>` runs the argument vector on the host, with its input and
-  output piped and its exit status returned. It ends with its connection.
+- `belmont exec <host> -- <command>` runs the argument vector on the host in the user's home,
+  with its input and output piped and its exit status returned. It ends with its connection.
 - `belmont exec <host>` opens the user's login shell in a terminal as a session. A session
   outlives its connection: `belmont exec <host>` attaches to the most recently detached session
   when there is one and starts a new one otherwise. `belmont exec` alone lists each host's

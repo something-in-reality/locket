@@ -439,11 +439,13 @@ name = "belmont-nixos"
 version = "0.42.0"
 dependencies = [
  "anyhow",
+ "apps",
  "base64 0.22.1",
  "build",
  "clap",
  "exec",
  "fs-err",
+ "home",
  "identity",
  "iroh",
  "iroh-blobs",
@@ -464,6 +466,7 @@ dependencies = [
  "tracing-journald",
  "tracing-subscriber",
  "uzers",
+ "zeroize",
 ]
 
 [[package]]
@@ -1555,6 +1558,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uzers",
  "which",
 ]
 

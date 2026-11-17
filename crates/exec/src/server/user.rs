@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use tokio::process::Command;
+use uzers::os::unix::UserExt as _;
 
 use crate::error::{Error, Result};
 
@@ -21,8 +22,8 @@ const PASSWD_VARIABLES: [&str; 3] = ["HOME", "USER", "LOGNAME"];
 /// only the user's `HOME`, `USER` and `LOGNAME`.
 ///
 /// As root, the command is `runuser --user <user> -- <program>`. As another user, it is `program`
-/// itself, with those variables from the server's own environment, and only for the server's own
-/// user.
+/// itself, only for the server's own user, the passwd entry of its effective user id, with those
+/// variables from that entry, as `runuser` sets them.
 ///
 /// # Errors
 ///
@@ -41,31 +42,38 @@ pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
             .arg(program);
         return Ok(command);
     }
-    let own = std::env::var("USER").unwrap_or_default();
-    if user != own {
+    let entry = uzers::get_user_by_uid(rustix::process::geteuid().as_raw());
+    let own = entry
+        .as_ref()
+        .map(|entry| entry.name().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Some(entry) = entry.filter(|_| user == own) else {
         return Err(Error::Switch {
             user: user.to_owned(),
             own,
         });
-    }
+    };
+    let [home, name, logname] = PASSWD_VARIABLES;
     let mut command = Command::new(program);
-    command.env_clear().envs(
-        PASSWD_VARIABLES
-            .iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?))),
-    );
+    command
+        .env_clear()
+        .env(home, entry.home_dir())
+        .env(name, &own)
+        .env(logname, &own);
     Ok(command)
 }
 
 /// Returns a command that runs `argv` as `user` in the user's login environment: a login `sh`
-/// reads the system's profile and the user's, then executes `argv` as given, unparsed. An empty
-/// `argv` exits 0.
+/// reads the system's profile and the user's, changes to the user's home, then executes `argv` as
+/// given, unparsed. An empty `argv` exits 0.
 ///
 /// # Errors
 ///
 /// As [`as_user`].
 pub(crate) fn login(user: &str, argv: &[String]) -> Result<Command> {
     let mut command = as_user(user, Path::new(SH))?;
-    command.args(["-l", "-c", r#"exec "$@""#, "sh"]).args(argv);
+    command
+        .args(["-l", "-c", r#"cd 2>/dev/null; exec "$@""#, "sh"])
+        .args(argv);
     Ok(command)
 }

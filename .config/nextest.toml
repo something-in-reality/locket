@@ -1,0 +1,18 @@
+# cargo-nextest's profiles. `default` runs every test: the dev shell's gate. `sandbox` is the
+# flake's nextest check, inside the nix build sandbox, which leaves out the tests that need the
+# machine around them:
+# - nix's build through the daemon, belmont-nixos's switch tests and the builder's pass build,
+#   set a profile and add paths through this machine's nix daemon, which the sandbox has none of;
+# - exec's command and session tests run a user's login shell, whose PATH comes from the
+#   machine's /etc/profile, and a shpool daemon, which writes below the user's home; the sandbox
+#   has neither.
+[profile.sandbox]
+fail-fast = false
+default-filter = """
+not (
+    (binary_id(nix::daemon) & test(=derivation_builds_through_the_daemon))
+    | binary_id(belmont-nixos::switch)
+    | test(=linux::builder::tests::pass_appends_a_deploy_per_changed_result)
+    | (binary_id(exec::exec) & (test(=commands_run_as_the_user) | test(=sessions_outlive_their_clients)))
+)
+"""

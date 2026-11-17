@@ -74,9 +74,12 @@ impl Host {
     }
 }
 
-/// Returns the test's own user, the one the server serves.
+/// Returns the test's own user, the one the server serves: its effective user's name.
 fn own_user() -> String {
-    std::env::var("USER").expect("USER names the test's user")
+    uzers::get_current_username()
+        .expect("the test's user has a passwd entry")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The output of a command run to its end.
@@ -122,6 +125,20 @@ async fn commands_run_as_the_user() {
     assert_eq!(
         (&ran.stdout[..], &ran.stderr[..]),
         (&b"out\n"[..], &b"err\n"[..])
+    );
+
+    let ran = run(
+        &client,
+        &user,
+        &["sh", "-c", r#"test "$PWD" = "$HOME""#],
+        b"",
+    )
+    .await
+    .expect("a command");
+    assert_eq!(
+        ran.status,
+        Status::Code(0),
+        "a command runs in the user's home"
     );
 
     let ran = run(&client, &user, &["tr", "a-z", "A-Z"], b"piped\ninput")
