@@ -378,7 +378,9 @@ belmont seed new           create the root seed
 
 - The CLI finds the declaration in the current directory, or where `BELMONT_INFRA` names, and the
   root seed in belmont's configuration directory, or where `BELMONT_SEED` names. With one cluster
-  declared it needs no cluster name.
+  declared it needs no cluster name, and `BELMONT_CLUSTER` names one otherwise.
+- Each `belmont` process binds the first operator key no other process on its machine holds, by
+  an exclusive lock on the key's file in the user's runtime directory.
 - The operator appends `Declaration` and nothing else.
 
 ## Later
