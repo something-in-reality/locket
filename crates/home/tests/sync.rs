@@ -561,11 +561,12 @@ async fn scale() {
     let start = Instant::now();
     b.start(a.id(), &lookup).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    write(&a.path("d000/edited"), "after the pass\n", 0o644);
+    // A pass reconciles its paths in order, so the edit's path sorts after every other.
+    write(&a.path("zz/edited"), "after the pass\n", 0o644);
     within(
         Duration::from_secs(900),
         "an edit behind the full pass",
-        || read(&b.path("d000/edited")).as_deref() == Some("after the pass\n"),
+        || read(&b.path("zz/edited")).as_deref() == Some("after the pass\n"),
     )
     .await;
     println!(
