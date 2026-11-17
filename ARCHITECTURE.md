@@ -221,6 +221,8 @@ impl Log {
     pub async fn fold<T: Payload, S>(&self) -> Result<watch::Receiver<S>>
     where
         S: Default + Extend<Record<T>> + Send + Sync + 'static;
+    pub async fn history(&self, topic: &str, from: Offset) -> Result<Vec<Record<Vec<u8>>>>;
+    pub fn follow(&self, topic: &str, from: Offset) -> impl Stream<Item = Result<Record<Vec<u8>>>>;
 }
 
 pub struct Record<T> {
@@ -231,6 +233,7 @@ pub struct Record<T> {
 }
 ```
 
+- `history` and `follow` read a topic named at run time, each payload as stored: `belmont read`.
 - A writer is the capability, authorized once when it opens. Appends are at least once, so a
   fold's `S` extends idempotently.
 - One global sequence of offsets spans every topic. The log holds every record.

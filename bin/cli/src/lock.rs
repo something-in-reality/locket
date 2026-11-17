@@ -79,7 +79,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     };
     let offset = answer(format!("the log's host `{log}`"), writer.append(&record))
         .await?
-        .context(unpublished)?;
+        .context("appending the declaration")?;
     println!("appended {record} at offset {offset}");
 
     let (store, endpoint) = (&store, &operator.endpoint);
