@@ -5,10 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use closure::Closure;
 use identity::{EndpointId, Host, Id};
 use log::{Offset, Record};
 use nix::System;
-use object::Closure;
 use semver::Version;
 
 use crate::declaration::{Build, Declaration};

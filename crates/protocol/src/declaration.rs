@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use closure::Closure;
 use identity::{EndpointId, Format, Host, Id, Name};
 use log::{Payload, Record};
 use nix::{Derivation, System};
-use object::Closure;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 

@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use closure::Closure;
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::api::TempTag;
 use jiff::Timestamp;
 use log::{Log, Record, Writer};
 use nix::{Daemon, System};
-use object::Closure;
-use object::server::Store;
+use object::Store;
 use protocol::{Build, Declaration, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -169,7 +169,7 @@ impl Builder {
                         info!(%host, %system, "built");
                         Ok(closure)
                     }
-                    Err(error @ object::Error::Store(_)) => {
+                    Err(error @ closure::Error::Object(_)) => {
                         warn!(%host, %system, %error, "adding the built system to the blob store");
                         Err(format!("adding {system} to the blob store: {error}"))
                     }
@@ -250,8 +250,8 @@ impl Builder {
     /// # Errors
     ///
     /// The addition outlasting [`ADD`].
-    async fn add(&self, system: &System, daemon: &mut Daemon) -> Result<object::Result<TempTag>> {
-        let added = self.store.add(system.store_path(), daemon);
+    async fn add(&self, system: &System, daemon: &mut Daemon) -> Result<closure::Result<TempTag>> {
+        let added = Closure::add(&self.store, system.store_path(), daemon);
         tokio::time::timeout(ADD, added)
             .await
             .with_context(|| format!("adding {system} to the blob store outlasted {ADD:?}"))
@@ -317,13 +317,13 @@ impl Builder {
 /// provider that was reached lacks the closure, or the closure fails to read or to install.
 fn retries(error: &anyhow::Error) -> bool {
     !matches!(
-        error.downcast_ref::<object::Error>(),
+        error.downcast_ref::<closure::Error>(),
         Some(
-            object::Error::Fetch { .. }
-                | object::Error::Metadata { .. }
-                | object::Error::Layout { .. }
-                | object::Error::Store(_)
-                | object::Error::Nix(nix::Error::Refused { .. } | nix::Error::Source(_))
+            closure::Error::Object(object::Error::Store(_))
+                | closure::Error::Fetch { .. }
+                | closure::Error::Metadata { .. }
+                | closure::Error::Layout { .. }
+                | closure::Error::Nix(nix::Error::Refused { .. } | nix::Error::Source(_))
         )
     )
 }
@@ -373,6 +373,10 @@ mod tests {
                 r#"derivation {{ name = "{name}"; system = "{}-linux"; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#,
                 std::env::consts::ARCH
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
             let drv_path = output(
                 Command::new("nix-instantiate")
                     .arg("--store")
@@ -380,6 +384,10 @@ mod tests {
                     .args(["--expr", &expression]),
             )
             .await;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
             let out_path = output(
                 Command::new("nix-store")
                     .arg("--store")
@@ -483,8 +491,8 @@ mod tests {
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(builder.into());
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let task = Builder::new(builder, state.path(), Store::memory(), &log, forwarded)
-            .expect("a builder");
+        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let task = Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let systems = state.path().join("builder/systems");
         let linked = || -> BTreeSet<String> {
             let entries = fs_err::read_dir(&systems).expect("the out-links");
@@ -553,8 +561,9 @@ mod tests {
             payload,
         };
         let (_, forwarded) = watch::channel(Timestamp::MAX);
-        let mut task = Builder::new(builder, state.path(), Store::memory(), &log, forwarded)
-            .expect("a builder");
+        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
         assert_eq!(deploys.borrow().unbuilt(&declaration, builder).len(), 1);
 
@@ -630,8 +639,9 @@ mod tests {
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(builder.into());
         let lookup = MemoryLookup::new();
-        let store = Store::memory();
-        let installer = Installer::new(endpoint(1, &lookup).await, Some(store.clone()));
+        let builder_endpoint = endpoint(1, &lookup).await;
+        let store = Store::memory(&builder_endpoint);
+        let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let mut task =
             Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
@@ -693,13 +703,11 @@ mod tests {
 
         let lookup = MemoryLookup::new();
         let process_endpoint = endpoint(9, &lookup).await;
-        let served = Store::memory();
-        let succeeds_tag = served
-            .add(succeeds.drv_path(), &mut process.daemon)
+        let served = Store::memory(&process_endpoint);
+        let succeeds_tag = Closure::add(&served, succeeds.drv_path(), &mut process.daemon)
             .await
             .expect("the closure");
-        let fails_tag = served
-            .add(fails.drv_path(), &mut process.daemon)
+        let fails_tag = Closure::add(&served, fails.drv_path(), &mut process.daemon)
             .await
             .expect("the closure");
         let router = Router::builder(process_endpoint.clone())
@@ -780,7 +788,7 @@ mod tests {
         let (_declared, declarations) = watch::channel(Some(declaration));
         let log = server.client(builder.into());
         let builder_endpoint = endpoint(1, &lookup).await;
-        let store = Store::memory();
+        let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let mut task =

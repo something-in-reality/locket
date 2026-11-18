@@ -308,10 +308,11 @@ impl Manifest {
     ) -> Result<BTreeMap<Name, Host>> {
         let hosts = &self.document.nixos.hosts;
         let resolved = hosts.iter().map(|(name, declared)| {
-            let mut rekey =
-                |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
+            let mut rekey = |source: &str, associated_data: [&str; 2]| {
+                rekey(name, source, associated_data).map(Some)
+            };
             let (modules, packages, files) =
-                composed(name, Class::Nixos, declared, imports, Some(&mut rekey))?;
+                composed(name, Class::Nixos, declared, imports, &mut rekey)?;
             let host = Host {
                 name: name.clone(),
                 id: id(name),
@@ -328,7 +329,8 @@ impl Manifest {
     }
 
     /// Resolves every darwin host the declaration holds from the walked `imports`, each composed
-    /// with `nix_darwin`, the pin of `[cluster] nix-darwin`.
+    /// with `nix_darwin`, the pin of `[cluster] nix-darwin`. A darwin host holds no seed, so each
+    /// secret its imports hold is left out of its files and named among its secrets.
     ///
     /// # Panics
     ///
@@ -341,8 +343,13 @@ impl Manifest {
     ) -> Result<BTreeMap<Name, darwin::Host>> {
         let hosts = &self.document.darwin.hosts;
         let resolved = hosts.iter().map(|(name, declared)| {
+            let mut secrets = Vec::new();
+            let mut leave_out = |source: &str, _: [&str; 2]| {
+                secrets.push(source.to_owned());
+                Ok(None)
+            };
             let (modules, packages, files) =
-                composed(name, Class::Darwin, declared, imports, None)?;
+                composed(name, Class::Darwin, declared, imports, &mut leave_out)?;
             let host = darwin::Host {
                 name: name.clone(),
                 platform: declared.architecture.into(),
@@ -353,6 +360,7 @@ impl Manifest {
                 packages,
                 users: declared.users.clone(),
                 files,
+                secrets,
             };
             Ok((name.clone(), host))
         });
@@ -362,13 +370,13 @@ impl Manifest {
 
 /// Returns what the imports of `declared`, the host `name` of `class`, compose from the walked
 /// `imports`: the modules, the packages, and the managed files, each secret the one `rekey`
-/// returns.
+/// returns, and left out when it returns none.
 fn composed(
     name: &Name,
     class: Class,
     declared: &Declared,
     imports: &Imports,
-    rekey: Option<Rekey<'_>>,
+    rekey: Rekey<'_>,
 ) -> Result<(Vec<String>, BTreeSet<String>, Vec<File>)> {
     let files = file::files(name, class, declared, imports, rekey)?;
     let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());

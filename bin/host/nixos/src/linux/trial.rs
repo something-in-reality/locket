@@ -29,7 +29,7 @@ pub(crate) struct Trial {
     pub(crate) system: System,
     /// How far the trial has come.
     pub(crate) phase: Phase,
-    /// Whether the trial is recorded at the version before, [`v2`], which a belmont up to 0.54
+    /// Whether the trial is recorded at the version before, [`v2`], which a belmont up to 0.55
     /// writes and reads. Its confirmation is its removal, and its switch reloads the host's
     /// process once, after it activates the system. A trial of this version is confirmed by
     /// recording it as [`Phase::Confirmed`], and its switch reloads the process again once it
@@ -104,7 +104,7 @@ impl Trial {
     }
 }
 
-/// The version of the trial before [`Trial`]'s own, which belmont wrote up to 0.54: a failed
+/// The version of the trial before [`Trial`]'s own, which belmont wrote up to 0.55: a failed
 /// `Status` of the system, at that format's second version. Its error is the switch's failure,
 /// or [`INCOMPLETE`] while the trial is unconfirmed.
 pub(crate) mod v2 {
@@ -233,13 +233,13 @@ mod tests {
         }
     }
 
-    // The version before is the failed `Status` a belmont up to 0.54 records: version 2 of a
+    // The version before is the failed `Status` a belmont up to 0.55 records: version 2 of a
     // status, its system, its error and its belmont. A trial reads from it as one settled the
     // way that belmont settles it, and is recorded to it for a system that carries that belmont.
     #[test]
     fn trial_of_the_version_before_is_the_known_answer() {
         let recorded = |error: &str| {
-            let (error, belmont) = (string(error), string("0.54.0"));
+            let (error, belmont) = (string(error), string("0.55.0"));
             [&[1][..], &string(SYSTEM), &[1], &error, &belmont].concat()
         };
         let unconfirmed = Trial::decode(&recorded(v2::INCOMPLETE)).expect("the vector decodes");

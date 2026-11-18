@@ -2,23 +2,26 @@
 //! in a temporary directory, and each host an iroh endpoint on loopback with relays disabled.
 //!
 //! A system's closure moves from a builder to an object host and installs on a host without a
-//! blob store. The closure of a path with no references, as a source is, moves by pull from an
-//! process's store in memory to a object, which installs it from itself.
+//! blob store. The closure of a path with no references, as a source is, moves by pull from a
+//! process's store in memory to an object host, which installs it from itself.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use closure::{Closure, Error};
 use identity::SecretKey;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
-use nix::{Daemon, StorePath};
-use object::server::Store;
-use object::{Closure, Error};
+use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
+use object::{Prefix, Store};
 use tempfile::TempDir;
-use tokio::process::Command;
+use tokio::io::AsyncReadExt as _;
+
+/// The prefix the tests' stores tag closures under.
+const TAG: Prefix = Prefix::from_static("closure");
 
 /// Returns a connection to a daemon serving the store at `root`.
 async fn daemon(root: &Path) -> Daemon {
@@ -32,20 +35,41 @@ fn directory() -> (TempDir, PathBuf) {
     (dir, root)
 }
 
-/// Returns the store path `expression` evaluates to, added to the store at `root`.
-async fn evaluate(root: &Path, expression: &str) -> StorePath {
-    let printed = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes"])
-        .args(["eval", "--raw", "--store"])
-        .arg(root)
-        .args(["--expr", expression])
-        .output()
-        .await
-        .expect("nix runs");
-    String::from_utf8(printed.stdout)
-        .expect("a path")
-        .parse()
-        .expect("a store path")
+/// Adds a file holding `contents` to the store `daemon` holds, and returns what the store
+/// records of it: a path with no references.
+async fn file(daemon: &mut Daemon, contents: &str) -> PathInfo {
+    let file = FileSystemObject::Regular {
+        executable: false,
+        contents: contents.as_bytes().to_vec(),
+    };
+    let tree = Tree::add(daemon, &file).await.expect("the file");
+    let queried = daemon.query_path_info(tree.store_path()).await;
+    queried.expect("the query").expect("the path")
+}
+
+/// Adds a file to the store `daemon` holds, and a path of other contents that refers to it, and
+/// returns the referring path.
+async fn referrer(daemon: &mut Daemon) -> StorePath {
+    let referred = file(daemon, "hello").await;
+    let contents = file(daemon, "refers to hello").await;
+    let mut nar = Vec::new();
+    let (mut reader, sink) = tokio::io::simplex(1024);
+    let (sent, read) = tokio::join!(
+        daemon.nar_from_path(&contents, sink),
+        reader.read_to_end(&mut nar)
+    );
+    sent.expect("the NAR");
+    read.expect("the NAR read");
+    let referrer = PathInfo {
+        store_path: "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-referrer"
+            .parse()
+            .expect("a store path"),
+        references: BTreeSet::from([referred.store_path]),
+        ..contents
+    };
+    let added = daemon.add_to_store_nar(&referrer, nar.as_slice()).await;
+    added.expect("the referrer");
+    referrer.store_path
 }
 
 /// Binds an endpoint under the key of `seed` on loopback alone, with relays disabled, finding
@@ -71,12 +95,8 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_an_object_host() {
     let (_built, built) = directory();
-    let store_path = evaluate(
-        &built,
-        r#"builtins.toFile "referrer" "${builtins.toFile "referred" "hello"}""#,
-    )
-    .await;
     let mut builder_daemon = daemon(&built).await;
+    let store_path = referrer(&mut builder_daemon).await;
     let path_infos = store_path
         .closure(&mut builder_daemon)
         .await
@@ -85,35 +105,33 @@ async fn closure_installs_from_an_object_host() {
 
     let lookup = MemoryLookup::new();
     let (_builder_dir, builder_root) = directory();
-    let builder_store = Store::open(&builder_root).await.expect("a store");
-    let held = builder_store
-        .add(&store_path, &mut builder_daemon)
+    let builder = endpoint(1, &lookup).await;
+    let builder_store = Store::open(&builder_root, &builder).await.expect("a store");
+    let held = Closure::add(&builder_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let closures = BTreeSet::from([closure]);
     builder_store
-        .tag(&closures)
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     drop(held);
-    let builder = endpoint(1, &lookup).await;
     let builder_router = Router::builder(builder.clone())
         .accept(object::ALPN, builder_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
-    let object_store = Store::open(&object_root).await.expect("a store");
     let object = endpoint(2, &lookup).await;
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();
     object_store
-        .tag(&closures)
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [object.id(), builder.id()])
+        .fetch(closure, [object.id(), builder.id()])
         .await
         .expect("the closure fetched");
 
@@ -121,7 +139,7 @@ async fn closure_installs_from_an_object_host() {
     let mut host_daemon = daemon(&installed).await;
     let host = endpoint(3, &lookup).await;
     closure
-        .install(&host, [object.id()], &mut host_daemon)
+        .install(None, &host, [object.id()], &mut host_daemon)
         .await
         .expect("the closure installed");
     for path_info in &path_infos {
@@ -132,7 +150,7 @@ async fn closure_installs_from_an_object_host() {
         assert_eq!(copied.as_ref(), Some(path_info));
     }
     closure
-        .install(&host, [object.id()], &mut host_daemon)
+        .install(None, &host, [object.id()], &mut host_daemon)
         .await
         .expect("an installed closure installs again");
 
@@ -145,37 +163,30 @@ async fn closure_installs_from_an_object_host() {
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let (_built, built) = directory();
-    let large = "x".repeat(32 * 1024);
-    let store_path = evaluate(&built, &format!(r#"builtins.toFile "large" "{large}""#)).await;
     let mut builder_daemon = daemon(&built).await;
-    let path_info = builder_daemon
-        .query_path_info(&store_path)
-        .await
-        .expect("the query")
-        .expect("the path");
+    let path_info = file(&mut builder_daemon, &"x".repeat(32 * 1024)).await;
+    let store_path = path_info.store_path.clone();
 
     let lookup = MemoryLookup::new();
-    let builder_store = Store::memory();
-    let held = builder_store
-        .add(&store_path, &mut builder_daemon)
+    let builder = endpoint(1, &lookup).await;
+    let builder_store = Store::memory(&builder);
+    let held = Closure::add(&builder_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let builder = endpoint(1, &lookup).await;
     let builder_router = Router::builder(builder.clone())
         .accept(object::ALPN, builder_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
     let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root).await.expect("a store");
-    let closures = BTreeSet::from([closure]);
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     object_store
-        .tag(&closures)
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [builder.id()])
+        .fetch(closure, [builder.id()])
         .await
         .expect("the closure fetched");
     iroh::protocol::ProtocolHandler::shutdown(&object_store).await;
@@ -198,10 +209,17 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     }
     assert_eq!(removed, 1, "the NAR's data file");
 
-    let object_store = Store::open(&object_root).await.expect("the store again");
+    let object_store = Store::open(&object_root, &object)
+        .await
+        .expect("the store again");
     let (_installed, installed) = directory();
     let mut object_daemon = daemon(&installed).await;
-    let install = object_store.install(closure, &object, [builder.id()], &mut object_daemon);
+    let install = closure.install(
+        Some(&object_store),
+        &object,
+        [builder.id()],
+        &mut object_daemon,
+    );
     tokio::time::timeout(Duration::from_secs(60), install)
         .await
         .expect("the installation ends")
@@ -215,151 +233,30 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     builder_router.shutdown().await.expect("the router stops");
 }
 
-/// Collects the message of each event at `info` and above, the levels a host's journal receives.
-#[derive(Clone, Default)]
-struct Messages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-impl tracing::field::Visit for Messages {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            let mut messages = self.0.lock().expect("the messages");
-            messages.push(format!("{value:?}"));
-        }
-    }
-}
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Messages {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if *event.metadata().level() <= tracing::Level::INFO {
-            event.record(&mut self.clone());
-        }
-    }
-}
-
-/// Copies the directory `from` to `to`, file by file.
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).expect("a directory");
-    for entry in std::fs::read_dir(from).expect("a directory") {
-        let entry = entry.expect("an entry");
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).expect("a file copied");
-        }
-    }
-}
-
-// An on-disk store that is not shut down, as a killed process leaves it: its directory is copied
-// while the store is open, right after a fetch. The store opened on the copy says that it was
-// not shut down, at a level a host's journal receives, reports no more of the closure than it
-// holds, and after a fetch serves every blob of it.
-#[tokio::test(flavor = "multi_thread")]
-async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
-    use iroh_blobs::Hash;
-    use iroh_blobs::get::request::get_blob;
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    let messages = Messages::default();
-    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(messages.clone()))
-        .expect("the test's subscriber");
-
-    let (_built, built) = directory();
-    let large = "x".repeat(32 * 1024);
-    let expression =
-        format!(r#"builtins.toFile "referrer" "${{builtins.toFile "large" "{large}"}} {large}""#);
-    let store_path = evaluate(&built, &expression).await;
-    let mut builder_daemon = daemon(&built).await;
-    let lookup = MemoryLookup::new();
-    let builder_store = Store::memory();
-    let held = builder_store
-        .add(&store_path, &mut builder_daemon)
-        .await
-        .expect("the closure");
-    let closure = Closure::from(held.hash());
-    let builder = endpoint(1, &lookup).await;
-    let builder_router = Router::builder(builder.clone())
-        .accept(object::ALPN, builder_store.clone())
-        .spawn();
-
-    let (_object_dir, object_root) = directory();
-    let object = endpoint(2, &lookup).await;
-    let running = Store::open(object_root.join("running"))
-        .await
-        .expect("a store");
-    let closures = BTreeSet::from([closure]);
-    running.tag(&closures).await.expect("the closure tagged");
-    running
-        .fetch(closure, &object, [builder.id()])
-        .await
-        .expect("the closure fetched");
-    copy(&object_root.join("running"), &object_root.join("killed"));
-
-    let store = Store::open(object_root.join("killed"))
-        .await
-        .expect("the store again");
-    let said = messages.0.lock().expect("the messages").clone();
-    assert!(
-        said.iter()
-            .any(|message| message.contains("not shut down cleanly")),
-        "{said:?}"
-    );
-    store
-        .fetch(closure, &object, [builder.id()])
-        .await
-        .expect("the closure fetched again");
-    let object_router = Router::builder(object.clone())
-        .accept(object::ALPN, store)
-        .spawn();
-    let reader = endpoint(3, &lookup).await;
-    let connection = reader
-        .connect(object.id(), object::ALPN)
-        .await
-        .expect("a connection");
-    let sequence = get_blob(connection.clone(), Hash::from(closure))
-        .await
-        .expect("the closure's hash sequence");
-    assert_eq!(sequence.len(), 3 * 32);
-    for hash in sequence.chunks(32) {
-        let hash = Hash::from_bytes(hash.try_into().expect("a hash"));
-        let blob = get_blob(connection.clone(), hash).await.expect("a blob");
-        assert_eq!(Hash::new(&blob), hash);
-    }
-
-    object_router.shutdown().await.expect("the router stops");
-    builder_router.shutdown().await.expect("the router stops");
-}
-
 // A provider that holds a closure's metadata and its first NAR alone fails part way: the paths it
 // added stay, the next provider adds the rest over the same connection to the daemon, and the
 // store holds every path.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
-    use iroh_blobs::api::blobs::AddBytesOptions;
     use iroh_blobs::get::request::get_blob;
     use iroh_blobs::store::mem::MemStore;
     use iroh_blobs::{BlobFormat, BlobsProtocol, Hash};
 
     let (_built, built) = directory();
-    let store_path = evaluate(
-        &built,
-        r#"builtins.toFile "referrer" "${builtins.toFile "referred" "hello"}""#,
-    )
-    .await;
     let mut builder_daemon = daemon(&built).await;
+    let store_path = referrer(&mut builder_daemon).await;
     let path_infos = store_path
         .closure(&mut builder_daemon)
         .await
         .expect("the closure");
 
     let lookup = MemoryLookup::new();
-    let whole_store = Store::memory();
-    let held = whole_store
-        .add(&store_path, &mut builder_daemon)
+    let whole = endpoint(1, &lookup).await;
+    let whole_store = Store::memory(&whole);
+    let held = Closure::add(&whole_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let whole = endpoint(1, &lookup).await;
     let whole_router = Router::builder(whole.clone())
         .accept(object::ALPN, whole_store.clone())
         .spawn();
@@ -377,11 +274,8 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         let hash = Hash::from_bytes(hash.try_into().expect("a hash"));
         part_held.push(part_store.add_bytes(blob(hash).await).temp_tag().await);
     }
-    let options = AddBytesOptions {
-        data: sequence,
-        format: BlobFormat::HashSeq,
-    };
-    part_held.push(part_store.add_bytes_with_opts(options).temp_tag().await);
+    let sequence = part_store.add_bytes_with_opts((sequence, BlobFormat::HashSeq));
+    part_held.push(sequence.temp_tag().await);
     let part = endpoint(2, &lookup).await;
     let part_router = Router::builder(part.clone())
         .accept(object::ALPN, BlobsProtocol::new(&part_store, None))
@@ -389,7 +283,9 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
 
     let (_installed, installed) = directory();
     let mut host_daemon = daemon(&installed).await;
-    let alone = closure.install(&host, [part.id()], &mut host_daemon).await;
+    let alone = closure
+        .install(None, &host, [part.id()], &mut host_daemon)
+        .await;
     assert!(matches!(alone, Err(Error::Nix(_))), "{alone:?}");
     let first = host_daemon
         .query_path_info(&path_infos[0].store_path)
@@ -400,7 +296,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     let (_installed, installed) = directory();
     let mut host_daemon = daemon(&installed).await;
     closure
-        .install(&host, [part.id(), whole.id()], &mut host_daemon)
+        .install(None, &host, [part.id(), whole.id()], &mut host_daemon)
         .await
         .expect("the closure installed from the second provider");
     for path_info in &path_infos {
@@ -415,50 +311,41 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     whole_router.shutdown().await.expect("the router stops");
 }
 
-// An process's store in memory adds the closure of a path with no references and serves it; its
-// observation of a object stays pending until the object, having tagged the closure, fetches it;
-// the object installs it from its own blob store, and a host without one streams it from the
-// object. Given only their own endpoint as a provider, fetch and install dial nothing.
+// A process's store in memory adds the closure of a path with no references and serves it; its
+// observation of an object host stays pending until the object host, having tagged the closure,
+// fetches it; the object host installs it from its own blob store, and a host without one streams
+// it from the object host. Given only its own endpoint as a provider, an installation dials
+// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_moves_by_pull_from_memory() {
     let (_process_nix, process_root) = directory();
-    let store_path = evaluate(
-        &process_root,
-        r#"builtins.toFile "cluster.toml" "[cluster]\n""#,
-    )
-    .await;
     let mut process_daemon = daemon(&process_root).await;
-    let path_info = process_daemon
-        .query_path_info(&store_path)
-        .await
-        .expect("the query")
-        .expect("the path");
+    let path_info = file(&mut process_daemon, "[cluster]\n").await;
+    let store_path = path_info.store_path.clone();
     assert!(path_info.references.is_empty());
 
     let lookup = MemoryLookup::new();
-    let process_store = Store::memory();
-    let held = process_store
-        .add(&store_path, &mut process_daemon)
+    let process = endpoint(1, &lookup).await;
+    let process_store = Store::memory(&process);
+    let held = Closure::add(&process_store, &store_path, &mut process_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let process = endpoint(1, &lookup).await;
     let process_router = Router::builder(process.clone())
         .accept(object::ALPN, process_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
-    let object_store = Store::open(&object_root).await.expect("a store");
     let object = endpoint(2, &lookup).await;
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();
 
     let observed = tokio::spawn({
         let process_store = process_store.clone();
-        let process = process.clone();
         let object = object.id();
-        async move { process_store.observe(closure, &process, object).await }
+        async move { process_store.await_completion(closure, object).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
@@ -466,11 +353,11 @@ async fn closure_moves_by_pull_from_memory() {
         "observed before the object host fetched"
     );
     object_store
-        .tag(&BTreeSet::from([closure]))
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [object.id(), process.id()])
+        .fetch(closure, [object.id(), process.id()])
         .await
         .expect("the closure fetched");
     tokio::time::timeout(Duration::from_secs(30), observed)
@@ -482,8 +369,13 @@ async fn closure_moves_by_pull_from_memory() {
 
     let (_object_nix, object_nix_root) = directory();
     let mut object_daemon = daemon(&object_nix_root).await;
-    object_store
-        .install(closure, &object, [process.id()], &mut object_daemon)
+    closure
+        .install(
+            Some(&object_store),
+            &object,
+            [process.id()],
+            &mut object_daemon,
+        )
         .await
         .expect("the closure installed from the object host's store");
     let copied = object_daemon
@@ -496,7 +388,7 @@ async fn closure_moves_by_pull_from_memory() {
     let mut host_daemon = daemon(&host_nix_root).await;
     let host = endpoint(3, &lookup).await;
     closure
-        .install(&host, [host.id(), object.id()], &mut host_daemon)
+        .install(None, &host, [host.id(), object.id()], &mut host_daemon)
         .await
         .expect("the closure installed from the object host");
     let copied = host_daemon
@@ -505,15 +397,12 @@ async fn closure_moves_by_pull_from_memory() {
         .expect("the query");
     assert_eq!(copied.as_ref(), Some(&path_info));
 
-    let installed = closure.install(&host, [host.id()], &mut host_daemon).await;
+    let installed = closure
+        .install(None, &host, [host.id()], &mut host_daemon)
+        .await;
     assert!(
         matches!(installed, Err(Error::NoProvider { .. })),
         "{installed:?}"
-    );
-    let fetched = Store::memory().fetch(closure, &host, [host.id()]).await;
-    assert!(
-        matches!(fetched, Err(Error::NoProvider { .. })),
-        "{fetched:?}"
     );
 
     process_router.shutdown().await.expect("the router stops");

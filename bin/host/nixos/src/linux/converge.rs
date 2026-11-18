@@ -19,6 +19,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use closure::Closure;
 use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::{StorePath, System};
@@ -277,7 +278,7 @@ impl Converge {
         declaration: &Record<Declaration>,
         deploys: &watch::Receiver<Deploys>,
         statuses: &watch::Receiver<Statuses>,
-    ) -> Option<(System, object::Closure)> {
+    ) -> Option<(System, Closure)> {
         let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
         deploys.switch(declaration, &statuses, self.host, &self.committed)
     }
@@ -288,6 +289,10 @@ impl Converge {
     ///
     /// `systemctl` failing to run, and outlasting [`START`].
     async fn switching(&self) -> Result<bool> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the host binary alone speaks to systemd, and asks it whether the switch runs"
+        )]
         let mut command = Command::new(&self.paths.systemctl);
         command
             .args(["is-active", "--quiet", SWITCH_UNIT])
@@ -473,6 +478,10 @@ fn system(path: impl AsRef<Path>) -> Result<System> {
 /// systemd holds one unit of the name, so a switch under way refuses the next.
 async fn start(systemd_run: &Path, system: &System) -> Result<()> {
     let program = std::env::current_exe().context("locating this program")?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
+    )]
     let mut command = Command::new(systemd_run);
     command
         .arg(format!("--unit={SWITCH_UNIT}"))
@@ -505,7 +514,6 @@ mod tests {
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
     use nix::Derivation;
-    use object::Closure;
     use protocol::{Build, Deploy, Roles, Topology};
 
     use super::*;
@@ -606,7 +614,7 @@ mod tests {
         assert!(reads_previous(toplevel.path()).expect("the toplevel"));
         let stated = toplevel.path().join(VERSION);
         fs_err::create_dir_all(stated.parent().expect("a directory")).expect("a directory");
-        fs_err::write(stated, "0.55.0").expect("a file");
+        fs_err::write(stated, "0.56.0").expect("a file");
         assert!(!reads_previous(toplevel.path()).expect("the toplevel"));
     }
 
