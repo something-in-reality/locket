@@ -540,8 +540,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
   then `protocol`, then `lock`, then `build`, then `belmont`. `object` and `exec` depend on no
-  crate of the workspace, so `object` knows no nix and `nix` knows no iroh; `closure` is where
-  the two meet, below `protocol`, whose records name a closure, and outside `build`, which
+  crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure` is where the
+  two meet, below `protocol`, whose records name a closure, and outside `build`, which
   `belmont-nixos` leaves out. `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
 - An external tool has one owner. Only `nix` spawns a program of nix's or opens its daemon's
   socket. Only `identity` touches a seed and seals. Only `belmont-nixos` speaks to systemd: its
