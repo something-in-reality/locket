@@ -98,6 +98,9 @@
           }
         );
         doctest = craneLib.cargoDocTest args;
+        # The code map's order: deny.toml names, for each crate of the workspace, the crates that
+        # may depend on it.
+        deny = craneLib.cargoDeny (commonArgs // { cargoDenyChecks = "bans"; });
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         # The base system of this platform, composed over the test cluster's infra from the

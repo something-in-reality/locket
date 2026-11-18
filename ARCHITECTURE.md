@@ -565,6 +565,14 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
+- **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
+  reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
+  and fails on any other edge: dependencies point one way, `object` and `exec` depend on no
+  crate of the workspace, and a running host reads no declaration. clippy's
+  `disallowed-methods`, in `clippy.toml`, refuses `Command::new` outside the sites listed
+  there, each of which expects the lint with its reason: an external tool has one owner.
+  `object`'s integration test is its second consumer, a 300 MiB file published, fetched, kept
+  and exported between two stores, and `exec`'s runs between two bare iroh endpoints.
 - **Tests.** A unit test where logic warrants one, an integration test per crate over its real
   behaviour, a golden test for every persisted format and every decision, and one end-to-end
   test that boots a cluster of virtual machines from belmont's own images. `nix flake check` is
