@@ -314,7 +314,8 @@ pub struct Record<T> {
   --follow` after its saved cursor, as Vector's journald source does, appends one `Diagnostic`
   per entry, the entries the journal has yielded together in one burst that the log commits as a
   group, and saves the cursor of the last entry stored when the log answers, so a restarted
-  process resumes after the last entry the log holds. `belmont read diagnostic --follow` is the
+  process resumes after the last entry the log holds. An entry longer than 1 MiB, under the 16 MiB
+  one message of the log's protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is the
   cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so
   the topic never feeds itself.
