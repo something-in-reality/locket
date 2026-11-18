@@ -120,8 +120,8 @@ pub(crate) async fn main() -> Result<()> {
 /// Runs the host until systemd stops the process or a task fails or panics, then shuts the router
 /// down, which closes the blob store.
 ///
-/// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission, exec
-/// over the shpool sockets below `sessions`, and the log and the blob store when its roles name
+/// The process binds the host's endpoint on the relay its credential holds, or n0's, with its
+/// [`Admission`] as the hook, serves admission, exec over the shpool sockets below `sessions`, and the log and the blob store when its roles name
 /// them, on one router, opens its secrets below the link `secrets`, and tells systemd it is ready.
 /// It then folds the `declaration`, `deploy` and `status` topics, hands the declaration fold to its
 /// admission, and runs the journal's forwarder and converge, on a host with a blob store the task
