@@ -6,6 +6,8 @@
 //! answers, so a restarted process resumes after the last entry the log holds. An append the log
 //! refuses, as it refuses every host the newest `Declaration` does not name, waits for the next
 //! `Declaration` and is sent again with the entries after it, so the journal waits in its place.
+//! An append the log fails to answer within its bound is sent again at once, and logs nothing:
+//! the folds log that the log is away, and an entry for each attempt would be forwarded in turn.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
 //! else per entry, and neither does the log's service per append, so the topic holds what belmont
 //! logs and nothing it causes itself.
@@ -99,8 +101,8 @@ impl Journal {
     /// Appends the entries `journal` yields, one JSON object a line, until it ends: the entries
     /// it has yielded together go to the log together, and the cursor of the last one stored is
     /// saved once the log answers. An append the log refuses waits for the next change of
-    /// `declarations`, and it and the entries after it are sent again. A line longer than
-    /// [`ENTRY`] is skipped, and logged in its place.
+    /// `declarations`, and it and the entries after it are sent again; so is an append the log
+    /// fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in its place.
     async fn forward(
         &mut self,
         journal: impl AsyncRead + Unpin,
@@ -134,7 +136,7 @@ impl Journal {
                 }
                 pending = &pending[stored..];
                 match appended.into_iter().nth(stored) {
-                    None | Some(Ok(_)) => {}
+                    None | Some(Ok(_)) | Some(Err(log::Error::TimedOut { .. })) => {}
                     Some(Err(log::Error::Refused { .. })) => declarations
                         .changed()
                         .await

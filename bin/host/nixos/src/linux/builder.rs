@@ -8,9 +8,9 @@
 //! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
 //! build's output precedes its `Deploy` unless the forwarder is that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
-//! and a built system the blob store fails to take. Any other failure, of the daemon's
-//! connection, of reaching a provider or of the log, fails the reconcile and appends nothing,
-//! so it runs again after a backoff.
+//! and a built system the blob store fails to take, and an out-link that fails to write. Any
+//! other failure, of the daemon's connection, of reaching a provider or of the log, fails the
+//! reconcile and appends nothing, so it runs again after a backoff.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -30,11 +30,14 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::backoff::Backoff;
-use super::folded;
 use super::install::{self, Installer};
+use super::{DAEMON, daemon, folded};
 
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
+
+/// The longest a built system's closure takes to enter the blob store.
+const ADD: Duration = Duration::from_hours(2);
 
 /// The longest a failed build's `Deploy` waits for the forwarder to forward the build's log.
 const FORWARDED: Duration = Duration::from_secs(30);
@@ -93,7 +96,7 @@ impl Builder {
         let mut backoff = Backoff::default();
         loop {
             let reconciled = async {
-                let mut daemon = Daemon::connect().await?;
+                let mut daemon = daemon().await?;
                 self.reconcile(&installer, &declarations, &deploys, &mut daemon)
                     .await
             };
@@ -150,7 +153,7 @@ impl Builder {
                 }
             };
             let result = match built {
-                Ok(system) => match self.store.add(system.store_path(), daemon).await {
+                Ok(system) => match self.add(&system, daemon).await? {
                     Ok(tag) => {
                         let closure = Closure::from(tag.hash());
                         self.tags.insert(host, tag);
@@ -167,7 +170,9 @@ impl Builder {
                     let failed = Timestamp::now();
                     warn!(%host, %error, "building");
                     let forwarded = self.forwarded.wait_for(|forwarded| *forwarded >= failed);
-                    tokio::time::timeout(FORWARDED, forwarded).await.ok();
+                    if tokio::time::timeout(FORWARDED, forwarded).await.is_err() {
+                        warn!(%host, bound = ?FORWARDED, "the build's output is yet to be forwarded");
+                    }
                     Err(error)
                 }
             };
@@ -187,15 +192,28 @@ impl Builder {
         Ok(())
     }
 
-    /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
-    /// system, and builds the system, rooted at `host`'s out-link. Returns inside `Ok` the failure
-    /// a `Deploy` records: the daemon refusing the build, the build outlasting [`BUILD`], or the
-    /// derivation's closure failing to install from providers that were reached.
+    /// Adds the closure of `system` to the blob store, and returns the tag that holds it.
     ///
     /// # Errors
     ///
-    /// Any other failure, which fails the reconcile: an installation that [`retries`], or the
-    /// daemon's connection breaking.
+    /// The addition outlasting [`ADD`].
+    async fn add(&self, system: &System, daemon: &mut Daemon) -> Result<object::Result<TempTag>> {
+        let added = self.store.add(system.store_path(), daemon);
+        tokio::time::timeout(ADD, added)
+            .await
+            .with_context(|| format!("adding {system} to the blob store outlasted {ADD:?}"))
+    }
+
+    /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
+    /// system, and builds the system, rooted at `host`'s out-link. Returns inside `Ok` the failure
+    /// a `Deploy` records: the daemon refusing the build, the out-link failing to write, the
+    /// build outlasting [`BUILD`], or the derivation's closure failing to install from providers
+    /// that were reached.
+    ///
+    /// # Errors
+    ///
+    /// Any other failure, which fails the reconcile: an installation that [`retries`], the
+    /// daemon's connection breaking, or its answer outlasting [`DAEMON`].
     async fn build(
         &self,
         host: Id<Host>,
@@ -205,11 +223,11 @@ impl Builder {
         daemon: &mut Daemon,
     ) -> Result<Result<System, String>> {
         let derivation = &build.derivation;
-        if daemon
-            .query_path_info(derivation.out_path())
-            .await?
-            .is_none()
-        {
+        let held = daemon.query_path_info(derivation.out_path());
+        let held = tokio::time::timeout(DAEMON, held)
+            .await
+            .with_context(|| format!("the nix daemon's answer outlasted {DAEMON:?}"))??;
+        if held.is_none() {
             let installed = installer
                 .install(
                     derivation.drv_path(),
@@ -228,7 +246,9 @@ impl Builder {
         let built = derivation.build(daemon, &out_link);
         match tokio::time::timeout(BUILD, built).await {
             Ok(Ok(system)) => Ok(Ok(system)),
-            Ok(Err(refused @ nix::Error::Refused { .. })) => Ok(Err(refused.to_string())),
+            Ok(Err(error @ (nix::Error::Refused { .. } | nix::Error::OutLink { .. }))) => {
+                Ok(Err(format!("{:#}", anyhow::Error::from(error))))
+            }
             Ok(Err(error)) => Err(error.into()),
             Err(_) => Ok(Err(format!(
                 "building {} outlasted {BUILD:?}",

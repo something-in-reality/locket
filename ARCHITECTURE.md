@@ -328,6 +328,11 @@ pub struct Record<T> {
   history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
+- Every wait for the log has one bound, 30 s. An append the log answers nothing to within it
+  ends with an error, as does a fold that receives none of its topic's history, and the log may
+  hold an append that ends so. A fold that has resolved has no error: it holds what it read and
+  subscribes again without end, and logs once that the log is away and once that it answers
+  again.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so the function of a fold that
   decides is idempotent under redelivery. `belmont read` is the one fold that is not: it prints
@@ -430,15 +435,25 @@ pub struct Record<T> {
   derivation's closure unless its store already holds the system, builds the derivation, adds the
   system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the error
   once the host has forwarded the build's output, or after 30 s without it, so on the log a failed
-  build's output precedes its `Deploy` unless the forwarder is that far behind. A derivation's
-  closure that fails to install from the providers that were reached, and a built system the blob
-  store fails to take, append a failed `Deploy` too. A reconcile that fails for another reason, as
-  when no provider is reached, retries on a doubling backoff and records nothing. An installation or
+  build's output precedes its `Deploy` unless the forwarder is that far behind, which the builder
+  logs. A derivation's closure that fails to install from the providers that were reached, a built
+  system the blob store fails to take, and an out-link that fails to write append a failed
+  `Deploy` too. A reconcile that fails for another reason, as when no provider is reached or the
+  log does not answer, retries on a doubling backoff, logs each failure, and records nothing. An installation or
   a build ends once the newest `Declaration` names its derivation for no host.
 - State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
+- Every wait of the process has a bound, and each bound ends as a record, as a `warn` the
+  forwarder appends as a `Diagnostic` once the log takes it, or as the process's exit, which
+  systemd restarts. A host that cannot reach the log when its process starts serves admission and
+  exec to a signed `belmont` process, admits no other host, logs that the log does not answer, and
+  starts its tasks once it does. While the log is away a running host keeps its folds, each task's
+  append fails its reconcile after the log's bound, which the reconcile's backoff logs and tries
+  again, and the forwarder sends its burst again and logs nothing. The nix daemon's connection
+  and each query have a bound of a minute, an installation and a fetch two hours, a build six,
+  and a built system's addition to the blob store two.
 
 ## Exec
 

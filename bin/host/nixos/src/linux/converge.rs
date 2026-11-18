@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use identity::{EndpointId, Host, Id};
 use log::{Log, Offset, Record, Writer};
-use nix::{Daemon, StorePath, System};
+use nix::{StorePath, System};
 use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
@@ -27,10 +27,9 @@ use tokio::sync::watch;
 use tracing::info;
 
 use super::backoff::Backoff;
-use super::folded;
 use super::install::{self, Installer};
 use super::switch;
-use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE};
+use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, daemon, folded};
 
 /// The longest `systemd-run` takes to start the switch.
 const START: Duration = Duration::from_secs(30);
@@ -159,7 +158,7 @@ impl Converge {
             return Ok(());
         };
         let providers = install::providers(&declaration).collect();
-        let mut daemon = Daemon::connect().await?;
+        let mut daemon = daemon().await?;
         let install = self
             .installer
             .install(system.store_path(), closure, providers, &mut daemon);

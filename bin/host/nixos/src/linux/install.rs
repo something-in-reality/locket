@@ -44,10 +44,10 @@ impl Installer {
         providers: Vec<EndpointId>,
         daemon: &mut Daemon,
     ) -> Result<()> {
-        if daemon.query_path_info(store_path).await?.is_some() {
-            return Ok(());
-        }
         let installed = async {
+            if daemon.query_path_info(store_path).await?.is_some() {
+                return Ok(());
+            }
             match &self.store {
                 Some(store) => {
                     store
