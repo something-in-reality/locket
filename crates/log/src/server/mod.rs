@@ -4,12 +4,11 @@
 mod store;
 
 use std::fmt;
-use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::future::{self, Either};
-use identity::{EndpointId, Level};
+use identity::EndpointId;
 use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
@@ -98,15 +97,15 @@ impl Server {
         self.store.closed().await;
     }
 
-    /// Returns a client of this log in process for `endpoint`, an endpoint at level `A`, which
-    /// reaches the log without a connection: the log's own host's, `Log<Host>`. The endpoint's id
-    /// is the author of its records, as a connection's remote id is.
+    /// Returns a client of this log in process for `endpoint`, the log's own host's, which reaches
+    /// the log without a connection. The endpoint's id is the author of its records, as a
+    /// connection's remote id is.
     ///
     /// # Panics
     ///
     /// Panics outside a tokio runtime, which runs the requests.
     #[must_use]
-    pub fn client<A: Level>(&self, endpoint: &Endpoint) -> Log<A> {
+    pub fn client(&self, endpoint: &Endpoint) -> Log {
         let author = endpoint.id();
         let (requests, mut received) = mpsc::channel(QUEUE);
         let server = self.clone();
@@ -118,7 +117,6 @@ impl Server {
         Log {
             client: irpc::Client::local(requests),
             from: Offset::default(),
-            author: PhantomData,
         }
     }
 
@@ -305,7 +303,6 @@ mod tests {
 
     impl crate::Payload for Note {
         const TOPIC: &'static str = "note";
-        type Author = identity::Host;
     }
 
     // The payloads a writer appends together are stored in their order, and committed in groups:

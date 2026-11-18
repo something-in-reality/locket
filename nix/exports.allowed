@@ -1,5 +1,6 @@
 # Exports no other crate's live code names, each public for the reason its rustdoc states.
-# nix/exports.py fails on an export of no other crate's that this file lacks.
+# nix/exports.py fails on an export of no other crate's that this file lacks, and on an entry
+# another crate now names. Entries only leave: a new export earns a caller or its reason.
 exec::Session
 identity::Format::decode_previous
 identity::Parent::Child

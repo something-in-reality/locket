@@ -11,5 +11,5 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> src/client.rs
   |
-  |     pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log<A> {
+  |     pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
   |            ^^^

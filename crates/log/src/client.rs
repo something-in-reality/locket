@@ -16,7 +16,7 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Host, Id, Level};
+use identity::{EndpointId, Host, Id};
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -45,9 +45,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
     .with_max_delay(Duration::from_secs(30))
     .without_max_times();
 
-/// A log service's client: its endpoint id, dialled with this endpoint on the log's ALPN, for an
-/// endpoint at level `A`. It writes the topics whose [`Payload::Author`] is `A`, so a host's
-/// `Log<Host>` makes no writer of a topic a `belmont` process writes, and reads every topic.
+/// A log service's client: its endpoint id, dialled with this endpoint on the log's ALPN.
 ///
 /// # Examples
 ///
@@ -68,11 +66,10 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 ///
 /// impl Payload for Note {
 ///     const TOPIC: &'static str = "note";
-///     type Author = Host;
 /// }
 ///
 /// # async fn run(endpoint: Endpoint, id: Id<Host>) -> log::Result<()> {
-/// let log = Log::<Host>::new(endpoint, id);
+/// let log = Log::new(endpoint, id);
 /// let offset = log.writer::<Note>().append(&Note("hello".into())).await?;
 /// let mut notes = log.fold(Vec::<Record<Note>>::push).await?;
 /// assert!(notes.borrow().iter().any(|note| note.offset == offset));
@@ -81,38 +78,34 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Log<A> {
+pub struct Log {
     pub(crate) client: irpc::Client<Protocol>,
     pub(crate) from: Offset,
-    pub(crate) author: PhantomData<fn() -> A>,
 }
 
-impl<A: Level> Log<A> {
+impl Log {
     /// Returns the client of the log service on the host `log`, dialled with `endpoint`.
     #[must_use]
-    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log<A> {
+    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log {
         Log {
             client: irpc::Client::iroh(endpoint, EndpointId::from(log), ALPN),
             from: Offset::default(),
-            author: PhantomData,
         }
     }
 
     /// Returns the log as read after the record at `offset`: its folds fold each topic from the
     /// first record after that one, as [`Writer::after`] names the record an append follows.
     #[must_use]
-    pub fn after(&self, offset: Offset) -> Log<A> {
+    pub fn after(&self, offset: Offset) -> Log {
         Log {
             client: self.client.clone(),
             from: offset.next(),
-            author: PhantomData,
         }
     }
 
-    /// Returns a writer of `T`'s topic, a topic this level writes. The log authorizes each append
-    /// as it arrives.
+    /// Returns a writer of `T`'s topic. The log authorizes each append as it arrives.
     #[must_use]
-    pub fn writer<T: Payload<Author = A>>(&self) -> Writer<T> {
+    pub fn writer<T: Payload>(&self) -> Writer<T> {
         Writer {
             client: self.client.clone(),
             opened: None,
@@ -569,16 +562,14 @@ mod tests {
 
     impl Payload for Note {
         const TOPIC: &'static str = "note";
-        type Author = Host;
     }
 
     /// Returns a log's client and the queue of its requests, which the test answers or leaves.
-    fn log() -> (Log<Host>, Receiver<Message>) {
+    fn log() -> (Log, Receiver<Message>) {
         let (requests, queued) = channel(64);
         let log = Log {
             client: irpc::Client::local(requests),
             from: Offset::default(),
-            author: PhantomData,
         };
         (log, queued)
     }

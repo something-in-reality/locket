@@ -8,6 +8,10 @@ trait impls and re-exports of other crates' items are left out), and searches th
 every other crate and binary of the workspace for each item's name. An item named nowhere else
 fails the check unless the allowed file lists its path, one per line, as its rustdoc states why
 it stays public.
+
+It catches an export whose name appears in no other crate's live code. It matches names as
+text, so an export another crate leaves unused passes whenever its name appears there for any
+reason, as common names (`new`, `open`, `name`) always do; it proves no export has a caller.
 """
 
 import json

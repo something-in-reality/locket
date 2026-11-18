@@ -72,7 +72,7 @@ impl Builder {
         host: Id<Host>,
         state: &Path,
         store: Store,
-        log: &Log<Host>,
+        log: &Log,
         forwarded: watch::Receiver<Timestamp>,
     ) -> Result<Builder> {
         let dir = state.join("builder");
@@ -335,7 +335,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use identity::{Cluster, Name, SecretKey};
+    use identity::{Name, SecretKey};
     use iroh::address_lookup::memory::MemoryLookup;
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
@@ -552,7 +552,7 @@ mod tests {
         let builder_endpoint = endpoint(1, &MemoryLookup::new()).await;
         let log = server.client(&builder_endpoint);
         let appended = server
-            .client::<Cluster>(&builder_endpoint)
+            .client(&builder_endpoint)
             .writer()
             .append(&payload)
             .await;
@@ -774,7 +774,7 @@ mod tests {
         let _log_router = Router::builder(builder_endpoint.clone())
             .accept(log::ALPN, server.clone())
             .spawn();
-        declaration.offset = Log::<Cluster>::new(process_endpoint.clone(), builder)
+        declaration.offset = Log::new(process_endpoint.clone(), builder)
             .writer()
             .append(&declaration.payload)
             .await

@@ -274,7 +274,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
 /// # Errors
 ///
 /// The log refusing the subscription.
-async fn fold<T, S, F>(log: &Log<identity::Host>, f: F) -> Result<watch::Receiver<S>>
+async fn fold<T, S, F>(log: &Log, f: F) -> Result<watch::Receiver<S>>
 where
     T: Payload,
     S: Default + Send + Sync + 'static,
@@ -316,7 +316,6 @@ mod tests {
 
     impl Payload for Note {
         const TOPIC: &'static str = "note";
-        type Author = identity::Host;
     }
 
     /// Counts the events at `warn`.

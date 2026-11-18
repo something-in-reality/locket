@@ -28,7 +28,6 @@ impl Format for Deploy {
 
 impl Payload for Deploy {
     const TOPIC: &'static str = "deploy";
-    type Author = Host;
 }
 
 impl fmt::Display for Deploy {

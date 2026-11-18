@@ -62,7 +62,7 @@ impl Cluster {
     }
 
     /// Returns the cluster's log, and the name of the host that holds it.
-    pub(crate) fn log(&self) -> (Log<identity::Cluster>, Name) {
+    pub(crate) fn log(&self) -> (Log, Name) {
         let topology = self.declaration.topology();
         let name = topology.roles().log().clone();
         let id = topology.hosts()[&name];
@@ -92,7 +92,7 @@ fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
 /// Says on standard error when the newest record of `log`'s `declaration` topic is one this
 /// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
 /// process acts on the newest it reads. `host` names the log's host.
-pub(crate) async fn warn_skipped(log: &Log<identity::Cluster>, host: impl Display) -> Result<()> {
+pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
     let folded = answer(host, log.fold(skipped)).await??;
     if let Some((offset, reason)) = &*folded.borrow() {
         eprintln!(

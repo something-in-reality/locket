@@ -83,7 +83,7 @@ pub(crate) struct Converge {
     state: PathBuf,
     writer: Writer<Status>,
     installer: Installer,
-    log: Log<Host>,
+    log: Log,
     running: System,
     committed: System,
     failures: Vec<Status>,
@@ -115,7 +115,7 @@ impl Converge {
     /// The host's links and its trial failing to read.
     pub(crate) fn new(
         host: Id<Host>,
-        log: &Log<Host>,
+        log: &Log,
         installer: Installer,
         state: PathBuf,
         paths: Paths,
@@ -509,7 +509,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
-    use identity::{Cluster, Name, SecretKey};
+    use identity::{Name, SecretKey};
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
@@ -675,7 +675,7 @@ mod tests {
             self.dir.path().join("state")
         }
 
-        fn log(&self) -> Log<Host> {
+        fn log(&self) -> Log {
             self.server.client(&self.endpoint)
         }
 
@@ -733,7 +733,7 @@ mod tests {
             let author = self.process.id();
             let appended = self
                 .server
-                .client::<Cluster>(&self.process)
+                .client(&self.process)
                 .writer()
                 .append(&payload)
                 .await;

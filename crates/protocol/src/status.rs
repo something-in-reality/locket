@@ -50,7 +50,6 @@ impl Format for Status {
 
 impl Payload for Status {
     const TOPIC: &'static str = "status";
-    type Author = identity::Host;
 }
 
 impl fmt::Display for Status {
@@ -96,7 +95,6 @@ pub mod v1 {
 
     impl Payload for Status {
         const TOPIC: &'static str = "status";
-        type Author = identity::Host;
     }
 
     impl From<Status> for super::Status {

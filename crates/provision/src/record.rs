@@ -117,7 +117,6 @@ impl Format for Provision {
 
 impl Payload for Provision {
     const TOPIC: &'static str = "provision";
-    type Author = identity::Cluster;
 }
 
 impl fmt::Display for Resource {

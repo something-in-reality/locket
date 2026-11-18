@@ -57,7 +57,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 /// first record, and a record this belmont fails to read, which every other fold skips, is a
 /// line that says so, with the reason ([`shown`]).
 async fn print<T: Payload + Display>(
-    log: &Log<identity::Cluster>,
+    log: &Log,
     host: &str,
     declarations: Declarations,
     follow: bool,
