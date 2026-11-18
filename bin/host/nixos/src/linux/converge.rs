@@ -178,14 +178,14 @@ impl Converge {
         let failed = self
             .trial
             .iter()
-            .filter(|trial| trial.system != self.running);
+            .filter(|trial| !switch::awaits_confirmation(trial, &self.running));
         let failures: Vec<Status> = self.failures.iter().chain(failed).cloned().collect();
         for status in &failures {
             self.append(declaration, deploys, statuses, status).await?;
         }
         self.failures.clear();
         if let Some(trial) = self.trial.take() {
-            let confirms = trial.system == self.running;
+            let confirms = switch::awaits_confirmation(&trial, &self.running);
             if confirms {
                 self.log.fold(|(): &mut (), _: Record<Status>| {}).await?;
             }
@@ -246,8 +246,9 @@ impl Converge {
 /// Returns what the host's boot and its last switch left: the system it runs, the failures of
 /// its boot, and the trial the state directory records.
 ///
-/// A trial of another system than the one the host runs is that switch's failure, and a trial of
-/// the system it runs awaits its confirmation. A boot of the system the host runs, when the
+/// A trial of the system the host runs that records no failure of its own awaits its
+/// confirmation, and any other trial is that switch's failure: of another system, or of the
+/// running one when the switch failed and the way back failed too. A boot of the system the host runs, when the
 /// system profile names another, is the boot loader falling back from the profile's system.
 ///
 /// # Errors

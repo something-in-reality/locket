@@ -329,9 +329,11 @@ pub struct Record<T> {
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
   confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
   new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed or failed, it activates the system that was running,
-  by its store path. The profile and the boot menu therefore hold only systems that were
-  confirmed, and a reboot during a trial boots the system from before it.
+  profile and the boot entry. Unconfirmed, failed, or failing to commit, it activates the system
+  that was running, by its store path, and the host appends the failed `Status`, which names the
+  failure of that activation too when the way back fails. The profile and the boot menu
+  therefore hold only systems that were confirmed and committed, and a reboot during a trial
+  boots the system from before it.
 - Before a trial the host records its target where a reboot keeps it. A process that starts
   with that record and another system running appends the failed `Status`, so a target that
   takes the machine down is tried once.

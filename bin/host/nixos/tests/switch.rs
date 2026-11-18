@@ -17,8 +17,8 @@ struct Host {
     dir: tempfile::TempDir,
 }
 
-/// What the fake `systemctl reload-or-restart` does: confirm, by removing the trial as the host process
-/// does once the log holds its `Status`, or leave the trial in place.
+/// What the fake `systemctl reload-or-restart` does: confirm the first trial, by removing it as
+/// the host process does once the log holds its `Status`, or leave the trial in place.
 #[derive(Clone, Copy)]
 enum Restart {
     Confirms,
@@ -37,8 +37,9 @@ impl Host {
         }
         let confirm = match restart {
             Restart::Confirms => format!(
-                "if [ \"$1\" = reload-or-restart ]; then rm -f {}; fi",
-                host.path("state/trial").display()
+                "if [ \"$1\" = reload-or-restart ] && [ ! -e {confirmed} ]; then rm -f {}; touch {confirmed}; fi",
+                host.path("state/trial").display(),
+                confirmed = host.path("confirmed").display()
             ),
             Restart::Starts => String::new(),
         };
@@ -73,6 +74,13 @@ impl Host {
     /// Adds a system named `name` to the store, whose `switch-to-configuration` records its call,
     /// whether a trial was recorded, and exits with `code`, and returns its store path.
     fn system(&self, name: &str, code: u8) -> PathBuf {
+        self.system_exiting(name, &format!("exit {code}"))
+    }
+
+    /// Adds a system named `name` to the store, whose `switch-to-configuration` records its call,
+    /// whether a trial was recorded, and ends with the shell commands `exit`, and returns its
+    /// store path.
+    fn system_exiting(&self, name: &str, exit: &str) -> PathBuf {
         let system = self.path(&format!("systems/{name}"));
         fs_err::create_dir_all(system.join("bin")).expect("a directory");
         fs_err::write(system.join("nixos-version"), "26.11").expect("a file");
@@ -80,7 +88,7 @@ impl Host {
             &system.join("bin/switch-to-configuration"),
             &format!(
                 "trial=$(test -e \"$STATE_DIRECTORY/trial\" && echo trial)\n\
-                 echo \"{name} $* $NIXOS_INSTALL_BOOTLOADER $trial\" >> {}\nexit {code}",
+                 echo \"{name} $* $NIXOS_INSTALL_BOOTLOADER $trial\" >> {}\n{exit}",
                 self.path("calls").display()
             ),
         );
@@ -256,5 +264,59 @@ fn two_failed_switches_return_to_the_first_system() {
             "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service"
         ]
+    );
+}
+
+// A confirmed switch whose boot entry fails to install returns to the system that was running,
+// sets the profile back to it, and records the failure for the host process to report.
+#[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
+fn failed_commit_returns_to_the_running_system() {
+    let (host, old) = Host::new(Restart::Confirms);
+    let new = host.system_exiting("new", "if [ \"$1\" = boot ]; then exit 1; fi");
+    let output = host.switch(&new);
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(host.profiled(), old);
+    let failure = host.trial().expect("a failure");
+    assert_eq!(failure.system.to_string(), new.display().to_string());
+    let reason = failure.result.expect_err("a failed commit");
+    assert!(
+        reason.contains("committing the confirmed system"),
+        "{reason}"
+    );
+    assert_eq!(
+        host.calls(),
+        [
+            "new test 0 trial",
+            "systemctl reset-failed belmont.service",
+            "systemctl reload-or-restart belmont.service",
+            "new boot 0 ",
+            "old test 0 ",
+            "systemctl reset-failed belmont.service",
+            "systemctl reload-or-restart belmont.service"
+        ]
+    );
+}
+
+// A failed switch whose way back fails too records both failures.
+#[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
+fn failed_switch_back_is_recorded() {
+    let (host, _) = Host::new(Restart::Starts);
+    let stuck = host.system("stuck", 1);
+    fs_err::remove_file(host.path("current-system")).expect("the link");
+    std::os::unix::fs::symlink(&stuck, host.path("current-system")).expect("a link");
+    let new = host.system("new", 1);
+    let output = host.switch(&new);
+    assert!(!output.status.success(), "{output:?}");
+    let reason = host
+        .trial()
+        .expect("a failure")
+        .result
+        .expect_err("a failed switch");
+    assert!(reason.contains("switching back to"), "{reason}");
+    assert!(
+        reason.contains("-new/bin/switch-to-configuration"),
+        "{reason}"
     );
 }
