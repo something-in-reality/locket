@@ -45,6 +45,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{ANSWER, Cluster, answer};
+use crate::columns::Columns;
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -145,7 +146,7 @@ pub(crate) async fn run(
             .map(|(host, change, system)| (host, *change, system.to_string())),
     );
     planned.sort_by_key(|(host, ..)| *host);
-    let lines = Lines::new(planned.iter().map(|(host, ..)| *host));
+    let columns = columns(planned.iter().map(|(host, ..)| *host));
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
@@ -166,7 +167,7 @@ pub(crate) async fn run(
     }
     let mut stdout = io::stdout().lock();
     for (host, change, system) in &planned {
-        writeln!(stdout, "{}", lines.line(host, change, system))?;
+        writeln!(stdout, "{}", line(&columns, host, change, system))?;
     }
     drop(stdout);
     if dry_run {
@@ -261,7 +262,7 @@ pub(crate) async fn run(
         statuses,
         diagnostics,
     };
-    let outcome = follow(&mut report, &lines, folds).await?;
+    let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
     Ok(outcome.into())
@@ -345,37 +346,18 @@ fn darwin_change(
         })
 }
 
-/// The lines `apply` prints on standard output: a host, a word and a detail, each in its column,
-/// the detail's further lines indented to its column.
-struct Lines {
-    host: usize,
+/// Returns the columns of the lines `apply` prints on standard output, a host, a word and a
+/// detail: the host's as wide as the longest of `hosts`, the word's as wide as [`WORD`].
+fn columns<'a>(hosts: impl Iterator<Item = &'a Name>) -> Columns {
+    Columns::fit(hosts.map(|host| [host.as_str(), WORD]))
 }
 
-/// The width of the word column: its longest word, `unchanged`.
-const WORD: usize = 9;
+/// The longest word of a line.
+const WORD: &str = "unchanged";
 
-impl Lines {
-    /// Returns the lines of `hosts`, whose longest name sets the host column's width.
-    fn new<'a>(hosts: impl Iterator<Item = &'a Name>) -> Lines {
-        Lines {
-            host: hosts.map(|host| host.as_str().len()).max().unwrap_or(0),
-        }
-    }
-
-    /// Returns `host`'s line of `word` and `detail`.
-    fn line(&self, host: &Name, word: impl Display, detail: impl Display) -> String {
-        let indent = " ".repeat(self.host + 2 + WORD + 2);
-        let detail = detail
-            .to_string()
-            .trim_end()
-            .replace('\n', &format!("\n{indent}"));
-        let line = format!(
-            "{host:<width$}  {word:<WORD$}  {detail}",
-            width = self.host,
-            word = word.to_string()
-        );
-        line.trim_end().to_owned()
-    }
+/// Returns `host`'s line of `word` and `detail` in `columns`.
+fn line(columns: &Columns, host: &Name, word: impl Display, detail: impl Display) -> String {
+    columns.line([host.as_str(), &word.to_string(), &detail.to_string()])
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
@@ -519,7 +501,7 @@ struct Folds {
 /// Follows the folds and prints each change of `report`'s hosts, until every host is running or
 /// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
 /// an interrupt comes. Returns how it ended.
-async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outcome> {
+async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Outcome> {
     let Folds {
         mut declarations,
         mut deploys,
@@ -542,7 +524,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
         }
         let mut stdout = io::stdout().lock();
         for (host, progress, detail) in changed {
-            writeln!(stdout, "{}", lines.line(&host, progress, detail))?;
+            writeln!(stdout, "{}", line(columns, &host, progress, detail))?;
         }
         drop(stdout);
         let outcome = report.outcome();
@@ -584,7 +566,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
             () = sleep_until(deadline) => {
                 let mut stdout = io::stdout().lock();
                 for (host, detail) in report.pending() {
-                    writeln!(stdout, "{}", lines.line(&host, Progress::Pending, detail))?;
+                    writeln!(stdout, "{}", line(columns, &host, Progress::Pending, detail))?;
                 }
                 eprintln!(
                     "nothing heard for {} s; the cluster keeps converging to declaration {}, \
@@ -896,9 +878,9 @@ mod tests {
             .map(|&(host, version)| (name(host), system(host, version)))
             .collect();
         let plan = plan(&declared, newest);
-        let lines = Lines::new(plan.iter().map(|(host, ..)| host));
+        let columns = columns(plan.iter().map(|(host, ..)| host));
         plan.iter()
-            .map(|(host, change, system)| lines.line(host, change, system))
+            .map(|(host, change, system)| line(&columns, host, change, system))
             .collect()
     }
 
@@ -980,7 +962,7 @@ mod tests {
     struct Recorded {
         declaration: Record<Declaration>,
         report: Report,
-        lines: Lines,
+        columns: Columns,
         deploys: Deploys,
         statuses: Statuses,
         diagnostics: Diagnostics,
@@ -997,7 +979,7 @@ mod tests {
             Recorded {
                 declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
-                lines: Lines::new([name("a"), name("b")].iter()),
+                columns: columns([name("a"), name("b")].iter()),
                 deploys: Deploys::default(),
                 statuses,
                 diagnostics: Diagnostics::new(),
@@ -1020,7 +1002,8 @@ mod tests {
                 &self.statuses,
                 &self.diagnostics,
             ) {
-                self.printed.push(self.lines.line(&host, progress, detail));
+                self.printed
+                    .push(line(&self.columns, &host, progress, detail));
             }
         }
     }
@@ -1129,7 +1112,7 @@ mod tests {
         assert_eq!(
             pending
                 .iter()
-                .map(|(host, detail)| recorded.lines.line(host, Progress::Pending, detail))
+                .map(|(host, detail)| line(&recorded.columns, host, Progress::Pending, detail))
                 .collect::<Vec<_>>(),
             [format!(
                 "b  pending    built; no switch to {} reported",
@@ -1178,7 +1161,7 @@ mod tests {
             }
         });
         let mut report = recorded.report;
-        let followed = follow(&mut report, &recorded.lines, folds);
+        let followed = follow(&mut report, &recorded.columns, folds);
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(

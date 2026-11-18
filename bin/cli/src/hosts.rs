@@ -1,7 +1,6 @@
 //! `belmont`: each host the newest declaration names, with the system it declares for the host,
 //! the host's progress toward it, and the system the host runs, as a table.
 
-use std::fmt::Write as _;
 use std::io::Write as _;
 
 use anyhow::Result;
@@ -11,6 +10,7 @@ use nix::System;
 use protocol::{Declaration, Deploy, Deploys, Progress, Statuses};
 
 use crate::cluster::{Cluster, answer};
+use crate::columns::Columns;
 use crate::settings::Settings;
 
 /// The table's columns.
@@ -43,22 +43,10 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
 /// Returns the rows as a table: a header, then one line per row, its columns aligned.
 fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
     let rows: Vec<[String; 5]> = rows.collect();
-    let mut widths = HEADER.map(str::len);
-    for row in &rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.len());
-        }
-    }
-    let mut table = String::new();
-    for row in std::iter::once(HEADER.map(str::to_owned)).chain(rows) {
-        let mut line = String::new();
-        for (cell, width) in row.iter().zip(widths) {
-            write!(line, "{cell:<width$}  ").expect("a string takes every write");
-        }
-        table.push_str(line.trim_end());
-        table.push('\n');
-    }
-    table
+    let rows = || rows.iter().map(|row| row.each_ref().map(String::as_str));
+    let columns = Columns::fit(std::iter::once(HEADER).chain(rows()));
+    let lines = std::iter::once(HEADER).chain(rows());
+    lines.map(|row| columns.line(row) + "\n").collect()
 }
 
 /// Returns `host`'s row, named `name`: the system the declaration at `declaration` names for it,
