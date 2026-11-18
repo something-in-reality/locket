@@ -31,8 +31,8 @@ This document is the design. Crates are built to it.
    connection.
 
 A running host understands records and derivations, and nothing else of a declaration. The files
-of a declaration are read only by the `belmont` that locks it: a declaration is evaluated once,
-where it is written.
+of a declaration are read only by the `belmont` that applies it: a declaration is evaluated
+once, where it is written.
 
 ## Identity
 
@@ -73,9 +73,10 @@ where it is written.
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, each id,
   and the id of the log's host, which the first resolution pins.
-  `lock::Declaration::open(dir)` reads both and returns one typed value, as Cargo reads
-  `Cargo.toml` and `Cargo.lock`. Rust reads the declaration and walks the tree; nix parses
-  neither.
+  `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
+  returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
+  `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks
+  the tree; nix parses neither.
 
 ```toml
 [cluster]
@@ -113,8 +114,8 @@ users        = ["dyl"]
   first builder under emulation when there is none. The assignment is a function of the
   declaration, which `apply` computes and the `Declaration` names.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
-  path as associated data. As `belmont apply` or `belmont build` evaluates a host, it opens each
-  secret the host reads and seals a copy under that host's seed. The copy is part of the host's
+  path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
+  and seals a copy under that host's seed. The copy is part of the host's
   system and is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret
   leaves the system unchanged. The host's process opens its copies into a new directory on a
   tmpfs, each owned by its user and readable by no one else, and swaps one link to that
@@ -124,8 +125,8 @@ users        = ["dyl"]
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
-  host: unchanged, changes, new, or removed, against what the log holds. `--dry-run` stops
-  there.
+  host: unchanged, changes, new, or removed, against the newest `Declaration` the log holds, or
+  against nothing, saying so, when the log does not answer. `--dry-run` stops there.
 - When the log's host or every object host is unreachable, `apply` stops with an error and
   appends nothing. Otherwise it appends a `Declaration`, changed or not, and the newest
   supersedes the ones before it. The append names the `Declaration` the plan was computed
@@ -134,8 +135,9 @@ users        = ["dyl"]
 - `apply` then stays attached and prints, for each host, its build's result and its switch as
   the records arrive. It ends when every host that changed runs its declared system or has
   failed, or when nothing has been heard for a bound, naming the hosts it still waits for. It
-  exits non-zero when a build or a switch failed. A `Declaration` stands whatever its builds
-  do: who is in the cluster never waits on a build.
+  exits non-zero when a build or a switch failed. An interrupt ends it and leaves the cluster
+  converging, saying so. A `Declaration` stands whatever its builds do: who is in the cluster
+  never waits on a build.
 - Derivations are all that leaves the machine that applies. The directory, its history and its
   backup are its owner's, and belmont uses no git.
 - belmont's behaviour is defaults in code. A tunable, once one is needed, is declared in
@@ -144,16 +146,16 @@ users        = ["dyl"]
 ## Build
 
 - A host's system is identified by its toplevel's store path. belmont computes no build hash.
-- The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image` →
-  `Disk`, each value made only by the step before it.
-  - `build::Cluster::open` adds the infra directory to the nix store, opens the declaration of a
-    cluster in it, and names belmont by its pin. `belmont apply` and `belmont build` evaluate
-    through it alike.
+- The chain is typed: `lock::Declaration` → `Cluster` → `Derivation<T>` → `System` or `Image`,
+  each value made only by the step before it.
+  - `build::Cluster::new` adds the infra directory the declaration was read with to the nix
+    store, and names belmont by the declaration's pin. `belmont apply` and `belmont build`
+    evaluate through it alike.
   - `Cluster` evaluates `system(host)`, `image(host)` and `base_image(platform)` into a
     `nix::Derivation<T>`, whose `out_path` identifies the output before it is built.
   - `Derivation::build` realises the `T` through the daemon, building it unless the store holds
     it, and roots it at its out-link.
-  - `Image::stamp` writes a `Disk`, the image holding the host's credential.
+  - `Image::stamp` copies the image with the host's credential in its ESP.
 - A declaration is evaluated once, by the `belmont` that applies it: `belmont apply` evaluates each
   host's system to its derivation, which writes the derivation and every derivation and source
   it is built from into the local nix store. A builder evaluates nothing: it installs a host's
@@ -234,6 +236,11 @@ impl Log {
     ) -> Result<watch::Receiver<S>>;
 }
 
+impl<T: Payload> Writer<T> {
+    pub fn after(self, newest: Option<Offset>) -> Writer<T>;
+    pub async fn append(&mut self, payload: &T) -> Result<Offset>;
+}
+
 pub struct Record<T> {
     pub offset: Offset,
     pub time: Timestamp,
@@ -250,6 +257,11 @@ pub struct Record<T> {
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so a fold's function is idempotent
   under redelivery.
+- A writer that names the topic's newest record it expects, `Writer::after`, appends
+  conditionally, as Kubernetes refuses an update at a stale `resourceVersion`: the log stores the
+  append only while that record is the topic's newest, and otherwise answers a conflict with the
+  newest record's offset and stores nothing. Each stored append becomes the record the writer's
+  next append expects, and a conditional append delivered again is answered with its offset.
 - One global sequence of offsets spans every topic. The log holds every record.
 - The service speaks irpc over iroh with postcard, on fjall, with group commit. Every admitted
   endpoint reads every topic. A read creates no storage.
@@ -339,12 +351,14 @@ pub struct Record<T> {
 - shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
   scrollback and keys, and a session survives a restart of the host process. When a session's
   connection ends and the session has not, as when its host's process restarts, a laptop
-  sleeps or a network changes, the client connects and attaches the session again.
+  sleeps or a network changes, the client connects and attaches the same session again: the host
+  names the session it attached, and the client asks for it by name, taking it from a stale
+  terminal, on a doubling backoff for up to five minutes, saying so in one line.
 
 ## CLI
 
 ```
-belmont                    each host: declared, built, running
+belmont                    each host: declared, progress, running
 belmont apply [--update [<name>...]] [--dry-run]
                            plan, publish, and report each build and switch
 belmont build <host>       the image for a new machine
@@ -354,9 +368,15 @@ belmont secret <path>      seal a secret from standard input
 belmont seed new           create the root seed
 ```
 
-- The declaration is the current directory, or where `BELMONT_INFRA` names. The root seed's path
-  is `--seed`, or `BELMONT_SEED`; `belmont seed new` writes there and refuses to overwrite. With
-  one cluster declared no cluster is named.
+- The declaration is the current directory, or where `--infra` or `BELMONT_INFRA` names. The
+  root seed's path is `--seed`, or `BELMONT_SEED`, with no default; `belmont seed new` writes
+  there and refuses to overwrite, and a verb that needs the seed without either names both. With
+  one cluster declared no cluster is named; otherwise `--cluster` or `BELMONT_CLUSTER` names it.
+- `belmont` shows, for each host the newest `Declaration` names, the system it declares, the
+  host's progress toward it (pending, built, running, or failed with the error's first line), and
+  the system the host runs. `belmont apply` reports with the same words, one line per host and
+  event on standard output, `<host> <word> <detail>`, and what it does between them on standard
+  error.
 - A `belmont` process appends `Declaration` and nothing else. `belmont read` names a topic of the
   records and prints each record as one line, its author named by the newest `Declaration`'s
   topology, or by its endpoint id.
