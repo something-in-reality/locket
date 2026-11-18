@@ -78,7 +78,12 @@ impl Converge {
 
     /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
     /// which a reload of the unit sends after a switch activates a system. A hangup ends the
-    /// reconcile under way, so a trial is confirmed while an installation is still running.
+    /// reconcile or the wait under way, so a trial is confirmed while an installation is still
+    /// running or a failed reconcile backs off.
+    ///
+    /// The host is observed at its process's start and on a hangup, and at no other time: a
+    /// switch records its trial before it activates the system, and signals once what it
+    /// changed is to be read.
     ///
     /// # Errors
     ///
@@ -92,34 +97,40 @@ impl Converge {
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let reconciled = tokio::select! {
-                reconciled = self.reconcile(&declarations, &deploys, &mut statuses) => {
-                    Some(reconciled)
+            let reconciles =
+                self.reconciles(&mut backoff, &mut declarations, &mut deploys, &mut statuses);
+            tokio::select! {
+                ended = reconciles => return ended,
+                _ = hangups.recv() => {}
+            }
+            let (running, failures, trial) = observe(&self.state)?;
+            info!(%running, "observed the host again");
+            self.running = running;
+            self.failures.extend(failures);
+            self.trial = trial;
+        }
+    }
+
+    /// Reconciles, then again on each change of the folds, and after a reconcile that failed,
+    /// once `backoff`'s next wait has passed.
+    async fn reconciles(
+        &mut self,
+        backoff: &mut Backoff,
+        declarations: &mut Declarations,
+        deploys: &mut watch::Receiver<Deploys>,
+        statuses: &mut watch::Receiver<Statuses>,
+    ) -> Result<Infallible> {
+        loop {
+            let reconciled = self.reconcile(declarations, deploys, statuses).await;
+            let changed = async {
+                tokio::select! {
+                    changed = declarations.changed() => changed,
+                    changed = deploys.changed() => changed,
+                    changed = statuses.changed() => changed,
                 }
-                _ = hangups.recv() => None,
+                .context("a fold ended")
             };
-            let mut hungup = reconciled.is_none();
-            if let Some(reconciled) = reconciled {
-                let changed = async {
-                    tokio::select! {
-                        changed = declarations.changed() => changed.context("a fold ended"),
-                        changed = deploys.changed() => changed.context("a fold ended"),
-                        changed = statuses.changed() => changed.context("a fold ended"),
-                        _ = hangups.recv() => {
-                            hungup = true;
-                            Ok(())
-                        }
-                    }
-                };
-                backoff.next("converge", reconciled, changed).await?;
-            }
-            if hungup {
-                let (running, failures, trial) = observe(&self.state)?;
-                info!(%running, "observed the host again");
-                self.running = running;
-                self.failures.extend(failures);
-                self.trial = trial;
-            }
+            backoff.next("converge", reconciled, changed).await?;
         }
     }
 
