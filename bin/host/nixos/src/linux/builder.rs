@@ -272,7 +272,7 @@ mod tests {
     use log::{Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Declaration, Roles, Topology};
-    use tokio::process::{Child, Command};
+    use tokio::process::Command;
 
     use super::*;
 
@@ -281,7 +281,6 @@ mod tests {
     struct TestStore {
         daemon: Daemon,
         root: PathBuf,
-        _process: Child,
         _dir: tempfile::TempDir,
     }
 
@@ -289,23 +288,9 @@ mod tests {
         async fn new() -> TestStore {
             let dir = tempfile::tempdir().expect("a directory");
             let root = dir.path().canonicalize().expect("the directory's path");
-            let mut process = Command::new("nix")
-                .args(["--extra-experimental-features", "nix-command"])
-                .args(["daemon", "--stdio", "--store"])
-                .arg(&root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .expect("nix runs");
-            let stream = tokio::io::join(
-                process.stdout.take().expect("standard output is piped"),
-                process.stdin.take().expect("standard input is piped"),
-            );
             TestStore {
-                daemon: Daemon::handshake(stream).await.expect("the handshake"),
+                daemon: Daemon::spawn(&root).await.expect("the daemon"),
                 root,
-                _process: process,
                 _dir: dir,
             }
         }
