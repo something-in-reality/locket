@@ -1,15 +1,19 @@
 //! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
 //! unit, so it outlives the restart of the process the activation may cause.
 //!
-//! A switch tries, then commits. It records the trial in the state directory, as a failed `Status`
-//! of the system, and syncs every filesystem, so a reboot keeps the trial and the system's closure.
-//! It activates the system with `switch-to-configuration test`, which leaves the system profile and
-//! the boot entries alone and restarts `belmont.service` when the system changes its unit. It then
-//! reloads the unit, or starts it when it is stopped, and waits a bound for the trial's record to
-//! be removed: the host process, restarted or not, removes it once a new fold of the log resolves
-//! while it runs the system, which is the confirmation. Confirmed, it sets the system profile with
-//! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
-//! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
+//! A switch tries, then commits, and each step it takes rests on a record it read. The state
+//! directory holds the trial at [`TRIAL`], a `Status` of the system in one of three phases
+//! ([`Phase`]). Converge starts the unit and records the trial as unconfirmed, which is the failure
+//! a reboot during the trial leaves; the unit activates nothing until it reads that record. It
+//! syncs every filesystem, so a reboot keeps the trial and the system's closure, and activates the
+//! system with `switch-to-configuration test`, which leaves the system profile and the boot entries
+//! alone and restarts `belmont.service` when the system changes its unit. It then reloads the unit,
+//! or starts it when it is stopped, and waits a bound to read the trial as confirmed: the host
+//! process, restarted or not, records the confirmation once a new fold of the log resolves while it
+//! runs the system. A trial that is removed is a failed switch, as one that stays unconfirmed is.
+//! Confirmed, the unit sets the system profile with `nix-env --set`, installs the boot entry with
+//! `switch-to-configuration boot`, as `nixos-rebuild switch` does, and reloads the host process,
+//! which then reports the system. Failed, unconfirmed, or confirmed and then failing to commit, it
 //! activates the system that was running by its store path, records the failure in place of the
 //! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
 //! whose process appends the failure. A reboot during a trial boots the system profile, which still
@@ -29,11 +33,14 @@ use tracing::{info, warn};
 
 use super::{CURRENT_SYSTEM, SYSTEM_PROFILE, UNIT};
 
-/// The file in the state directory that records a trial, and then its failure.
+/// The file in the state directory that records a trial: its phase, and then its failure.
 pub(crate) const TRIAL: &str = "trial";
 
-/// The failure a trial records before it activates: the one a reboot during the trial leaves.
+/// The failure an unconfirmed trial records: the one a reboot during the trial leaves.
 const INCOMPLETE: &str = "the switch did not complete";
+
+/// The longest converge takes to record the trial of the switch it started.
+const RECORD: Duration = Duration::from_secs(10);
 
 /// The longest setting the profile takes.
 const PROFILE: Duration = Duration::from_mins(2);
@@ -44,8 +51,49 @@ const ACTIVATE: Duration = Duration::from_mins(10);
 /// The longest the reload or start of the host process takes.
 const RESTART: Duration = Duration::from_secs(90);
 
-/// How often the switch looks for the confirmation.
+/// How often the switch reads the trial for its next phase.
 const POLL: Duration = Duration::from_millis(500);
+
+/// The longest a confirmed switch takes to commit and reload the host process: the profile set and
+/// set back, the boot entry, and the reload.
+pub(crate) const COMMIT: Duration = PROFILE
+    .saturating_mul(2)
+    .saturating_add(ACTIVATE)
+    .saturating_add(RESTART);
+
+/// What a trial's `Status` records of its switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The switch waits for the host process to confirm the system: [`unconfirmed`].
+    Unconfirmed,
+    /// The host process reached the log while it ran the system: [`confirmed`]. The switch
+    /// commits on reading it.
+    Confirmed,
+    /// The switch failed, with the error the `Status` holds.
+    Failed,
+}
+
+impl Phase {
+    /// Returns the phase `trial` records.
+    pub(crate) fn of(trial: &Status) -> Phase {
+        match &trial.result {
+            Ok(()) => Phase::Confirmed,
+            Err(error) if error == INCOMPLETE => Phase::Unconfirmed,
+            Err(_) => Phase::Failed,
+        }
+    }
+}
+
+/// Returns the trial of `system` before its confirmation: the failed `Status` a reboot during the
+/// trial leaves.
+pub(crate) fn unconfirmed(system: &System) -> Status {
+    failed(system, INCOMPLETE)
+}
+
+/// Returns the trial of `system` once the host process confirmed it.
+pub(crate) fn confirmed(system: &System) -> Status {
+    Status::new(system.clone(), Ok(()))
+}
 
 /// The switch to one system.
 #[derive(Debug, clap::Args)]
@@ -64,24 +112,26 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Tries the system, and commits it once confirmed; when either fails, activates the system
-    /// that was running, records the failure in `$STATE_DIRECTORY` and reloads the host process.
+    /// Tries the system once it reads the trial converge recorded for it, and commits it once it
+    /// reads the trial as confirmed; when either fails, activates the system that was running,
+    /// records the failure in `$STATE_DIRECTORY` and reloads the host process.
     ///
     /// # Errors
     ///
-    /// The switch failing or going unconfirmed, the commit failing, and `$STATE_DIRECTORY`
-    /// missing.
+    /// The trial staying unrecorded, in which case nothing is activated; the switch failing or
+    /// going unconfirmed, the commit failing, and `$STATE_DIRECTORY` missing.
     pub(crate) async fn run(self) -> Result<()> {
         let state = std::env::var_os("STATE_DIRECTORY")
             .map(PathBuf::from)
             .context("expected $STATE_DIRECTORY, the host process's, found none")?;
-        let trial = state.join(TRIAL);
         let running = fs_err::read_link(&self.current)?;
         let system = System::from(self.system.clone());
+        self.phase(&state, Phase::Unconfirmed, RECORD)
+            .await
+            .context("expected the trial converge records, found none: nothing was activated")?;
         info!(%system, running = %running.display(), "trying");
-        record(&trial, &failed(&system, INCOMPLETE))?;
         run(&mut Command::new("sync"), PROFILE).await?;
-        let tried = match self.try_system(&trial).await {
+        let tried = match self.try_system(&state).await {
             Ok(()) => {
                 info!(%system, "confirmed");
                 self.commit()
@@ -91,7 +141,9 @@ impl Switch {
             Err(error) => Err(error),
         };
         let Err(mut error) = tried else {
-            return Ok(());
+            return reload()
+                .await
+                .context("reloading the host process to report the committed system");
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
         if let Err(back) = activate(&running, "test").await {
@@ -100,28 +152,59 @@ impl Switch {
                 running.display()
             ));
         }
-        record(&trial, &failed(&system, &format!("{error:#}")))?;
+        let failure = failed(&system, &format!("{error:#}"));
+        if let Err(unrecorded) = record(&state, &failure) {
+            warn!(
+                error = format!("{unrecorded:#}"),
+                "recording the failed switch"
+            );
+        }
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
         }
         Err(error)
     }
 
-    /// Activates the system, reloads the host process, and waits for the trial's record to be
-    /// removed.
-    async fn try_system(&self, trial: &Path) -> Result<()> {
+    /// Activates the system, reloads the host process, and waits to read the trial as confirmed.
+    async fn try_system(&self, state: &Path) -> Result<()> {
         activate(&PathBuf::from(&self.system), "test").await?;
         reload().await.context("the host process did not serve")?;
-        let confirmed = async {
-            while trial.try_exists()? {
+        let bound = Duration::from_secs(self.confirm);
+        self.phase(state, Phase::Confirmed, bound)
+            .await
+            .context("the system did not reach the log")
+    }
+
+    /// Returns once `state` records the trial of this system in `phase`. The wait for an
+    /// unconfirmed trial outlasts whatever an earlier switch left, which converge replaces.
+    ///
+    /// # Errors
+    ///
+    /// The trial failing to read, the wait outlasting `bound`, and, in the wait for its
+    /// confirmation, the trial removed or replaced by another.
+    async fn phase(&self, state: &Path, phase: Phase, bound: Duration) -> Result<()> {
+        let recorded = async {
+            loop {
+                let found = trial(state)?;
+                let recorded = found
+                    .as_ref()
+                    .filter(|trial| *trial.system.store_path() == self.system)
+                    .map(Phase::of);
+                if recorded == Some(phase) {
+                    return Ok(());
+                }
+                if phase != Phase::Unconfirmed && recorded != Some(Phase::Unconfirmed) {
+                    bail!(
+                        "expected the unconfirmed trial of {}, found {found:?}",
+                        self.system
+                    );
+                }
                 tokio::time::sleep(POLL).await;
             }
-            Ok::<(), anyhow::Error>(())
         };
-        let bound = Duration::from_secs(self.confirm);
-        tokio::time::timeout(bound, confirmed)
+        tokio::time::timeout(bound, recorded)
             .await
-            .with_context(|| format!("the system did not reach the log within {bound:?}"))?
+            .with_context(|| format!("the trial's record stayed as it was for {bound:?}"))?
     }
 
     /// Sets the profile to the system and installs its boot entry. When the boot entry fails to
@@ -153,24 +236,17 @@ fn failed(system: &System, error: &str) -> Status {
     Status::new(system.clone(), Err(error.to_owned()))
 }
 
-/// Returns whether `trial` awaits its confirmation on a host that runs `running`: it is a trial of
-/// that system and records no failure of its own. Any other trial is a failed switch.
-pub(crate) fn awaits_confirmation(trial: &Status, running: &System) -> bool {
-    trial.system == *running
-        && trial
-            .result
-            .as_ref()
-            .is_err_and(|error| error == INCOMPLETE)
-}
-
-/// Writes `status` to `path` and syncs it, so a reboot keeps it.
-fn record(path: &Path, status: &Status) -> Result<()> {
-    let directory = path.parent().context("a state directory")?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+/// Writes `status` as the trial `state` records and syncs it, so a reboot keeps it.
+///
+/// # Errors
+///
+/// The file failing to write.
+pub(crate) fn record(state: &Path, status: &Status) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(state)?;
     file.write_all(&status.encode())?;
     file.as_file().sync_all()?;
-    file.persist(path)?;
-    fs_err::File::open(directory)?.sync_all()?;
+    file.persist(state.join(TRIAL))?;
+    fs_err::File::open(state)?.sync_all()?;
     Ok(())
 }
 
@@ -205,7 +281,7 @@ async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
     Ok(())
 }
 
-/// Returns the trial `state` records, or its failure, if any.
+/// Returns the trial `state` records, if any.
 ///
 /// # Errors
 ///
@@ -218,7 +294,7 @@ pub(crate) fn trial(state: &Path) -> Result<Option<Status>> {
     }
 }
 
-/// Removes the trial `state` records: its system reached the log, or its failure did.
+/// Removes the trial `state` records: its system is committed, or its failure reached the log.
 ///
 /// # Errors
 ///
@@ -234,17 +310,14 @@ pub(crate) fn remove(state: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    // A trial awaits confirmation only while the host runs its system and it records the
-    // switch as incomplete; a recorded failure of the running system is a failed switch.
+    // A trial records its phase in its `Status`: unconfirmed as the failure a reboot leaves,
+    // confirmed as a success, and any other failure as the failed switch.
     #[test]
-    fn trial_with_a_failure_of_its_own_is_a_failed_switch() {
-        let system = |name: &str| {
-            let path = format!("/nix/store/{}-{name}", "a".repeat(32));
-            System::from(path.parse::<StorePath>().expect("a store path"))
-        };
-        let (new, old) = (system("new"), system("old"));
-        assert!(awaits_confirmation(&failed(&new, INCOMPLETE), &new));
-        assert!(!awaits_confirmation(&failed(&new, INCOMPLETE), &old));
-        assert!(!awaits_confirmation(&failed(&new, "exit 1"), &new));
+    fn trial_records_its_phase() {
+        let path = format!("/nix/store/{}-new", "a".repeat(32));
+        let system = System::from(path.parse::<StorePath>().expect("a store path"));
+        assert_eq!(Phase::of(&unconfirmed(&system)), Phase::Unconfirmed);
+        assert_eq!(Phase::of(&confirmed(&system)), Phase::Confirmed);
+        assert_eq!(Phase::of(&failed(&system, "exit 1")), Phase::Failed);
     }
 }

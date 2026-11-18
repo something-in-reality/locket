@@ -418,21 +418,31 @@ pub struct Record<T> {
   newer than that `Deploy`, it installs the closure and starts the switch as a transient
   systemd unit. An installation ends once the newest `Declaration` names another system for the
   host, and a switch's reload ends the reconcile, the wait or the backoff under way.
-- A switch tries, then commits. The unit activates the target without recording it, as
-  `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
-  confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
-  new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed, failed, or failing to commit, it activates the system
-  that was running, by its store path, and the host appends the failed `Status`, which names the
-  failure of that activation too when the way back fails. The profile and the boot menu
-  therefore hold only systems that were confirmed and committed, and a reboot during a trial
-  boots the system from before it.
-- Before a trial the host records its target where a reboot keeps it. A process that starts
-  with that record and another system running appends the failed `Status`, so a target that
-  takes the machine down is tried once.
+- A switch tries, then commits, and each step rests on a record it read. The process starts the
+  unit and records the trial in its state directory, where a reboot keeps it. The unit activates
+  nothing until it reads that record: a trial that fails to record, as on a full disk, activates
+  nothing, and the process appends the switch's failed `Status`. The unit activates the target
+  without recording it in the profile, as `switch-to-configuration test` does, reloads
+  `belmont.service`, and waits a bound to read the trial as confirmed: the host's process,
+  restarted or reloaded, observes the system it runs, and records the confirmation once a new
+  fold of the log resolves while it runs that system. A trial that is removed confirms nothing.
+  Confirmed, the unit sets the system profile and the boot entry, and reloads the process.
+  Unconfirmed, failed, or failing to commit, it activates the system that was running, by its
+  store path, and the host appends the failed `Status`, which names the failure of that
+  activation too when the way back fails. The profile and the boot menu therefore hold only
+  systems that were confirmed and committed, and a reboot during a trial boots the system from
+  before it.
+- A process that starts with an unconfirmed trial's record and another system running appends
+  the failed `Status`, so a target that takes the machine down is tried once. A process that
+  confirmed a trial waits the commit's bound for the switch's reload. A switch that never
+  commits, as one whose unit is killed, ends as the failed `Status` of a system that was
+  confirmed and not committed, and the host runs that system until its next boot.
 - Once the newest `Declaration` names the host, the process appends `Status` when the system it
-  runs, or a failed switch, is one the log does not yet hold. A new `Deploy` for the host,
-  which a repeated `belmont apply` brings, is how a failed switch is tried again.
+  runs, or a failed switch, is one the log does not yet hold. It reports a system as running
+  once the system is committed: its profile names it, or the host booted it. A new `Deploy` for
+  the host, which a repeated `belmont apply` brings, is how a failed switch is tried again. A
+  reconcile that fails for another reason, as when no provider serves the closure or the log
+  does not answer, retries on a doubling backoff, logs each failure, and records nothing.
 - A builder reconciles on each change of the newest `Declaration` or the `Deploy` fold. For each
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds the

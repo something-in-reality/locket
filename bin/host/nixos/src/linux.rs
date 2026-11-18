@@ -224,7 +224,9 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
                 bail!("the log's store stopped writing after a failed commit")
             });
         }
-        let converge = converge::Converge::new(host, &log, installer.clone(), state.clone())?;
+        let paths = converge::Paths::default();
+        let converge =
+            converge::Converge::new(host, &log, installer.clone(), state.clone(), paths)?;
         tasks.spawn(converge.run(
             declarations.clone(),
             deploys.clone(),
