@@ -171,7 +171,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
         None
     };
     let log = server.as_ref().map_or_else(
-        || Log::new(endpoint.clone(), credential.log().into()),
+        || Log::new(endpoint.clone(), credential.log()),
         |server| server.client(endpoint.id()),
     );
 

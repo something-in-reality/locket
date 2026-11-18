@@ -67,7 +67,9 @@ once, where it is written.
 - A seed's bytes leave `identity` only inside a credential or a newly created root seed file.
   A host holds its own seed. The root seed stays with whoever runs `belmont`.
 - A host has one endpoint, iroh's standard: its process binds it under the key its seed derives
-  and serves every protocol on it.
+  and serves every protocol on it. A host's id is the one id that converts into an endpoint id,
+  and `log::Log::new` takes the log's host's `Id<Host>`; the cluster's id verifies signatures
+  and dials nothing.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.

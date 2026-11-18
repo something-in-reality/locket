@@ -361,6 +361,7 @@ mod tests {
     use std::io;
     use std::os::unix::fs::PermissionsExt as _;
 
+    use iroh_base::PublicKey;
     use proptest::prelude::*;
 
     use super::*;
@@ -456,7 +457,10 @@ mod tests {
         std::fs::write(&path, hex::encode(host.as_bytes())).expect("writing the seed file");
         let as_root = Seed::<Root>::load(&path).expect("32 bytes in hex");
         assert!(matches!(as_root.open(aad, &sealed), Err(Error::Open)));
-        assert_ne!(EndpointId::from(as_root.id()), EndpointId::from(host.id()));
+        assert_ne!(
+            as_root.endpoint_key().public(),
+            host.endpoint_key().public()
+        );
     }
 
     #[test]
@@ -478,13 +482,13 @@ mod tests {
             prop_assume!(a != b);
             let root = fixture::seed::<Root>(root);
             let (cluster_a, cluster_b) = (root.child(&a), root.child(&b));
-            let ids: [EndpointId; 6] = [
-                root.id().into(),
-                cluster_a.id().into(),
-                cluster_b.id().into(),
-                cluster_a.child(&a).id().into(),
-                cluster_a.child(&b).id().into(),
-                cluster_b.child(&a).id().into(),
+            let ids: [PublicKey; 6] = [
+                root.endpoint_key().public(),
+                cluster_a.endpoint_key().public(),
+                cluster_b.endpoint_key().public(),
+                cluster_a.child(&a).endpoint_key().public(),
+                cluster_a.child(&b).endpoint_key().public(),
+                cluster_b.child(&a).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }
@@ -528,9 +532,9 @@ mod tests {
         // context is the only input that differs.
         #[test]
         fn derivation_separates_levels(parent in any::<[u8; 32]>(), name in fixture::name()) {
-            let ids: [EndpointId; 2] = [
-                fixture::seed::<Root>(parent).child(&name).id().into(),
-                fixture::seed::<Cluster>(parent).child(&name).id().into(),
+            let ids: [PublicKey; 2] = [
+                fixture::seed::<Root>(parent).child(&name).endpoint_key().public(),
+                fixture::seed::<Cluster>(parent).child(&name).endpoint_key().public(),
             ];
             prop_assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len());
         }

@@ -337,9 +337,12 @@ mod tests {
         let mut host = bytes.to_vec();
         host[SEED + 32 + 4 + 5] = b'4';
         assert!(refused(&host));
-        let other = fixture::known_root().child(&name("prod")).id();
+        let other = fixture::known_root()
+            .child(&name("prod"))
+            .endpoint_key()
+            .public();
         let mut cluster = bytes.to_vec();
-        cluster[CLUSTER_ID..CLUSTER_ID + 32].copy_from_slice(EndpointId::from(other).as_bytes());
+        cluster[CLUSTER_ID..CLUSTER_ID + 32].copy_from_slice(other.as_bytes());
         assert!(refused(&cluster));
         let mut relay = bytes.to_vec();
         relay[CLUSTER_ID + 64 + 2 + "https://".len()] = b's';

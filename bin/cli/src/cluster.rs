@@ -70,7 +70,7 @@ impl Cluster {
         let topology = self.declaration.topology();
         let name = topology.roles().log.clone();
         let id = topology.hosts()[&name];
-        (Log::new(self.endpoint().clone(), id.into()), name)
+        (Log::new(self.endpoint().clone(), id), name)
     }
 }
 

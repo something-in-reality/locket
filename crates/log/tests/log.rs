@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
-use identity::{EndpointId, Format, SecretKey};
+use identity::{EndpointId, Format, Host, Id, SecretKey};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
@@ -65,6 +65,11 @@ fn key(seed: u8) -> SecretKey {
     SecretKey::from_bytes(&[seed; 32])
 }
 
+/// Returns the id of the host whose endpoint binds the key of `seed`, read as a lock file holds it.
+fn log_host(seed: u8) -> Id<Host> {
+    key(seed).public().to_string().parse().expect("an id")
+}
+
 /// Binds an endpoint under `key` on loopback alone, with relays disabled, finding others through
 /// `lookup`.
 async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
@@ -118,7 +123,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     })
     .await;
 
-    let appending = Log::new(endpoint(writer, &lookup).await, host_id);
+    let appending = Log::new(endpoint(writer, &lookup).await, log_host(1));
     let mut notes = appending.writer::<Note>();
     let mut newer = appending.writer::<Newer>();
     let one = notes.append(&Note("one".into())).await.expect("an append");
@@ -129,7 +134,7 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     let two = notes.append(&Note("two".into())).await.expect("an append");
     assert!(one < two, "{one} then {two}");
 
-    let reading = Log::new(endpoint(reader, &lookup).await, host_id);
+    let reading = Log::new(endpoint(reader, &lookup).await, log_host(1));
     let mut folded = reading
         .fold(Vec::<Record<Note>>::push)
         .await
@@ -200,11 +205,10 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
 async fn a_stale_conditional_append_is_refused() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let host_id = key(1).public();
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
     let (one, two) = (
-        Log::new(endpoint(key(2), &lookup).await, host_id),
-        Log::new(endpoint(key(3), &lookup).await, host_id),
+        Log::new(endpoint(key(2), &lookup).await, log_host(1)),
+        Log::new(endpoint(key(3), &lookup).await, log_host(1)),
     );
 
     let first = one
@@ -272,7 +276,6 @@ async fn a_stale_conditional_append_is_refused() {
 async fn append_is_authorized_as_it_arrives() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
-    let host_id = key(1).public();
     let allowed = Arc::new(AtomicBool::new(false));
     let writes = {
         let allowed = Arc::clone(&allowed);
@@ -281,7 +284,7 @@ async fn append_is_authorized_as_it_arrives() {
         }
     };
     let (router, _server) = serve(key(1), &lookup, store.path(), writes).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, host_id);
+    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
 
     // fjall creates one directory under `keyspaces` per keyspace as it creates the keyspace.
     let keyspaces = || {
@@ -350,9 +353,8 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
         tempfile::tempdir().expect("a directory"),
         tempfile::tempdir().expect("a directory"),
     );
-    let host_id = key(1).public();
     let (router, _server) = serve(key(1), &lookup, first.path(), |_, _| true).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, host_id);
+    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
     let mut writer = log.writer::<Note>();
     writer.append(&Note("one".into())).await.expect("an append");
     writer.append(&Note("two".into())).await.expect("an append");
@@ -383,7 +385,7 @@ async fn payloads_appended_together_are_stored_in_order() {
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let log = Log::new(endpoint(key(2), &lookup).await, key(1).public());
+    let log = Log::new(endpoint(key(2), &lookup).await, log_host(1));
 
     let notes: Vec<Note> = (0..200).map(|index| Note(index.to_string())).collect();
     let appended = log.writer::<Note>().append_all(&notes).await;
@@ -434,8 +436,8 @@ async fn host_on_the_version_before_follows_a_newer_writer_through_its_upgrade()
     let lookup = MemoryLookup::new();
     let store = tempfile::tempdir().expect("a directory");
     let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let host = Log::new(endpoint(key(2), &lookup).await, key(1).public());
-    let process = Log::new(endpoint(key(3), &lookup).await, key(1).public());
+    let host = Log::new(endpoint(key(2), &lookup).await, log_host(1));
+    let process = Log::new(endpoint(key(3), &lookup).await, log_host(1));
 
     let mut before = host
         .fold(Vec::<Record<Note>>::push)
@@ -522,7 +524,7 @@ async fn appends_emit_no_event_the_journal_receives() {
     let store = tempfile::tempdir().expect("a directory");
     let host_id = key(1).public();
     let (router, server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
-    let remote = Log::new(endpoint(key(2), &lookup).await, host_id);
+    let remote = Log::new(endpoint(key(2), &lookup).await, log_host(1));
     let own = server.client(host_id);
     let mut writers = [remote.writer::<Note>(), own.writer::<Note>()];
     let mut notes = remote

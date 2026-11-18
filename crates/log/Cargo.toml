@@ -30,6 +30,7 @@ tracing.workspace = true
 # The integration test serves the log in process.
 log = { path = ".", features = ["server"] }
 tempfile.workspace = true
+trybuild.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # The events appends emit, counted.
 tracing-subscriber.workspace = true

@@ -1,0 +1,14 @@
+error[E0277]: the trait bound `iroh_base::key::PublicKey: From<identity::Id<Cluster>>` is not satisfied
+ --> tests/ui/cluster_id_as_endpoint.rs:5:13
+  |
+5 |     cluster.into()
+  |             ^^^^ the trait `From<identity::Id<Cluster>>` is not implemented for `iroh_base::key::PublicKey`
+  |
+help: the trait `From<Id<Cluster>>` is not implemented for `iroh_base::key::PublicKey`
+      but trait `From<Id<Host>>` is implemented for it
+ --> src/id.rs
+  |
+  | impl From<Id<Host>> for EndpointId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `Host`, found `Cluster`
+  = note: required for `identity::Id<Cluster>` to implement `Into<iroh_base::key::PublicKey>`
