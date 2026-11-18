@@ -269,6 +269,7 @@ mod tests {
     // The closure lock publishes for a host, installed into an empty store, is exactly the
     // requisites of the host's derivation, and holds no path of the other host's platform.
     #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs this machine's nix daemon to build"]
     async fn published_closure_is_the_derivations_requisites() {
         let mut evaluated = TestStore::new().await;
         let instantiate = |attribute: &str| {

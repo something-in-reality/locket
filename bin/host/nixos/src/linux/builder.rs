@@ -345,6 +345,7 @@ mod tests {
     // `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
     // and deploys the third without fetching. A second pass appends nothing.
     #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs this machine's nix daemon to build"]
     async fn pass_installs_builds_and_deploys_each_unbuilt_host() {
         let mut operator = TestStore::new().await;
         let mut builder_store = TestStore::new().await;
