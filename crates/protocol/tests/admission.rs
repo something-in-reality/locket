@@ -233,7 +233,13 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     let (cluster, other) = clusters();
     let lookup = MemoryLookup::new();
     let admission = Admission::new(cluster.id());
-    let router = host(SecretKey::from_bytes(&[1; 32]), &admission, &lookup, LOOPBACK).await;
+    let router = host(
+        SecretKey::from_bytes(&[1; 32]),
+        &admission,
+        &lookup,
+        LOOPBACK,
+    )
+    .await;
     let host = router.endpoint().id();
 
     let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
