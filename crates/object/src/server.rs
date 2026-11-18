@@ -1,14 +1,12 @@
 //! The blob store a host holds closures in: [`Store`], on disk or in memory, which adds a closure
 //! from nix's store, keeps the closures it is given under tags, fetches the ones it lacks,
 //! observes when a peer holds one, installs one from itself, and serves them, routed on
-//! [`ALPN`](crate::ALPN). The `iroh_blobs` store it wraps is shared with the host's other users of
-//! blobs through [`AsRef`].
+//! [`ALPN`](crate::ALPN).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,10 +22,10 @@ use iroh_blobs::api::{Tag, TempTag};
 use iroh_blobs::get::request::get_hash_seq_and_sizes;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
+use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::store::fs::options::Options;
 use iroh_blobs::store::mem::MemStore;
-use iroh_blobs::store::{GcConfig, ProtectCb, ProtectOutcome};
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash};
 use nix::{Daemon, StorePath};
 use tokio::io::AsyncRead;
@@ -54,13 +52,11 @@ const SEQUENCE: u64 = 32 << 20;
 /// adds the closure of a store path from nix's store, [`Store::keep`] holds exactly the closures
 /// it is given under tags, [`Store::fetch`] fetches a closure the store lacks from its providers,
 /// [`Store::observe`] returns once a peer holds a closure, and [`Store::install`] adds a closure
-/// the store holds to nix's store. An on-disk store collects every blob that no tag and no
-/// protection callback holds, hourly.
+/// the store holds to nix's store. An on-disk store collects every blob that no tag holds, hourly.
 ///
 /// As a protocol handler the store serves what it holds to every endpoint the host admits and
 /// refuses every push, iroh-blobs' default, so blobs enter it by [`Store::add`] and
-/// [`Store::fetch`] alone. The
-/// router's shutdown writes what the store holds in memory to disk and closes it.
+/// [`Store::fetch`] alone. The router's shutdown writes what the store holds in memory to disk and closes it.
 ///
 /// # Examples
 ///
@@ -76,7 +72,7 @@ const SEQUENCE: u64 = 32 << 20;
 /// use object::server::Store;
 ///
 /// # async fn hold(endpoint: Endpoint, referenced: BTreeSet<Closure>, providers: Vec<EndpointId>) -> object::Result<()> {
-/// let store = Store::open("/var/lib/belmont/blobs", []).await?;
+/// let store = Store::open("/var/lib/belmont/blobs").await?;
 /// let router = Router::builder(endpoint.clone()).accept(object::ALPN, store.clone()).spawn();
 /// store.keep(&referenced).await?;
 /// for closure in &referenced {
@@ -115,29 +111,24 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the store in `dir`, creating it when absent, with its collector.
-    ///
-    /// Each collection takes every blob that no tag, no temporary tag and none of `protected`
-    /// holds. Each callback of `protected` adds the hashes it protects as a collection starts,
-    /// in turn, and a callback that aborts skips the collection.
+    /// Opens the store in `dir`, creating it when absent, with its collector, which takes every
+    /// blob that no tag and no temporary tag holds.
     ///
     /// # Errors
     ///
     /// [`Error::Store`] when the store fails to open.
-    pub async fn open(
-        dir: impl AsRef<Path>,
-        protected: impl IntoIterator<Item = ProtectCb>,
-    ) -> Result<Store> {
-        Store::open_with(dir.as_ref(), COLLECT, protected.into_iter().collect()).await
+    pub async fn open(dir: impl AsRef<Path>) -> Result<Store> {
+        let gc = GcConfig {
+            interval: COLLECT,
+            add_protected: None,
+        };
+        Store::open_with(dir.as_ref(), gc).await
     }
 
-    /// Opens the store in `dir`, collecting every `interval` what nothing holds but `protected`.
-    async fn open_with(dir: &Path, interval: Duration, protected: Vec<ProtectCb>) -> Result<Store> {
+    /// Opens the store in `dir`, collecting as `gc` configures.
+    async fn open_with(dir: &Path, gc: GcConfig) -> Result<Store> {
         let mut options = Options::new(dir);
-        options.gc = Some(GcConfig {
-            interval,
-            add_protected: Some(union(protected)),
-        });
+        options.gc = Some(gc);
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
@@ -415,30 +406,6 @@ async fn held(remote: &Remote, connection: Connection, hash: Hash) -> io::Result
     ))
 }
 
-/// Returns the collector's protection callback: each of `protected` adds the hashes it protects,
-/// in turn, and the collection is skipped when one aborts.
-fn union(protected: Vec<ProtectCb>) -> ProtectCb {
-    let protected: Arc<[ProtectCb]> = protected.into();
-    Arc::new(move |live| {
-        let protected = Arc::clone(&protected);
-        Box::pin(async move {
-            for callback in protected.iter() {
-                if let ProtectOutcome::Abort = callback(&mut *live).await {
-                    return ProtectOutcome::Abort;
-                }
-            }
-            ProtectOutcome::Continue
-        })
-    })
-}
-
-impl AsRef<iroh_blobs::api::Store> for Store {
-    /// Returns the `iroh_blobs` store this store wraps.
-    fn as_ref(&self) -> &iroh_blobs::api::Store {
-        self.protocol.store()
-    }
-}
-
 impl ProtocolHandler for Store {
     /// Serves the blobs the store holds over `connection`, and refuses every push into it.
     async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
@@ -454,6 +421,7 @@ impl ProtocolHandler for Store {
 #[cfg(test)]
 mod tests {
     use std::future;
+    use std::sync::Arc;
 
     use identity::SecretKey;
     use iroh::RelayMode;
@@ -461,30 +429,27 @@ mod tests {
     use iroh::endpoint::presets;
     use iroh::protocol::Router;
     use iroh_blobs::protocol::{GetRequest, PushRequest};
+    use iroh_blobs::store::ProtectOutcome;
     use iroh_blobs::store::readonly_mem::ReadonlyMemStore;
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
 
     /// How often a test's store collects.
     const INTERVAL: Duration = Duration::from_millis(50);
 
-    /// Returns a callback that protects `hash` and reports each collection's start on `runs`.
-    fn protect(hash: Hash, runs: UnboundedSender<()>) -> ProtectCb {
-        Arc::new(move |live| {
-            live.insert(hash);
-            runs.send(()).ok();
-            Box::pin(future::ready(ProtectOutcome::Continue))
-        })
-    }
-
-    /// Opens the store in `dir`, collecting every [`INTERVAL`], protecting `protected` and
-    /// reporting each collection's start on the receiver it returns.
-    async fn open(dir: &Path, protected: Hash) -> (Store, UnboundedReceiver<()>) {
-        let (runs, started) = unbounded_channel();
-        let store = Store::open_with(dir, INTERVAL, vec![protect(protected, runs)])
-            .await
-            .expect("a store");
+    /// Opens the store in `dir`, collecting every [`INTERVAL`] and reporting each collection's
+    /// start on the receiver it returns, through the collector's protection callback.
+    async fn open(dir: &Path) -> (Store, UnboundedReceiver<()>) {
+        let (runs, started) = unbounded_channel::<()>();
+        let gc = GcConfig {
+            interval: INTERVAL,
+            add_protected: Some(Arc::new(move |_| {
+                runs.send(()).ok();
+                Box::pin(future::ready(ProtectOutcome::Continue))
+            })),
+        };
+        let store = Store::open_with(dir, gc).await.expect("a store");
         (store, started)
     }
 
@@ -544,30 +509,23 @@ mod tests {
         held
     }
 
-    // Tags persist across a restart; once a keep omits a closure, the collector takes its every
-    // blob and spares the kept closure; and a blob only a protection callback names survives.
+    // Tags persist across a restart, and once a keep omits a closure, the collector takes its
+    // every blob and spares the kept closure.
     #[tokio::test(flavor = "multi_thread")]
-    async fn collector_takes_what_keep_omits_and_spares_the_protected() {
+    async fn collector_takes_what_keep_omits() {
         let dir = tempfile::tempdir().expect("a directory");
-        let protected = Hash::new(b"protected");
-        let (store, _started) = open(dir.path(), protected).await;
+        let (store, _started) = open(dir.path()).await;
         let (kept, kept_blobs, kept_tags) = sequence(&store, [b"kept", b"kept nar"]).await;
         let (omitted, omitted_blobs, omitted_tags) =
             sequence(&store, [b"omitted", b"omitted nar"]).await;
-        let protected_tag = store
-            .protocol
-            .add_slice(b"protected")
-            .temp_tag()
-            .await
-            .expect("a blob");
         store
             .keep(&BTreeSet::from([kept, omitted]))
             .await
             .expect("both kept");
-        drop((kept_tags, omitted_tags, protected_tag));
+        drop((kept_tags, omitted_tags));
         ProtocolHandler::shutdown(&store).await;
 
-        let (store, mut started) = open(dir.path(), protected).await;
+        let (store, mut started) = open(dir.path()).await;
         collected(&mut started).await;
         assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &omitted_blobs).await, [true; 3]);
@@ -576,7 +534,6 @@ mod tests {
         collected(&mut started).await;
         assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &omitted_blobs).await, [false; 3]);
-        assert_eq!(holds(&store, &[protected]).await, [true]);
     }
 
     // A keep removes the closure tags it omits and leaves a tag another user of the store set.

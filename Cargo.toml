@@ -30,7 +30,6 @@ private_intra_doc_links = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-apps = { path = "crates/apps" }
 build = { path = "crates/build" }
 exec = { path = "crates/exec" }
 identity = { path = "crates/identity" }
@@ -38,9 +37,7 @@ lock = { path = "crates/lock" }
 log = { path = "crates/log" }
 nix = { path = "crates/nix" }
 object = { path = "crates/object" }
-home = { path = "crates/home" }
 protocol = { path = "crates/protocol" }
-provision = { path = "crates/provision" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `SerializeDisplay` and `DeserializeFromStr`: serde through a type's own `Display` and `FromStr`.
@@ -95,14 +92,6 @@ iroh-mdns-address-lookup = "0.4"
 iroh-blobs = { version = "0.104.1", default-features = false, features = ["rpc"] }
 # The verified chunks of a blob iroh-blobs streams, as its own get requests yield them.
 bao-tree = "0.17"
-# A user's home document. A git revision: iroh-docs 0.101.0 requires iroh-blobs 0.103, whose collector
-# sweeps live entry values; this is its `main` on iroh-blobs 0.104 (n0-computer/iroh-docs#123).
-# Move to the first crates.io release of iroh-docs that requires iroh-blobs 0.104 or later.
-iroh-docs = { git = "https://github.com/arkavo-com/iroh-docs", rev = "b92abe495eefd93b89a8546844af1f25341cd458", default-features = false, features = ["fs-store"] }
-# The gossip instance iroh-docs' engine takes; the homes join no topic.
-iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }
-# A home's file events, debounced, with renames stitched and rescans reported.
-notify-debouncer-full = "0.7"
 # The log's protocol: typed requests and streams, in process or over an iroh connection.
 irpc = "0.17"
 irpc-iroh = "0.17"
@@ -136,47 +125,3 @@ zeroize = { version = "1", features = ["serde"] }
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io", "io-util"] }
 bytes = "1"
-# The provisioner's Cloudflare client: progenitor generates it from the schema at build time, and
-# its runtime crate carries each request and response.
-progenitor = { version = "0.15", default-features = false }
-progenitor-client = "0.15"
-prettyplease = "0.3"
-syn = "3"
-# The types the generated client holds: patterns, timestamps and identifiers.
-regress = "0.12"
-chrono = "0.4"
-uuid = { version = "1", features = ["serde"] }
-# The component host: Cranelift, components, and the async component model behind WASI 0.3.
-wasmtime = { version = "50.0.2", default-features = false, features = [
-  "component-model-async",
-  "cranelift",
-  "parallel-compilation",
-  "runtime",
-  "std",
-] }
-# WASI 0.3's `wasi:cli`, `wasi:clocks` and `wasi:random`, which Rust's std imports.
-wasmtime-wasi = { version = "50.0.2", default-features = false, features = ["p3"] }
-# `wasi:http@0.3`'s types and its serving loop, `handler::ProxyHandler`; the outgoing client off.
-wasmtime-wasi-http = { version = "50.0.2", default-features = false, features = [
-  "component-model-async",
-  "p3",
-] }
-# The apps' HTTP/1 listener, and requests forwarded over an iroh stream.
-hyper = { version = "1", features = ["http1", "server", "client"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http = "1"
-http-body-util = "0.1"
-# The seeded generator a component's `wasi:random` reads, of wasmtime-wasi's `rand`.
-rand = { version = "0.10", default-features = false, features = ["std_rng"] }
-# HTTP for a provider's API, over rustls with the provider the caller configures: ring, as iroh's.
-reqwest = { version = "0.13", default-features = false, features = [
-  "json",
-  "query",
-  "rustls-no-provider",
-] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
-# A provider's token: redacted from `Debug`, zeroed on drop.
-secrecy = "0.10"
-# A provider's API served from recorded exchanges, in tests.
-wiremock = "0.6"

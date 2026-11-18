@@ -10,21 +10,15 @@
 //!    what the newest `Declaration` names, and the bootstrap's before one is read.
 //! 3. The log, on the log's host: its server on the router, its access table following the newest
 //!    `Declaration`. Every other host reaches the log at the bootstrap's log host.
-//! 4. The blob store, on a builder, an object host, the provisioner, and every host that carries a
-//!    user: on the router, its collector protecting what the homes hold.
+//! 4. The blob store, on a builder and an object host: on the router.
 //! 5. Exec: its server on the router, answering the operator's endpoints.
-//! 6. The homes: each user's document on the router, synced with the cluster's other hosts.
-//! 7. The component host: on the router, serving the components in `--apps`, and forwarding a
-//!    request for any other app to a host that runs it.
-//! 8. Secrets: each sealed copy the input places, opened into `/run/belmont/secrets`.
-//! 9. Confirmation: the router serves, and systemd is told the process is ready.
-//! 10. The folds every host holds: the newest `Declaration`, the `Deploy`s and the `Status`es; the
-//!     homes; and the HTTP listener on loopback, which routes `<app>.localhost` to its app.
-//! 11. Converge: the system the newest `Deploy` names, installed and switched to, and the `Status`
-//!     the log is missing.
-//! 12. The keep loop, beside the blob store of a host that holds closures.
-//! 13. The builder, on a builder.
-//! 14. The provisioner and its tunnel's connector, on the provisioner's host.
+//! 6. Secrets: each sealed copy the input places, opened into `/run/belmont/secrets`.
+//! 7. Confirmation: the router serves, and systemd is told the process is ready.
+//! 8. The folds every host holds: the newest `Declaration`, the `Deploy`s and the `Status`es.
+//! 9. Converge: the system the newest `Deploy` names, installed and switched to, and the `Status`
+//!    the log is missing.
+//! 10. The keep loop, beside the blob store of a host that holds closures.
+//! 11. The builder, on a builder.
 //!
 //! The process runs until systemd stops it or a part fails, when it exits and systemd restarts
 //! it. The hidden subcommands are `switch`, the transient unit converge starts, and `evaluate`,

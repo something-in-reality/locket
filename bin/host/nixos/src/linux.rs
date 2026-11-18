@@ -6,7 +6,6 @@ mod builder;
 mod converge;
 mod install;
 mod pass;
-mod provisioner;
 mod secrets;
 mod switch;
 mod topology;
@@ -27,13 +26,11 @@ use log::Log;
 use log::server::Server;
 use nix::{Daemon, StorePath};
 use object::server::Store;
-use protocol::{Declaration, Deploy, Deploys, Newest, Provision, Status, Statuses};
-use tokio::net::TcpListener;
+use protocol::{Declaration, Deploy, Deploys, Newest, Status, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::prelude::*;
-use uzers::os::unix::UserExt as _;
 
 use admission::Admission;
 use install::Installer;
@@ -42,12 +39,6 @@ use topology::Sets;
 /// The directory the host's secrets are opened into, which `lib.compose` links each destination
 /// into.
 const SECRETS: &str = "/run/belmont/secrets";
-
-/// The address of the HTTP listener every host serves its apps on.
-const LISTENER: &str = "127.0.0.1:80";
-
-/// The purpose under which a host's seed derives its author key in each home document.
-const HOME_AUTHOR: &str = "home/author";
 
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";
@@ -65,9 +56,6 @@ struct Arguments {
     /// The host input, as TOML.
     #[arg(long, required = true)]
     config: Option<PathBuf>,
-    /// The directory of the host's components, `<name>.wasm` each.
-    #[arg(long, required = true)]
-    apps: Option<PathBuf>,
 }
 
 /// The hidden subcommands.
@@ -104,10 +92,10 @@ pub(crate) async fn main() -> Result<()> {
             builder,
         }) => evaluate(&declaration, &cluster, builder).await,
         None => {
-            let (Some(config), Some(apps)) = (arguments.config, arguments.apps) else {
-                unreachable!("clap requires --config and --apps without a subcommand");
+            let Some(config) = arguments.config else {
+                unreachable!("clap requires --config without a subcommand");
             };
-            serve(&config, &apps).await
+            serve(&config).await
         }
     }
 }
@@ -127,7 +115,7 @@ async fn evaluate(declaration: &StorePath, cluster: &Name, builder: Id<Host>) ->
 }
 
 /// Runs the host's parts until systemd stops the process or a part fails.
-async fn serve(config: &Path, apps: &Path) -> Result<()> {
+async fn serve(config: &Path) -> Result<()> {
     // 1. Start. Events at `info` and above reach the journal, or those `RUST_LOG` names.
     let filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
@@ -146,7 +134,7 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
     );
     let host = credential.seed().id();
     let bootstrap = credential.bootstrap().clone();
-    let sets = Sets::new(host.into(), &Newest::default(), &bootstrap);
+    let sets = Sets::new(&Newest::default(), &bootstrap);
 
     // 2. Admission.
     let endpoint = Endpoint::builder(presets::N0)
@@ -171,13 +159,9 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
         |server| server.client(endpoint.id()),
     );
 
-    // 4. The blob store, on a host that holds closures or carries a user, the homes' collector
-    // protecting what the homes hold.
-    let roles = &input.roles;
-    let holder = roles.object || roles.builder.is_some() || roles.provisioner.is_some();
-    let (protect_handler, protect) = home::ProtectCallbackHandler::new();
-    let store = if holder || !input.users.is_empty() {
-        let store = Store::open(state.join("blobs"), [protect]).await?;
+    // 4. The blob store, on a host that holds closures.
+    let store = if input.roles.object || input.roles.builder.is_some() {
+        let store = Store::open(state.join("blobs")).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {
@@ -185,66 +169,34 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
     };
 
     // 5. Exec.
-    let users = input.users.iter().map(|user| user.name.as_str().to_owned());
+    let users = input.users.iter().map(|user| user.as_str().to_owned());
     router = router.accept(
         exec::ALPN,
         exec::server::Server::new(sets.operators(), users.collect(), SHPOOL),
     );
 
-    // 6. The homes: each user's document, synced with the cluster's other hosts.
-    let homes = match &store {
-        Some(store) => {
-            let mut homes = home::Server::builder(state.join("home"), protect_handler);
-            for user in &input.users {
-                homes = homes.home(home_config(user, &input.files, &credential, sets.peers())?);
-            }
-            let homes = homes.spawn(&endpoint, store.as_ref()).await?;
-            router = router.accept(home::DOCS_ALPN, homes.docs());
-            Some(homes)
-        }
-        None => None,
-    };
-
-    // 7. The component host, which serves the components in `apps` and forwards the rest.
-    let components = apps::Apps::new(apps, log.clone(), endpoint.clone(), sets.declarations())?;
-    router = router.accept(apps::ALPN, components.clone());
-
     let router = router.spawn();
-    info!(id = %endpoint.id(), apps = %apps.display(), roles = ?input.roles, "serving");
+    info!(id = %endpoint.id(), roles = ?input.roles, "serving");
 
-    // 8. Secrets.
+    // 6. Secrets.
     secrets::open(&input.files, credential.seed(), SECRETS.as_ref())?;
 
-    // 9. Confirmation.
+    // 7. Confirmation.
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
-    // 10. The folds.
+    // 8. The folds.
     let declarations = log.fold::<Declaration, Newest<Declaration>>().await?;
     let deploys = log.fold::<Deploy, Deploys>().await?;
     let statuses = log.fold::<Status, Statuses>().await?;
-    let held = store.clone().filter(|_| holder);
-    let installer = Installer::new(endpoint.clone(), held.clone(), bootstrap.clone());
+    let installer = Installer::new(endpoint.clone(), store.clone(), bootstrap.clone());
 
     let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
     if let Some(server) = server {
         tasks.spawn(topology::serve_log(server, sets.access()));
     }
     tasks.spawn(sets.follow(declarations.clone(), bootstrap.clone()));
-    if let Some(homes) = homes {
-        tasks.spawn(async move {
-            homes.run().await?;
-            anyhow::bail!("the homes ended")
-        });
-    }
-    let listener = TcpListener::bind(LISTENER)
-        .await
-        .with_context(|| format!("binding the HTTP listener at {LISTENER}"))?;
-    tasks.spawn(async move {
-        components.serve(listener).await?;
-        anyhow::bail!("the HTTP listener ended")
-    });
 
-    // 11. Converge.
+    // 9. Converge.
     tasks.spawn(
         converge::Converge {
             host,
@@ -255,8 +207,8 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
         .run(declarations.clone(), deploys.clone(), statuses.clone()),
     );
 
-    // 12. The keep loop.
-    if let Some(store) = &held {
+    // 10. The keep loop.
+    if let Some(store) = &store {
         let keep = blobs::Keep {
             store: store.clone(),
             endpoint: endpoint.clone(),
@@ -266,8 +218,8 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
         tasks.spawn(keep.run(declarations.clone(), deploys.clone(), statuses.clone()));
     }
 
-    // 13. The builder.
-    if let (Some(_), Some(store)) = (&input.roles.builder, &held) {
+    // 11. The builder.
+    if let (Some(_), Some(store)) = (&input.roles.builder, &store) {
         let builder = builder::Builder::new(
             host,
             input.platform,
@@ -277,15 +229,6 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
             log.clone(),
         )?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
-    }
-
-    // 14. The provisioner.
-    if let Some(inputs) = &input.roles.provisioner {
-        let (provisioner, tunnel) =
-            provisioner::Provisioner::new(inputs, &credential, log.clone())?;
-        let provisions = log.fold::<Provision, Newest<Provision>>().await?;
-        tasks.spawn(provisioner.run(installer.clone(), declarations.clone(), provisions));
-        tasks.spawn(provisioner::connect(tunnel));
     }
 
     let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
@@ -298,45 +241,4 @@ async fn serve(config: &Path, apps: &Path) -> Result<()> {
     };
     router.shutdown().await.context("stopping the router")?;
     result
-}
-
-/// Returns `user`'s home as this host holds it: the user's home directory, the document's key
-/// opened from its sealed copy, this host's author key, `peers`, and the destinations of the
-/// sealed files `files` places below the home, which never sync.
-fn home_config(
-    user: &lock::User,
-    files: &[lock::placement::File],
-    credential: &Credential,
-    peers: tokio::sync::watch::Receiver<std::collections::BTreeSet<identity::EndpointId>>,
-) -> Result<home::Config> {
-    let name = user.name.as_str();
-    let root = uzers::get_user_by_name(name)
-        .with_context(|| format!("expected the unix user `{name}`, found none"))?
-        .home_dir()
-        .to_owned();
-    let parts = user.home.associated_data.each_ref().map(String::as_bytes);
-    let key = credential
-        .seed()
-        .open(&parts, &user.home.sealed)
-        .with_context(|| format!("opening `{name}`'s home key"))?;
-    let namespace = <[u8; 32]>::try_from(key.as_slice()).with_context(|| {
-        format!(
-            "expected `{name}`'s home key of 32 bytes, found {}",
-            key.len()
-        )
-    })?;
-    let excluded = files
-        .iter()
-        .filter(|file| matches!(file.content, lock::placement::Content::Copy(_)))
-        .filter_map(|file| Path::new(&file.destination).strip_prefix(&root).ok())
-        .map(Path::to_path_buf)
-        .collect();
-    Ok(home::Config {
-        root,
-        namespace: zeroize::Zeroizing::new(namespace),
-        author: credential.seed().derive_key(HOME_AUTHOR),
-        host: credential.names().host.to_string(),
-        peers,
-        excluded,
-    })
 }

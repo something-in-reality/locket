@@ -34,27 +34,15 @@ let
         src = lib.cleanSourceWith {
           src = craneLib.path inputs.self.outPath;
           # filterCargoSources drops non-Rust files; the fixtures under each crate's tests/ must
-          # survive it, since the tests read them, and so must the schema provision's build script
-          # generates its Cloudflare client from.
+          # survive it, since the tests read them.
           filter =
             path: type:
             (lib.hasInfix "/crates/nix/tests/" path)
             || (lib.hasInfix "/crates/build/tests/" path)
             || (lib.hasInfix "/crates/lock/tests/" path)
-            || (lib.hasInfix "/crates/provision/cloudflare/" path)
-            # The WIT apps' bindings read at compile time, and the apps its tests build.
-            || (lib.hasInfix "/crates/apps/wit" path)
-            || (lib.hasInfix "/apps/" path && !(lib.hasInfix "/apps/target" path))
             || craneLib.filterCargoSources path type;
         };
         strictDeps = true;
-        # The apps' workspace has its own lock; apps' tests build it with cargo, offline.
-        cargoVendorDir = craneLib.vendorMultipleCargoDeps {
-          cargoLockList = [
-            ./Cargo.lock
-            ./apps/Cargo.lock
-          ];
-        };
       };
       args = commonArgs // {
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;

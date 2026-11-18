@@ -1,5 +1,5 @@
 //! [`Installer`]: a closure the log names, added to nix's store when the store lacks its root.
-//! Converge installs a system, and the builder and the provisioner a declaration.
+//! Converge installs a system, and the builder a declaration.
 
 use std::time::Duration;
 

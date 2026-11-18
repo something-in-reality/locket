@@ -100,7 +100,7 @@ async fn closure_installs_from_an_object_host() {
 
     let lookup = MemoryLookup::new();
     let (_builder_dir, builder_root) = directory();
-    let builder_store = Store::open(&builder_root, []).await.expect("a store");
+    let builder_store = Store::open(&builder_root).await.expect("a store");
     let held = builder_store
         .add(&store_path, &mut builder_daemon)
         .await
@@ -118,7 +118,7 @@ async fn closure_installs_from_an_object_host() {
         .spawn();
 
     let (_object_dir, object_root) = directory();
-    let object_store = Store::open(&object_root, []).await.expect("a store");
+    let object_store = Store::open(&object_root).await.expect("a store");
     let object = endpoint(2, &lookup).await;
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
@@ -188,7 +188,7 @@ async fn closure_moves_by_pull_from_memory() {
         .spawn();
 
     let (_holder_dir, holder_root) = directory();
-    let holder_store = Store::open(&holder_root, []).await.expect("a store");
+    let holder_store = Store::open(&holder_root).await.expect("a store");
     let holder = endpoint(2, &lookup).await;
     let holder_router = Router::builder(holder.clone())
         .accept(object::ALPN, holder_store.clone())
