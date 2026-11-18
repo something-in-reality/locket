@@ -1,0 +1,12 @@
+platform = "x86_64-linux"
+nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
+state-version = "26.11"
+modules = []
+packages = []
+emulated-systems = []
+files = []
+
+[process]
+users = []
+files = []
+roles = []
