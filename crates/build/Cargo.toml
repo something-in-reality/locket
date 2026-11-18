@@ -20,7 +20,7 @@ serde_json.workspace = true
 # The file a disk is written to before it persists at its destination.
 tempfile.workspace = true
 thiserror.workspace = true
-# The host input nix reads with `builtins.fromTOML`.
+# The host's configuration nix reads with `builtins.fromTOML`.
 toml.workspace = true
 
 [dev-dependencies]

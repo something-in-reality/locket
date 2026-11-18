@@ -1,5 +1,5 @@
 # The end-to-end test's cluster: two x86_64 QEMU guests. `a` holds the log, the object store and
-# the only builder, and boots its own image; `b` holds no role and boots the generic image. The
+# the only builder, and boots its own image; `b` holds no role and boots the base image. The
 # feature `vm` is a group of fragments, so it names no package.
 
 [cluster]

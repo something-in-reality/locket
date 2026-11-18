@@ -1,4 +1,4 @@
-//! [`Operator`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
+//! [`Cluster`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
 //! bound under a fresh key that the cluster's key signs, which each host admits.
 
 use std::collections::BTreeSet;
@@ -21,31 +21,31 @@ pub(crate) const ANSWER: Duration = Duration::from_secs(15);
 /// The cluster as `belmont` reaches it: its declaration, and this process's admission client,
 /// which holds its endpoint.
 #[derive(Debug)]
-pub(crate) struct Operator {
+pub(crate) struct Cluster {
     pub(crate) declaration: lock::Declaration,
     client: Client,
 }
 
-impl Operator {
+impl Cluster {
     /// Reads the root seed and opens the declaration `settings` names, resolving what
-    /// `cluster.lock` lacks, then binds as [`Operator::new`] binds.
-    pub(crate) async fn open(settings: &Settings) -> Result<Operator> {
+    /// `cluster.lock` lacks, then binds as [`Cluster::new`] binds.
+    pub(crate) async fn open(settings: &Settings) -> Result<Cluster> {
         let root = settings.root()?;
         let declaration = settings.declaration(&root, &BTreeSet::new()).await?;
-        Operator::new(declaration, &root).await
+        Cluster::new(declaration, &root).await
     }
 
     /// Binds an endpoint under a fresh key, with n0's relays and lookup, which
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
-    pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Operator> {
+    pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
         let cluster = root.child(declaration.name());
         let hosts = declaration.topology().hosts().values().copied();
         let builder = Endpoint::builder(presets::N0);
         let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
             .await
             .context("binding this process's endpoint")?;
-        Ok(Operator {
+        Ok(Cluster {
             declaration,
             client,
         })

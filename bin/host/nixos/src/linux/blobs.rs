@@ -1,5 +1,5 @@
-//! The keep loop, beside the blob store: tag exactly the closures the newest declaration keeps
-//! for this host, and fetch each one the store lacks.
+//! [`Tags`]: beside the blob store, the host tags exactly the closures the folds name for it, and
+//! fetches each one the store lacks.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -14,15 +14,16 @@ use tokio::sync::watch;
 use tracing::warn;
 
 use super::Declarations;
+use super::backoff::Backoff;
 use super::install;
-use super::pass::Backoff;
 
 /// The longest a fetch of one closure takes.
 const FETCH: Duration = Duration::from_hours(2);
 
-/// The keep loop: the blob store, the endpoint it fetches with, and this host.
+/// The task that keeps the blob store's tags: the store, the endpoint it fetches with, and this
+/// host.
 #[derive(Debug)]
-pub(crate) struct Keep {
+pub(crate) struct Tags {
     /// The blob store.
     pub(crate) store: Store,
     /// The host's endpoint.
@@ -31,8 +32,8 @@ pub(crate) struct Keep {
     pub(crate) host: Id<Host>,
 }
 
-impl Keep {
-    /// Runs a pass on each change of the folds.
+impl Tags {
+    /// Reconciles on each change of the folds.
     ///
     /// # Errors
     ///
@@ -44,7 +45,7 @@ impl Keep {
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let passed = self.pass(&declarations, &deploys).await;
+            let reconciled = self.reconcile(&declarations, &deploys).await;
             let changed = async {
                 tokio::select! {
                     changed = declarations.changed() => changed,
@@ -52,13 +53,13 @@ impl Keep {
                 }
                 .context("a fold ended")
             };
-            backoff.next("keep", passed, changed).await?;
+            backoff.next("tags", reconciled, changed).await?;
         }
     }
 
-    /// Tags exactly the closures the newest `Declaration` keeps for this host, then fetches each
-    /// the store lacks from the providers and from the author of the newest `Declaration`.
-    async fn pass(
+    /// Tags exactly the closures [`Deploys::tags`] names for this host, then fetches each the
+    /// store lacks from the providers and from the author of the newest `Declaration`.
+    async fn reconcile(
         &self,
         declarations: &Declarations,
         deploys: &watch::Receiver<Deploys>,
@@ -68,13 +69,13 @@ impl Keep {
             let closures = declaration
                 .as_ref()
                 .map_or_else(BTreeSet::new, |declaration| {
-                    deploys.borrow().keep(declaration, self.host)
+                    deploys.borrow().tags(declaration, self.host)
                 });
             let author = declaration.as_ref().map(|declaration| declaration.author);
             let providers = install::providers(declaration.as_ref(), author);
             (closures, providers)
         };
-        self.store.keep(&closures).await?;
+        self.store.tag(&closures).await?;
         let mut failed = None;
         for closure in closures {
             let fetch = self.store.fetch(closure, &self.endpoint, providers.clone());
@@ -83,7 +84,7 @@ impl Keep {
                 .with_context(|| format!("fetching closure {closure} outlasted {FETCH:?}"))
                 .and_then(|fetched| fetched.with_context(|| format!("fetching closure {closure}")));
             if let Err(error) = fetched {
-                warn!(error = format!("{error:#}"), "keeping a closure");
+                warn!(error = format!("{error:#}"), "fetching a tagged closure");
                 failed = Some(error);
             }
         }

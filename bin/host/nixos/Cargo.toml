@@ -18,11 +18,11 @@ exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds a closure the builder adds until the keep loop tags it.
+# The temporary tag that holds a closure the builder adds until the store tags it.
 iroh-blobs.workspace = true
 # A diagnostic's time, from the journal's.
 jiff.workspace = true
-# The placed files and role inputs the host input carries.
+# The managed files and role inputs of the host's configuration.
 lock.workspace = true
 log = { workspace = true, features = ["server"] }
 nix.workspace = true

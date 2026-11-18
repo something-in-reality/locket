@@ -4,12 +4,12 @@
 use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
+use crate::configuration::Configuration;
 use crate::error::Result;
 use crate::image::Image;
-use crate::input::Input;
 
-/// The expression every evaluation runs: belmont's flake composes the host input over infra's
-/// tree into a NixOS system.
+/// The expression every evaluation runs: belmont's flake composes the host's configuration over
+/// infra's tree into a NixOS system.
 const COMPOSE: &str = "{ belmont, infra, host }:
   (builtins.getFlake belmont).lib.compose (builtins.fromTOML host) (builtins.fetchTree infra)";
 
@@ -23,10 +23,10 @@ const IMAGE: &str = "config.system.build.image";
 /// a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's belmont pin
 /// locks.
 ///
-/// Every output evaluates one constant expression: belmont's `lib.compose` over a host's input and
-/// infra's tree. Evaluation is pure and refuses import-from-derivation, so each output's store
-/// path is a function of the host input, the tree and the pins, and a change outside a host's
-/// selections leaves the host's store paths as they were.
+/// Every output evaluates one constant expression: belmont's `lib.compose` over a host's
+/// configuration and infra's tree. Evaluation is pure and refuses import-from-derivation, so each
+/// output's store path is a function of the host's configuration, the tree and the pins, and a
+/// change outside a host's imports leaves the host's store paths as they were.
 ///
 /// # Examples
 ///
@@ -75,7 +75,7 @@ impl Cluster {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(&Input::host(&self.declaration, host), TOPLEVEL)
+        self.compose(&Configuration::host(&self.declaration, host), TOPLEVEL)
             .await
     }
 
@@ -85,24 +85,24 @@ impl Cluster {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(&Input::host(&self.declaration, host), IMAGE)
+        self.compose(&Configuration::host(&self.declaration, host), IMAGE)
             .await
     }
 
-    /// Evaluates the generic image of `platform`: the disk of the system that composes no host,
+    /// Evaluates the base image of `platform`: the disk of the system that composes no host,
     /// which a host boots with its credential before it converges.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
-    pub async fn generic_image(&self, platform: Platform) -> Result<Derivation<Image>> {
-        self.compose(&Input::generic(&self.declaration, platform), IMAGE)
+    pub async fn base_image(&self, platform: Platform) -> Result<Derivation<Image>> {
+        self.compose(&Configuration::base(&self.declaration, platform), IMAGE)
             .await
     }
 
     /// Evaluates the image a new machine for `host` boots: its own image when no running host
-    /// could build or serve its first closure, and otherwise the generic image of its platform,
-    /// which [`Cluster::generic_image`] evaluates.
+    /// could build or serve its first closure, and otherwise the base image of its platform,
+    /// which [`Cluster::base_image`] evaluates.
     ///
     /// A host boots its own image when it holds the log, is an object host, or builds its own
     /// system, or when the cluster declares no builder.
@@ -114,7 +114,7 @@ impl Cluster {
         if self.boots_own_image(host) {
             self.image(host).await
         } else {
-            self.generic_image(host.platform()).await
+            self.base_image(host.platform()).await
         }
     }
 
@@ -125,12 +125,16 @@ impl Cluster {
         boots_own_image(&self.declaration, host)
     }
 
-    /// Evaluates `attribute` of the system `input` composes.
-    async fn compose<T: Output>(&self, input: &Input, attribute: &str) -> Result<Derivation<T>> {
+    /// Evaluates `attribute` of the system `configuration` composes.
+    async fn compose<T: Output>(
+        &self,
+        configuration: &Configuration,
+        attribute: &str,
+    ) -> Result<Derivation<T>> {
         let expression = Expression::new(COMPOSE)
             .argstr("belmont", FlakeRef::from(self.declaration.belmont()))
             .argstr("infra", FlakeRef::from(&self.infra))
-            .arg_from_stdin("host", input.to_string());
+            .arg_from_stdin("host", configuration.to_string());
         Ok(expression.evaluate(attribute).await?)
     }
 }
@@ -228,7 +232,7 @@ pub(crate) mod tests {
     const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
 
     // The log's host, an object host and a builder of its own system boot their own images; a
-    // host built by another builder boots the generic image.
+    // host built by another builder boots the base image.
     #[tokio::test]
     async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
         for (name, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {

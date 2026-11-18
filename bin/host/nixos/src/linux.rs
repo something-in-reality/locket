@@ -1,12 +1,12 @@
 //! The host process, on Linux: its command line, its protocol handlers and tasks, and the hidden
 //! subcommand.
 
+mod backoff;
 mod blobs;
 mod builder;
 mod converge;
 mod install;
 mod journal;
-mod pass;
 mod secrets;
 mod switch;
 
@@ -21,7 +21,7 @@ use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use lock::UserName;
-use lock::placement::File;
+use lock::file::File;
 use lock::role::Roles;
 use log::server::Server;
 use log::{Log, Record};
@@ -46,9 +46,9 @@ const SECRETS: &str = "/run/belmont-secrets";
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";
 
-/// What the process reads of its host: the users exec runs as, the files whose sealed copies it
-/// opens, and the roles the host holds. `services.belmont` renders it from the host's input, so a
-/// change to anything else of the host leaves the process's unit unchanged.
+/// What the process reads of its host: the users exec runs as, the managed files whose secrets it
+/// opens, and the roles the host holds. `services.belmont` renders it from the host's
+/// configuration, so a change to anything else of the host leaves the process's unit unchanged.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -60,7 +60,7 @@ struct Config {
 
 /// The command line.
 #[derive(Debug, Parser)]
-#[command(version, about = "Runs a NixOS host's part of its belmont cluster")]
+#[command(version, about = "Runs a NixOS host's belmont process")]
 struct Arguments {
     #[command(subcommand)]
     command: Command,
@@ -104,10 +104,10 @@ pub(crate) async fn main() -> Result<()> {
 /// exec, and the log and the blob store when its roles name them, on one router, opens its
 /// secrets, and tells systemd it is ready. It then folds the `declaration`, `deploy` and `status`
 /// topics, hands the declaration fold to its admission, and runs the journal's forwarder and
-/// converge, and on a host with a blob store the keep loop and on a builder the builder, each a
-/// task of one set.
+/// converge, on a host with a blob store the task that keeps its tags, and on a builder the
+/// builder, each a task of one set.
 async fn serve(config: &Path) -> Result<()> {
-    let input: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
+    let config: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
         format!(
             "reading {} as the process's configuration",
             config.display()
@@ -129,7 +129,7 @@ async fn serve(config: &Path) -> Result<()> {
         .context("binding the host's endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let server = if input.roles.log {
+    let server = if config.roles.log {
         let writes = admission.clone();
         let server = Server::open(state.join("log"), move |author, topic| {
             writes.writes(author, topic)
@@ -144,7 +144,7 @@ async fn serve(config: &Path) -> Result<()> {
         |server| server.client(endpoint.id()),
     );
 
-    let store = if input.roles.object || input.roles.builder.is_some() {
+    let store = if config.roles.object || config.roles.builder.is_some() {
         let store = Store::open(state.join("blobs")).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
@@ -153,7 +153,7 @@ async fn serve(config: &Path) -> Result<()> {
     };
 
     let signed = admission.clone();
-    let users = input.users.iter().map(|user| user.as_str().to_owned());
+    let users = config.users.iter().map(|user| user.as_str().to_owned());
     router = router.accept(
         exec::ALPN,
         exec::server::Server::new(
@@ -164,8 +164,8 @@ async fn serve(config: &Path) -> Result<()> {
     );
 
     let router = router.spawn();
-    info!(id = %endpoint.id(), roles = ?input.roles, "serving");
-    secrets::open(&input.files, credential.seed(), SECRETS.as_ref())?;
+    info!(id = %endpoint.id(), roles = ?config.roles, "serving");
+    secrets::open(&config.files, credential.seed(), SECRETS.as_ref())?;
     let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
@@ -195,14 +195,14 @@ async fn serve(config: &Path) -> Result<()> {
         hangups,
     ));
     if let Some(store) = &store {
-        let keep = blobs::Keep {
+        let keep = blobs::Tags {
             store: store.clone(),
             endpoint: endpoint.clone(),
             host,
         };
         tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
     }
-    if let (Some(_), Some(store)) = (&input.roles.builder, &store) {
+    if let (Some(_), Some(store)) = (&config.roles.builder, &store) {
         let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }

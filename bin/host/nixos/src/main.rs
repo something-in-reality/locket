@@ -1,11 +1,12 @@
 //! belmont-nixos: a NixOS host's one belmont process.
 //!
-//! `belmont-nixos serve --config <input>` binds the host's one endpoint and serves its protocols on
+//! `belmont-nixos serve --config <path>` binds the host's one endpoint and serves its protocols on
 //! one router: admission, whose `protocol::admission::Admission` is also the endpoint's hook;
 //! exec; and the log and the blob store on the hosts whose roles name them. It runs its tasks in
-//! one set: converge on every host, the keep loop beside a blob store, and the builder on a
-//! builder. Each task decides from the log's folds through `protocol`'s pure decisions. The
-//! process runs until systemd stops it or a task fails, when it exits and systemd restarts it.
+//! one set: the journal's forwarder and converge on every host, the task that keeps the blob
+//! store's tags beside a blob store, and the builder on a builder. Each task decides from the
+//! log's folds through `protocol`'s pure decisions. The process runs until systemd stops it or a
+//! task fails, when it exits and systemd restarts it.
 //!
 //! The hidden subcommand is `switch`, the transient unit converge starts.
 //!

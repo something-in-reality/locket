@@ -27,8 +27,8 @@ use tokio::sync::watch;
 use tracing::info;
 
 use super::Declarations;
+use super::backoff::Backoff;
 use super::install::{self, Installer};
-use super::pass::Backoff;
 use super::switch;
 
 /// The link to the system the host runs.

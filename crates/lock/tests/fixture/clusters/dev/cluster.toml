@@ -1,8 +1,8 @@
 # The crate's fixture cluster, exercising the grammar end to end: a feature group holding a
-# fragment, an empty fragment naming a package and a leaf subtree with a home placement; a
-# settings selection carrying a root-owned sealed file; a user with a home tree and a sealed file
-# of their own, on both hosts; both list roles, with two builders of different platforms; a third
-# host holding no role and built by another. tests/lock.rs holds cluster.lock and the intakes to be
+# fragment, an empty fragment naming a package and a leaf subtree with a home file; a settings
+# import carrying a root-owned sealed file; a user with a home tree and a sealed file of their
+# own, on both hosts; both list roles, with two builders of different platforms; a third host
+# holding no role and built by another. tests/lock.rs holds cluster.lock and the secrets to be
 # what authoring writes from this tree under the known-answer root (BLESS=1 re-authors them).
 
 [cluster]

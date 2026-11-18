@@ -393,9 +393,15 @@ async fn appends_emit_no_event_the_journal_receives() {
     let remote = Log::new(endpoint(key(2), &lookup).await, host_id);
     let own = server.client(host_id);
     let mut writers = [remote.writer::<Note>(), own.writer::<Note>()];
-    let mut notes = remote.fold(Vec::<Record<Note>>::push).await.expect("a fold");
+    let mut notes = remote
+        .fold(Vec::<Record<Note>>::push)
+        .await
+        .expect("a fold");
     for writer in &mut writers {
-        writer.append(&Note("open".into())).await.expect("an append");
+        writer
+            .append(&Note("open".into()))
+            .await
+            .expect("an append");
     }
 
     let before = events.load(Ordering::SeqCst);

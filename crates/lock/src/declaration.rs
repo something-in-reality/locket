@@ -11,12 +11,12 @@ use protocol::Topology;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
+use crate::file::{self, RekeyedSecret};
 use crate::host::Host;
-use crate::intake::Intake;
 use crate::manifest::{self, CLUSTERS, Manifest};
-use crate::placement::{self, SealedCopy};
 use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
-use crate::tree::Selections;
+use crate::secret::Secret;
+use crate::tree::Imports;
 
 /// A cluster's declaration with its resolutions: `cluster.toml` and `cluster.lock`, read together
 /// and resolved onto every host, with the infra directory it sits in.
@@ -24,7 +24,7 @@ use crate::tree::Selections;
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
 /// the resolutions cover it: an id for the cluster and every host, the log's host, and a pin for
 /// every flake reference it names. Each [`Host`] holds what it composes, each secret it reads as
-/// a copy sealed under the host's seed. [`Manifest::lock`] returns one.
+/// a secret rekeyed under the host's seed. [`Manifest::lock`] returns one.
 ///
 /// # Examples
 ///
@@ -68,11 +68,11 @@ impl Declaration {
             |name| lock.hosts[name],
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
-                    let opened = source.parse::<Intake>()?.open(root, &manifest.directory)?;
+                    let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
                     plaintexts.insert(source.to_owned(), opened);
                 }
                 let seed = cluster.child(host);
-                Ok(SealedCopy {
+                Ok(RekeyedSecret {
                     sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
                     associated_data: associated_data.map(str::to_owned),
                 })
@@ -204,7 +204,7 @@ impl Manifest {
     ///
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
     /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
-    /// [`Error::Declared`] when a selection fails to walk, a host fails to compose or an intake
+    /// [`Error::Declared`] when an import fails to walk, a host fails to compose or a secret
     /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, whatever
     /// `resolve` refuses, and [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to
     /// read.
@@ -277,46 +277,46 @@ impl Manifest {
         }
         Ok(Declaration::new(manifest, lock, root)?)
     }
-    /// Resolves every host the declaration holds: its id is the one `id` returns, and each copy it
-    /// receives is the one `copy` returns for the host, the intake's source, and the associated
+    /// Resolves every host the declaration holds: its id is the one `id` returns, and each secret
+    /// it reads is the one `rekey` returns for the host, the secret's source, and the associated
     /// data it is sealed with.
     fn hosts(
         &self,
         id: impl Fn(&Name) -> Id<identity::Host>,
-        mut copy: impl FnMut(&Name, &str, [&str; 2]) -> Result<SealedCopy>,
+        mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
-        let selections = self.walk()?;
+        let imports = self.walk()?;
         self.document
             .nixos
             .hosts
             .keys()
             .map(|name| {
-                let mut copy =
-                    |source: &str, associated_data: [&str; 2]| copy(name, source, associated_data);
-                let host = self.host(&selections, name, id(name), &mut copy)?;
+                let mut rekey =
+                    |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
+                let host = self.host(&imports, name, id(name), &mut rekey)?;
                 Ok((name.clone(), host))
             })
             .collect()
     }
 
-    /// Resolves the host `name`, with its id `id`, from the walked `selections`: its roles, what
-    /// its selections compose, and its users.
+    /// Resolves the host `name`, with its id `id`, from the walked `imports`: its roles, what its
+    /// imports compose, and its users.
     fn host(
         &self,
-        selections: &Selections,
+        imports: &Imports,
         name: &Name,
         id: Id<identity::Host>,
-        copy: &mut impl FnMut(&str, [&str; 2]) -> Result<SealedCopy>,
+        rekey: &mut impl FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<Host> {
         let document = &self.document;
         let declared = &document.nixos.hosts[name];
-        let files = placement::files(name, declared, selections, copy)?;
+        let files = file::files(name, declared, imports, rekey)?;
         let roles = document.roles(name);
         let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
-        for selected in declared.selected() {
-            let selection = &selections[(selected.root, selected.name)];
-            modules.extend(selection.modules.iter().cloned());
-            packages.extend(selection.packages.iter().cloned());
+        for import in declared.imports() {
+            let contents = &imports[(import.root, import.name)];
+            modules.extend(contents.modules.iter().cloned());
+            packages.extend(contents.packages.iter().cloned());
         }
         Ok(Host {
             name: name.clone(),

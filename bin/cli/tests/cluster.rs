@@ -113,7 +113,11 @@ fn build(cluster: &mut Cluster) -> Result<()> {
         let built = cluster
             .belmont_within(&["build", guest], Duration::from_mins(60))?
             .success()?;
-        let kind = if guest == "a" { "own image" } else { "generic" };
+        let kind = if guest == "a" {
+            "own image"
+        } else {
+            "the base"
+        };
         ensure!(
             built.contains(kind),
             "expected `build {guest}` to write the {kind} image, found {built}"
@@ -230,7 +234,7 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 4: `b` boots the generic image, installs its closure from `a`, switches, agrees,
+/// Checkpoint 4: `b` boots the base image, installs its closure from `a`, switches, agrees,
 /// runs under its declared name, and its unit `reader` reads the secret.
 fn second_host(cluster: &mut Cluster) -> Result<()> {
     let start = Instant::now();
@@ -311,7 +315,7 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
 /// and when the switch restarted `b`'s process, its client attached it again by itself and said
 /// so. `a` keeps its system.
 fn change(cluster: &mut Cluster) -> Result<()> {
-    let before = cluster.overview()?;
+    let before = cluster.hosts()?;
     let pid = |cluster: &mut Cluster| -> Result<String> {
         let shown = cluster.exec("root@b", &["systemctl", "show", "-P", "MainPID", "belmont"])?;
         Ok(shown.success()?.trim().to_owned())
@@ -364,7 +368,7 @@ fn change(cluster: &mut Cluster) -> Result<()> {
         "expected hello's greeting, found {hello}"
     );
     cluster.attached(&format!("{USER}@b"))?;
-    let after = cluster.overview()?;
+    let after = cluster.hosts()?;
     ensure!(
         after["a"].running == before["a"].running
             && after["a"].running_at == before["a"].running_at,
@@ -405,7 +409,7 @@ fn secret(cluster: &mut Cluster) -> Result<()> {
 /// to the system it ran, the system profile still names it, and no retry follows. The repaired
 /// declaration converges.
 fn bad_changes(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     for (setting, reason) in [
         ("broken", "switch-to-configuration"),
         ("offline", "did not reach the log"),
@@ -528,7 +532,7 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 /// Checkpoint 10: A system whose activation resets the machine: `b` boots the system it ran,
 /// appends the failed switch, which `apply` reports, and tries the system once.
 fn crash(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     cluster.refused("crash", "did not complete")?;
     cluster.runs("b", &good)?;
     let statuses = cluster.records("status", "b")?;
@@ -543,11 +547,12 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
-/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's start limit reboots it
-/// until systemd-boot boots the generation before, whose process appends the failed `Status`.
+/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's
+/// start limit reboots it until systemd-boot boots the generation before, whose process appends
+/// the failed `Status`.
 /// The repaired declaration finds `b` running.
 fn fallback(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     let fragile = "[\"console\", \"reader\", \"fragile\"]";
     cluster.declare("b", "settings", SETTINGS, fragile)?;
     let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
@@ -556,7 +561,7 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
         report.lines().any(|line| line.starts_with("b  running  ")),
         "expected apply to report b running the fragile system, found {report}"
     );
-    let committed = cluster.overview()?["b"].running.clone();
+    let committed = cluster.hosts()?["b"].running.clone();
     cluster.eventually(
         "b's profile naming the fragile system",
         COMMAND,
@@ -1061,20 +1066,20 @@ impl Cluster {
         Ok(())
     }
 
-    /// Returns the overview's rows by host.
-    fn overview(&mut self) -> Result<BTreeMap<String, Row>> {
+    /// Returns the rows `belmont` prints, by host.
+    fn hosts(&mut self) -> Result<BTreeMap<String, Row>> {
         let table = self.belmont(&[])?.success()?;
         table.lines().skip(1).map(Row::from_line).collect()
     }
 
-    /// Waits until the overview shows `host` running its declared system.
+    /// Waits until `belmont` shows `host` running its declared system.
     fn converged(&mut self, host: &str) -> Result<()> {
         self.eventually(
             &format!("{host} running what is declared"),
             CONVERGE,
             |cluster| {
                 Ok(cluster
-                    .overview()?
+                    .hosts()?
                     .get(host)
                     .is_some_and(|row| row.progress == "running")
                     .then_some(()))
@@ -1209,7 +1214,7 @@ impl Drop for Background {
     }
 }
 
-/// One host's row of the overview.
+/// One host's row of what `belmont` prints.
 #[derive(Debug, Clone)]
 struct Row {
     host: String,
@@ -1219,8 +1224,8 @@ struct Row {
 }
 
 impl Row {
-    /// Reads a row of the overview: `HOST DECLARED PROGRESS RUNNING AT`, where an error's cell
-    /// holds single spaces.
+    /// Reads a row of what `belmont` prints: `HOST DECLARED PROGRESS RUNNING AT`, where an
+    /// error's cell holds single spaces.
     fn from_line(line: &str) -> Result<(String, Row)> {
         let cells: Vec<&str> = line
             .split("  ")
@@ -1228,7 +1233,7 @@ impl Row {
             .filter(|cell| !cell.is_empty())
             .collect();
         let [host, _, progress, running, running_at] = cells[..] else {
-            bail!("expected five cells in the overview's row, found `{line}`");
+            bail!("expected five cells in a host's row, found `{line}`");
         };
         let row = Row {
             host: host.to_owned(),

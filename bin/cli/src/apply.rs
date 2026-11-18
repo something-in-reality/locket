@@ -36,7 +36,7 @@ use protocol::{Build, Declaration, Deploy, Deploys, Diagnostic, Statuses};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::operator::{ANSWER, Operator, answer};
+use crate::cluster::{ANSWER, Cluster, answer};
 use crate::progress::{Failure, Progress};
 use crate::settings::Settings;
 
@@ -71,17 +71,17 @@ pub(crate) async fn run(
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let operator = Operator::new(declaration.clone(), &root).await?;
-    let cluster = build::Cluster::new(&mut daemon, declaration)
+    let cluster = Cluster::new(declaration.clone(), &root).await?;
+    let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
     let store = Store::memory();
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
-    for host in cluster.declaration().hosts() {
+    for host in composition.declaration().hosts() {
         let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
-        let derivation = cluster.system(host).await.with_context(evaluating)?;
-        let builder = cluster
+        let derivation = composition.system(host).await.with_context(evaluating)?;
+        let builder = composition
             .declaration()
             .builder(host)
             .map(|builder| builder.name().clone());
@@ -92,7 +92,7 @@ pub(crate) async fn run(
         held.push(tag);
     }
 
-    let (log, log_host) = operator.log();
+    let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
     let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
         *newest = Some(record);
@@ -134,7 +134,7 @@ pub(crate) async fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let (declarations, statuses) = declarations.context("nothing was appended")?;
-    let hosts = operator.declaration.topology().hosts();
+    let hosts = cluster.declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
         .filter(|(host, change, system)| match change {
@@ -160,13 +160,13 @@ pub(crate) async fn run(
         .map(EndpointId::from)
         .collect();
 
-    let router = Router::builder(operator.endpoint().clone())
+    let router = Router::builder(cluster.endpoint().clone())
         .accept(object::ALPN, store.clone())
         .spawn();
-    let holders = reachable(&operator).await.context("nothing was appended")?;
+    let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
     let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
     let record = Declaration {
-        topology: operator.declaration.topology().clone(),
+        topology: cluster.declaration.topology().clone(),
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);
@@ -182,11 +182,11 @@ pub(crate) async fn run(
         })?;
     eprintln!("appended declaration {appended}");
 
-    let holder = hold(&store, &operator, &holders, &closures)
+    let object_host = hold(&store, &cluster, &object_hosts, &closures)
         .await
         .with_context(|| format!("declaration {appended} stands"))?;
     eprintln!(
-        "object host `{holder}` holds the {} derivation closures",
+        "object host `{object_host}` holds the {} derivation closures",
         closures.len()
     );
 
@@ -547,16 +547,16 @@ async fn add(
     Ok((build, tag))
 }
 
-/// Returns the name of the first of `holders` to hold every one of `closures`, which `store`
+/// Returns the name of the first of `object_hosts` to hold every one of `closures`, which `store`
 /// provides on this process's endpoint, within [`HOLD`].
 async fn hold(
     store: &Store,
-    operator: &Operator,
-    holders: &[(Name, EndpointId)],
+    cluster: &Cluster,
+    object_hosts: &[(Name, EndpointId)],
     closures: &BTreeSet<Closure>,
 ) -> Result<Name> {
-    let endpoint = operator.endpoint();
-    let observed = holders.iter().map(|(name, id)| {
+    let endpoint = cluster.endpoint();
+    let observed = object_hosts.iter().map(|(name, id)| {
         Box::pin(async move {
             let held = closures
                 .iter()
@@ -580,12 +580,12 @@ async fn hold(
 
 /// Returns each object host that answers on the object store's protocol within [`answer`]'s
 /// bound, by name.
-async fn reachable(operator: &Operator) -> Result<Vec<(Name, EndpointId)>> {
-    let topology = operator.declaration.topology();
+async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
+    let topology = cluster.declaration.topology();
     let attempts = topology.roles().object.iter().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("object host `{name}`");
-        let connected = answer(&host, operator.endpoint().connect(id, object::ALPN))
+        let connected = answer(&host, cluster.endpoint().connect(id, object::ALPN))
             .await
             .and_then(|connected| connected.with_context(|| host.clone()));
         (name.clone(), id, connected)
@@ -756,7 +756,7 @@ mod tests {
 
     const A: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
     const B: &str = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942";
-    const OPERATOR: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const PROCESS: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -893,7 +893,7 @@ mod tests {
             let hosts =
                 [("a", A), ("b", B)].map(|(host, text)| (name(host), id(text), system(host, 2)));
             Recorded {
-                declaration: record(10, OPERATOR, declaration(&[("a", 2), ("b", 2)])),
+                declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
                 lines: Lines::new([name("a"), name("b")].iter()),
                 deploys: Deploys::default(),
@@ -912,14 +912,12 @@ mod tests {
                 self.statuses.insert(status);
             }
             let declaration = Some(&self.declaration);
-            for (host, progress, detail) in
-                self.report.update(
-                    declaration,
-                    &self.deploys,
-                    &self.statuses,
-                    &self.diagnostics,
-                )
-            {
+            for (host, progress, detail) in self.report.update(
+                declaration,
+                &self.deploys,
+                &self.statuses,
+                &self.diagnostics,
+            ) {
                 self.printed.push(self.lines.line(&host, progress, detail));
             }
         }
@@ -970,7 +968,10 @@ mod tests {
                 .or_default()
                 .push(after);
         }
-        recorded.fold(vec![deploy(40, B, 10, Err("error: builder failed"))], vec![]);
+        recorded.fold(
+            vec![deploy(40, B, 10, Err("error: builder failed"))],
+            vec![],
+        );
         let indent = " ".repeat(14);
         let lines: String = (5..=29)
             .map(|index| format!("\n{indent}line {index}"))

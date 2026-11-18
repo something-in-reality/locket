@@ -7,8 +7,8 @@ use nix::Platform;
 use serde::{Deserialize, Serialize};
 
 /// The roles one host holds: whether it holds the log, whether it is an object host, and the
-/// builder's inputs on a builder. `build`'s host input holds it as it is, and renders it as TOML,
-/// which omits a role the host lacks.
+/// builder's inputs on a builder. `build`'s host configuration holds it as it is, and renders it
+/// as TOML, which omits a role the host lacks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roles {

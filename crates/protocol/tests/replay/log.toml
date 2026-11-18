@@ -4,7 +4,7 @@
 # dev-3, each with the build of its system, all assigned to server. Every host deploys and
 # switches. The second declaration removes dev-2 and makes dev-1 a builder of its own system.
 # dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. dev-1
-# reports a build of server's system, which it is not assigned. A late pass over the first
+# reports a build of server's system, which it is not assigned. A late build over the first
 # declaration deploys a stale system for dev-3, which changes nothing. dev-2,
 # removed, still reports; nothing reads it. The offsets these records skip belong to other topics.
 #
@@ -162,7 +162,7 @@ host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 declaration = 11
 closure = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
 
-# A late pass over the first declaration.
+# A late build over the first declaration.
 [[deploy]]
 offset = 16
 time = "2026-11-02T10:17:00Z"
@@ -291,14 +291,14 @@ host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 missing = false
 
-# The keep sets. server, the object host, keeps the closure of each build of the second
-# declaration and, for each host it names, the closure of that host's successful Deploy for it:
-# dev-3's and server's. The first declaration's builds and systems, removed dev-2's closure, the
-# stale closure and dev-1's unassigned report are kept by none. dev-1, a builder, keeps the
-# closure of its own build, which the second declaration assigns it; its Deploy for that build
-# failed, and its report on server counts for no host. dev-3 holds nothing.
-[[decisions.keep]]
-holder = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+# The tags. server, the object host, tags the closure of each build of the second declaration
+# and, for each host it names, the closure of that host's successful Deploy for it: dev-3's and
+# server's. The first declaration's builds and systems, removed dev-2's closure, the stale closure
+# and dev-1's unassigned report are tagged by none. dev-1, a builder, tags the closure of its own
+# build, which the second declaration assigns it; its Deploy for that build failed, and its report
+# on server counts for no host. dev-3 tags nothing.
+[[decisions.tags]]
+host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
 closures = [
   "0202020202020202020202020202020202020202020202020202020202020202",
   "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
@@ -307,14 +307,14 @@ closures = [
   "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
 ]
 
-[[decisions.keep]]
-holder = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
+[[decisions.tags]]
+host = "ea89a47ef73552e5389fee4424ca365eea48300a302ce1234beaa2c29a9e7596"
 closures = [
   "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
 ]
 
-[[decisions.keep]]
-holder = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+[[decisions.tags]]
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 closures = []
 
 # Each host the newest declaration names, by the offsets of its Deploy for that declaration, its

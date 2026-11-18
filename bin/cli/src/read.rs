@@ -8,7 +8,7 @@ use log::{Log, Payload, Record};
 use protocol::{Declaration, Deploy, Diagnostic, Status, Topology};
 use tokio::sync::watch;
 
-use crate::operator::{Operator, answer};
+use crate::cluster::{Cluster, answer};
 use crate::settings::Settings;
 
 /// A topic `belmont read` prints: the topic of one of the records.
@@ -29,8 +29,8 @@ type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
-    let operator = Operator::open(settings).await?;
-    let (log, name) = operator.log();
+    let cluster = Cluster::open(settings).await?;
+    let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
     let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
         *newest = Some(record);

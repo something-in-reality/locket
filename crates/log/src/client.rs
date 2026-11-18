@@ -225,10 +225,10 @@ enum Event {
     /// A stored record.
     Record(Record<Vec<u8>>),
     /// Every record stored when the latest subscription opened has been yielded.
-    CaughtUp,
+    Live,
     /// The log was found empty again: the records that follow are the new log's, from its first
     /// offset.
-    Wiped,
+    Reset,
 }
 
 /// A subscription to one topic across reconnects: the log it follows, the offset it resumes
@@ -286,17 +286,17 @@ impl Subscription {
                     self.log = Some(id);
                     self.backoff = BACKOFF.build();
                 }
-                Ok(Some(Item::Wiped(id))) => {
+                Ok(Some(Item::Reset(id))) => {
                     self.log = Some(id);
                     self.from = Offset::default();
                     self.backoff = BACKOFF.build();
-                    return Ok(Event::Wiped);
+                    return Ok(Event::Reset);
                 }
                 Ok(Some(Item::Record(record))) => {
                     self.from = record.offset.next();
                     return Ok(Event::Record(record));
                 }
-                Ok(Some(Item::CaughtUp)) => return Ok(Event::CaughtUp),
+                Ok(Some(Item::Live)) => return Ok(Event::Live),
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
                     debug!(topic = self.topic, "the subscription's stream ended");
@@ -327,8 +327,8 @@ impl Subscription {
                         f(&mut folded, record);
                     }
                 }
-                Event::CaughtUp => return Ok(folded),
-                Event::Wiped => folded = S::default(),
+                Event::Live => return Ok(folded),
+                Event::Reset => folded = S::default(),
             }
         }
     }
@@ -352,8 +352,8 @@ where
                     sender.send_modify(|folded| f(folded, record));
                 }
             }
-            Event::CaughtUp => {}
-            Event::Wiped => {
+            Event::Live => {}
+            Event::Reset => {
                 sender.send_replace(subscription.history(&mut f).await?);
             }
         }

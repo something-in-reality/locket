@@ -1,8 +1,9 @@
-//! The host's secrets: each sealed copy the host input places, opened with the host's seed into a
-//! new directory on a tmpfs, which one link then names, as agenix and sops-nix swap theirs. Each
-//! opened copy sits at its destination below the directory, owned by the file's owner and group
-//! and readable by its owner alone; `lib.compose` links the destination to it through the link,
-//! so every destination names an opened copy while the process restarts and opens them again.
+//! The host's secrets: each secret rekeyed for the host among its managed files, opened with the
+//! host's seed into a new directory on a tmpfs, which one link then names, as agenix and sops-nix
+//! swap theirs. Each opened secret sits at its destination below the directory, owned by the
+//! file's owner and group and readable by its owner alone; `lib.compose` links the destination to
+//! it through the link, so every destination names an opened secret while the process restarts
+//! and opens them again.
 
 use std::fs::Permissions;
 use std::io::Write as _;
@@ -11,17 +12,17 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use identity::{Host, Seed};
-use lock::placement::{Content, File};
+use lock::file::{Content, File};
 
-/// The mode of an opened copy: read by its owner.
+/// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;
 
-/// Opens each sealed copy among `files` with `seed` into a new directory below `<link>.d`, points
+/// Opens each secret among `files` with `seed` into a new directory below `<link>.d`, points
 /// `link` at it, and removes every other directory there.
 ///
 /// # Errors
 ///
-/// A copy that fails to open, an owner or group the host lacks, and the directories or the link
+/// A secret that fails to open, an owner or group the host lacks, and the directories or the link
 /// failing to write.
 pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()> {
     let generations = link.with_extension("d");
@@ -32,10 +33,10 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         .keep();
     let directory = directory.as_path();
     for file in files {
-        let Content::Copy(copy) = &file.content else {
+        let Content::Secret(secret) = &file.content else {
             continue;
         };
-        let plaintext = copy
+        let plaintext = secret
             .open(seed)
             .with_context(|| format!("opening the secret of {}", file.destination))?;
         let path = directory.join(file.destination.trim_start_matches('/'));

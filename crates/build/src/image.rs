@@ -36,13 +36,13 @@ struct Partition {
 /// bounds, read from systemd-repart's description when the image is built.
 ///
 /// [`Cluster::image`](crate::Cluster::image) and
-/// [`Cluster::generic_image`](crate::Cluster::generic_image) evaluate one, and
+/// [`Cluster::base_image`](crate::Cluster::base_image) evaluate one, and
 /// [`Derivation::build`](nix::Derivation::build) builds it. [`Image::stamp`] copies it with a
 /// host's credential.
 ///
 /// # Examples
 ///
-/// A new machine's disk: the generic image, stamped with the host's credential.
+/// A new machine's disk: the base image, stamped with the host's credential.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -57,9 +57,9 @@ struct Partition {
 /// #     daemon: &mut nix::Daemon,
 /// # ) -> Result<(), Box<dyn std::error::Error>> {
 /// let image = cluster
-///     .generic_image(Platform::X86_64Linux)
+///     .base_image(Platform::X86_64Linux)
 ///     .await?
-///     .build(daemon, &dir.join("generic"))
+///     .build(daemon, &dir.join("base"))
 ///     .await?;
 /// let disk = dir.join("disk.raw");
 /// tokio::task::spawn_blocking(move || image.stamp(&credential, disk)).await??;

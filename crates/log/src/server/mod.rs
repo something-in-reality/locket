@@ -185,7 +185,7 @@ impl Server {
         }
         let id = self.store.id();
         let (opened, mut next) = match log {
-            Some(followed) if followed != id => (Item::Wiped(id), Offset::default()),
+            Some(followed) if followed != id => (Item::Reset(id), Offset::default()),
             _ => (Item::Opened(id), from),
         };
         let mut end = self.store.end();
@@ -212,7 +212,7 @@ impl Server {
                 continue;
             }
             if history.take().is_some() {
-                if tx.send(Item::CaughtUp).await.is_err() {
+                if tx.send(Item::Live).await.is_err() {
                     return;
                 }
                 continue;
@@ -300,7 +300,7 @@ mod tests {
             }
         };
         assert_eq!(sent, history);
-        assert_eq!(after, Some(Item::CaughtUp));
+        assert_eq!(after, Some(Item::Live));
         let next = items.recv().await.expect("an item");
         assert!(
             matches!(&next, Some(Item::Record(record)) if record.offset == live),

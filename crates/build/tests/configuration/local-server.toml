@@ -1,17 +1,10 @@
-name = "dev-3"
-platform = "aarch64-linux"
+name = "local-server"
+platform = "x86_64-linux"
 nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
 state-version = "26.11"
-modules = ["features/base/firewall.nix", "features/base/openssh.nix", "features/shell/tmux.nix", "features/shell/zsh", "settings/tuning", "users/dyl"]
-packages = ["eza", "zsh"]
+modules = ["features/base/firewall.nix", "features/base/openssh.nix", "settings/tuning", "users/dyl"]
+packages = []
 users = ["dyl"]
-
-[[files]]
-destination = "/home/dyl/.zshrc"
-owner = "dyl"
-group = "users"
-directories = []
-source = "features/shell/zsh/home/.zshrc"
 
 [[files]]
 destination = "/etc/issue"
@@ -33,8 +26,8 @@ mode = "0755"
 path = "/var/lib/secrets"
 mode = "0755"
 
-[files.copy]
-sealed = "ACdDTfVXjCgMJT8nGCpQvwuqHaZfWU2m/g857yb0d8OyfcDXIe59uUw="
+[files.secret]
+sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
 associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
 
 [[files]]
@@ -64,11 +57,12 @@ mode = "0700"
 path = "/home/dyl/.config/git"
 mode = "0700"
 
-[files.copy]
-sealed = "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ=="
+[files.secret]
+sealed = "AC8STIYQ4pFNpYYtHXSNZi3Zb3PU0IFj/maPaA20d9t2/s1eqq2F3SKcpnd1ZlLAXA=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
 
 [roles]
+log = true
 object = true
 
 [roles.builder]

@@ -249,8 +249,8 @@ mod tests {
     #[ignore = "writes to the journal with systemd-cat and follows it with journalctl"]
     async fn forwarder_resumes_from_its_cursor() {
         let state = tempfile::tempdir().expect("a directory");
-        let server = Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true)
-            .expect("a log");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
         let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
         let cursor = state.path().join("cursor");

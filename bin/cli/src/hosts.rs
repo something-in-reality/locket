@@ -10,7 +10,7 @@ use log::{Offset, Record};
 use nix::System;
 use protocol::{Declaration, Deploy, Deploys, Statuses};
 
-use crate::operator::{Operator, answer};
+use crate::cluster::{Cluster, answer};
 use crate::progress::Progress;
 use crate::settings::Settings;
 
@@ -20,8 +20,8 @@ const HEADER: [&str; 5] = ["HOST", "DECLARED", "PROGRESS", "RUNNING", "AT"];
 /// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints the table: a
 /// header, and a row for each host the newest declaration names.
 pub(crate) async fn run(settings: &Settings) -> Result<()> {
-    let operator = Operator::open(settings).await?;
-    let (log, name) = operator.log();
+    let cluster = Cluster::open(settings).await?;
+    let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
     let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
         *newest = Some(record);

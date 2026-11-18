@@ -54,7 +54,7 @@
     {
       packages = {
         default = config.packages.belmont;
-        # The operator's command, carrying its own pin: the source's store path and NAR hash, and
+        # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
         # the revision when the tree is clean.
         belmont = binary "belmont" (
           {
@@ -92,8 +92,8 @@
         doctest = craneLib.cargoDocTest args;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        # The generic system of this platform, composed over the test cluster's infra.
-        generic =
+        # The base system of this platform, composed over the test cluster's infra.
+        base =
           (self.lib.compose {
             platform = system;
             nixpkgs = {
