@@ -51,6 +51,15 @@ impl Cluster {
         })
     }
 
+    /// Awaits `verb`, then closes this process's endpoint whatever `verb` returned, so each host
+    /// sees its connections close as the process ends. A host holds a connection its peer left
+    /// open until it times out, and takes it for a failed one.
+    pub(crate) async fn close_after<T>(&self, verb: impl Future<Output = T>) -> T {
+        let output = verb.await;
+        self.endpoint().close().await;
+        output
+    }
+
     /// Returns this process's endpoint.
     pub(crate) fn endpoint(&self) -> &Endpoint {
         self.client.endpoint()

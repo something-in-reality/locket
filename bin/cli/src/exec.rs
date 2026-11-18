@@ -48,6 +48,8 @@ pub(crate) async fn run(
     command: Vec<String>,
 ) -> Result<ExitCode> {
     let cluster = Cluster::open(settings).await?;
+    cluster
+        .close_after(async {
     let Some(target) = target else {
         list(&cluster, &local_user()?).await?;
         return Ok(ExitCode::SUCCESS);
@@ -77,6 +79,8 @@ pub(crate) async fn run(
     };
     let status = status.with_context(|| format!("exec as `{user}` on host `{host}`"))?;
     Ok(ExitCode::from(status))
+        })
+        .await
 }
 
 /// Prints `user`'s sessions on each host, by host: one line per session, with its state. A host

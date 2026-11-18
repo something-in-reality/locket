@@ -20,24 +20,28 @@ const HEADER: [&str; 5] = ["HOST", "DECLARED", "PROGRESS", "RUNNING", "AT"];
 /// header, and a row for each host the newest declaration names.
 pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
-    let (log, name) = cluster.log();
-    let host = format!("the log's host `{name}`");
-    let declarations = log.fold(Declaration::newest);
-    let declarations = answer(&host, declarations).await??;
-    let deploys = answer(&host, log.fold(Deploys::insert)).await??;
-    let statuses = answer(&host, log.fold(Statuses::insert)).await??;
-    let declaration = declarations.borrow();
-    let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
-    let rows = declaration.iter().flat_map(|newest| {
-        let builds = &newest.payload.builds;
-        newest.payload.topology.hosts().iter().map(|(name, &host)| {
-            let system = builds.get(name).map(protocol::Build::system);
-            let deploy = deploys.get(newest, host);
-            row(name, host, system, newest.offset, deploy, &statuses)
+    cluster
+        .close_after(async {
+            let (log, name) = cluster.log();
+            let host = format!("the log's host `{name}`");
+            let declarations = log.fold(Declaration::newest);
+            let declarations = answer(&host, declarations).await??;
+            let deploys = answer(&host, log.fold(Deploys::insert)).await??;
+            let statuses = answer(&host, log.fold(Statuses::insert)).await??;
+            let declaration = declarations.borrow();
+            let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
+            let rows = declaration.iter().flat_map(|newest| {
+                let builds = &newest.payload.builds;
+                newest.payload.topology.hosts().iter().map(|(name, &host)| {
+                    let system = builds.get(name).map(protocol::Build::system);
+                    let deploy = deploys.get(newest, host);
+                    row(name, host, system, newest.offset, deploy, &statuses)
+                })
+            });
+            std::io::stdout().lock().write_all(table(rows).as_bytes())?;
+            Ok(())
         })
-    });
-    std::io::stdout().lock().write_all(table(rows).as_bytes())?;
-    Ok(())
+        .await
 }
 
 /// Returns the rows as a table: a header, then one line per row, its columns aligned.
