@@ -49,7 +49,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = build::Cluster::new(&mut daemon, declaration)
+    let cluster = build::Cluster::new(&mut daemon, &declaration)
         .await
         .context("adding the infra directory to the nix store")?;
     match darwin_host {
@@ -61,7 +61,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
 /// Builds the image `cluster` gives the NixOS host `host`, and writes it with the host's
 /// credential to `path`.
 async fn image(
-    cluster: &build::Cluster,
+    cluster: &build::Cluster<'_>,
     root: &Seed<Root>,
     host: &Name,
     daemon: &mut Daemon,
@@ -100,7 +100,7 @@ async fn image(
 /// collector root, and prints the command that activates it on the Mac: what nix-darwin's
 /// `darwin-rebuild switch` runs once it has built a system.
 async fn darwin(
-    cluster: &build::Cluster,
+    cluster: &build::Cluster<'_>,
     host: &lock::darwin::Host,
     daemon: &mut Daemon,
     path: &Path,

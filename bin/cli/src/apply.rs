@@ -80,18 +80,18 @@ pub(crate) async fn run(
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = Cluster::new(declaration.clone(), &root).await?;
+    let cluster = Cluster::new(declaration, &root).await?;
+    let declaration = &cluster.declaration;
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
     let store = Store::memory();
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
-    for host in composition.declaration().hosts() {
+    for host in declaration.hosts() {
         let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
         let derivation = composition.system(host).await.with_context(evaluating)?;
-        let builder = composition
-            .declaration()
+        let builder = declaration
             .builder(host)
             .map(|builder| builder.name().clone());
         let (build, tag) = add(&store, derivation, builder, &mut daemon)
@@ -104,7 +104,7 @@ pub(crate) async fn run(
     let nodename = uname.nodename().to_string_lossy();
     let running = fs_err::read_link(CURRENT_SYSTEM).ok();
     let (mut darwin, mut elsewhere) = (Vec::new(), Vec::new());
-    for host in composition.declaration().darwin_hosts() {
+    for host in declaration.darwin_hosts() {
         let name = host.name();
         let derivation = composition
             .darwin_system(host)
@@ -173,7 +173,7 @@ pub(crate) async fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let (declarations, statuses) = declarations.context("nothing was appended")?;
-    let hosts = cluster.declaration.topology().hosts();
+    let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
         .filter(|(host, change, system)| match change {
@@ -205,7 +205,7 @@ pub(crate) async fn run(
     let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
     let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
     let record = Declaration {
-        topology: cluster.declaration.topology().clone(),
+        topology: declaration.topology().clone(),
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);

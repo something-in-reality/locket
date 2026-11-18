@@ -10,9 +10,9 @@
 //! to the configuration and the tree, and the host's module writes the configuration's
 //! `process` table into the closure for the host's process. [`Cluster::system`] evaluates a
 //! host's system, whose toplevel's store path identifies it before it is built, and
-//! [`Cluster::darwin_system`] a darwin host's, a [`darwin::System`]; [`Cluster::image`] evaluates a host's disk image,
-//! [`Cluster::base_image`] the image of the system that composes no host, and
-//! [`Cluster::boot_image`] the one a new machine for a host boots. Building an image reads where
+//! [`Cluster::darwin_system`] a darwin host's, a [`darwin::System`]; [`Cluster::image`] evaluates
+//! a host's disk image, [`Cluster::base_image`] the image of the system that composes no host,
+//! and [`Cluster::boot_image`] the one a new machine for a host boots. Building an image reads where
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
 //!
 //! `belmont apply` and `belmont build` evaluate through one [`Cluster`], so a system's derivation
@@ -27,7 +27,7 @@
 //! use identity::{Name, Root, Seed};
 //!
 //! # async fn first(
-//! #     cluster: &Cluster,
+//! #     cluster: &Cluster<'_>,
 //! #     root: &Seed<Root>,
 //! #     name: &Name,
 //! #     daemon: &mut nix::Daemon,

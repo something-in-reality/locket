@@ -1,4 +1,4 @@
-//! [`Cluster`]: an opened declaration with its infra directory in the store, ready to evaluate
+//! [`Cluster`]: an opened declaration's infra directory in the store, ready to evaluate
 //! each host's system and image with the belmont the declaration pins.
 
 use std::fmt::Display;
@@ -23,8 +23,8 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 /// The attribute of a composed system its disk image is.
 const IMAGE: &str = "config.system.build.image";
 
-/// A cluster ready to evaluate: its [`Declaration`], and the infra directory it was read from as
-/// a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's belmont pin
+/// A cluster ready to evaluate: the [`Declaration`] it borrows, and the infra directory it was read
+/// from as a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's belmont pin
 /// locks.
 ///
 /// Every output evaluates one constant expression: belmont's `lib.compose` over a host's
@@ -42,8 +42,8 @@ const IMAGE: &str = "config.system.build.image";
 ///
 /// # async fn evaluate(declaration: lock::Declaration) -> build::Result<()> {
 /// let mut daemon = Daemon::connect().await?;
-/// let cluster = Cluster::new(&mut daemon, declaration).await?;
-/// for host in cluster.declaration().hosts() {
+/// let cluster = Cluster::new(&mut daemon, &declaration).await?;
+/// for host in declaration.hosts() {
 ///     let derivation = cluster.system(host).await?;
 ///     println!("{} {}", host.name(), derivation.drv_path());
 /// }
@@ -51,26 +51,26 @@ const IMAGE: &str = "config.system.build.image";
 /// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cluster {
-    declaration: Declaration,
+pub struct Cluster<'a> {
+    declaration: &'a Declaration,
     infra: Tree,
 }
 
-impl Cluster {
+impl<'a> Cluster<'a> {
     /// Adds the infra directory `declaration` was read with to the store through `daemon`.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the daemon refuses the directory.
-    pub async fn new(daemon: &mut Daemon, declaration: Declaration) -> Result<Cluster> {
+    pub async fn new(daemon: &mut Daemon, declaration: &'a Declaration) -> Result<Self> {
         let infra = Tree::add(daemon, declaration.directory()).await?;
         Ok(Cluster { declaration, infra })
     }
 
     /// Returns the cluster's declaration.
     #[must_use]
-    pub fn declaration(&self) -> &Declaration {
-        &self.declaration
+    pub fn declaration(&self) -> &'a Declaration {
+        self.declaration
     }
 
     /// Evaluates `host`'s system, whose toplevel's store path identifies it before it is built.
@@ -79,7 +79,7 @@ impl Cluster {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn system(&self, host: &Host) -> Result<Derivation<System>> {
-        self.compose(&Configuration::host(&self.declaration, host), TOPLEVEL)
+        self.compose(&Configuration::host(self.declaration, host), TOPLEVEL)
             .await
     }
 
@@ -94,7 +94,7 @@ impl Cluster {
         host: &lock::darwin::Host,
     ) -> Result<Derivation<darwin::System>> {
         self.compose(
-            &darwin::Configuration::new(&self.declaration, host),
+            &darwin::Configuration::new(self.declaration, host),
             TOPLEVEL,
         )
         .await
@@ -106,7 +106,7 @@ impl Cluster {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn image(&self, host: &Host) -> Result<Derivation<Image>> {
-        self.compose(&Configuration::host(&self.declaration, host), IMAGE)
+        self.compose(&Configuration::host(self.declaration, host), IMAGE)
             .await
     }
 
@@ -117,7 +117,7 @@ impl Cluster {
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn base_image(&self, platform: Platform) -> Result<Derivation<Image>> {
-        self.compose(&Configuration::base(&self.declaration, platform), IMAGE)
+        self.compose(&Configuration::base(self.declaration, platform), IMAGE)
             .await
     }
 
@@ -143,7 +143,7 @@ impl Cluster {
     /// could build or serve its first closure.
     #[must_use]
     pub fn boots_own_image(&self, host: &Host) -> bool {
-        boots_own_image(&self.declaration, host)
+        boots_own_image(self.declaration, host)
     }
 
     /// Evaluates `attribute` of the system `configuration` composes.
