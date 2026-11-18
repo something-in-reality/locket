@@ -66,10 +66,13 @@ async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool)
     Ok(())
 }
 
-/// The events that reach the journal under the process's unit, unless `RUST_LOG` names others:
-/// those at `info` and above, and of QUIC's state machine its errors alone. It warns of each
-/// path it gives up on, which every client that leaves without closing its connection causes.
-const EVENTS: &str = "info,noq_proto=error";
+/// The events that reach the journal under the process's unit, and from it the `diagnostic`
+/// topic, unless `RUST_LOG` names others: those at `info` and above, and of QUIC's state machine
+/// and iroh's router their errors alone. The first warns of each path it gives up on, which
+/// every client that leaves without closing its connection causes, and the second of each
+/// connection no protocol took, which any endpoint that reaches the host's port causes. A
+/// protocol's handler logs what its own connection did wrong.
+const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error";
 
 /// The command line.
 #[derive(Debug, Parser)]

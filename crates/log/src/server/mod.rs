@@ -261,7 +261,8 @@ fn refusal(topic: &str) -> Option<String> {
 impl ProtocolHandler for Server {
     /// Answers each request on `connection`, each on a task of its own, as the endpoint at its
     /// other end, until the connection ends. A connection its peer left without closing, as
-    /// when the peer's process is killed or its machine sleeps, ends as a closed one does.
+    /// when the peer's process is killed or its machine sleeps, ends as a closed one does; a
+    /// request that fails to read on an open connection is logged and ends it.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
         debug!(%author, "accepted a connection");
@@ -273,7 +274,10 @@ impl ProtocolHandler for Server {
                     debug!(%author, %error, "the connection ended");
                     return Ok(());
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    warn!(%author, %error, "reading a request");
+                    return Err(error.into());
+                }
             }
         }
     }
