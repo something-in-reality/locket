@@ -175,7 +175,6 @@ fn confirmed_switch_commits_the_new_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service",
             "new boot 0 "
         ]
@@ -202,7 +201,6 @@ fn failed_switch_returns_to_the_running_system() {
         [
             "new test 0 trial",
             "old test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service"
         ]
     );
@@ -228,10 +226,8 @@ fn unconfirmed_switch_returns_to_the_running_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service",
             "old test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service"
         ]
     );
@@ -257,11 +253,9 @@ fn two_failed_switches_return_to_the_first_system() {
         [
             "one test 0 trial",
             "old test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service",
             "two test 0 trial",
             "old test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service"
         ]
     );
@@ -288,11 +282,9 @@ fn failed_commit_returns_to_the_running_system() {
         host.calls(),
         [
             "new test 0 trial",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service",
             "new boot 0 ",
             "old test 0 ",
-            "systemctl reset-failed belmont.service",
             "systemctl reload-or-restart belmont.service"
         ]
     );

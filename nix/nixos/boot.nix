@@ -7,7 +7,8 @@
 
   # Automatic Boot Assessment: each new entry carries a boot counter, and an entry whose boots
   # never reach boot-complete.target is skipped for the generation before. A failed boot ends in
-  # a reboot: belmont.service's start limit, or the kernel's panic timeout.
+  # a reboot: the failure of belmont.nix's check before boot-complete.target, or the kernel's
+  # panic timeout.
   boot.loader.systemd-boot.bootCounting.enable = true;
 
   # The 1 GiB ESP holds the newest four generations, and nix's garbage collector runs daily over
@@ -21,11 +22,14 @@
   };
 
   # The kernel's consoles: the first serial port and the virtio console, the last one present being
-  # /dev/console; and the reboot 10 s after a panic.
+  # /dev/console; the reboot 10 s after a panic; and a panic when the initrd reaches
+  # emergency.target, which NixOS's initrd raises for this parameter, so a boot that fails in the
+  # initrd ends in a reboot too.
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=hvc0"
     "panic=10"
+    "boot.panic_on_fail"
   ];
 
   # The initrd's drivers for virtio disks, virtio SCSI disks and the virtio console.

@@ -181,9 +181,11 @@ users        = ["dyl"]
   process running. Nothing in a closure names the rest of the cluster: the
   topology reaches a host through the log, so adding a host rebuilds no other.
 - Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on
-  the ESP, and `belmont.service` is required by `boot-complete.target`. A host whose belmont
-  process cannot start after boot reboots itself, and systemd-boot returns to the generation
-  before; a kernel that panics reboots after 10 s. The process of the generation booted in its
+  the ESP, and `boot-complete.target`, which systemd starts on a boot it counts, requires a check
+  that `belmont.service` serves, as systemd's own `systemd-boot-check-no-failures.service` is a
+  check before that target. A boot whose belmont process fails to serve fails the check, whose
+  `FailureAction=` reboots the host, and systemd-boot returns to the generation before; a
+  kernel that panics reboots after 10 s, and an initrd that fails panics it. The process of the generation booted in its
   place appends a failed `Status` for the system the profile names. A host that cannot reach the
   log stays up and retries. `nix.gc` collects old generations, so the ESP and `/nix` stay
   bounded.
@@ -367,8 +369,8 @@ pub struct Record<T> {
   doubling backoff and records nothing. An installation or a build ends once the newest
   `Declaration` names its derivation for no host.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
-  restarts it; the fifth start within five minutes reboots the host. A switch resets that count
-  for the starts its trial caused. The unit's open-file limit is systemd's hard limit, which a
+  restarts it, without a limit and without a reboot: the check runs once a boot, so the reboot
+  is for a boot that fails. The unit's open-file limit is systemd's hard limit, which a
   blob store installing a closure of thousands of paths needs.
 
 ## Exec

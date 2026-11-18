@@ -187,14 +187,8 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 }
 
 /// Reloads the host process, which observes the host again, or starts it when it is stopped, and
-/// waits for it to serve. The unit's start limit counts boots that fail, so this first resets the
-/// starts a trial counted.
+/// waits for it to serve.
 async fn reload() -> Result<()> {
-    run(
-        Command::new("systemctl").args(["reset-failed", UNIT]),
-        RESTART,
-    )
-    .await?;
     run(
         Command::new("systemctl").args(["reload-or-restart", UNIT]),
         RESTART,
