@@ -91,7 +91,8 @@ impl Converge {
     }
 
     /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
-    /// which a reload of the unit sends after a switch activates a system.
+    /// which a reload of the unit sends after a switch activates a system. A hangup ends the
+    /// reconcile under way, so a trial is confirmed while an installation is still running.
     ///
     /// # Errors
     ///
@@ -105,20 +106,27 @@ impl Converge {
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let reconciled = self.reconcile(&declarations, &deploys, &mut statuses).await;
-            let mut hungup = false;
-            let changed = async {
-                tokio::select! {
-                    changed = declarations.changed() => changed.context("a fold ended"),
-                    changed = deploys.changed() => changed.context("a fold ended"),
-                    changed = statuses.changed() => changed.context("a fold ended"),
-                    _ = hangups.recv() => {
-                        hungup = true;
-                        Ok(())
-                    }
+            let reconciled = tokio::select! {
+                reconciled = self.reconcile(&declarations, &deploys, &mut statuses) => {
+                    Some(reconciled)
                 }
+                _ = hangups.recv() => None,
             };
-            backoff.next("converge", reconciled, changed).await?;
+            let mut hungup = reconciled.is_none();
+            if let Some(reconciled) = reconciled {
+                let changed = async {
+                    tokio::select! {
+                        changed = declarations.changed() => changed.context("a fold ended"),
+                        changed = deploys.changed() => changed.context("a fold ended"),
+                        changed = statuses.changed() => changed.context("a fold ended"),
+                        _ = hangups.recv() => {
+                            hungup = true;
+                            Ok(())
+                        }
+                    }
+                };
+                backoff.next("converge", reconciled, changed).await?;
+            }
             if hungup {
                 let (running, failures, trial) = observe(&self.state)?;
                 info!(%running, "observed the host again");
@@ -130,7 +138,8 @@ impl Converge {
     }
 
     /// Once the newest `Declaration` names this host, reports, then installs the system
-    /// `Deploys::switch` names, if any, and starts the switch to it.
+    /// `Deploys::switch` names, if any, and starts the switch to it. The installation ends once
+    /// the newest `Declaration` names another system for this host.
     async fn reconcile(
         &mut self,
         declarations: &Declarations,
@@ -154,9 +163,23 @@ impl Converge {
         };
         let providers = install::providers(Some(&declaration), None);
         let mut daemon = Daemon::connect().await?;
-        self.installer
-            .install(system.store_path(), closure, providers, &mut daemon)
-            .await?;
+        let install = self
+            .installer
+            .install(system.store_path(), closure, providers, &mut daemon);
+        let mut newest = declarations.clone();
+        let undeclared = newest.wait_for(|newest| {
+            let build = newest
+                .as_ref()
+                .and_then(|newest| newest.payload.build(self.host));
+            build.is_none_or(|(build, _)| build.system() != system)
+        });
+        tokio::select! {
+            installed = install => installed?,
+            _ = undeclared => {
+                info!(%system, "the newest declaration names another system; leaving the installation");
+                return Ok(());
+            }
+        }
         start(&system).await
     }
 

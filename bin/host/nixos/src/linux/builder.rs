@@ -114,7 +114,9 @@ impl Builder {
     }
 
     /// Waits for the deploy fold to hold this builder's last `Deploy`, then builds each host
-    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`.
+    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`. An
+    /// installation or a build ends, and the reconcile with it, once the newest `Declaration`
+    /// names its derivation for no host.
     ///
     /// # Errors
     ///
@@ -156,10 +158,23 @@ impl Builder {
             (declaration.offset, unbuilt, providers)
         };
         for (host, build) in unbuilt {
-            let result = match self
-                .build(host, &build, installer, &providers, daemon)
-                .await?
-            {
+            let built = self.build(host, &build, installer, &providers, daemon);
+            let mut newest = declarations.clone();
+            let undeclared = newest.wait_for(|newest| {
+                let builds = newest.as_ref().map(|newest| &newest.payload.builds);
+                !builds.is_some_and(|builds| {
+                    let mut declared = builds.values().map(|declared| &declared.derivation);
+                    declared.any(|declared| *declared == build.derivation)
+                })
+            });
+            let built = tokio::select! {
+                built = built => built?,
+                _ = undeclared => {
+                    info!(%host, "the newest declaration names another derivation; leaving the build");
+                    return Ok(());
+                }
+            };
+            let result = match built {
                 Ok(system) => match self.store.add(system.store_path(), daemon).await {
                     Ok(tag) => {
                         let closure = Closure::from(tag.hash());
@@ -384,6 +399,81 @@ mod tests {
             .expect("an endpoint");
         lookup.add_endpoint_info(endpoint.addr());
         endpoint
+    }
+
+    // A build that outlasts the test is under way when a newer `Declaration` arrives that names
+    // its derivation for no host: the reconcile ends, and appends no `Deploy`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs this machine's nix daemon to build"]
+    async fn reconcile_leaves_a_build_the_newest_declaration_no_longer_names() {
+        let mut builder_store = TestStore::new().await;
+        let (builder, slow) = (id(1), id(2));
+        let sleeps = builder_store
+            .derivation("belmont-builder-sleeps", "while :; do :; done")
+            .await;
+        let topology = Topology::new(
+            [("builder", builder), ("slow", slow)]
+                .into_iter()
+                .map(|(text, id)| (name(text), id))
+                .collect(),
+            Roles {
+                log: name("builder"),
+                object: BTreeSet::new(),
+                builder: vec![name("builder")],
+            },
+        )
+        .expect("a topology");
+        let build = Build {
+            derivation: sleeps,
+            closure: Closure::from(iroh_blobs::Hash::new(b"sleeps")),
+            builder: Some(name("builder")),
+        };
+        let declaration = |offset: u64, builds: BTreeMap<Name, Build>| Record {
+            offset: Offset::from(offset),
+            time: "2026-11-01T09:00:00Z".parse().expect("a time"),
+            author: key(9).public(),
+            payload: Declaration {
+                topology: topology.clone(),
+                builds,
+            },
+        };
+        let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
+        let (declared, declarations) = watch::channel(Some(first));
+
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let log = server.client(builder.into());
+        let lookup = MemoryLookup::new();
+        let store = Store::memory();
+        let installer = Installer::new(endpoint(1, &lookup).await, Some(store.clone()));
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let deploys = log.fold(Deploys::insert).await.expect("the fold");
+
+        let superseding = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            declared.send_replace(Some(declaration(1, BTreeMap::new())));
+        };
+        let reconcile = task.reconcile(
+            &installer,
+            &declarations,
+            &deploys,
+            &mut builder_store.daemon,
+        );
+        let (reconciled, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(30), reconcile),
+            superseding
+        );
+        reconciled
+            .expect("the reconcile ends once its build is superseded")
+            .expect("the reconcile");
+        let records = log
+            .fold(Vec::<Record<Deploy>>::push)
+            .await
+            .expect("the deploys");
+        assert!(records.borrow().is_empty(), "{:?}", records.borrow());
     }
 
     // A `belmont` process evaluates four hosts' systems into its own store and serves two

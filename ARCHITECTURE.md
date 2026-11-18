@@ -339,7 +339,8 @@ pub struct Record<T> {
   newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
   for that host and declaration exists, and the log holds no failed `Status` for the target
   newer than that `Deploy`, it installs the closure and starts the switch as a transient
-  systemd unit.
+  systemd unit. An installation ends once the newest `Declaration` names another system for the
+  host, and a switch's reload ends the reconcile under way.
 - A switch tries, then commits. The unit activates the target without recording it, as
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
   confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
@@ -363,7 +364,8 @@ pub struct Record<T> {
   precedes its `Deploy`. A derivation's closure that fails to install from the providers that
   were reached, and a built system the blob store fails to take, append a failed `Deploy` too.
   A reconcile that fails for another reason, as when no provider is reached, retries on a
-  doubling backoff and records nothing.
+  doubling backoff and records nothing. An installation or a build ends once the newest
+  `Declaration` names its derivation for no host.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
   restarts it; the fifth start within five minutes reboots the host. A switch resets that count
   for the starts its trial caused. The unit's open-file limit is systemd's hard limit, which a
