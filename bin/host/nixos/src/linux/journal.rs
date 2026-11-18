@@ -3,8 +3,10 @@
 //! It follows the journal with `journalctl --output=json --follow` after the cursor it saved, as
 //! Vector's journald source does, appends a `Diagnostic` for each entry, and saves the entry's
 //! cursor once the append returns, so a restarted process resumes after the last entry the log
-//! holds. Forwarding logs nothing per entry, and neither does the log's service per append, so the
-//! topic holds what belmont logs and nothing it causes itself.
+//! holds. An append the log refuses, as it refuses every host the newest `Declaration` does not
+//! name, waits for the next `Declaration` and is sent again, so the journal waits in its place.
+//! Forwarding logs nothing per entry, and neither does the log's service per append, so the topic
+//! holds what belmont logs and nothing it causes itself.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -21,6 +23,8 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
+
+use super::Declarations;
 
 /// The journal matches of belmont's units: the host process and the transient unit a switch runs
 /// as.
@@ -55,13 +59,14 @@ impl Journal {
         (journal, receiver)
     }
 
-    /// Follows the journal from the saved cursor, or from its first entry, and appends each entry.
+    /// Follows the journal from the saved cursor, or from its first entry, and appends each entry,
+    /// sending an append the log refuses again on each change of `declarations`.
     ///
     /// # Errors
     ///
     /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
-    /// refused, and the cursor failing to save.
-    pub(crate) async fn run(mut self) -> Result<Infallible> {
+    /// failing otherwise, the declaration fold ending, and the cursor failing to save.
+    pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
         let mut command = Command::new("journalctl");
         command
             .args(["--output=json", "--all", "--follow", "--lines=all"])
@@ -83,7 +88,15 @@ impl Journal {
             let entry: Entry = serde_json::from_str(&line)
                 .with_context(|| format!("reading a journal entry from {line}"))?;
             let (cursor, diagnostic) = entry.diagnostic()?;
-            self.writer.append(&diagnostic).await?;
+            while let Err(error) = self.writer.append(&diagnostic).await {
+                match error {
+                    log::Error::Refused { .. } => declarations
+                        .changed()
+                        .await
+                        .context("the declaration fold ended")?,
+                    error => return Err(error.into()),
+                }
+            }
             self.save(&cursor)?;
             self.forwarded.send_replace(diagnostic.time);
         }
@@ -168,6 +181,8 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use identity::{EndpointId, SecretKey};
@@ -223,7 +238,8 @@ mod tests {
     async fn forward(log: &Log, identifier: &str, cursor: &Path, count: usize) -> Vec<String> {
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
         let (journal, _) = Journal::new(matches, cursor.to_owned(), log);
-        let forwarding = tokio::spawn(journal.run());
+        let (_declared, declarations) = watch::channel(None);
+        let forwarding = tokio::spawn(journal.run(declarations));
         let mut folded = log
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
@@ -262,5 +278,44 @@ mod tests {
         write(&identifier, &["four", "five"]).await;
         let second = forward(&log, &identifier, &cursor, 5).await;
         assert_eq!(second, ["one", "two", "three", "four", "five"]);
+    }
+
+    // An entry the log refuses, as it refuses a host no `Declaration` names, waits, and is
+    // appended once a new `Declaration` arrives and the log takes it.
+    #[tokio::test]
+    #[ignore = "writes to the journal with systemd-cat and follows it with journalctl"]
+    async fn refused_entry_waits_for_the_next_declaration() {
+        let state = tempfile::tempdir().expect("a directory");
+        let authorized = Arc::new(AtomicBool::new(false));
+        let writes = {
+            let authorized = Arc::clone(&authorized);
+            move |_: &EndpointId, _: &str| authorized.load(Ordering::SeqCst)
+        };
+        let server = Server::open(state.path().join("log"), writes).expect("a log");
+        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let identifier = format!("belmont-test-{}", Timestamp::now().as_nanosecond());
+        write(&identifier, &["refused"]).await;
+
+        let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
+        let (journal, _) = Journal::new(matches, state.path().join("cursor"), &log);
+        let (declared, declarations) = watch::channel(None);
+        let forwarding = tokio::spawn(journal.run(declarations));
+        let mut folded = log
+            .fold(Vec::<Record<Diagnostic>>::push)
+            .await
+            .expect("the fold");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(folded.borrow().is_empty());
+        assert!(!forwarding.is_finished(), "the forwarder waits");
+
+        authorized.store(true, Ordering::SeqCst);
+        declared.send_replace(None);
+        let held = folded.wait_for(|records| !records.is_empty());
+        tokio::time::timeout(Duration::from_secs(30), held)
+            .await
+            .expect("the diagnostic within 30 s")
+            .expect("the fold");
+        assert_eq!(folded.borrow()[0].payload.message, "refused");
+        forwarding.abort();
     }
 }

@@ -180,7 +180,7 @@ async fn serve(config: &Path) -> Result<()> {
     let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
     let (journal, forwarded) =
         journal::Journal::new(journal::UNITS, state.join("journal-cursor"), &log);
-    tasks.spawn(journal.run());
+    tasks.spawn(journal.run(declarations.clone()));
     if let Some(server) = server {
         tasks.spawn(async move {
             server.closed().await;
