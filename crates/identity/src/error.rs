@@ -1,6 +1,7 @@
-//! The crate's error, one variant per failure: a malformed name, user name, id or root seed file, sealed bytes
-//! that fail authentication, a signature that fails to verify, persisted bytes of an unknown version or that fail to decode, a
-//! missing systemd credentials directory, and a failed read or write.
+//! The crate's error, one variant per failure: a malformed name, user name, id or root seed file,
+//! sealed bytes that fail authentication, a signature that fails to verify, persisted bytes of an
+//! unknown version or that fail to decode, a missing systemd credentials directory, and a failed
+//! read or write.
 
 use std::path::PathBuf;
 

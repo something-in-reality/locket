@@ -1,21 +1,21 @@
 # services.belmont: the host's one belmont process, on every system.
 #
-# Its options are read-only: `secrets` and `sessions`, the paths the module shares with the
-# process, which it passes on the command line; and those compose alone sets, `enable` and
-# `process`, the table of the host's configuration that build renders for the process. The process's `--config` is that table
-# as TOML: the users exec runs as, the managed files whose rekeyed secrets it opens, and the roles;
-# a change to anything else of the host leaves the unit unchanged, and a switch reloads the
-# process, which sends it SIGHUP. The process binds the host's one endpoint under the key its credential's seed
-# derives, from /boot/belmont,
-# which systemd hands it as the credential `belmont`. It keeps its state in the unit's state
-# directory, /var/lib/belmont, and opens the host's secrets below `secrets`' directory, outside
-# the unit's lifetime. The unit is of `Type=notify`: the process notifies systemd once it serves.
-# boot-complete.target requires belmont-boot-check.service, the boot's check that the process
-# serves, as systemd-boot-check-no-failures.service is a check of its own: on a boot systemd
-# counts, a process that fails to serve fails the check, which reboots the host and leaves the
-# boot unblessed, and after an entry's three boots systemd-boot boots the generation before. The
-# check runs once a boot, so after it a process that fails is restarted, without a limit and
-# without a reboot. exec.nix holds the sessions of the users the process runs exec as.
+# Its options are read-only: `secrets` and `sessions`, the paths the module shares with the process,
+# which it passes on the command line; and those compose alone sets, `enable` and `process`, the
+# table of the host's configuration that build renders for the process. The process's `--config` is
+# that table as TOML: the users exec runs as, the managed files whose rekeyed secrets it opens, and
+# the roles; a change to anything else of the host leaves the unit unchanged, and a switch reloads
+# the process, which sends it SIGHUP. The process binds the host's one endpoint under the key its
+# credential's seed derives, from /boot/belmont, which systemd hands it as the credential `belmont`.
+# It keeps its state in the unit's state directory, /var/lib/belmont, and opens the host's secrets
+# below `secrets`' directory, outside the unit's lifetime. The unit is of `Type=notify`: the process
+# notifies systemd once it serves. boot-complete.target requires belmont-boot-check.service, the
+# boot's check that the process serves, as systemd-boot-check-no-failures.service is a check of its
+# own: on a boot systemd counts, a process that fails to serve fails the check, which reboots the
+# host and leaves the boot unblessed, and after an entry's three boots systemd-boot boots the
+# generation before. The check runs once a boot, so after it a process that fails is restarted,
+# without a limit and without a reboot. exec.nix holds the sessions of the users the process runs
+# exec as.
 {
   config,
   lib,

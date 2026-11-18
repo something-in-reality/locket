@@ -77,10 +77,10 @@ pub enum Error {
         /// The host `[roles] log` names.
         declared: Name,
     },
-    /// The root given derives another cluster id than `cluster.lock` records: the cluster was
-    /// locked under another root.
+    /// The root given derives another cluster id than `cluster.lock` records: the file was
+    /// written under another root.
     #[error(
-        "expected the root that derives cluster id {locked}, as cluster.lock records, found one that derives {derived}; pass the seed of the root the cluster was locked under, or delete cluster.lock to re-key the cluster under this root"
+        "expected the root that derives cluster id {locked}, as cluster.lock records, found one that derives {derived}; pass the seed of the root cluster.lock was written under, or delete cluster.lock to re-key the cluster under this root"
     )]
     Root {
         /// The cluster id `cluster.lock` records.
@@ -91,7 +91,7 @@ pub enum Error {
     /// A key or a seal failed in `identity`.
     #[error(transparent)]
     Identity(#[from] identity::Error),
-    /// The topology refused the hosts its roles name.
+    /// `protocol` refused the hosts the roles name, or a managed file's path.
     #[error(transparent)]
     Topology(#[from] protocol::Error),
     /// nix failed to resolve a pin.

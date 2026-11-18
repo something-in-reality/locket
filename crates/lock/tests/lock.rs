@@ -161,11 +161,6 @@ async fn update(
         .await
 }
 
-/// Locks the cluster in `dir` as [`update`] does, resolving only what `cluster.lock` lacks.
-async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
-    update(dir, &[], calls).await
-}
-
 /// Opens the cluster of the infra directory `dir` under the known-answer root, refusing to
 /// resolve a pin.
 async fn open(dir: &Path) -> lock::Result<Declaration> {
@@ -195,7 +190,7 @@ async fn committed_fixture_is_what_authoring_writes() {
             .expect("a secret");
     }
     let calls = RefCell::default();
-    relock(dir.path(), &calls).await.expect("the lock");
+    update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS, NIX_DARWIN, BELMONT]);
     assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
@@ -230,14 +225,14 @@ async fn committed_fixture_is_what_authoring_writes() {
 // A second lock of an unchanged cluster keeps every pin, writes the same bytes, and resolves to
 // the same declaration: every host's configuration, its rekeyed secrets included, is equal.
 #[tokio::test]
-async fn relock_keeps_pins_and_writes_nothing_new() {
+async fn locking_again_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
     let calls = RefCell::default();
-    let declaration = relock(dir.path(), &calls).await.expect("the lock");
+    let declaration = update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), Vec::<String>::new());
     assert_eq!(authored_files(dir.path()), before);
-    let again = relock(dir.path(), &RefCell::default())
+    let again = update(dir.path(), &[], &RefCell::default())
         .await
         .expect("the lock");
     assert_eq!(declaration, again);
@@ -340,7 +335,7 @@ async fn removed_pin_resolves_again_alone() {
     let before = authored_files(dir.path());
     rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, NIXPKGS));
     let calls = RefCell::default();
-    relock(dir.path(), &calls).await.expect("the lock");
+    update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS]);
     assert_eq!(authored_files(dir.path()), before);
 }
@@ -617,7 +612,7 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let content = |host: &lock::Host, destination: &str| {
         host.files()
             .iter()
-            .find(|file| file.destination == destination)
+            .find(|file| file.destination.as_str() == destination)
             .map(|file| file.content.clone())
             .expect("a managed file")
     };
@@ -809,14 +804,14 @@ async fn topology_is_the_known_answer() {
 async fn ignored_secret_is_never_rekeyed() {
     let dir = fixture_copy();
     fs::write(dir.path().join(".gitignore"), "credentials.secret\n").expect("an ignore file");
-    let declaration = relock(dir.path(), &RefCell::default())
+    let declaration = update(dir.path(), &[], &RefCell::default())
         .await
         .expect("the lock");
     for host in declaration.hosts() {
         assert!(
             host.files()
                 .iter()
-                .all(|file| !file.destination.ends_with("credentials")),
+                .all(|file| !file.destination.as_str().ends_with("credentials")),
             "{}",
             host.name()
         );

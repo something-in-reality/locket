@@ -6,11 +6,11 @@
 //!
 //! Everything runs under the root seed. [`Secret::write`] seals a plaintext under the root at its
 //! source. [`Manifest::lock`] resolves each pin `cluster.lock` lacks or the caller names, derives
-//! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
-//! [`Host`] resolved, with the modules and packages its imports name, the
-//! [`protocol::process::File`]s they manage, each secret rekeyed under the host's seed, and its
-//! users; and every [`darwin::Host`], which holds the same of its imports and no id. The
-//! declaration's topology holds each NixOS host's roles. [`directory`] reads the infra directory as the store holds it.
+//! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every [`Host`]
+//! resolved, with the modules and packages its imports name, the [`protocol::process::File`]s they
+//! manage, each secret rekeyed under the host's seed, and its users; and every [`darwin::Host`],
+//! which holds the same of its imports and no id. The declaration's topology holds each NixOS
+//! host's roles. [`directory`] reads the infra directory as the store holds it.
 //!
 //! # Examples
 //!

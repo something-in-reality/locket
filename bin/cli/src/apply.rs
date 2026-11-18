@@ -189,7 +189,7 @@ pub(crate) async fn run(
         .map(|(host, _, system)| (host.clone(), hosts[host], system.clone()))
         .collect();
 
-    let heard: BTreeSet<EndpointId> = waiting
+    let authors: BTreeSet<EndpointId> = waiting
         .iter()
         .flat_map(|(host, id, _)| {
             let builder = builds[host]
@@ -247,14 +247,12 @@ pub(crate) async fn run(
     );
 
     let deploys = answer(&log_host, log.fold(Deploys::insert)).await??;
-    let diagnostics = log.fold(
-        move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
-            if record.offset > appended && heard.contains(&record.author) {
-                diagnostics.entry(record.author).or_default().push(record);
-            }
-        },
-    );
-    let diagnostics = answer(&log_host, diagnostics).await??;
+    let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
+        if authors.contains(&record.author) {
+            diagnostics.entry(record.author).or_default().push(record);
+        }
+    };
+    let diagnostics = answer(&log_host, log.after(appended).fold(insert)).await??;
     let mut report = Report::new(appended, waiting.into_iter());
     let folds = Folds {
         declarations,
@@ -368,14 +366,14 @@ struct Report {
     hosts: BTreeMap<Name, (Id<Host>, System, Progress)>,
 }
 
-/// How an `apply` ended: every host it waited for runs its system, some are still pending, or a
-/// build or a switch failed.
+/// How an `apply` ended: every host it waited for runs its system, some are still on their way,
+/// a build or a switch failed, or an interrupt came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     /// Every host runs its system.
     Converged,
     /// Some host neither runs its system nor failed, and none failed.
-    Pending,
+    Converging,
     /// A build or a switch failed.
     Failed,
     /// An interrupt ended the report.
@@ -386,7 +384,7 @@ impl From<Outcome> for ExitCode {
     /// Returns success unless a build or a switch failed or an interrupt came.
     fn from(outcome: Outcome) -> Self {
         match outcome {
-            Outcome::Converged | Outcome::Pending => ExitCode::SUCCESS,
+            Outcome::Converged | Outcome::Converging => ExitCode::SUCCESS,
             Outcome::Failed => ExitCode::FAILURE,
             Outcome::Interrupted => ExitCode::from(INTERRUPTED),
         }
@@ -465,7 +463,7 @@ impl Report {
         } else if progress().all(|progress| *progress == Progress::Running) {
             Outcome::Converged
         } else {
-            Outcome::Pending
+            Outcome::Converging
         }
     }
 }
@@ -511,7 +509,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
-    let mut heard = 0;
+    let mut count = 0;
     loop {
         let changed = report.update(
             declarations.borrow_and_update().as_ref(),
@@ -528,7 +526,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
         }
         drop(stdout);
         let outcome = report.outcome();
-        if outcome != Outcome::Pending {
+        if outcome != Outcome::Converging {
             match outcome {
                 Outcome::Converged => eprintln!("every host that changes runs its system"),
                 _ => eprintln!(
@@ -558,8 +556,8 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
             changed = diagnostics.changed() => {
                 changed.map_err(|_| ended())?;
                 let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
-                if held > heard {
-                    heard = held;
+                if held > count {
+                    count = held;
                     deadline = Instant::now() + QUIET;
                 }
             }
@@ -574,7 +572,7 @@ async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<
                     QUIET.as_secs(),
                     report.declaration
                 );
-                return Ok(Outcome::Pending);
+                return Ok(Outcome::Converging);
             }
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
@@ -1092,7 +1090,7 @@ mod tests {
             vec![deploy(11, A, 10, Ok(2)), deploy(12, B, 10, Ok(2))],
             vec![status(13, A, 2, Ok(()))],
         );
-        assert_eq!(recorded.report.outcome(), Outcome::Pending);
+        assert_eq!(recorded.report.outcome(), Outcome::Converging);
         let pending = recorded.report.pending();
         assert_eq!(
             pending
@@ -1104,7 +1102,7 @@ mod tests {
                 system("b", 2)
             )]
         );
-        assert_eq!(ExitCode::from(Outcome::Pending), ExitCode::SUCCESS);
+        assert_eq!(ExitCode::from(Outcome::Converging), ExitCode::SUCCESS);
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
         assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
@@ -1151,7 +1149,7 @@ mod tests {
         logging.abort();
         assert_eq!(
             outcome.expect("the bound ends it").expect("an outcome"),
-            Outcome::Pending
+            Outcome::Converging
         );
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }

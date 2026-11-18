@@ -1,20 +1,19 @@
 //! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
 //! unit, so it outlives the restart of the process the activation may cause.
 //!
-//! A switch tries, then commits. It records the trial in the state directory, as a failed
-//! `Status` of the system, and syncs every filesystem, so a reboot keeps the trial and the
-//! system's closure. It activates the system with
-//! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
-//! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
-//! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
-//! process, restarted or not, removes it once a new fold of the log resolves while it runs the
-//! system, which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
-//! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
-//! Failed, unconfirmed, or confirmed and then failing to commit, it activates the system that was
-//! running by its store path, records the failure in place of the trial, with the failure of
-//! that activation when it fails too, and reloads `belmont.service`, whose process appends the
-//! failure. A reboot during a trial boots the system profile, which still names the system that
-//! was running, and that process appends the failure as well.
+//! A switch tries, then commits. It records the trial in the state directory, as a failed `Status`
+//! of the system, and syncs every filesystem, so a reboot keeps the trial and the system's closure.
+//! It activates the system with `switch-to-configuration test`, which leaves the system profile and
+//! the boot entries alone and restarts `belmont.service` when the system changes its unit. It then
+//! reloads the unit, or starts it when it is stopped, and waits a bound for the trial's record to
+//! be removed: the host process, restarted or not, removes it once a new fold of the log resolves
+//! while it runs the system, which is the confirmation. Confirmed, it sets the system profile with
+//! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
+//! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
+//! activates the system that was running by its store path, records the failure in place of the
+//! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
+//! whose process appends the failure. A reboot during a trial boots the system profile, which still
+//! names the system that was running, and that process appends the failure as well.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

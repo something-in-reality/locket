@@ -28,7 +28,8 @@ const ROOT: &str = "root";
 /// (`src/basic/hostname-util.c`) and NixOS's `networking.hostName` accept every `Name`.
 ///
 /// A `Name` holds the text it parsed from, byte for byte, and the derivation uses those bytes as
-/// key material. Deserializing parses, so a serialized value that breaks the grammar fails to decode.
+/// key material. Deserializing parses, so a serialized value that breaks the grammar fails to
+/// decode.
 ///
 /// # Examples
 ///

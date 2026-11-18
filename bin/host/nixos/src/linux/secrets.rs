@@ -39,7 +39,7 @@ pub(crate) fn open(files: &[File], seed: &Seed<Host>, link: &Path) -> Result<()>
         let plaintext = secret
             .open(seed)
             .with_context(|| format!("opening the secret of {}", file.destination))?;
-        let path = directory.join(file.destination.trim_start_matches('/'));
+        let path = file.destination.below(directory);
         let parent = path.parent().unwrap_or(directory);
         fs_err::create_dir_all(parent)?;
         let uid = uzers::get_user_by_name(&file.owner)
