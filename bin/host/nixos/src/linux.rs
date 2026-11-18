@@ -51,9 +51,6 @@ const BOOTED_SYSTEM: &str = "/run/booted-system";
 /// The system profile, which names the boot loader's default.
 const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
-/// The longest a fold takes to hold a record this process appended.
-const FOLDED: Duration = Duration::from_mins(1);
-
 /// The longest the nix daemon takes to accept a connection or answer a query.
 const DAEMON: Duration = Duration::from_mins(1);
 
@@ -74,9 +71,9 @@ async fn daemon() -> Result<Daemon> {
 ///
 /// # Errors
 ///
-/// The fold outlasting [`FOLDED`], and the fold ending.
+/// The fold outlasting the log's bound, [`log::ANSWER`], and the fold ending.
 async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool) -> Result<()> {
-    tokio::time::timeout(FOLDED, fold.wait_for(holds))
+    tokio::time::timeout(log::ANSWER, fold.wait_for(holds))
         .await
         .context("a fold holding the record this process appended")?
         .context("a fold ended")?;

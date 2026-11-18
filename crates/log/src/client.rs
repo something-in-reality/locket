@@ -32,10 +32,12 @@ use crate::record::{Payload, Record};
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
 
-/// The longest the log goes without answering an append or a fold's history before either ends
-/// with [`Error::TimedOut`], and the longest a live fold's subscription stays lost before the fold
-/// logs it.
-const ANSWER: Duration = Duration::from_secs(30);
+/// The longest any wait for the log's answer lasts: an append and a fold's history end with
+/// [`Error::TimedOut`] once the log has answered nothing for it, a live fold whose subscription
+/// stays lost for it logs that, and `belmont` and a host's tasks bound their own waits on the log
+/// by it. It is the 30 s after which iroh gives up a path through a relay that carries no
+/// traffic: past it the transport itself counts the log's host lost.
+pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
 const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()

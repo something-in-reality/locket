@@ -16,6 +16,9 @@ use tracing::warn;
 use super::backoff::Backoff;
 use super::install;
 
+/// The longest the blob store takes to set its tags.
+const TAG: Duration = Duration::from_mins(1);
+
 /// The longest a fetch of one closure takes.
 const FETCH: Duration = Duration::from_hours(2);
 
@@ -71,7 +74,9 @@ impl Tags {
             }
             None => (BTreeSet::new(), Vec::new()),
         };
-        self.store.tag(&closures).await?;
+        tokio::time::timeout(TAG, self.store.tag(&closures))
+            .await
+            .with_context(|| format!("tagging the closures outlasted {TAG:?}"))??;
         let mut failed = None;
         for closure in closures {
             let fetch = self.store.fetch(closure, &self.endpoint, providers.clone());

@@ -351,11 +351,13 @@ pub struct Record<T> {
   history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
-- Every wait for the log has one bound, 30 s. An append the log answers nothing to within it
-  ends with an error, as does a fold that receives none of its topic's history, and the log may
-  hold an append that ends so. A fold that has resolved has no error: it holds what it read and
-  subscribes again without end, and logs once that the log is away and once that it answers
-  again.
+- Every wait for the log's answer has one bound, `log::ANSWER`, 30 s: the time after which iroh
+  gives up a relayed path that carries no traffic, so past it the transport itself counts the
+  log's host lost. An append the log answers nothing to within it ends with an error, as does a
+  fold that receives none of its topic's history, and the log may hold an append that ends so.
+  `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
+  hold the record it appended. A fold that has resolved holds what it read and subscribes again
+  for as long as it is held, and logs once that the log is away and once that it answers again.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so the function of a fold that
   decides is idempotent under redelivery. `belmont read` is the one fold that is not: it prints
@@ -511,19 +513,30 @@ pub struct Record<T> {
   loses its cursor forwards again every entry its journal retains, after the ones the log holds.
 - The trial is the record of a switch under way. It rests beside the log because the system on
   trial may be one that cannot reach the log, and the boot after it must still find it was tried.
-- Emptying the state directory of a host other than the log's and the object hosts therefore
-  loses nothing: its process fetches what the folds name, reports nothing the log holds, and
-  forwards its journal again. A log's host that loses its store serves a new log, which every
-  fold finds empty and folds again from the first record the next `apply` appends.
-- Every wait of the process has a bound, and each bound ends as a record, as a `warn` the
-  forwarder appends as a `Diagnostic` once the log takes it, or as the process's exit, which
-  systemd restarts. A host that cannot reach the log when its process starts serves admission and
-  exec to a signed `belmont` process, admits no other host, logs that the log does not answer, and
-  starts its tasks once it does. While the log is away a running host keeps its folds, each task's
-  append fails its reconcile after the log's bound, which the reconcile's backoff logs and tries
-  again, and the forwarder sends its burst again and logs nothing. The nix daemon's connection
-  and each query have a bound of a minute, an installation and a fetch two hours, a build six,
-  and a built system's addition to the blob store two.
+- A host that loses its state directory therefore loses, for the cluster, only what it alone
+  held. Its cursor and its out-links return with its work: the process forwards its journal again
+  and reports nothing the log holds, and the builder links each system it builds for the next
+  `Declaration`. A blob store's closures return from the cluster's other stores. A closure no
+  other store holds, as a built system no object host has fetched yet or anything on a cluster's
+  only object host, stays lost until the next `apply`: it publishes each derivation again, and
+  each builder builds for its `Declaration` and adds its systems again. A log's host that loses
+  its store serves a new log, which every fold finds empty and folds again from the first record
+  the next `apply` appends.
+- A wait of the process for something that can fail has a bound, and each bound ends as a
+  record, as a `warn` the forwarder appends as a `Diagnostic` once the log takes it, or as the
+  process's exit, which systemd restarts: the log's answer, 30 s; the nix daemon's connection and
+  each query, and the blob store's tagging, a minute; an installation and a fetch, two hours; a
+  build, six; a built system's addition to the blob store, two; and each step of a switch, its
+  own. While the log is away a running host keeps its folds, each task's append fails its
+  reconcile after the log's bound, which the reconcile's backoff logs and tries again, and the
+  forwarder sends its burst again and logs nothing.
+- Four waits have no bound, each for the one event that ends it. The process's first folds wait
+  for the log: until it answers the process serves admission and exec to a signed `belmont`
+  process, admits no other host, so an object host that restarts while the log is away serves no
+  closure, and starts no task. A resolved fold subscribes again until the log answers. The
+  forwarder waits for a cursor to save. Each of the three logs once that it waits. And after an
+  append the log refuses, the forwarder waits for the next `Declaration`, the record that names a
+  host a writer.
 
 ## Exec
 

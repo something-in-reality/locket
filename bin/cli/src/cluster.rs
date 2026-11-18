@@ -4,19 +4,15 @@
 use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::future::Future;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
 use iroh::endpoint::presets;
-use log::Log;
+use log::{ANSWER, Log};
 use protocol::admission::Client;
 
 use crate::settings::Settings;
-
-/// How long a host has to answer before `belmont` gives up on it.
-pub(crate) const ANSWER: Duration = Duration::from_secs(15);
 
 /// The cluster as `belmont` reaches it: its declaration, and this process's admission client,
 /// which holds its endpoint.
@@ -65,9 +61,27 @@ impl Cluster {
     }
 }
 
-/// Awaits `future` for [`ANSWER`], and refuses with `host` named when it takes longer.
+/// Awaits `future` for the log's bound, [`ANSWER`], which is `belmont`'s for every host, and
+/// refuses with `host` named when it takes longer.
 pub(crate) async fn answer<T>(host: impl Display, future: impl Future<Output = T>) -> Result<T> {
     tokio::time::timeout(ANSWER, future)
         .await
         .map_err(|_| anyhow!("{host} did not answer within {} s", ANSWER.as_secs()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `belmont` waits for a host as long as the log's client waits for the log, and no longer.
+    #[tokio::test(start_paused = true)]
+    async fn answer_waits_the_logs_bound() {
+        let started = tokio::time::Instant::now();
+        let refused = answer("the log's host `a`", std::future::pending::<()>()).await;
+        assert_eq!(started.elapsed(), ANSWER);
+        let refused = refused
+            .expect_err("a host that does not answer")
+            .to_string();
+        assert_eq!(refused, "the log's host `a` did not answer within 30 s");
+    }
 }

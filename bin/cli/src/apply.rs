@@ -44,7 +44,7 @@ use protocol::{
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::cluster::{ANSWER, Cluster, answer};
+use crate::cluster::{Cluster, answer};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -150,7 +150,7 @@ pub(crate) async fn run(
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
-            ANSWER.as_secs()
+            log::ANSWER.as_secs()
         ),
         (Ok(_), None) => String::from("against no declaration: the log holds none"),
         (Ok(_), Some(newest)) => format!(
