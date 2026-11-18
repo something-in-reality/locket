@@ -48,6 +48,10 @@ SETTINGS = ["reader"]
 # declares one.
 bad: list[tuple[int, int]] = []
 
+# The spans of the log's offsets over which `a`, the log's host, restarted: each checkpoint that
+# reboots it or stops its process.
+away: list[tuple[int, int]] = []
+
 # Each failed switch `b` appended, in order.
 tried: list[str] = []
 
@@ -619,8 +623,119 @@ def reboot() -> None:
     signal("follow", "KILL")
 
 
+def state(guest: str) -> list[str]:
+    """Returns what `guest`'s state directory holds."""
+    return remote(f"root@{guest}", "ls /var/lib/belmont").split()
+
+
+def links() -> list[str]:
+    """Returns the builder's out-links on `a`, each named for the host whose system it roots."""
+    return remote("root@a", "ls /var/lib/belmont/builder/systems").split()
+
+
+def entry(line: str) -> str:
+    """Returns what a line of `belmont read diagnostic` holds of its journal entry: the entry's
+    time, unit, priority and message, past the record's offset, time and author."""
+    return line.split(" ", 3)[-1]
+
+
+def empty(guest: str) -> None:
+    """Empties `guest`'s state directory of all but the log and the blob store while its process
+    is stopped, and waits for the process that starts over it. The command runs as a unit of its
+    own, since `belmont exec` runs in the unit it stops."""
+
+    def pid() -> str:
+        return remote(f"root@{guest}", "systemctl show -P MainPID belmont").strip()
+
+    process = pid()
+    emptied = (
+        "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service"
+        " && find /var/lib/belmont -mindepth 1 -maxdepth 1 ! -name log ! -name blobs"
+        " -exec rm -rf {} + && systemctl start belmont.service"
+    )
+    remote(f"root@{guest}", f"systemd-run --on-active=1 sh -c {shlex.quote(emptied)}")
+    eventually(
+        f"{guest} serving over its emptied state directory", lambda: pid() != process, BOOT
+    )
+
+
+def forwards_again(guest: str, held: list[str]) -> None:
+    """Waits until `guest`'s forwarder, its cursor gone, has saved a new one and appended its
+    journal again from the host's boot on: the log holds every diagnostic of `guest` in `held`,
+    and after them an entry among them a second time."""
+    eventually(
+        f"{guest}'s forwarder saving a new cursor",
+        lambda: "journal-cursor" in state(guest),
+        COMMAND,
+    )
+    entries = {entry(line) for line in held}
+
+    def again() -> bool:
+        now = records("diagnostic", guest)
+        assert now[: len(held)] == held, (
+            f"expected the log to hold every diagnostic of {guest} it held"
+        )
+        return any(entry(line) in entries for line in now[len(held) :])
+
+    eventually(f"an entry of {guest}'s journal appended again", again, COMMAND)
+    converged(guest)
+
+
+def wipe() -> None:
+    """Checkpoint 10: each host's state directory is emptied, while its process is stopped, of
+    all but what the cluster holds nowhere else, and the process starts over it. `b`'s holds its
+    journal's cursor, which goes. `a`'s holds the log and the cluster's only blob store, which
+    stay, and the builder's out-links and a cursor, which go.
+
+    Each host serves again and runs its declared system; `b` appends no `Status`; `reader` reads
+    the secret it read; and each forwarder saves a new cursor and appends its journal again from
+    the host's boot on, so the log holds those entries twice. The out-links stay gone until the
+    next `apply`, whose `Declaration` the builder builds each system for again, linking it. The
+    log holds every record it held."""
+    topics = ["declaration", "deploy", "status", "diagnostic"]
+    before = {topic: belmont(f"read {topic}") for topic in topics}
+    statuses, read = records("status", "b"), read_secret("second")
+    held = state("a")
+    assert all(path in held for path in ["blobs", "builder", "journal-cursor", "log"]), (
+        f"expected a's state directory to hold its log, blobs, out-links and cursor, found {held}"
+    )
+    assert "journal-cursor" in state("b"), "expected b's state directory to hold its cursor"
+    assert len(links()) == 2, f"expected an out-link for each host, found {links()}"
+
+    forwarded = records("diagnostic", "b")
+    empty("b")
+    forwards_again("b", forwarded)
+    after = records("status", "b")
+    assert after == statuses, (
+        f"expected b to append no `Status` over its emptied state directory, found {after}"
+    )
+    assert read_secret("second") == read, "expected reader to read the secret throughout"
+
+    forwarded = records("diagnostic", "a")
+    empty("a")
+    assert links() == [], f"expected a's out-links gone until the next apply, found {links()}"
+    status, out, err = run("apply")
+    assert status == 0 and all(line.split()[1] == "unchanged" for line in out.splitlines()), (
+        f"expected an unchanged apply, found {status}: {out}{err}"
+    )
+    forwards_again("a", forwarded)
+    declared = belmont("read declaration").splitlines()[-1].split(" ")[0]
+
+    def built() -> bool:
+        deploys = belmont("read deploy").splitlines()
+        again = [line for line in deploys if f" from declaration {declared}: " in line]
+        return len(again) == 2 and len(links()) == 2
+
+    eventually("a building and linking each system again", built, CONVERGE)
+    for topic in topics:
+        assert belmont(f"read {topic}").startswith(before[topic]), (
+            f"expected the log to hold every `{topic}` record it held before the state "
+            "directories were emptied"
+        )
+
+
 def crash() -> None:
-    """Checkpoint 10: a system whose activation resets the machine: `b` boots again, into the
+    """Checkpoint 11: a system whose activation resets the machine: `b` boots again, into the
     system it ran, and appends the failed switch, which `apply` reports. The repaired declaration
     converges."""
     good, booted = hosts()["b"][3], boot_id("b")
@@ -632,7 +747,7 @@ def crash() -> None:
 
 
 def fallback() -> None:
-    """Checkpoint 11: a system whose `belmont.service` starts when switched to and cannot start
+    """Checkpoint 12: a system whose `belmont.service` starts when switched to and cannot start
     once booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot each
     boot that fails its check before `boot-complete.target` reboots it until systemd-boot boots
     the generation before, whose process appends the failed `Status` and logs that it reported
@@ -660,17 +775,28 @@ def fallback() -> None:
 
 def quiet() -> None:
     """The `diagnostic` topic is the cluster's journal of belmont: over the whole run it holds no
-    warning and no error but `b`'s from the checkpoints in which `b` tried a bad system."""
+    warning and no error but the ones the checkpoints cause. Those are `b`'s from the checkpoints
+    in which `b` tried a bad system, and `b`'s that its log has not answered from the checkpoints
+    in which `a`, the log's host, restarted: a host says so once its log has been away for the
+    log's bound."""
+
+    def within(spans: list[tuple[int, int]], offset: int) -> bool:
+        return any(since < offset <= until for since, until in spans)
+
     loud = []
     for line in belmont("read diagnostic").splitlines():
         entry = line.split(" ")
         if not entry[0].isdigit() or len(entry) < 6:
             continue
         offset, host, priority = int(entry[0]), entry[2], entry[5].rstrip(":")
-        tried_a_bad_system = host == "b" and any(since < offset <= until for since, until in bad)
-        if priority in ["emerg", "alert", "crit", "err", "warning"] and not tried_a_bad_system:
+        tried_a_bad_system = host == "b" and within(bad, offset)
+        lost_its_log = (
+            host == "b" and within(away, offset) and "the log has not answered" in line
+        )
+        expected = tried_a_bad_system or lost_its_log
+        if priority in ["emerg", "alert", "crit", "err", "warning"] and not expected:
             loud.append(line)
-    assert not loud, "expected no warning or error outside the bad changes, found:\n" + "\n".join(
+    assert not loud, "expected no warning or error but the checkpoints' own, found:\n" + "\n".join(
         loud
     )
 
@@ -695,27 +821,31 @@ relay.wait_for_open_port(3340)
 cache.wait_for_open_port(5000)
 deployer.wait_for_unit("multi-user.target")
 
+# Each checkpoint, with the spans its warnings are expected in, if it causes any.
+checkpoints: list[tuple[str, Callable[[], None], list[tuple[int, int]] | None]] = [
+    ("1. build", build, None),
+    ("2. the first host", first_host, None),
+    ("3. publish", publish, None),
+    ("4. the second host", second_host, None),
+    ("5. exec", commands_and_sessions, None),
+    ("6. a change", change, None),
+    ("7. a secret's change", secret, None),
+    ("8. two bad changes", bad_changes, bad),
+    ("9. a reboot", reboot, away),
+    ("10. a wiped state directory", wipe, away),
+    ("11. a crash", crash, bad),
+    ("12. a fallback", fallback, bad),
+    ("no bad system tried twice", tried_once, None),
+    ("no warning but the checkpoints' own", quiet, None),
+]
+
 try:
-    for name, checkpoint, tries_a_bad_system in [
-        ("1. build", build, False),
-        ("2. the first host", first_host, False),
-        ("3. publish", publish, False),
-        ("4. the second host", second_host, False),
-        ("5. exec", commands_and_sessions, False),
-        ("6. a change", change, False),
-        ("7. a secret's change", secret, False),
-        ("8. two bad changes", bad_changes, True),
-        ("9. a reboot", reboot, False),
-        ("10. a crash", crash, True),
-        ("11. a fallback", fallback, True),
-        ("no bad system tried twice", tried_once, False),
-        ("no warning outside the bad changes", quiet, False),
-    ]:
+    for name, checkpoint, spans in checkpoints:
         with subtest(name):
-            since = newest_diagnostic() if tries_a_bad_system else 0
+            since = newest_diagnostic() if spans is not None else 0
             checkpoint()
-            if tries_a_bad_system:
-                bad.append((since, newest_diagnostic()))
+            if spans is not None:
+                spans.append((since, newest_diagnostic()))
 except Exception:
     deployer.execute(
         f"cd /home/tester && ({operator(USER)} timeout 60 belmont; "

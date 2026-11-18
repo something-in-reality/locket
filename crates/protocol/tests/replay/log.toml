@@ -272,7 +272,9 @@ host = "9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93"
 running = "/nix/store/ffffffffffffffffffffffffffffffff-nixos-system-dev-1-26.11"
 
 # Converge: which statuses the log is missing. A failed switch the log holds after the Deploy it
-# was tried from, `since`, is held whatever its error.
+# was tried from, the host's Deploy for the newest declaration when that names the system, is held
+# whatever its error. dev-3's Deploy for the second declaration is at offset 12, and its failed
+# switch at 14.
 [[decisions.missing]]
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
@@ -282,7 +284,6 @@ missing = false
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "the new process did not confirm"
-since = 12
 missing = false
 
 [[decisions.missing]]
@@ -300,6 +301,24 @@ missing = true
 host = "6a35dfdf21c63fe1292e01d2ac3ddc9174b6f7a456bead63d2c4f848189c6d4b"
 system = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-server-26.11"
 missing = false
+
+# The systems the second declaration names: dev-3's and server's new systems; dev-3's first
+# system and removed dev-2's are named for no host, so their installations and builds end.
+[[decisions.names]]
+system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
+named = true
+
+[[decisions.names]]
+system = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11"
+named = true
+
+[[decisions.names]]
+system = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
+named = false
+
+[[decisions.names]]
+system = "/nix/store/cccccccccccccccccccccccccccccccc-nixos-system-dev-2-26.11"
+named = false
 
 # The tags. server, the object host, tags the closure of each build of the second declaration
 # and, for each host it names, the closure of that host's successful Deploy for it: dev-3's and
@@ -408,7 +427,6 @@ closure = "0202020202020202020202020202020202020202020202020202020202020202"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
-since = 20
 missing = true
 
 # Once the second failure is appended, converge stops again until the next Deploy of the system.
@@ -423,7 +441,6 @@ running = "/nix/store/11111111111111111111111111111111-nixos-system-dev-3-26.11"
 host = "493b2d3b6138015f623f49d18125ff29d7c4bf9a16ed8ddf1277e75ef7a28716"
 system = "/nix/store/22222222222222222222222222222222-nixos-system-dev-3-26.11"
 error = "activation failed"
-since = 20
 missing = false
 
 # What each builder has yet to build, after the record at `at`: the hosts the newest declaration

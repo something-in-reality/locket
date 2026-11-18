@@ -55,6 +55,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The belmont the system carries, which a host that switches to the system reads from its
+    # toplevel: it records the switch's trial at the version this belmont reads.
+    environment.etc."belmont/version".text = pkgs.belmont-nixos.version;
+
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];

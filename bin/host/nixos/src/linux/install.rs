@@ -44,10 +44,14 @@ impl Installer {
         providers: Vec<EndpointId>,
         daemon: &mut Daemon,
     ) -> Result<()> {
-        if daemon.query_path_info(store_path).await?.is_some() {
-            return Ok(());
-        }
-        let installed = closure.install(self.store.as_ref(), &self.endpoint, providers, daemon);
+        let installed = async {
+            if daemon.query_path_info(store_path).await?.is_some() {
+                return Ok(());
+            }
+            let store = self.store.as_ref();
+            let installed = closure.install(store, &self.endpoint, providers, daemon);
+            anyhow::Ok(installed.await?)
+        };
         tokio::time::timeout(INSTALL, installed)
             .await
             .with_context(|| format!("installing {store_path} outlasted {INSTALL:?}"))?

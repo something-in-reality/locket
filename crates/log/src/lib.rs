@@ -11,8 +11,11 @@
 //! appends conditional on the topic's newest record, which the log holds them to as it stores
 //! them. [`Log::fold`] folds a topic's records
 //! into a value with a function, from the topic's first record, and keeps the value current. A
-//! fold skips a record whose payload is a version of its format other than the one this build
-//! reads, so a reader keeps following a log that other builds append to.
+//! fold skips and logs a record it cannot read, of another version of its format than those this
+//! build reads or failing to decode, so one record ends no reader of a log that other builds
+//! append to.
+//! A fold of [`Undecoded`] payloads holds every record of a topic, for the reader that shows the
+//! ones it cannot read. Every wait for the log's answer has one bound, [`ANSWER`].
 //!
 //! The `server` feature serves the log: [`server::Server`] is an iroh protocol handler that lets
 //! every endpoint its host admits read every topic, and stores an append when the function it is
@@ -27,10 +30,10 @@ mod record;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use client::{Log, Writer};
+pub use client::{ANSWER, Log, Writer};
 pub use error::{Error, Result};
 pub use offset::Offset;
-pub use record::{Payload, Record};
+pub use record::{Payload, Record, Undecoded};
 
 /// The ALPN the log's protocol runs on.
 pub const ALPN: &[u8] = b"belmont/log/3";

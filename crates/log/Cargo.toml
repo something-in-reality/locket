@@ -31,6 +31,7 @@ tracing.workspace = true
 log = { path = ".", features = ["server"] }
 tempfile.workspace = true
 trybuild.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The tests of the client's bound pause the clock.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # The events appends emit, counted.
 tracing-subscriber.workspace = true

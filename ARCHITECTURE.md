@@ -417,6 +417,16 @@ pub struct Record<T> {
   `belmont` process the cluster's key admits, `Cluster`, and every other record by a host,
   `Host`. A host's process holds a `Log<Host>` and `belmont` a `Log<Cluster>`, so neither makes a
   writer of the other's topics; the log's `Admission` still decides each append by role.
+- Every wait for the log's answer has one bound, `log::ANSWER`, 30 s: the time after which iroh
+  gives up a relayed path that carries no traffic, so past it the transport itself counts the
+  log's host lost. An append the log answers nothing to within it ends with an error, as does a
+  fold that receives none of its topic's history, and the log may hold an append that ends so.
+  `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
+  hold the record it appended. A fold that has resolved holds what it read and subscribes again
+  for as long as it is held, and logs once that the log is away and once that it answers again.
+  Its waits between subscriptions double up to the bound, and a record or the end of the topic's
+  history resets them: a subscription the log opens and then ends, as one whose store fails to
+  read the topic, counts as no answer.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so the function of a fold that
   decides is idempotent under redelivery. `belmont read` is the one fold that is not: it prints
@@ -467,19 +477,49 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
+- The rule holds for a host's own files that a switch crosses as it holds for records. A switch
+  is started by the belmont that was running and confirmed by the belmont its target carries, so
+  the trial the two share is a format of its own. Each belmont reads its version and the one
+  before, and settles a trial the way its version is settled: this version's by recording its
+  confirmation, the one before by removing it. The host records a trial at the version the
+  target's belmont reads, which a system states at `etc/belmont/version` in its toplevel, and a
+  system that states none carries a belmont before 0.57.0. A change of what a persisted value
+  means changes its version as a change of its bytes does.
+- A fold skips a record that fails to decode as it skips one of another version, and logs it at
+  `error`, which reaches the `diagnostic` topic. One record a faulty writer appends therefore
+  ends no fold and fails no host's start, and the cluster stays able to apply its repair. A
+  skipped record is shown where an operator reads: `belmont read` prints it in its place as
+  skipped, with the reason, since it folds the topic's payloads undecoded (`log::Undecoded`); and
+  `belmont` and `belmont apply` say when the newest record of the `declaration` topic is one
+  they skip, since a host that reads it acts on it: its topology is then the one that admits.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
+  `protocol` reads no clock, which its lint holds. What a host decides from anything else is a
+  pure function beside the read, named for its input: what a boot and a switch left, from the
+  links to the systems the host runs, booted and has committed and from the trial; whether a
+  failed installation is tried again as it is, from the error; and when a failed build's
+  `Deploy` follows its output, from the host's clock as the process and as journald read it.
+  `belmont apply` decides its plan, the hosts it waits for and hears, and its outcome from the
+  folds, over `protocol`'s progress, and a darwin host's line from the machine's host name and
+  `/run/current-system`.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
   included, and a build's output reaches the journal under the builder's unit. Each host follows the
   journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json --follow`
   after its saved cursor, as Vector's journald source does, appends one `Diagnostic` per entry, the
   entries the journal has yielded together in one burst that the log commits as a group, and saves
   the cursor of the last entry stored when the log answers, so a restarted process resumes after the
-  last entry the log holds. An entry longer than 1 MiB, under the 16 MiB one message of the log's
-  protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is
-  the cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
-  only bound: forwarding logs nothing per entry, and the log's service nothing per append, so the
-  topic never feeds itself.
+  last entry the log holds. The forwarder appends only where a cursor can be saved, as
+  `systemd-journal-upload` checks its state file before it uploads and ends when a save fails: it
+  writes beside the cursor's file before its first append, and a cursor that fails to save, as on
+  a full disk, stops the forwarding until it saves. The host says so in its journal and in one
+  `Diagnostic` it appends as it is, which needs no cursor, so the cluster reads why the host's
+  journal has gone quiet; everything else the host logs meanwhile waits in its journal. An entry
+  is therefore appended once however long the disk stays full, and a process killed between an
+  append and its cursor's save appends that one burst again. An entry longer than 1 MiB, under
+  the 16 MiB one message of the log's protocol carries, is skipped, and the host logs that it
+  was. `belmont read diagnostic --follow` is the cluster's journal of belmont, each entry named
+  by its host. What belmont logs is the topic's only bound: forwarding logs nothing per entry,
+  and the log's service nothing per append, so the topic never feeds itself.
 - The topic is the cluster's journal, so a warning in it is belmont's own. A host's process logs
   at `info` and above, and of iroh's router and QUIC's state machine their errors alone: the
   router warns of each connection no protocol took, which any endpoint that reaches the host's
@@ -487,7 +527,11 @@ pub struct Record<T> {
   ordinary end of its connection: `belmont` closes its endpoint as each verb ends, and the log's
   and exec's handlers end as on a closed connection when a peer left without closing, as a killed
   process or a sleeping machine does. A request that fails to read on an open connection is the
-  handler's warning.
+  handler's warning. The warnings and errors belmont itself adds are the ones a person acts on:
+  a host whose log has gone unanswered for the log's bound, once for each fold; a record a fold
+  skips; a reconcile that failed; a switch going back; and a forwarder that a cursor failing to
+  save has stopped. The cluster test holds the topic, at its end, to the ones its checkpoints
+  cause: a host's that tried a bad system, and a host's whose log's host restarted.
 
 ## The host process
 
@@ -499,42 +543,105 @@ pub struct Record<T> {
 - Every host serves admission and exec, converges, and forwards its journal. A host serves the
   log and the blob store, and runs a builder, when its configuration gives it that role.
 - Converge is level-triggered and pure in its decision. A host's target is the system the
-  newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
-  for that host and declaration exists, and the log holds no failed `Status` for the target
-  newer than that `Deploy`, it installs the closure and starts the switch as a transient
-  systemd unit. An installation ends once the newest `Declaration` names another system for the
+  newest `Declaration` names for it. When the host has committed another system, a successful
+  `Deploy` for that host and declaration exists, and the log holds no failed `Status` for the
+  target newer than that `Deploy`, it installs the closure and starts the switch as a transient
+  systemd unit. An installation ends once the newest `Declaration` names its system for no
   host, and a switch's reload ends the reconcile, the wait or the backoff under way.
-- A switch tries, then commits. The unit activates the target without recording it, as
-  `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
-  confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
-  new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed, failed, or failing to commit, it records the failure,
-  activates the system that was running, by its store path, and the host appends the failed
-  `Status`. The failure is recorded once, before the way back, whose activation may start the
-  process that reads it, so one try yields one failed `Status`; a way back that fails too is in
-  the unit's journal, and reaches the log as diagnostics. The way back runs whatever recording
-  the failure does. The profile and the boot menu therefore hold only systems that were
-  confirmed and committed, and a reboot during a trial boots the system from before it.
-- Before a trial the host records its target where a reboot keeps it. A process that starts
-  with that record and another system running appends the failed `Status`, so a target that
-  takes the machine down is tried once.
+- A switch tries, then commits, and each step rests on a record it read: the trial in the state
+  directory, where a reboot keeps it, whose phase is unconfirmed, confirmed or failed. The
+  process starts the unit and records the trial. The unit activates nothing until it reads that
+  record: a trial that fails to record, as on a full disk, activates nothing, and the process
+  appends the switch's failed `Status`. The unit activates the target without recording it in
+  the profile, as `switch-to-configuration test` does, reloads `belmont.service`, and waits a
+  bound to read the trial as confirmed: the host's process, restarted or reloaded, observes the
+  system it runs, and records the confirmation once a new fold of the log resolves while it runs
+  that system. A trial removed or replaced meanwhile is a failed switch. Confirmed, the unit sets
+  the system profile and the boot entry, and reloads the process. Unconfirmed, failed, or failing
+  to commit, it records the failure, activates the system that was running, by its store path,
+  and the host appends the failed `Status`. The failure is recorded once, before the way back,
+  whose activation may start the process that reads it, so one try yields one failed `Status`; a
+  way back that fails too is in the unit's journal, and reaches the log as diagnostics. The way
+  back runs whatever recording the failure does. The profile and the boot menu therefore hold
+  only systems that were confirmed and committed, and a reboot during a trial boots the system
+  from before it.
+- The process settles a switch from what it left on the disk, which it reads at its start, on
+  each reload, and once a switch's unit has ended without one; while the unit runs, converge
+  waits for it. An unconfirmed trial of another system than the host runs is a switch that did
+  not complete, so a target that takes the machine down is tried once, and a trial that fails
+  to decode is a failed `Status` of its own. A switch that commits and then fails its last
+  reload is read as the committed system it left. A switch cut short once its system ran, as one
+  whose unit is killed, leaves the host on a system it has not committed: that system is then
+  the host's target again and converge starts the switch again by itself, and once a switch of
+  it has failed, the next `Deploy`, which a repeated `belmont apply` brings, starts it.
 - Once the newest `Declaration` names the host, the process appends `Status` when the system it
-  runs, or a failed switch, is one the log does not yet hold. A new `Deploy` for the host,
-  which a repeated `belmont apply` brings, is how a failed switch is tried again.
+  runs, or a failed switch, is one the log does not yet hold. It reports a system as running
+  once the host has committed it: its profile names it, or the host booted it. A new `Deploy`
+  for the host is how a failed switch is tried again. A reconcile that fails for another reason,
+  as when no provider serves the closure or the log does not answer, retries on a doubling
+  backoff, logs each failure, and records nothing.
 - A builder reconciles on each change of the newest `Declaration` or the `Deploy` fold. For each
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds the
   system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the error
   once the host has forwarded the build's output, or after 30 s without it, so on the log a failed
-  build's output precedes its `Deploy` unless the forwarder is that far behind. A derivation's
-  closure that fails to install from the providers that were reached, and a built system the blob
-  store fails to take, append a failed `Deploy` too. A reconcile that fails for another reason, as
-  when no provider is reached, retries on a doubling backoff and records nothing. An installation or
-  a build ends once the newest `Declaration` names its derivation for no host.
+  build's output precedes its `Deploy` unless the forwarder is that far behind, which the builder
+  logs. A derivation's closure that fails to install from the providers that were reached, a built
+  system the blob store fails to take, and an out-link that fails to write append a failed
+  `Deploy` too. A reconcile that fails for another reason, as when no provider is reached or the
+  log does not answer, retries on a doubling backoff, logs each failure, and records nothing. A
+  `Deploy` the log fails to take is kept and appended by the next reconcile before anything is
+  built, so a build runs once for its record. An installation or a build ends once the newest
+  `Declaration` names its system for no host.
 - State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
+- A host stores what it derives. Each path its process writes, or has written for it, is a
+  function of the log, of the host's closure or of what the host runs, but for two:
+
+| Path | Written by | A function of |
+|---|---|---|
+| `log/` in the state directory | the log's service, on the log's host | nothing: it is the source |
+| `blobs/` | the blob store | the closures the folds name for the host, fetched from its peers; on an object host, the cluster's durable copy of them |
+| `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it: each link roots the system built for one, and a link of any other host is removed |
+| `journal-cursor` | the forwarder | the journal alone: the last entry the log answered for |
+| `trial` | converge, the switch and the process that confirms it | a switch under way alone |
+| the opened secrets, below the directory `/run/belmont-secrets` links to | the process, at its start | the closure's rekeyed secrets and the host's seed |
+| store paths and their temporary roots | the nix daemon | the closures the records name |
+| the system profile and the boot entries | the switch | the systems that were confirmed and committed |
+| `/run/current-system` and the units | the switch, through `switch-to-configuration` | the system |
+
+- The journal's cursor is the forwarder's place in the journal, which no record states: a
+  `Diagnostic` holds its entry's time, and the journal holds entries of one time. A host that
+  loses its cursor forwards again what `journalctl --follow` yields without one, the journal of
+  the host's current boot, after the entries the log holds.
+- The trial is the record of a switch under way. It rests beside the log because the system on
+  trial may be one that cannot reach the log, and the boot after it must still find it was tried.
+- A host that loses its state directory therefore loses, for the cluster, only what it alone
+  held. Its cursor and its out-links return with its work: the process forwards its boot's
+  journal again and reports nothing the log holds, and the builder links each system it builds for the next
+  `Declaration`. A blob store's closures return from the cluster's other stores. A closure no
+  other store holds, as a built system no object host has fetched yet or anything on a cluster's
+  only object host, stays lost until the next `apply`: it publishes each derivation again, and
+  each builder builds for its `Declaration` and adds its systems again. A log's host that loses
+  its store serves a new log, which every fold finds empty and folds again from the first record
+  the next `apply` appends.
+- A wait of the process for something that can fail has a bound, and each bound ends as a
+  record, as a `warn` the forwarder appends as a `Diagnostic` once the log takes it, or as the
+  process's exit, which systemd restarts: the log's answer, 30 s; the nix daemon's connection and
+  each query, and the blob store's tagging, a minute; an installation and a fetch, two hours; a
+  build, six; a built system's addition to the blob store, two; and each step of a switch, its
+  own. While the log is away a running host keeps its folds, each task's append fails its
+  reconcile after the log's bound, which the reconcile's backoff logs and tries again, and the
+  forwarder sends its burst again and logs nothing.
+- Four waits have no bound, each for the one event that ends it. The process's first folds wait
+  for the log: until it answers the process serves admission and exec to a signed `belmont`
+  process, admits no other host, so an object host that restarts while the log is away serves no
+  closure, and starts no task. A resolved fold subscribes again until the log answers. The
+  forwarder waits for a cursor to save. Each of the three logs once that it waits. And after an
+  append the log refuses, the forwarder waits for the next `Declaration`, the record that names a
+  host a writer.
 
 ## Exec
 
@@ -582,7 +689,8 @@ belmont seed new           create the root seed
   error.
 - A `belmont` process appends `Declaration` and nothing else. `belmont read` names a topic of the
   records and prints each record as one line, its author named by the newest `Declaration`'s
-  topology, or by its endpoint id.
+  topology, or by its endpoint id, and a record this belmont fails to read as `skipped:` and
+  the reason.
 
 ## Later
 
@@ -687,6 +795,42 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   the relay, which serves plain HTTP at an address, so neither its certificate nor its name is
   resolved; n0's relays and lookup; the public cache; and `belmont build` building an image,
   which it finds built.
+- **Checks.** A principle the design states is held by a check in a gate, so the change that
+  breaks it fails:
+  - *Failures are records.* `log`'s `fold_skips_a_record_that_fails_to_decode`; its client's
+    `append_to_a_log_that_does_not_answer_times_out`,
+    `fold_of_a_log_that_does_not_answer_times_out`,
+    `live_fold_outlasts_its_log_and_says_so_once` and
+    `subscription_the_log_opens_and_ends_backs_off`; the host's
+    `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
+    `forwarding_stops_while_the_cursor_fails_to_save`,
+    `trial_that_fails_to_record_is_a_failed_status`,
+    `trial_that_fails_to_decode_is_a_failed_status`,
+    `confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again`,
+    `committed_trial_is_removed_and_its_system_reported` and
+    `deploy_the_log_fails_to_take_is_kept_and_appended_once`; and `belmont`'s
+    `a_record_that_fails_to_read_is_shown_as_skipped` and
+    `newest_declaration_that_fails_to_read_is_the_skipped_one`, all in `nix flake check`.
+    Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
+    `switch_killed_before_its_commit_leaves_the_confirmed_trial` and
+    `switch_without_its_trial_activates_nothing`.
+  - *A belmont reads its version and the one before.* The golden test of each format's two
+    versions, the trial's among them (`trial_is_the_known_answer`,
+    `trial_of_the_version_before_is_the_known_answer`); the host's
+    `trial_of_the_version_before_is_confirmed_by_its_removal`, the unit of the belmont before
+    against this process; and against this machine's nix daemon, this unit against a trial of
+    the version before, `trial_of_the_version_before_commits_on_its_removal` and
+    `failed_trial_of_the_version_before_is_recorded_at_its_version`.
+  - *Derived, not stored.* The builder's
+    `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the cluster test's
+    checkpoint "a wiped state directory", which empties each host's state directory of its
+    journal's cursor and the builder's of its out-links, keeps the log and the cluster's only
+    blob store, and holds the log to every record it held, the boot's diagnostics appended
+    again and the out-links back with the next `apply`. A blob store emptied and fetched again
+    is held by `object`'s own tests, and by no test of a cluster.
+  - *Decisions are pure.* `protocol`'s replay of the recorded log; its `clippy.toml`, which
+    refuses a clock read in the crate; and the host's
+    `observation_settles_each_boot_and_trial`, the one decision it makes from the disk.
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the

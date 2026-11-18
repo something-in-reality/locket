@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::io::{self, Write as _};
 
 use anyhow::{Context as _, Result};
-use log::{Log, Payload, Record};
+use log::{Log, Payload, Record, Undecoded};
 use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
 use crate::cluster::{Cluster, answer};
@@ -48,8 +48,9 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 ///
 /// The fold's function writes the line itself, so standard output paces the log's stream and
 /// the process holds one record at a time. It prints what the log holds: an append the log
-/// stored twice is two records and two lines, and a log found empty again is printed from its
-/// first record.
+/// stored twice is two records and two lines, a log found empty again is printed from its
+/// first record, and a record this belmont fails to read, which every other fold skips, is a
+/// line that says so, with the reason ([`shown`]).
 async fn print<T: Payload + Display>(
     log: &Log<identity::Cluster>,
     host: &str,
@@ -57,13 +58,13 @@ async fn print<T: Payload + Display>(
     follow: bool,
 ) -> Result<()> {
     let printing = log.fold(
-        move |failed: &mut Option<io::ErrorKind>, record: Record<T>| {
+        move |failed: &mut Option<io::ErrorKind>, record: Record<Undecoded<T>>| {
             if failed.is_some() {
                 return;
             }
             let declaration = declarations.borrow();
             let topology = declaration.as_ref().map(|newest| newest.payload.topology());
-            let line = line(&record, topology);
+            let line = line(&shown(record), topology);
             if let Err(error) = writeln!(io::stdout().lock(), "{line}") {
                 *failed = Some(error.kind());
             }
@@ -78,6 +79,21 @@ async fn print<T: Payload + Display>(
             return Ok(());
         }
         printed.changed().await.context("the log ended the fold")?;
+    }
+}
+
+/// Returns `record` with its payload as it is shown: the payload's own line, or for a record
+/// that fails to read as `T`, `skipped: ` and the reason.
+fn shown<T: Payload + Display>(record: Record<Undecoded<T>>) -> Record<String> {
+    let payload = match record.payload.decoded() {
+        Ok(payload) => payload.to_string(),
+        Err(error) => format!("skipped: {:#}", anyhow::Error::from(error)),
+    };
+    Record {
+        offset: record.offset,
+        time: record.time,
+        author: record.author,
+        payload,
     }
 }
 
@@ -130,6 +146,38 @@ mod tests {
                 Ok(()),
             ),
         }
+    }
+
+    // A record that fails to read, here one of a version this belmont does not read, is shown
+    // in its place as skipped, with the reason; one that reads is shown as its payload.
+    #[test]
+    fn a_record_that_fails_to_read_is_shown_as_skipped() {
+        use identity::Format as _;
+
+        let undecoded = |bytes: &[u8]| {
+            let payload = Undecoded::<Status>::decode(bytes).expect("bytes as they are");
+            let Record {
+                offset,
+                time,
+                author,
+                ..
+            } = record(DEV_3);
+            Record {
+                offset,
+                time,
+                author,
+                payload,
+            }
+        };
+        let skipped = line(&shown(undecoded(&[9])), Some(&topology()));
+        let expected = "42 2026-11-18T09:30:00Z dev-3 skipped: ";
+        assert!(skipped.starts_with(expected), "{skipped}");
+        assert!(skipped.contains("version"), "{skipped}");
+        let read = line(&shown(undecoded(&record(DEV_3).payload.encode())), None);
+        assert_eq!(
+            read,
+            format!("42 2026-11-18T09:30:00Z {DEV_3} running {SYSTEM}")
+        );
     }
 
     // A record reads as its offset, its time to the second, its author and its payload's
