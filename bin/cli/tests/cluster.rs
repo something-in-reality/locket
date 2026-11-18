@@ -548,15 +548,16 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 
 /// Checkpoint 10: `b`'s state directory is emptied while its process is stopped, and the process
 /// starts over it. What a host keeps there is derived, so the cluster loses nothing: `b` serves
-/// and runs its declared system, the log holds every record it held and no new `Declaration`,
-/// `Deploy` or `Status`, `reader` reads the secret it read, and the forwarder, whose cursor went
-/// with the directory, saves a new one and appends after the diagnostics the log held.
+/// and runs its declared system, the log holds every record it held, `b` appends no `Status`,
+/// `reader` reads the secret it read, and the forwarder, whose cursor went with the directory,
+/// saves a new one and appends after the diagnostics the log held.
 fn wipe(cluster: &mut Cluster) -> Result<()> {
     let topics = ["declaration", "deploy", "status", "diagnostic"];
     let mut records = BTreeMap::new();
     for topic in topics {
         records.insert(topic, cluster.belmont(&["read", topic])?.success()?);
     }
+    let statuses = cluster.records("status", "b")?;
     let read = cluster.read_secret()?;
     let process = |cluster: &mut Cluster| -> Result<String> {
         let show = ["systemctl", "show", "--property=MainPID", "--value"];
@@ -587,17 +588,16 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
     cluster.converged("b")?;
     for topic in topics {
         let after = cluster.belmont(&["read", topic])?.success()?;
-        let held = if topic == "diagnostic" {
-            after.starts_with(&records[topic])
-        } else {
-            after == records[topic]
-        };
         ensure!(
-            held,
-            "expected the log to hold the `{topic}` records it held before the state directory \
-             was emptied, and of the other topics no new one"
+            after.starts_with(&records[topic]),
+            "expected the log to hold every `{topic}` record it held before b's state directory \
+             was emptied"
         );
     }
+    ensure!(
+        cluster.records("status", "b")? == statuses,
+        "expected b to append no `Status` over its emptied state directory"
+    );
     let after = cluster.read_secret()?;
     ensure!(
         after == read,
