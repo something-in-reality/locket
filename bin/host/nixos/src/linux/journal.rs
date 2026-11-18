@@ -8,6 +8,9 @@
 //! `Declaration` and is sent again with the entries after it, so the journal waits in its place.
 //! An append the log fails to answer within its bound is sent again at once, and logs nothing:
 //! the folds log that the log is away, and an entry for each attempt would be forwarded in turn.
+//! A cursor that fails to save, as on a full disk, stops the forwarding, which logs that once and
+//! writes the cursor again on a backoff: the next burst is appended once the cursor of the one
+//! before is saved, so an entry is appended once however long the disk stays full.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
 //! else per entry, and neither does the log's service per append, so the topic holds what belmont
 //! logs and nothing it causes itself.
@@ -17,8 +20,10 @@ use std::convert::Infallible;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use log::{Log, Writer};
@@ -29,7 +34,7 @@ use tokio::io::AsyncRead;
 use tokio::process::Command;
 use tokio::sync::watch;
 use tokio_util::codec::{FramedRead, LinesCodec};
-use tracing::warn;
+use tracing::{info, warn};
 
 /// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
@@ -38,6 +43,13 @@ const ENTRY: usize = 1 << 20;
 
 /// The most entries one burst appends: the most the log's store commits as one group.
 const BATCH: usize = 256;
+
+/// The waits before each further write of a cursor that failed to save: from 1 s, doubling up to
+/// a minute, without end.
+const SAVE: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(Duration::from_secs(1))
+    .with_max_delay(Duration::from_mins(1))
+    .without_max_times();
 
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, its writer of
 /// `Diagnostic`, and the journal time of the newest entry the log holds.
@@ -74,8 +86,7 @@ impl Journal {
     /// # Errors
     ///
     /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
-    /// failing other than by a refusal, the declaration fold ending, and the cursor failing to
-    /// save.
+    /// failing other than by a refusal or the log's bound, and the declaration fold ending.
     pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
         let mut command = Command::new("journalctl");
         command
@@ -100,7 +111,7 @@ impl Journal {
 
     /// Appends the entries `journal` yields, one JSON object a line, until it ends: the entries
     /// it has yielded together go to the log together, and the cursor of the last one stored is
-    /// saved once the log answers. An append the log refuses waits for the next change of
+    /// saved once the log answers, before the next burst is appended ([`Journal::save`]). An append the log refuses waits for the next change of
     /// `declarations`, and it and the entries after it are sent again; so is an append the log
     /// fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in its place.
     async fn forward(
@@ -131,7 +142,7 @@ impl Journal {
                 let appended = self.writer.append_all(diagnostics).await;
                 let stored = appended.iter().take_while(|stored| stored.is_ok()).count();
                 if let Some((cursor, diagnostic)) = stored.checked_sub(1).map(|at| &pending[at]) {
-                    self.save(cursor)?;
+                    self.save(cursor).await;
                     self.forwarded.send_replace(diagnostic.time);
                 }
                 pending = &pending[stored..];
@@ -148,8 +159,29 @@ impl Journal {
         Ok(())
     }
 
-    /// Saves `cursor`, replacing the file whole.
-    fn save(&self, cursor: &str) -> Result<()> {
+    /// Saves `cursor`, and returns once it is saved. While it fails to write, as on a full disk,
+    /// writes it again on [`SAVE`]'s waits, and logs once that forwarding has stopped and once
+    /// that it resumes.
+    async fn save(&self, cursor: &str) {
+        let mut waits = SAVE.build();
+        let mut stopped = false;
+        while let Err(error) = self.write(cursor) {
+            if !stopped {
+                warn!(
+                    error = format!("{error:#}"),
+                    "the journal's cursor failed to save; forwarding stops until it saves"
+                );
+                stopped = true;
+            }
+            tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
+        }
+        if stopped {
+            info!("the journal's cursor saved; forwarding resumes");
+        }
+    }
+
+    /// Writes `cursor`, replacing the file whole.
+    fn write(&self, cursor: &str) -> Result<()> {
         let dir = self.cursor.parent().context("the cursor's directory")?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(cursor.as_bytes())?;
@@ -315,6 +347,69 @@ mod tests {
         let (messages, cursor) = forwarded(journal).await;
         assert_eq!(messages, ["before", "after"]);
         assert_eq!(cursor, "s=1;i=2");
+    }
+
+    // A cursor that fails to save, as on a full disk, stops the forwarding after the burst the
+    // log stored: the entries the journal yields meanwhile wait, and are appended once, in order,
+    // when the cursor saves.
+    #[tokio::test]
+    async fn cursor_that_fails_to_save_stops_the_forwarding_until_it_saves() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use tokio::io::AsyncWriteExt as _;
+
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let full = state.path().join("full");
+        fs_err::create_dir(&full).expect("a directory");
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        fs_err::set_permissions(&full, mode(0o555)).expect("a directory nothing is written in");
+        let cursor = full.join("cursor");
+
+        let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
+        let (mut journal, yielded) = tokio::io::duplex(1 << 16);
+        let forwarding = tokio::spawn(async move {
+            let (_declared, mut declarations) = watch::channel(None);
+            forwarder.forward(yielded, &mut declarations).await
+        });
+        let mut folded = log
+            .fold(Vec::<Record<Diagnostic>>::push)
+            .await
+            .expect("the fold");
+        let messages = |records: &Vec<Record<Diagnostic>>| -> Vec<String> {
+            let messages = records.iter().map(|record| record.payload.message.clone());
+            messages.collect()
+        };
+        let first: String = (0..3)
+            .map(|index| line(index, &index.to_string()))
+            .collect();
+        journal.write_all(first.as_bytes()).await.expect("a burst");
+        let held = folded.wait_for(|records| records.len() == 3);
+        tokio::time::timeout(Duration::from_secs(30), held)
+            .await
+            .expect("the first burst within 30 s")
+            .expect("the fold");
+
+        let second: String = (3..6)
+            .map(|index| line(index, &index.to_string()))
+            .collect();
+        journal.write_all(second.as_bytes()).await.expect("a burst");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(messages(&folded.borrow()), ["0", "1", "2"]);
+        assert!(!cursor.exists() && !forwarding.is_finished());
+
+        fs_err::set_permissions(&full, mode(0o755)).expect("a directory that takes the cursor");
+        let held = folded.wait_for(|records| records.len() == 6);
+        tokio::time::timeout(Duration::from_secs(30), held)
+            .await
+            .expect("the second burst within 30 s")
+            .expect("the fold");
+        drop(journal);
+        let ended = forwarding.await.expect("the forwarder");
+        ended.expect("the journal forwarded to its end");
+        assert_eq!(messages(&folded.borrow()), ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(fs_err::read_to_string(cursor).expect("a cursor"), "s=1;i=5");
     }
 
     /// Writes `messages` to the journal under the identifier `identifier`.
