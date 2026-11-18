@@ -416,6 +416,14 @@ pub struct Record<T> {
   the cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so the
   topic never feeds itself.
+- The topic is the cluster's journal, so a warning in it is belmont's own. A host's process logs
+  at `info` and above, and of iroh's router and QUIC's state machine their errors alone: the
+  router warns of each connection no protocol took, which any endpoint that reaches the host's
+  port causes, and the state machine of each path it gives up on. A peer that leaves is an
+  ordinary end of its connection: `belmont` closes its endpoint as each verb ends, and the log's
+  and exec's handlers end as on a closed connection when a peer left without closing, as a killed
+  process or a sleeping machine does. A request that fails to read on an open connection is the
+  handler's warning.
 
 ## The host process
 
