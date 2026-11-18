@@ -13,12 +13,18 @@
 //! changed or new, and each unchanged host that runs another system than its own as the plan is
 //! read; a diagnostic from one of them or from its builder is heard.
 //!
+//! A darwin host is evaluated with the rest and is part of nothing `apply` publishes or waits
+//! for: `belmont build` builds its system, and nix-darwin activates it. The log holds nothing of
+//! it, so the plan holds its line only on the host itself, the machine that bears its name,
+//! against the system that machine runs; on any other machine standard error names it.
+//!
 //! Standard output holds one line per host and event, `<host> <word> <detail>` in columns, so a
 //! program reads it with `awk`; standard error holds what the run does between them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
 use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -29,7 +35,7 @@ use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use lock::PinName;
 use log::{Offset, Record};
-use nix::{Daemon, Derivation, System};
+use nix::{Daemon, Derivation, StorePath, System};
 use object::Closure;
 use object::server::Store;
 use protocol::{Build, Declaration, Deploy, Deploys, Diagnostic, Statuses};
@@ -53,6 +59,9 @@ const LOG_LINES: usize = 25;
 
 /// The diagnostics `apply` has heard since its declaration, by author.
 type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
+
+/// The link to the system a machine runs, which NixOS's and nix-darwin's activation both write.
+const CURRENT_SYSTEM: &str = "/run/current-system";
 
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
@@ -91,6 +100,22 @@ pub(crate) async fn run(
         builds.insert(host.name().clone(), build);
         held.push(tag);
     }
+    let uname = rustix::system::uname();
+    let nodename = uname.nodename().to_string_lossy();
+    let running = fs_err::read_link(CURRENT_SYSTEM).ok();
+    let (mut darwin, mut elsewhere) = (Vec::new(), Vec::new());
+    for host in composition.declaration().darwin_hosts() {
+        let name = host.name();
+        let derivation = composition
+            .darwin_system(host)
+            .await
+            .with_context(|| format!("evaluating host `{name}`; nothing was appended"))?;
+        let system = derivation.out_path().clone();
+        match darwin_change(name, &nodename, running.as_deref(), &system) {
+            Some(change) => darwin.push((name.clone(), change, system)),
+            None => elsewhere.push(name.clone()),
+        }
+    }
 
     let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
@@ -111,7 +136,17 @@ pub(crate) async fn run(
         .map(|(host, build)| (host.clone(), build.system()))
         .collect();
     let plan = plan(&declared, newest.as_ref().map(|newest| &newest.payload));
-    let lines = Lines::new(plan.iter().map(|(host, ..)| host));
+    let mut planned: Vec<(&Name, Change, String)> = plan
+        .iter()
+        .map(|(host, change, system)| (host, *change, system.to_string()))
+        .collect();
+    planned.extend(
+        darwin
+            .iter()
+            .map(|(host, change, system)| (host, *change, system.to_string())),
+    );
+    planned.sort_by_key(|(host, ..)| *host);
+    let lines = Lines::new(planned.iter().map(|(host, ..)| *host));
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
@@ -123,9 +158,15 @@ pub(crate) async fn run(
             newest.offset, newest.time
         ),
     };
-    eprintln!("cluster `{name}`, {} hosts, {against}", declared.len());
+    eprintln!("cluster `{name}`, {} hosts, {against}", planned.len());
+    for host in &elsewhere {
+        eprintln!(
+            "`{host}` is a darwin host, outside the plan on this machine: build it with \
+             `belmont build {host}` on `{host}`"
+        );
+    }
     let mut stdout = io::stdout().lock();
-    for (host, change, system) in &plan {
+    for (host, change, system) in &planned {
         writeln!(stdout, "{}", lines.line(host, change, system))?;
     }
     drop(stdout);
@@ -268,6 +309,26 @@ fn plan(
     plan.extend(removed);
     plan.sort_by(|one, two| one.0.cmp(&two.0));
     plan
+}
+
+/// Returns how the darwin host `host`'s `system` changes on the machine whose host name is
+/// `nodename`, which runs the system `running`. The machine is the host when the first label of
+/// its host name is the host's name, and its line is new when it runs no system; on any other
+/// machine the host has no line, since nothing there holds what it runs.
+fn darwin_change(
+    host: &Name,
+    nodename: &str,
+    running: Option<&Path>,
+    system: &StorePath,
+) -> Option<Change> {
+    let label = nodename.split('.').next().unwrap_or_default();
+    label
+        .eq_ignore_ascii_case(host.as_str())
+        .then(|| match running {
+            None => Change::New,
+            Some(running) if running == PathBuf::from(system) => Change::Unchanged,
+            Some(_) => Change::Changes,
+        })
 }
 
 /// The lines `apply` prints on standard output: a host, a word and a detail, each in its column,
@@ -606,10 +667,8 @@ async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use std::process::Stdio;
 
-    use nix::StorePath;
     use protocol::Status;
     use tokio::process::{Child, Command};
 
@@ -839,6 +898,25 @@ mod tests {
             printed(&declared[..1], None),
             [format!("a  new        {}", system("a", 1))]
         );
+    }
+
+    // On the machine that bears its name a darwin host is unchanged when the machine runs its
+    // system, changes when it runs another, and is new when it runs none; on any other machine
+    // it has no line.
+    #[test]
+    fn darwin_host_is_planned_on_itself_alone() {
+        let laptop: Name = "laptop".parse().expect("a name");
+        let declared = system("laptop", 2);
+        let runs = |version| PathBuf::from(system("laptop", version).store_path());
+        let change = |nodename, running: Option<PathBuf>| {
+            darwin_change(&laptop, nodename, running.as_deref(), declared.store_path())
+        };
+        assert_eq!(change("laptop", Some(runs(2))), Some(Change::Unchanged));
+        assert_eq!(change("Laptop.local", Some(runs(1))), Some(Change::Changes));
+        assert_eq!(change("laptop", None), Some(Change::New));
+        for nodename in ["dev", "laptop-2", "mac.laptop", ""] {
+            assert_eq!(change(nodename, Some(runs(2))), None, "{nodename}");
+        }
     }
 
     fn record<T>(offset: u64, author: &str, payload: T) -> Record<T> {

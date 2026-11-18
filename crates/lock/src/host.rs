@@ -1,5 +1,6 @@
 //! A host: what `cluster.toml` declares of it (its architecture, what it imports from the three
-//! roots), and [`Host`], what it resolves to with what `cluster.lock` records.
+//! roots), its [`Class`], and [`Host`], what a NixOS host resolves to with what `cluster.lock`
+//! records. A darwin host resolves to [`darwin::Host`](crate::darwin::Host).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -20,7 +21,7 @@ pub(crate) const ROOT: &str = "root";
 /// The longest user name, the limit of Linux's shadow utilities.
 const USER_NAME_MAX: usize = 32;
 
-/// A machine architecture a NixOS host declares; the host category supplies the OS.
+/// A machine architecture a host declares; the host's class supplies the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Architecture {
@@ -40,7 +41,44 @@ impl Architecture {
     }
 }
 
-/// A host as `[nixos.hosts]` declares it.
+/// The class of a host, as the module system names the modules it evaluates: the table of
+/// `cluster.toml` that declares it. The class decides where a managed file lands and whom it
+/// belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// A NixOS host, of `[nixos.hosts]`.
+    Nixos,
+    /// A darwin host, of `[darwin.hosts]`.
+    Darwin,
+}
+
+impl Class {
+    /// Returns the directory that holds the users' homes.
+    pub(crate) fn homes(self) -> &'static str {
+        match self {
+            Class::Nixos => "/home",
+            Class::Darwin => "/Users",
+        }
+    }
+
+    /// Returns the group a user's files belong to.
+    pub(crate) fn users(self) -> &'static str {
+        match self {
+            Class::Nixos => "users",
+            Class::Darwin => "staff",
+        }
+    }
+
+    /// Returns the group the superuser's files belong to.
+    pub(crate) fn root(self) -> &'static str {
+        match self {
+            Class::Nixos => ROOT,
+            Class::Darwin => "wheel",
+        }
+    }
+}
+
+/// A host as `[nixos.hosts]` or `[darwin.hosts]` declares it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declared {
@@ -90,10 +128,10 @@ fn carried<'a>(
     })
 }
 
-/// A host of the cluster, resolved: its name and id, what it builds for, the roles it holds with
-/// their configuration, what its imports compose, and its users.
+/// A NixOS host of the cluster, resolved: its name and id, what it builds for, the roles it holds
+/// with their configuration, what its imports compose, and its users.
 ///
-/// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
+/// [`Declaration::hosts`](crate::Declaration::hosts) returns every NixOS host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     pub(crate) name: Name,
@@ -156,7 +194,8 @@ impl Host {
     }
 }
 
-/// A user a host declares: an import from `users/`, and the NixOS user it becomes.
+/// A user a host declares: an import from `users/`, and the user of the host that carries its
+/// files.
 ///
 /// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
 /// superuser's files are managed by absolute path, so `root` is refused.

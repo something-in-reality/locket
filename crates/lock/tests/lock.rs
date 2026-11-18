@@ -29,7 +29,7 @@ const SECRETS: [(&str, &[u8]); 2] = [
 ];
 
 /// The locked reference of each reference the fixture names, as the stubbed resolution answers it.
-const RESOLUTIONS: [(&str, &str); 2] = [
+const RESOLUTIONS: [(&str, &str); 3] = [
     (
         "github:012-dev/belmont",
         "github:012-dev/belmont/8d70653a2305f76bba65abd233e9fd2c9d0a5519?narHash=sha256-xGE8dfzjbWHHBekBW4Vol8kArlK65oTCSG/bVNcyYDc%3D",
@@ -38,9 +38,15 @@ const RESOLUTIONS: [(&str, &str); 2] = [
         "github:NixOS/nixpkgs/nixos-unstable",
         "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D",
     ),
+    (
+        "github:nix-darwin/nix-darwin",
+        "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D",
+    ),
 ];
 
 const NIXPKGS: &str = "github:NixOS/nixpkgs/nixos-unstable";
+const NIX_DARWIN: &str = "github:nix-darwin/nix-darwin";
+const BELMONT: &str = "github:012-dev/belmont";
 
 fn tests() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests"].iter().collect()
@@ -189,7 +195,7 @@ async fn committed_fixture_is_what_authoring_writes() {
     }
     let calls = RefCell::default();
     relock(dir.path(), &calls).await.expect("the lock");
-    assert_eq!(calls.into_inner(), [NIXPKGS, "github:012-dev/belmont"]);
+    assert_eq!(calls.into_inner(), [NIXPKGS, NIX_DARWIN, BELMONT]);
     assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
@@ -240,6 +246,10 @@ async fn relock_keeps_pins_and_writes_nothing_new() {
         declaration.hosts().collect::<Vec<_>>(),
         opened.hosts().collect::<Vec<_>>()
     );
+    assert_eq!(
+        declaration.darwin_hosts().collect::<Vec<_>>(),
+        opened.darwin_hosts().collect::<Vec<_>>()
+    );
 }
 
 // `update` resolves again the pins it names and keeps every other; `cluster.lock` changes only in
@@ -255,11 +265,15 @@ async fn update_resolves_the_named_pins_alone() {
     update(dir.path(), &[PinName::Belmont], &calls)
         .await
         .expect("the lock");
-    assert_eq!(calls.take(), ["github:012-dev/belmont"]);
+    assert_eq!(calls.take(), [BELMONT]);
+    update(dir.path(), &[PinName::NixDarwin], &calls)
+        .await
+        .expect("the lock");
+    assert_eq!(calls.take(), [NIX_DARWIN]);
     update(dir.path(), &PinName::ALL, &calls)
         .await
         .expect("the lock");
-    assert_eq!(calls.take(), [NIXPKGS, "github:012-dev/belmont"]);
+    assert_eq!(calls.take(), [NIXPKGS, NIX_DARWIN, BELMONT]);
 }
 
 // With a local flake as belmont's source and nix resolving it: a lock keeps the recorded pin when
@@ -289,7 +303,9 @@ async fn update_moves_a_resolved_pin_and_no_other() {
     });
     let resolve = async |name, reference: &FlakeRef| match name {
         PinName::Belmont => Pin::resolve(reference).await,
-        PinName::Nixpkgs => panic!("expected cluster.lock to keep nixpkgs' pin"),
+        PinName::Nixpkgs | PinName::NixDarwin => {
+            panic!("expected cluster.lock to keep {name}'s pin")
+        }
     };
     let lock = |update: &'static [PinName]| {
         let dir = dir.path().join("clusters/dev");
@@ -436,6 +452,40 @@ fn cases() -> Vec<Case> {
             "object  = [\"local-server\", \"dev-4\"]",
             declared,
             "role `object` names host `dev-4`, which [nixos.hosts] does not declare",
+        ),
+        edited(
+            "a role naming a darwin host",
+            MANIFEST,
+            "object  = [\"local-server\", \"dev-3\"]",
+            "object  = [\"local-server\", \"laptop\"]",
+            declared,
+            "role `object` names host `laptop`, which [nixos.hosts] does not declare",
+        ),
+        edited(
+            "one name in both classes",
+            MANIFEST,
+            "laptop = {",
+            "dev-5 = {",
+            declared,
+            "expected each host in one of [nixos.hosts] and [darwin.hosts], found `dev-5` in both",
+        ),
+        edited(
+            "a darwin host without nix-darwin",
+            MANIFEST,
+            "nix-darwin    = \"github:nix-darwin/nix-darwin\"\n",
+            "",
+            declared,
+            "expected `nix-darwin` in [cluster], the nix-darwin that composes the darwin host \
+             `laptop`, found none",
+        ),
+        edited(
+            "a secret on a darwin host",
+            MANIFEST,
+            "users        = [\"sam\"],",
+            "users        = [\"dyl\"],",
+            declared,
+            "host `laptop`: expected plain files on a darwin host, found the secret \
+             `users/dyl/home/.config/git/credentials.secret`; darwin hosts take no secrets yet",
         ),
         edited(
             "two hosts for the log",
@@ -591,6 +641,74 @@ async fn hosts_resolve_their_roles_users_and_files() {
         content(dev, "/home/dyl/.config/git/credentials"),
         Content::Secret(_)
     ));
+}
+
+// A darwin host holds what its imports compose, a feature group as a NixOS host importing it
+// does, with its files below `/Users` and in macOS's groups, and the nix-darwin pin. Neither the
+// topology nor a NixOS lookup names it.
+#[tokio::test]
+async fn darwin_host_composes_its_imports_outside_the_topology() {
+    let declaration = open(&fixture()).await.expect("the fixture");
+    let [laptop] = declaration.darwin_hosts().collect::<Vec<_>>()[..] else {
+        panic!("expected one darwin host");
+    };
+    assert_eq!(laptop.name(), &name("laptop"));
+    assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
+    assert_eq!(laptop.nix_darwin(), &pinned(NIX_DARWIN));
+    let dev = declaration.host(&name("dev-3")).expect("the host");
+    assert_eq!(
+        laptop.modules(),
+        [
+            "features/shell/tmux.nix",
+            "features/shell/zsh",
+            "settings/macbook-pro",
+            "users/sam"
+        ]
+    );
+    assert_eq!(laptop.packages(), dev.packages());
+    let users: Vec<_> = laptop.users().iter().map(lock::UserName::as_str).collect();
+    assert_eq!(users, ["sam"]);
+    let files: Vec<_> = laptop
+        .files()
+        .iter()
+        .map(|file| {
+            let directories: Vec<_> = file.directories.iter().map(|d| d.path.as_str()).collect();
+            let Content::Source(source) = &file.content else {
+                panic!("{} is a secret", file.destination);
+            };
+            (
+                file.destination.as_str(),
+                format!("{}:{}", file.owner, file.group),
+                directories,
+                source.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (
+                "/Users/sam/.zshrc",
+                "sam:staff".to_owned(),
+                vec![],
+                "features/shell/zsh/home/.zshrc"
+            ),
+            (
+                "/etc/motd",
+                "root:wheel".to_owned(),
+                vec![],
+                "settings/macbook-pro/root/etc/motd"
+            ),
+            (
+                "/Users/sam/.config/git/config",
+                "sam:staff".to_owned(),
+                vec!["/Users/sam/.config", "/Users/sam/.config/git"],
+                "users/sam/home/.config/git/config"
+            ),
+        ]
+    );
+    assert!(declaration.host(laptop.name()).is_err());
+    assert!(!declaration.topology().hosts().contains_key(laptop.name()));
 }
 
 // The directory value keeps hidden files, executable bits and links, and leaves out `.git` and
