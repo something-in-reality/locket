@@ -257,7 +257,6 @@ fn retries(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::process::Stdio;
 
     use std::sync::Arc;
@@ -388,11 +387,7 @@ mod tests {
                 .into_iter()
                 .map(|(text, id)| (name(text), id))
                 .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder")],
-            },
+            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let build = Build {
@@ -503,11 +498,7 @@ mod tests {
             .into_iter()
             .map(|(text, id)| (name(text), id))
             .collect(),
-            Roles {
-                log: name("builder"),
-                object: BTreeSet::new(),
-                builder: vec![name("builder")],
-            },
+            Roles::new(name("builder"), Vec::new(), vec![name("builder")]).expect("the roles"),
         )
         .expect("a topology");
         let assigned = |derivation: &Derivation<System>, closure: Closure| Build {

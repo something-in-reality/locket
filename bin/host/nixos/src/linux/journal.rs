@@ -355,7 +355,12 @@ mod tests {
     /// Runs a forwarder of `identifier`'s entries until the log holds `count` diagnostics and two
     /// seconds more, then stops it, as a restart of the process does; returns each diagnostic's
     /// message.
-    async fn forward(log: &Log<identity::Host>, identifier: &str, cursor: &Path, count: usize) -> Vec<String> {
+    async fn forward(
+        log: &Log<identity::Host>,
+        identifier: &str,
+        cursor: &Path,
+        count: usize,
+    ) -> Vec<String> {
         let matches = [format!("SYSLOG_IDENTIFIER={identifier}")];
         let (journal, _) = Journal::new(matches, cursor.to_owned(), log);
         let (_declared, declarations) = watch::channel(None);

@@ -94,7 +94,7 @@ fn line<T: Display>(record: &Record<T>, topology: Option<&Topology>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use identity::Name;
     use log::Offset;
@@ -112,11 +112,7 @@ mod tests {
     }
 
     fn topology() -> Topology {
-        let roles = Roles {
-            log: name("dev-3"),
-            object: BTreeSet::new(),
-            builder: Vec::new(),
-        };
+        let roles = Roles::new(name("dev-3"), Vec::new(), Vec::new()).expect("the roles");
         Topology::new(
             BTreeMap::from([(name("dev-3"), DEV_3.parse().expect("an id"))]),
             roles,

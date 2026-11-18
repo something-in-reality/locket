@@ -278,7 +278,7 @@ impl Manifest {
             };
             pins.insert(key, pin);
         }
-        let declared = &self.document.roles.log;
+        let declared = self.document.roles.log();
         let log = cluster.child(declared).id();
         if let Some(locked) = &locked
             && locked.log != log

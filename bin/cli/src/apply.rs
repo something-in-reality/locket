@@ -649,7 +649,7 @@ async fn hold(
 /// bound, by name.
 async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
     let topology = cluster.declaration.topology();
-    let attempts = topology.roles().object.iter().map(|name| async move {
+    let attempts = topology.roles().object().iter().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("object host `{name}`");
         let connected = answer(&host, cluster.endpoint().connect(id, object::ALPN))
@@ -860,11 +860,7 @@ mod tests {
             .collect();
         let topology = protocol::Topology::new(
             BTreeMap::from([(name("a"), id(A)), (name("b"), id(B))]),
-            protocol::Roles {
-                log: name("a"),
-                object: BTreeSet::from([name("a")]),
-                builder: vec![name("a")],
-            },
+            protocol::Roles::new(name("a"), vec![name("a")], vec![name("a")]).expect("the roles"),
         )
         .expect("a topology");
         Declaration { topology, builds }

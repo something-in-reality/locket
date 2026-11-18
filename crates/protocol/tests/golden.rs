@@ -1,7 +1,7 @@
 //! The records are known answers: each one's bytes are the version, then postcard's encoding of
 //! its fields, framed by hand below.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use closure::Closure;
 use identity::{Format, Name};
@@ -47,11 +47,8 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
-    let roles = Roles {
-        log: server.clone(),
-        object: BTreeSet::from([server.clone()]),
-        builder: vec![server.clone()],
-    };
+    let roles =
+        Roles::new(server.clone(), vec![server.clone()], vec![server.clone()]).expect("the roles");
     let topology = Topology::new(
         BTreeMap::from([(server.clone(), SERVER.parse().expect("an id"))]),
         roles,

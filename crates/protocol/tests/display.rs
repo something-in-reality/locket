@@ -1,6 +1,6 @@
 //! Each record's `Display`: one line, the error of a failed result escaped onto it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use closure::Closure;
 use identity::Name;
@@ -27,11 +27,8 @@ fn name(text: &str) -> Name {
 
 #[test]
 fn declaration_names_each_hosts_system_and_builder() {
-    let roles = Roles {
-        log: name("server"),
-        object: BTreeSet::from([name("server")]),
-        builder: vec![name("server")],
-    };
+    let roles =
+        Roles::new(name("server"), vec![name("server")], vec![name("server")]).expect("the roles");
     let topology = Topology::new(
         BTreeMap::from([
             (name("server"), SERVER.parse().expect("an id")),

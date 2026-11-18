@@ -84,7 +84,7 @@ pub(crate) fn builder(
     platform: Platform,
     platform_of: impl Fn(&Name) -> Platform,
 ) -> Option<&Name> {
-    let builders = &roles.builder;
+    let builders = roles.builder();
     builders
         .iter()
         .find(|builder| platform_of(builder) == platform)
@@ -325,7 +325,7 @@ mod tests {
     fn host_name_may_begin_with_a_digit() {
         let text = with("log = \"012\"").replacen("[nixos.hosts.a]", "[nixos.hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
-        assert_eq!(document.roles.log, name("012"));
+        assert_eq!(*document.roles.log(), name("012"));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 
