@@ -11,11 +11,14 @@
 //! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
 //! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
 //! records the failure in place of the trial, activates the system that was running by its store
-//! path, records the failure of that activation too when it fails, and reloads `belmont.service`,
-//! whose process appends the failure. The failure is recorded before the way back, whose
-//! activation may start the process that reads it, and a failure that cannot be recorded, as on
-//! a full disk, joins the switch's error while the way back runs all the same. A reboot during a trial boots the system profile, which still
-//! names the system that was running, and that process appends the failure as well.
+//! path, and reloads `belmont.service`, whose process appends the failure. A reboot during a
+//! trial boots the system profile, which still names the system that was running, and that
+//! process appends the failure as well.
+//!
+//! The failure is recorded once, before the way back, whose activation may start the process
+//! that reads it: one try yields one failed `Status`. A way back that fails too is logged, and
+//! reaches the log as the unit's diagnostics. A failure that cannot be recorded, as on a full
+//! disk, joins the switch's error while the way back runs all the same.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -100,13 +103,12 @@ impl Switch {
             error = error.context(format!("recording the failure failed: {unrecorded:#}"));
         }
         if let Err(back) = activate(&running, "test").await {
+            let back = format!("{back:#}");
+            warn!(running = %running.display(), error = back, "switching back failed");
             error = error.context(format!(
                 "switching back to {} failed: {back:#}",
                 running.display()
             ));
-            if let Err(unrecorded) = record(&trial, &failed(&system, &format!("{error:#}"))) {
-                error = error.context(format!("recording the failure failed: {unrecorded:#}"));
-            }
         }
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");

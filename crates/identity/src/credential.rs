@@ -161,7 +161,8 @@ impl Credential {
     /// let relay = "https://relay.example.org".parse()?;
     /// let credential = Credential::new(&root, names, log, Some(relay));
     /// assert_eq!(credential.cluster(), cluster.id());
-    /// assert_eq!(credential.relay().map(|relay| relay.as_str()), Some("https://relay.example.org/"));
+    /// let relay = credential.relay().map(|relay| relay.as_str());
+    /// assert_eq!(relay, Some("https://relay.example.org/"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///

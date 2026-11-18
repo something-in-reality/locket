@@ -267,6 +267,7 @@ fn unconfirmed_switch_returns_to_the_running_system() {
         .result
         .expect_err("an unconfirmed switch");
     assert!(reason.contains("did not reach the log"), "{reason}");
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
@@ -323,6 +324,7 @@ fn failed_commit_returns_to_the_running_system() {
         reason.contains("committing the confirmed system"),
         "{reason}"
     );
+    assert_eq!(host.read_by("old"), host.trial());
     assert_eq!(
         host.calls(),
         [
@@ -335,10 +337,11 @@ fn failed_commit_returns_to_the_running_system() {
     );
 }
 
-// A failed switch whose way back fails too records both failures.
+// A failed switch whose way back fails too leaves the one record of the switch's failure, as
+// the way back's activation read it, and says that the way back failed.
 #[test]
 #[ignore = "needs this machine's nix daemon to set a profile"]
-fn failed_switch_back_is_recorded() {
+fn failed_switch_back_leaves_the_one_record() {
     let (host, _) = Host::new(Restart::Starts);
     let stuck = host.system("stuck", 1);
     fs_err::remove_file(host.path("current-system")).expect("the link");
@@ -346,14 +349,13 @@ fn failed_switch_back_is_recorded() {
     let new = host.system("new", 1);
     let output = host.switch(&new);
     assert!(!output.status.success(), "{output:?}");
-    let reason = host
-        .trial()
-        .expect("a failure")
-        .result
-        .expect_err("a failed switch");
-    assert!(reason.contains("switching back to"), "{reason}");
+    let failure = host.trial().expect("a failure");
+    let reason = failure.result.clone().expect_err("a failed switch");
     assert!(
-        reason.contains("-new/bin/switch-to-configuration"),
+        reason.ends_with("-new/bin/switch-to-configuration\" \"test\" exited with exit status: 1"),
         "{reason}"
     );
+    assert_eq!(host.read_by("stuck"), Some(failure));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("switching back to"), "{said}");
 }
