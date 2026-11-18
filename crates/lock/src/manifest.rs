@@ -160,6 +160,17 @@ impl Document {
                  `{host}`, found none"
             )));
         }
+        if let Some(host) = self
+            .darwin
+            .hosts
+            .iter()
+            .find(|(_, host)| host.instance.is_some())
+        {
+            return Err(Error::declared(format!(
+                "darwin host `{}`: expected an instance on a NixOS host alone, found one",
+                host.0
+            )));
+        }
         for (host, declared) in self.hosts() {
             let mut seen = BTreeSet::new();
             if let Some(twice) = declared

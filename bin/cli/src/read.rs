@@ -21,6 +21,8 @@ pub(crate) enum Topic {
     Status,
     /// The `Diagnostic` records: the journal entries of belmont's units on each host.
     Diagnostic,
+    /// The `Provision` records: each change `belmont apply` asked a provider for, and its outcome.
+    Provision,
 }
 
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
@@ -35,6 +37,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
         Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
         Topic::Status => print::<Status>(&log, &host, declarations, follow).await,
         Topic::Diagnostic => print::<Diagnostic>(&log, &host, declarations, follow).await,
+        Topic::Provision => print::<provision::Provision>(&log, &host, declarations, follow).await,
     }
 }
 

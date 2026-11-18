@@ -1,0 +1,55 @@
+[package]
+name = "provision"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The cluster's id, account names, and the root seed that opens a token.
+identity.workspace = true
+# `Provision` is a record of the log; the pass appends through a conditional writer.
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["time", "fs"] }
+futures-util.workspace = true
+# The providers' REST APIs. TLS is rustls on ring, the provider the rest of the tree uses, with
+# the Mozilla roots.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls-no-provider",
+  "json",
+  "query",
+  "stream",
+  "http2",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# Google's token exchange: a service account key for an hour's access token.
+gcp_auth = "0.12.7"
+# A token in memory, redacted from `Debug`.
+secrecy = "0.10"
+# The cluster's id as a Compute Engine label value: lower-case base32.
+data-encoding = "2"
+# The image Compute Engine imports: `disk.raw` in a gzip-compressed tarball.
+tar = "0.4"
+flate2 = "1"
+# The staging bucket's random name and an operation's request id.
+getrandom.workspace = true
+blake3.workspace = true
+zeroize.workspace = true
+fs-err.workspace = true
+strum.workspace = true
+
+[dev-dependencies]
+# A provider's API served on loopback, each exchange stated as the provider documents it.
+wiremock = "0.6.5"
+protocol.workspace = true
+# A fake token provider for Google's client.
+async-trait = "0.1"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

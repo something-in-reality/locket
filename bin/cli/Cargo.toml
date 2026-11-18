@@ -28,6 +28,8 @@ nix.workspace = true
 # The store `apply` serves each host's derivation closure from, in memory.
 object = { workspace = true, features = ["server"] }
 protocol.workspace = true
+# The provider changes `apply` makes, and the `provision` topic `read` prints.
+provision.workspace = true
 # The name of the machine `apply` runs on, which a darwin host is planned against.
 rustix = { workspace = true, features = ["system"] }
 # The out-link that roots an image while `build` stamps it.

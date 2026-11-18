@@ -1,0 +1,883 @@
+//! The pass against Compute Engine, Cloud Storage and Cloudflare served on loopback, each
+//! exchange as the provider's REST reference states it: a request the pass repeats, skips or
+//! changes fails its mock's expectation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use serde_json::json;
+use wiremock::matchers::{body_partial_json, header, method, path, path_regex, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+use crate::declaration::Instance;
+use crate::plan::Listed;
+use crate::record::{Provisions, State};
+use crate::{Declaration, Source, plan};
+
+const PROJECT: &str = "/compute/projects/belmont-012";
+const GOOGLE_TOKEN: &str = "google-test-token";
+const CLOUDFLARE_TOKEN: &str = "cloudflare-test-token";
+
+/// A token provider that hands out [`GOOGLE_TOKEN`].
+struct Token;
+
+#[async_trait::async_trait]
+impl gcp_auth::TokenProvider for Token {
+    async fn token(&self, _: &[&str]) -> Result<Arc<gcp_auth::Token>, gcp_auth::Error> {
+        let token = json!({ "access_token": GOOGLE_TOKEN, "expires_in": 3600 });
+        Ok(Arc::new(serde_json::from_value(token).expect("a token")))
+    }
+
+    async fn project_id(&self) -> Result<Arc<str>, gcp_auth::Error> {
+        Ok(Arc::from("belmont-012"))
+    }
+}
+
+fn name(text: &str) -> Name {
+    text.parse().expect("a name")
+}
+
+/// The declaration of the cluster `012` with `cloud` in `zone`, addressed `cloud.012.dev`, or
+/// with no host.
+fn declaration(zone: Option<&str>) -> Declaration {
+    let instances = zone
+        .map(|zone| {
+            let text = format!(
+                "google = {{ machine-type = \"e2-micro\", zone = \"{zone}\", boot-disk-size = \
+                 30, hostname = \"cloud.012.dev\" }}"
+            );
+            let instance: Instance = toml::from_str(&text).expect("an instance");
+            (name("cloud"), instance)
+        })
+        .into_iter()
+        .collect();
+    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+        .parse()
+        .expect("an id");
+    let sources = [
+        Source {
+            provider: "google",
+            account: "012",
+            text: "project = \"belmont-012\"",
+            token: None,
+        },
+        Source {
+            provider: "cloudflare",
+            account: "012",
+            text: "[zones.\"012.dev\"]",
+            token: None,
+        },
+    ];
+    Declaration::new(&name("012"), id, sources, instances).expect("the declaration")
+}
+
+/// The accounts of `declaration`, against the APIs `server` serves.
+fn accounts(declaration: &Declaration, server: &MockServer) -> Accounts {
+    let uri = server.uri();
+    let google = google::Client::at(
+        &google::Account {
+            project: "belmont-012".into(),
+        },
+        Arc::new(Token),
+        declaration.mark.clone(),
+        &format!("{uri}/compute/"),
+        &format!("{uri}/storage/"),
+    );
+    let zones = BTreeMap::from([("012.dev".to_owned(), cloudflare::Zone {})]);
+    let cloudflare = cloudflare::Client::at(
+        &cloudflare::Account { zones },
+        SecretString::from(CLOUDFLARE_TOKEN),
+        declaration.mark.clone(),
+        &format!("{uri}/cloudflare/"),
+    );
+    Accounts {
+        clients: BTreeMap::from([
+            ((Provider::Google, name("012")), Ok(Client::Google(google))),
+            (
+                (Provider::Cloudflare, name("012")),
+                Ok(Client::Cloudflare(cloudflare)),
+            ),
+        ]),
+    }
+}
+
+/// A finished operation whose target is `id`.
+fn done(id: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "kind": "compute#operation", "name": format!("operation-{id}"), "status": "DONE",
+        "targetId": id,
+    }))
+}
+
+/// A Cloudflare answer holding `result`.
+fn answer(result: serde_json::Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "success": true, "errors": [], "messages": [], "result": result,
+    }))
+}
+
+/// Mounts Cloudflare's zone lookup.
+async fn zone(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones"))
+        .and(query_param("name", "012.dev"))
+        .and(header(
+            "authorization",
+            format!("Bearer {CLOUDFLARE_TOKEN}").as_str(),
+        ))
+        .respond_with(answer(json!([{ "id": "zone-1", "name": "012.dev" }])))
+        .mount(server)
+        .await;
+}
+
+/// Mounts the staging of one image: a bucket, an upload, the image, the upload's and the
+/// bucket's deletion, and the image's deletion once the instance exists.
+async fn staging(server: &MockServer, mark: &str) {
+    Mock::given(method("POST"))
+        .and(path("/storage/storage/v1/b"))
+        .and(query_param("project", "belmont-012"))
+        .and(body_partial_json(json!({
+            "labels": { "belmont-cluster": mark },
+            "iamConfiguration": {
+                "uniformBucketLevelAccess": { "enabled": true },
+                "publicAccessPrevention": "enforced",
+            },
+            "softDeletePolicy": { "retentionDurationSeconds": "0" },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "projectNumber": "1" })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(
+            "^/storage/upload/storage/v1/b/belmont-[0-9a-f]{32}/o$",
+        ))
+        .and(query_param("uploadType", "media"))
+        .and(query_param("name", "disk.tar.gz"))
+        .and(header(
+            "authorization",
+            format!("Bearer {GOOGLE_TOKEN}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "disk.tar.gz" })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/global/images")))
+        .and(body_partial_json(json!({
+            "labels": { "belmont-cluster": mark },
+            "guestOsFeatures": [{ "type": "UEFI_COMPATIBLE" }],
+        })))
+        .respond_with(done("31"))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(
+            "^/storage/storage/v1/b/belmont-[0-9a-f]{32}/o/disk.tar.gz$",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex("^/storage/storage/v1/b/belmont-[0-9a-f]{32}$"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(format!(
+            "^{PROJECT}/global/images/belmont-012-cloud-[0-9a-f]{{8}}$"
+        )))
+        .respond_with(done("31"))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// Mounts the instance's creation in `zone`, with `address`.
+async fn instance(server: &MockServer, zone: &str, mark: &str) {
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/zones/{zone}/instances")))
+        .and(body_partial_json(json!({
+            "name": "belmont-012-cloud",
+            "machineType": format!("zones/{zone}/machineTypes/e2-micro"),
+            "labels": { "belmont-cluster": mark },
+            "tags": { "items": ["belmont-012-cloud"] },
+            "networkInterfaces": [{ "accessConfigs": [{ "natIP": "203.0.113.7" }] }],
+        })))
+        .respond_with(done("12"))
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+/// A stamped disk of a few bytes for `cloud`, in a temporary directory.
+fn images() -> (tempfile::TempDir, BTreeMap<Name, PathBuf>) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let raw = dir.path().join("cloud.raw");
+    fs_err::write(&raw, b"a stamped disk").expect("the disk");
+    (dir, BTreeMap::from([(name("cloud"), raw)]))
+}
+
+/// What a pass appended and reported.
+#[derive(Debug, Default)]
+struct Recorded {
+    provisions: Vec<Provision>,
+    events: Vec<Event>,
+}
+
+impl Recorded {
+    /// Returns each appended record as `belmont read provision` prints its payload.
+    fn lines(&self) -> Vec<String> {
+        self.provisions.iter().map(ToString::to_string).collect()
+    }
+
+    /// Returns the fold of the appended records.
+    fn fold(&self) -> Provisions {
+        let mut provisions = Provisions::default();
+        for (index, provision) in self.provisions.iter().enumerate() {
+            provisions.insert(log::Record {
+                offset: Offset::from(index as u64 + 1),
+                time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+                author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+                    .parse()
+                    .expect("an endpoint id"),
+                payload: provision.clone(),
+            });
+        }
+        provisions
+    }
+
+    /// Asserts no record and no event names either token.
+    fn names_no_token(&self) {
+        let text = format!("{:?} {:?} {:?}", self.lines(), self.events, self.provisions);
+        for token in [GOOGLE_TOKEN, CLOUDFLARE_TOKEN] {
+            assert!(!text.contains(token), "{token} in {text}");
+        }
+    }
+}
+
+/// Runs the pass of `declaration`'s plan against `provisions` and `held`, answering `removal`.
+async fn pass(
+    accounts: &Accounts,
+    declaration: &Declaration,
+    provisions: &Provisions,
+    held: &Held,
+    removal: Removal,
+) -> (Passed, Recorded) {
+    let declared = declaration
+        .declared(provisions, held, &BTreeSet::new())
+        .expect("declared");
+    let entries = plan(&declared, provisions, held);
+    let (_dir, images) = images();
+    let mut recorded = Recorded::default();
+    let mut provisions = Vec::new();
+    let mut events = Vec::new();
+    let passed = accounts
+        .pass(
+            declaration,
+            &entries,
+            Answers {
+                removal,
+                settle: Settle::Create,
+            },
+            &images,
+            async |provision: &Provision| {
+                provisions.push(provision.clone());
+                Ok(Offset::from(provisions.len() as u64))
+            },
+            |event| events.push(event),
+        )
+        .await
+        .expect("the pass");
+    recorded.provisions = provisions;
+    recorded.events = events;
+    (passed, recorded)
+}
+
+/// What both accounts hold of `cloud` as created in `us-west1-b`, each owned at its id.
+fn owned() -> (Provisions, Held) {
+    let mark = true;
+    let listed = |kind: Kind, id: &str, fields: &[(&'static str, &str)]| Listed {
+        kind,
+        id: id.into(),
+        fields: fields
+            .iter()
+            .map(|(field, value)| (*field, (*value).to_owned()))
+            .collect(),
+        marked: mark,
+    };
+    let google = vec![
+        listed(
+            Kind::Google(google::Kind::Address {
+                region: "us-west1".into(),
+                name: "belmont-012-cloud".into(),
+            }),
+            "11",
+            &[("address", "203.0.113.7")],
+        ),
+        listed(
+            Kind::Google(google::Kind::Instance {
+                name: "belmont-012-cloud".into(),
+            }),
+            "12",
+            &[
+                ("machine-type", "e2-micro"),
+                ("zone", "us-west1-b"),
+                ("boot-disk-size", "30"),
+            ],
+        ),
+        listed(
+            Kind::Google(google::Kind::Firewall {
+                name: "belmont-012-cloud".into(),
+            }),
+            "13",
+            &[("ingress", "all; the host's firewall decides")],
+        ),
+    ];
+    let cloudflare = vec![listed(
+        Kind::Cloudflare(cloudflare::Kind::DnsRecord {
+            zone: "012.dev".into(),
+            r#type: "A".into(),
+            name: "cloud.012.dev".into(),
+        }),
+        "14",
+        &[("content", "203.0.113.7")],
+    )];
+    let mut provisions = Provisions::default();
+    let all = google
+        .iter()
+        .map(|listed| (Provider::Google, listed))
+        .chain(
+            cloudflare
+                .iter()
+                .map(|listed| (Provider::Cloudflare, listed)),
+        );
+    for (index, (_, listed)) in all.enumerate() {
+        provisions.insert(log::Record {
+            offset: Offset::from(index as u64 + 1),
+            time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+            author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+                .parse()
+                .expect("an id"),
+            payload: Provision {
+                resource: Resource {
+                    account: name("012"),
+                    kind: listed.kind.clone(),
+                },
+                action: Action::Create,
+                outcome: Some(Outcome::Done(listed.id.clone())),
+            },
+        });
+    }
+    let held = Held::from([
+        ((Provider::Google, name("012")), Ok(google)),
+        ((Provider::Cloudflare, name("012")), Ok(cloudflare)),
+    ]);
+    (provisions, held)
+}
+
+// A new addressed host: the address is reserved and its operation waited for, the image staged
+// and its staging deleted, the instance created at the address, the firewall rule and the record
+// created at it; each change is its record before the call and its outcome after, and the fold
+// then owns all four by the providers' ids.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_host_is_created_in_order_with_a_record_around_each_call() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    let mark = declaration.mark.label().to_owned();
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/regions/us-west1/addresses")))
+        .and(body_partial_json(json!({ "name": "belmont-012-cloud", "description": declaration.mark.to_string() })))
+        .and(header("authorization", format!("Bearer {GOOGLE_TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "operation-a", "status": "RUNNING",
+            "region": "https://compute.googleapis.com/compute/v1/projects/belmont-012/regions/us-west1",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "{PROJECT}/regions/us-west1/operations/operation-a/wait"
+        )))
+        .respond_with(done("11"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJECT}/regions/us-west1/addresses/belmont-012-cloud")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "11", "name": "belmont-012-cloud", "address": "203.0.113.7",
+            "region": "https://compute.googleapis.com/compute/v1/projects/belmont-012/regions/us-west1",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    staging(&server, &mark).await;
+    instance(&server, "us-west1-b", &mark).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/global/firewalls")))
+        .and(body_partial_json(json!({
+            "name": "belmont-012-cloud", "direction": "INGRESS",
+            "allowed": [{ "IPProtocol": "all" }], "sourceRanges": ["0.0.0.0/0"],
+            "targetTags": ["belmont-012-cloud"],
+        })))
+        .respond_with(done("13"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    zone(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .and(body_partial_json(json!({
+            "type": "A", "name": "cloud.012.dev", "content": "203.0.113.7", "proxied": false,
+            "comment": declaration.mark.to_string(),
+        })))
+        .respond_with(answer(json!({
+            "id": "14", "type": "A", "name": "cloud.012.dev", "content": "203.0.113.7",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let held = Held::from([
+        ((Provider::Google, name("012")), Ok(Vec::new())),
+        ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
+    ]);
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) = pass(
+        &accounts,
+        &declaration,
+        &Provisions::default(),
+        &held,
+        Removal::Delete,
+    )
+    .await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(passed.created, BTreeSet::from([name("cloud")]));
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/address/us-west1/belmont-012-cloud create",
+            "google/012/address/us-west1/belmont-012-cloud create 11",
+            "google/012/instance/belmont-012-cloud create",
+            "google/012/instance/belmont-012-cloud create 12",
+            "google/012/firewall/belmont-012-cloud create",
+            "google/012/firewall/belmont-012-cloud create 13",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev create 14",
+        ]
+    );
+    let owned: Vec<State> = recorded
+        .fold()
+        .iter()
+        .map(|(_, state)| state.clone())
+        .collect();
+    assert_eq!(owned.len(), 4);
+    assert!(
+        owned.iter().all(|state| matches!(state, State::Owned(_))),
+        "{owned:?}"
+    );
+    let lines: Vec<String> = recorded
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Line(resource, word, detail) => Some(format!("{resource} {word} {detail}")),
+            Event::Note(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "google/012/address/us-west1/belmont-012-cloud created 203.0.113.7",
+            "google/012/instance/belmont-012-cloud created 12",
+            "google/012/firewall/belmont-012-cloud created 13",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev created 203.0.113.7",
+        ]
+    );
+    recorded.names_no_token();
+}
+
+// The firewall rule's creation is refused: its refusal is recorded with the provider's status
+// and message, the fold owns nothing of it, the record step does not run, and the pass says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_change_stops_the_pass_at_its_step() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/global/firewalls")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": {
+                "code": 403, "status": "PERMISSION_DENIED",
+                "message": "Required 'compute.firewalls.create' permission for 'projects/belmont-012/global/firewalls/belmont-012-cloud'",
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .respond_with(answer(json!({})))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let (provisions, mut held) = owned();
+    let mut records = provisions.iter().filter(|(resource, _)| {
+        !matches!(resource.kind, Kind::Google(google::Kind::Firewall { .. }))
+            && step(&resource.kind) != 3
+    });
+    let provisions = {
+        let mut kept = Provisions::default();
+        for (index, (resource, state)) in records.by_ref().enumerate() {
+            let State::Owned(id) = state else { continue };
+            kept.insert(log::Record {
+                offset: Offset::from(index as u64 + 1),
+                time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+                author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+                    .parse()
+                    .expect("an id"),
+                payload: Provision {
+                    resource: resource.clone(),
+                    action: Action::Create,
+                    outcome: Some(Outcome::Done(id.clone())),
+                },
+            });
+        }
+        kept
+    };
+    for listed in held.values_mut() {
+        listed
+            .as_mut()
+            .expect("read")
+            .retain(|listed| step(&listed.kind) < 2);
+    }
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(
+        passed.stopped.as_deref(),
+        Some("stopped at google firewall: cloudflare dns_record did not run")
+    );
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/firewall/belmont-012-cloud create",
+            "google/012/firewall/belmont-012-cloud create refused: 403: PERMISSION_DENIED: Required \
+             'compute.firewalls.create' permission for \
+             'projects/belmont-012/global/firewalls/belmont-012-cloud'",
+        ]
+    );
+    let firewall = Resource {
+        account: name("012"),
+        kind: Kind::Google(google::Kind::Firewall {
+            name: "belmont-012-cloud".into(),
+        }),
+    };
+    assert_eq!(recorded.fold().get(&firewall), None);
+}
+
+// A host's removal, answered delete: the instance first, then the record, the firewall rule and
+// the address, so the address is released last; answered orphan, nothing is called and each
+// resource's ownership ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_deletes_the_address_last_or_orphans_everything() {
+    let server = MockServer::start().await;
+    let declaration = declaration(None);
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"
+        )))
+        .respond_with(done("12"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    zone(&server).await;
+    Mock::given(method("DELETE"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/14"))
+        .respond_with(answer(json!({ "id": "14" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/global/firewalls/belmont-012-cloud"
+        )))
+        .respond_with(done("13"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/regions/us-west1/addresses/belmont-012-cloud"
+        )))
+        .respond_with(done("11"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (provisions, held) = owned();
+    let deleting = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&deleting, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed, Passed::default());
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/instance/belmont-012-cloud delete",
+            "google/012/instance/belmont-012-cloud delete 12",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete",
+            "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete 14",
+            "google/012/firewall/belmont-012-cloud delete",
+            "google/012/firewall/belmont-012-cloud delete 13",
+            "google/012/address/us-west1/belmont-012-cloud delete",
+            "google/012/address/us-west1/belmont-012-cloud delete 11",
+        ]
+    );
+
+    let quiet = MockServer::start().await;
+    let orphaning = accounts(&declaration, &quiet);
+    let (_, recorded) = pass(
+        &orphaning,
+        &declaration,
+        &provisions,
+        &held,
+        Removal::Orphan,
+    )
+    .await;
+    assert_eq!(recorded.provisions.len(), 4);
+    assert!(
+        recorded
+            .provisions
+            .iter()
+            .all(|provision| provision.action == Action::Orphan)
+    );
+    let mut folded = provisions.clone();
+    for (index, provision) in recorded.provisions.iter().enumerate() {
+        folded.insert(log::Record {
+            offset: Offset::from(100 + index as u64),
+            time: "2026-11-19T03:09:12Z".parse().expect("a time"),
+            author: "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+                .parse()
+                .expect("an id"),
+            payload: provision.clone(),
+        });
+    }
+    assert_eq!(folded.iter().count(), 0);
+    assert!(
+        quiet
+            .received_requests()
+            .await
+            .expect("recorded")
+            .is_empty()
+    );
+}
+
+// A change of zone replaces the instance: its image is staged while the old one runs, the old
+// instance is deleted, and only then is the new one created, at the address it kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_deletes_the_instance_before_it_creates_its_successor() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-c"));
+    let mark = declaration.mark.label().to_owned();
+    staging(&server, &mark).await;
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"
+        )))
+        .respond_with(done("12"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    instance(&server, "us-west1-c", &mark).await;
+    let (provisions, held) = owned();
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/instance/belmont-012-cloud delete",
+            "google/012/instance/belmont-012-cloud delete 12",
+            "google/012/instance/belmont-012-cloud create",
+            "google/012/instance/belmont-012-cloud create 12",
+        ]
+    );
+    let requests = server.received_requests().await.expect("recorded");
+    let position = |wanted: &str, method: &str| {
+        requests
+            .iter()
+            .position(|request| request.url.path() == wanted && request.method.as_str() == method)
+            .expect(wanted)
+    };
+    let images = position(&format!("{PROJECT}/global/images"), "POST");
+    let deleted = position(
+        &format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"),
+        "DELETE",
+    );
+    let created = position(&format!("{PROJECT}/zones/us-west1-c/instances"), "POST");
+    assert!(
+        images < deleted && deleted < created,
+        "{images} {deleted} {created}"
+    );
+    let insert = &requests[created];
+    let request_id = insert
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == "requestId")
+        .expect("a request id")
+        .1;
+    assert_eq!(
+        request_id,
+        google::request_id(Offset::from(3), "google/012/instance/belmont-012-cloud")
+    );
+}
+
+// The read: each kind's aggregated list, read to the cluster's resources with their fields and
+// marks, and the staging a run left, deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    let mark = declaration.mark.label().to_owned();
+    let description = declaration.mark.to_string();
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJECT}/aggregated/instances")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": {
+                "zones/us-west1-a": { "warning": { "code": "NO_RESULTS_ON_PAGE" } },
+                "zones/us-west1-b": { "instances": [{
+                    "id": "12", "name": "belmont-012-cloud",
+                    "zone": "https://compute.googleapis.com/compute/v1/projects/belmont-012/zones/us-west1-b",
+                    "machineType": "https://compute.googleapis.com/compute/v1/projects/belmont-012/zones/us-west1-b/machineTypes/e2-micro",
+                    "labels": { "belmont-cluster": mark },
+                    "disks": [{ "boot": true, "diskSizeGb": "30" }],
+                }] },
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJECT}/aggregated/addresses")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": { "regions/us-west1": { "addresses": [{
+                "id": "11", "name": "belmont-012-cloud", "address": "203.0.113.7",
+                "description": description,
+                "region": "https://compute.googleapis.com/compute/v1/projects/belmont-012/regions/us-west1",
+            }] } }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJECT}/global/firewalls")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{
+                "id": "1", "name": "default-allow-ssh", "allowed": [{ "IPProtocol": "tcp", "ports": ["22"] }],
+                "sourceRanges": ["0.0.0.0/0"],
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJECT}/global/images")))
+        .and(query_param("filter", format!("labels.belmont-cluster={mark}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{ "name": "belmont-012-cloud-0a0b0c0d", "labels": { "belmont-cluster": mark } }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/global/images/belmont-012-cloud-0a0b0c0d"
+        )))
+        .respond_with(done("31"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/storage/storage/v1/b"))
+        .and(query_param("project", "belmont-012"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [
+                { "name": "belmont-00112233445566778899aabbccddeeff", "labels": { "belmont-cluster": mark } },
+                { "name": "someone-elses" },
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(
+            "/storage/storage/v1/b/belmont-00112233445566778899aabbccddeeff/o/disk.tar.gz",
+        ))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .set_body_json(json!({ "error": { "code": 404, "message": "No such object" } })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(
+            "/storage/storage/v1/b/belmont-00112233445566778899aabbccddeeff",
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    zone(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records"))
+        .and(query_param("type", "A"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": true, "result": [
+                { "id": "14", "type": "A", "name": "Cloud.012.dev.", "content": "203.0.113.7", "comment": description },
+                { "id": "15", "type": "A", "name": "www.012.dev", "content": "198.51.100.1", "comment": null },
+            ],
+            "result_info": { "page": 1, "total_pages": 1 },
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let accounts = accounts(&declaration, &server);
+    let (held, notes) = accounts.read().await;
+    assert_eq!(
+        notes,
+        [
+            "deleted image belmont-012-cloud-0a0b0c0d that a run left in google/012",
+            "deleted bucket belmont-00112233445566778899aabbccddeeff that a run left in google/012",
+        ]
+    );
+    let google = held[&(Provider::Google, name("012"))]
+        .as_ref()
+        .expect("read");
+    assert_eq!(google.len(), 3);
+    assert_eq!(google[0].fields["machine-type"], "e2-micro");
+    assert_eq!(google[0].fields["boot-disk-size"], "30");
+    assert!(google[0].marked && google[1].marked && !google[2].marked);
+    assert_eq!(google[2].fields["ingress"], "another policy");
+    let records = held[&(Provider::Cloudflare, name("012"))]
+        .as_ref()
+        .expect("read");
+    assert!(
+        matches!(&records[0].kind, Kind::Cloudflare(cloudflare::Kind::DnsRecord { name, .. }) if name == "cloud.012.dev")
+    );
+    assert!(records[0].marked && !records[1].marked);
+    let declared = declaration
+        .declared(&Provisions::default(), &held, &BTreeSet::new())
+        .expect("declared");
+    let entries = plan(&declared, &Provisions::default(), &held);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| matches!(entry.change, Change::Import { .. } | Change::Create { .. })),
+        "{entries:?}"
+    );
+}

@@ -17,8 +17,8 @@ use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
-use crate::secret::Secret;
-use crate::tree::Imports;
+use crate::secret::{PROVIDERS, SUFFIX, Secret, sealed_stem};
+use crate::tree::{self, Imports};
 
 /// A cluster's declaration with its resolutions: `cluster.toml` and `cluster.lock`, read together
 /// and resolved onto every host, with the infra directory it sits in.
@@ -59,6 +59,7 @@ pub struct Declaration {
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     darwin: BTreeMap<Name, darwin::Host>,
+    providers: provision::Declaration,
     directory: FileSystemObject,
 }
 
@@ -94,7 +95,9 @@ impl Declaration {
             .iter()
             .map(|(name, host)| (name.clone(), host.id))
             .collect();
+        let providers = manifest.providers(lock.cluster)?;
         Ok(Declaration {
+            providers,
             nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
@@ -182,6 +185,12 @@ impl Declaration {
             || self
                 .builder(host)
                 .is_none_or(|builder| builder.name() == host.name())
+    }
+
+    /// Returns the cluster's provider accounts, each token sealed, and each host's instance.
+    #[must_use]
+    pub fn providers(&self) -> &provision::Declaration {
+        &self.providers
     }
 
     /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
@@ -297,6 +306,72 @@ impl Manifest {
         }
         Ok(Declaration::new(manifest, lock, root)?)
     }
+    /// Returns the cluster's provider accounts, read from `clusters/<name>/providers/`, each
+    /// `<provider>/<account>.toml` with its token `<account>.secret` sealed, and each NixOS
+    /// host's instance; `id` is the cluster's.
+    fn providers(&self, id: Id<identity::Cluster>) -> Result<provision::Declaration> {
+        let dir = Path::new(CLUSTERS).join(self.name.as_str()).join(PROVIDERS);
+        let refused = |path: &Path| {
+            Error::declared(format!(
+                "expected {}/<provider>/<account>.toml and <account>.secret, found {}",
+                dir.display(),
+                path.display()
+            ))
+        };
+        let mut files = Vec::new();
+        if let Some(object) = tree::within(&self.directory, &dir) {
+            let FileSystemObject::Directory(providers) = object else {
+                return Err(refused(&dir));
+            };
+            for (provider, object) in providers {
+                let path = dir.join(provider);
+                let (Some(provider), FileSystemObject::Directory(entries)) =
+                    (provider.to_str(), object)
+                else {
+                    return Err(refused(&path));
+                };
+                for (file, object) in entries {
+                    let path = path.join(file);
+                    let FileSystemObject::Regular { contents, .. } = object else {
+                        return Err(refused(&path));
+                    };
+                    let file = file.to_str().ok_or_else(|| refused(&path))?;
+                    if let Some(account) = file.strip_suffix(".toml") {
+                        let text = std::str::from_utf8(contents).map_err(|_| refused(&path))?;
+                        let token = match entries
+                            .get(std::ffi::OsStr::new(&format!("{account}{SUFFIX}")))
+                        {
+                            Some(FileSystemObject::Regular { contents, .. }) => {
+                                Some(contents.as_slice())
+                            }
+                            _ => None,
+                        };
+                        files.push(provision::Source {
+                            provider,
+                            account,
+                            text,
+                            token,
+                        });
+                    } else if sealed_stem(file).is_none_or(|account| {
+                        !entries.contains_key(std::ffi::OsStr::new(&format!("{account}.toml")))
+                    }) {
+                        return Err(refused(&path));
+                    }
+                }
+            }
+        }
+        let instances = self
+            .document
+            .nixos
+            .hosts
+            .iter()
+            .filter_map(|(name, host)| Some((name.clone(), host.instance.clone()?)))
+            .collect();
+        Ok(provision::Declaration::new(
+            &self.name, id, files, instances,
+        )?)
+    }
+
     /// Resolves every NixOS host the declaration holds from the walked `imports`: its id is the
     /// one `id` returns, and each secret it reads is the one `rekey` returns for the host, the
     /// secret's source, and the associated data it is sealed with.
