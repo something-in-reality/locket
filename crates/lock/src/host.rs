@@ -1,12 +1,11 @@
-//! A host: what `cluster.toml` declares of it (where it exists, its architecture, what it selects
-//! from the three roots), and [`Host`], what it resolves to with what `cluster.lock` records.
+//! A host: what `cluster.toml` declares of it (its architecture, what it selects from the three
+//! roots), and [`Host`], what it resolves to with what `cluster.lock` records.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use identity::{Id, Name};
 use nix::Platform;
-use serde::de::value::MapAccessDeserializer;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -44,7 +43,6 @@ impl Architecture {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declared {
-    pub(crate) location: Location,
     pub(crate) architecture: Architecture,
     #[serde(default)]
     pub(crate) features: Vec<RootName>,
@@ -91,15 +89,13 @@ fn carried<'a>(
     })
 }
 
-/// A host of the cluster, resolved: its name and id, where it exists and what it builds for, the
-/// roles it holds with their inputs, what its selections compose, and its users.
+/// A host of the cluster, resolved: its name and id, what it builds for, the roles it holds with their inputs, what its selections compose, and its users.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     pub(crate) name: Name,
     pub(crate) id: Id<identity::Host>,
-    pub(crate) location: Location,
     pub(crate) platform: Platform,
     pub(crate) roles: Roles,
     pub(crate) modules: Vec<String>,
@@ -119,12 +115,6 @@ impl Host {
     #[must_use]
     pub fn id(&self) -> Id<identity::Host> {
         self.id
-    }
-
-    /// Returns where the host exists.
-    #[must_use]
-    pub fn location(&self) -> &Location {
-        &self.location
     }
 
     /// Returns the platform the host builds for.
@@ -217,108 +207,9 @@ impl fmt::Display for UserName {
     }
 }
 
-/// Where a host exists: a machine whose disk belmont writes, `"metal"`, or an instance under a
-/// provider, a table tagged by `cloud`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Location {
-    /// A machine whose disk belmont writes.
-    Metal,
-    /// An instance under a provider.
-    Cloud(Cloud),
-}
-
-/// A cloud instance, by its provider, which `cloud` names.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "cloud", rename_all = "lowercase")]
-pub enum Cloud {
-    /// A Google Compute Engine instance.
-    Gcp(Gcp),
-}
-
-/// A Google Compute Engine instance.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct Gcp {
-    /// The machine type, as `e2-small`.
-    pub machine_type: String,
-    /// The zone, as `us-central1-a`.
-    pub zone: String,
-    /// The boot disk's size, in GB.
-    pub disk_gb: u32,
-}
-
-/// The bare location of a machine belmont writes.
-const METAL: &str = "metal";
-
-impl<'de> Deserialize<'de> for Location {
-    /// Reads `"metal"`, or a table tagged by `cloud` as [`Cloud`].
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Location;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "\"{METAL}\" or a table tagged `cloud`")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Location, E> {
-                if value == METAL {
-                    Ok(Location::Metal)
-                } else {
-                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
-                }
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Location, M::Error> {
-                Cloud::deserialize(MapAccessDeserializer::new(map)).map(Location::Cloud)
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // A location is the bare `"metal"` or a provider's typed table.
-    #[test]
-    fn location_is_metal_or_a_tagged_table() {
-        let read = |text: &str| {
-            toml::from_str::<std::collections::BTreeMap<String, Location>>(&format!("l = {text}"))
-                .map(|mut table| table.remove("l").expect("the value"))
-        };
-        assert_eq!(read("\"metal\"").expect("metal"), Location::Metal);
-        let cloud = read(
-            "{ cloud = \"gcp\", machine-type = \"e2-small\", zone = \"us-central1-a\", disk-gb = 40 }",
-        )
-        .expect("a cloud");
-        assert_eq!(
-            cloud,
-            Location::Cloud(Cloud::Gcp(Gcp {
-                machine_type: "e2-small".into(),
-                zone: "us-central1-a".into(),
-                disk_gb: 40,
-            }))
-        );
-        for (bad, named) in [
-            ("\"embedded\"", "\"metal\" or a table tagged `cloud`"),
-            ("{ zone = \"z\" }", "missing field `cloud`"),
-            (
-                "{ cloud = \"aws\" }",
-                "unknown variant `aws`, expected `gcp`",
-            ),
-            (
-                "{ cloud = \"gcp\", machine-type = \"e2-small\", zone = [\"a\"], disk-gb = 40 }",
-                "expected a string",
-            ),
-        ] {
-            let refusal = read(bad).expect_err(bad).to_string();
-            assert!(refusal.contains(named), "{bad}: {refusal}");
-        }
-    }
 
     #[test]
     fn user_name_is_portable_and_other_than_root() {

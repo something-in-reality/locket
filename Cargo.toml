@@ -64,9 +64,6 @@ base64 = "0.23"
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 # One partition of a disk image as a stream, the volume fatfs reads.
 fscommon = "0.1"
-# GCE's image format: a gzip tar.
-tar = { version = "0.4", default-features = false }
-flate2 = "1"
 blake3 = "1"
 # The SHA-256 a NAR's hash is, which nix records of every store path.
 sha2 = "0.11"
@@ -107,7 +104,7 @@ sd-notify = "0.5"
 # A unix user's and group's ids, by name.
 uzers = { version = "0.12", default-features = false }
 # A service binary's command line.
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 # The free space of the disk a blob store fetches onto.
 rustix = { version = "1", features = ["fs"] }
 tokio = { version = "1", features = [

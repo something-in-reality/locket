@@ -7,7 +7,7 @@ use crate::settings::Settings;
 
 /// Creates the root seed at the seed's path, refusing a file already there.
 pub(crate) fn run(settings: &Settings) -> Result<()> {
-    let path = &settings.seed;
+    let path = settings.seed()?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

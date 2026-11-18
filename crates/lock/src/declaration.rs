@@ -1,106 +1,98 @@
 //! [`Declaration`]: a cluster's declaration and its resolutions, read together, held to each other,
-//! and resolved onto every host. Opening one checks coverage; [`Manifest::lock`] writes the
-//! resolutions it opens.
+//! and resolved onto every host under the root seed. [`Manifest::lock`] resolves what
+//! `cluster.lock` lacks, writes it when it changed, and opens the declaration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, Root, Sealed, Seed};
-use nix::FlakeRef;
+use identity::{Credential, Id, Name, Names, Root, Seed};
+use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::host::Host;
 use crate::intake::Intake;
-use crate::manifest::{self, Manifest};
+use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::placement::{self, SealedCopy};
-use crate::resolution::{LOCK, Lock, Pin, Pins};
+use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
 use crate::tree::Selections;
 
-/// The directory below a cluster's directory that holds its sealed copies, one directory per host.
-const SECRETS: &str = "secrets";
-
 /// A cluster's declaration with its resolutions: `cluster.toml` and `cluster.lock`, read together
-/// and resolved onto every host.
+/// and resolved onto every host, with the infra directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
-/// the resolutions cover it: an id for the cluster and every host, a pin for every flake reference
-/// it names, and a sealed copy for every secret each host receives. Each [`Host`] holds what it
-/// composes.
+/// the resolutions cover it: an id for the cluster and every host, the log's host, and a pin for
+/// every flake reference it names. Each [`Host`] holds what it composes, each secret it reads as
+/// a copy sealed under the host's seed. [`Manifest::lock`] returns one.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use lock::Declaration;
+/// use std::collections::BTreeSet;
 ///
-/// let declaration = Declaration::open("infra/clusters/dev")?;
+/// use identity::{Root, Seed};
+/// use lock::{Manifest, Pin};
+///
+/// # async fn open() -> lock::Result<()> {
+/// let root = Seed::<Root>::load("root.seed")?;
+/// let declaration = Manifest::open("infra/clusters/dev")?
+///     .lock(&root, &BTreeSet::new(), async |_, reference| Pin::resolve(reference).await)
+///     .await?;
 /// for host in declaration.hosts() {
 ///     println!("{} ({}): {} files", host.name(), host.platform(), host.files().len());
 /// }
-/// # Ok::<(), lock::Error>(())
+/// # Ok(())
+/// # }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
     name: Name,
     id: Id<identity::Cluster>,
+    log: Id<identity::Host>,
     nixpkgs: Pin,
     belmont: Pin,
     state_version: String,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    directory: FileSystemObject,
 }
 
 impl Declaration {
-    /// Reads the cluster at `dir`, `<infra>/clusters/<name>`, holds its resolutions to its
-    /// declaration, and resolves every host.
-    ///
-    /// # Errors
-    ///
-    /// Whatever [`Manifest::open`] and [`Lock::read`] refuse, [`Error::NoLock`] when the cluster has
-    /// no `cluster.lock`, [`Error::Declared`] when a selection fails to walk or a host's placements
-    /// fail to compose, and [`Error::MissingId`],
-    /// [`Error::MissingCopy`], [`Error::Sealed`] and [`Error::Coverage`] when the resolutions fail
-    /// to cover the declaration.
-    pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
-        let manifest = Manifest::open(dir)?;
-        let mut lock = Lock::read(&manifest.dir)?.ok_or_else(|| Error::NoLock {
-            path: manifest.dir.join(LOCK),
-        })?;
-        let secrets = manifest.dir.join(SECRETS);
+    /// Returns the cluster `manifest` declares with its resolutions `lock`, under `root`: resolves
+    /// every host, and seals each secret a host reads under the host's seed.
+    fn new(manifest: Manifest, lock: Lock, root: &Seed<Root>) -> Result<Self> {
+        let cluster = root.child(&manifest.name);
+        let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
-            |name| {
-                lock.hosts
-                    .remove(name)
-                    .ok_or_else(|| Error::MissingId { host: name.clone() })
-            },
+            |name| lock.hosts[name],
             |host, source, associated_data| {
+                if !plaintexts.contains_key(source) {
+                    let opened = source.parse::<Intake>()?.open(root, &manifest.directory)?;
+                    plaintexts.insert(source.to_owned(), opened);
+                }
+                let seed = cluster.child(host);
                 Ok(SealedCopy {
-                    sealed: read_copy(&copy_path(&secrets, host, source))?,
+                    sealed: seed.seal(&associated_data.map(str::as_bytes), &plaintexts[source]),
                     associated_data: associated_data.map(str::to_owned),
                 })
             },
         )?;
-        if let Some(host) = lock.hosts.keys().next() {
-            return Err(Error::coverage(format!(
-                "expected cluster.lock to resolve the hosts cluster.toml declares, found `{host}` \
-                 beyond them"
-            )));
-        }
         let document = &manifest.document;
         let ids = hosts
             .iter()
             .map(|(name, host)| (name.clone(), host.id))
             .collect();
         Ok(Declaration {
-            nixpkgs: pin(&lock.pins, &document.nixpkgs())?,
-            belmont: pin(&lock.pins, &document.cluster.belmont)?,
+            nixpkgs: lock.pins[&document.nixpkgs().to_string()].clone(),
+            belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             id: lock.cluster,
+            log: lock.log,
             hosts,
+            directory: manifest.directory,
         })
     }
 
@@ -116,7 +108,7 @@ impl Declaration {
         self.id
     }
 
-    /// Returns the belmont pin: the belmont that locked the declaration, which evaluates it.
+    /// Returns the belmont pin: the belmont that evaluates the declaration.
     #[must_use]
     pub fn belmont(&self) -> &Pin {
         &self.belmont
@@ -168,7 +160,15 @@ impl Declaration {
         &self.topology
     }
 
-    /// Mints the credential `host` boots with, under `root`.
+    /// Returns the infra directory the cluster sits in, less what its ignore files exclude, as it
+    /// was read with the declaration.
+    #[must_use]
+    pub fn directory(&self) -> &FileSystemObject {
+        &self.directory
+    }
+
+    /// Mints the credential `host` boots with, under `root`, naming the log's host
+    /// `cluster.lock` pins.
     ///
     /// # Errors
     ///
@@ -185,48 +185,34 @@ impl Declaration {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        let log = self.hosts[&self.topology.roles().log].id;
-        Ok(Credential::new(root, names, log))
+        Ok(Credential::new(root, names, self.log))
     }
 }
 
 impl Manifest {
-    /// Resolves the declaration under `root` and writes its resolutions: every id, every pin, a
-    /// sealed copy of every secret for each host that receives it. Returns the cluster as [`Declaration::open`] reads it
-    /// back.
+    /// Resolves the declaration under `root`, writes `cluster.lock` when its resolutions changed,
+    /// and returns the cluster with every host resolved, as Cargo resolves and writes
+    /// `Cargo.lock`.
     ///
-    /// `belmont` is the pin of the belmont that locks, a pin of [`Manifest::belmont`]. Every other
-    /// flake reference the declaration names keeps the pin `cluster.lock` records for it, and one
-    /// that `cluster.lock` lacks is resolved with `resolve`, which is [`Pin::resolve`] outside
-    /// tests.
-    ///
-    /// Each intake is opened under the root with its source as associated data, and each copy is
-    /// sealed under its host's seed at `clusters/<name>/secrets/<host>/<source>`: a placed file's
-    /// with `[source, destination]`. The copies are a function of the root, the intakes and the
-    /// declaration: sealing is deterministic, so an unchanged secret writes unchanged bytes. Every
-    /// copy is sealed before anything is written, so a refusal leaves the cluster's files as they
-    /// were.
+    /// Every id derives from `root`. Each pin `cluster.lock` holds is kept, unless `update` names
+    /// it; a pin `update` names or `cluster.lock` lacks is resolved with `resolve`. The log's host
+    /// is the one the first resolution pins. Each secret a host reads is opened under `root` and
+    /// sealed under the host's seed as the host resolves; sealing is deterministic, so an
+    /// unchanged secret seals to unchanged bytes.
     ///
     /// # Errors
     ///
     /// [`Error::Root`] when `cluster.lock` records the cluster under another root,
-    /// [`Error::Declared`] when `belmont` pins another reference, a selection fails to walk, a host
-    /// fails to compose or an intake fails to open under `root` at its
-    /// path, [`Error::Io`] when a file fails to read or write, and whatever `resolve`,
-    /// [`Lock::read`] and [`Declaration::open`] refuse.
-    pub async fn lock(
+    /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
+    /// [`Error::Declared`] when a selection fails to walk, a host fails to compose or an intake
+    /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, whatever
+    /// `resolve` refuses, and whatever [`Lock::read`] refuses.
+    pub async fn lock<E: From<Error>>(
         self,
         root: &Seed<Root>,
-        belmont: Pin,
-        resolve: impl AsyncFn(&FlakeRef) -> Result<Pin>,
-    ) -> Result<Declaration> {
-        if &belmont.reference != self.belmont() {
-            return Err(Error::declared(format!(
-                "expected a pin of belmont `{}`, as cluster.toml names it, found one of `{}`",
-                self.belmont(),
-                belmont.reference
-            )));
-        }
+        update: &BTreeSet<PinName>,
+        resolve: impl AsyncFn(PinName, &FlakeRef) -> Result<Pin, E>,
+    ) -> Result<Declaration, E> {
         let cluster = root.child(&self.name);
         let locked = Lock::read(&self.dir)?;
         if let Some(locked) = &locked
@@ -235,92 +221,67 @@ impl Manifest {
             return Err(Error::Root {
                 locked: locked.cluster,
                 derived: cluster.id(),
-            });
-        }
-        let mut pins = Pins::from([(belmont.reference.to_string(), belmont)]);
-        for reference in self.document.references() {
-            let key = reference.to_string();
-            if pins.contains_key(&key) {
-                continue;
             }
-            let pin = match locked.as_ref().and_then(|locked| locked.pins.get(&key)) {
+            .into());
+        }
+        let mut pins = Pins::new();
+        for (name, reference) in self.document.pins() {
+            let key = reference.to_string();
+            let kept = locked
+                .as_ref()
+                .and_then(|locked| locked.pins.get(&key))
+                .filter(|_| !update.contains(&name));
+            let pin = match kept {
                 Some(pin) => pin.clone(),
-                None => resolve(&reference).await?,
+                None => resolve(name, &reference).await?,
             };
             pins.insert(key, pin);
         }
-        let seeds: BTreeMap<Name, Seed<identity::Host>> = self
+        let hosts: BTreeMap<Name, Id<identity::Host>> = self
             .document
             .nixos
             .hosts
             .keys()
-            .map(|host| (host.clone(), cluster.child(host)))
+            .map(|host| (host.clone(), cluster.child(host).id()))
             .collect();
-        let copies = self.seal(root, &seeds)?;
+        let declared = &self.document.roles.log;
+        let log = match &locked {
+            Some(locked) if locked.log != hosts[declared] => {
+                let pinned = locked
+                    .hosts
+                    .iter()
+                    .find(|(_, id)| **id == locked.log)
+                    .map_or_else(|| locked.log.to_string(), |(name, _)| format!("`{name}`"));
+                return Err(Error::LogMoved {
+                    pinned,
+                    declared: declared.clone(),
+                }
+                .into());
+            }
+            Some(locked) => locked.log,
+            None => hosts[declared],
+        };
         let lock = Lock {
             cluster: cluster.id(),
+            log,
             pins,
-            hosts: seeds
-                .iter()
-                .map(|(host, seed)| (host.clone(), seed.id()))
-                .collect(),
+            hosts,
         };
-        self.write(&copies, &lock)?;
-        Declaration::open(&self.dir)
-    }
-
-    /// Returns every copy the hosts receive, with the path it is written to: each host resolves
-    /// as [`Declaration::open`] resolves it, and each copy it receives is sealed under its seed in
-    /// `seeds`.
-    fn seal(
-        &self,
-        root: &Seed<Root>,
-        seeds: &BTreeMap<Name, Seed<identity::Host>>,
-    ) -> Result<Vec<(PathBuf, Sealed)>> {
-        let secrets = self.dir.join(SECRETS);
-        let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
-        let mut sealed = Vec::new();
-        self.hosts(
-            |host| Ok(seeds[host].id()),
-            |host, source, associated_data| {
-                if !plaintexts.contains_key(source) {
-                    let opened = source.parse::<Intake>()?.open(root, &self.directory)?;
-                    plaintexts.insert(source.to_owned(), opened);
-                }
-                let copy =
-                    seeds[host].seal(&associated_data.map(str::as_bytes), &plaintexts[source]);
-                sealed.push((copy_path(&secrets, host, source), copy.clone()));
-                Ok(SealedCopy {
-                    sealed: copy,
-                    associated_data: associated_data.map(str::to_owned),
-                })
-            },
-        )?;
-        Ok(sealed)
-    }
-
-    /// Replaces the cluster's sealed copies with `copies`, and writes `lock` as `cluster.lock`.
-    fn write(&self, copies: &[(PathBuf, Sealed)], lock: &Lock) -> Result<()> {
-        let secrets = self.dir.join(SECRETS);
-        if secrets.exists() {
-            fs_err::remove_dir_all(&secrets)?;
+        let mut manifest = self;
+        if locked.as_ref() != Some(&lock) {
+            let text = lock.to_string();
+            fs_err::write(manifest.dir.join(LOCK), &text).map_err(Error::from)?;
+            let relative = Path::new(CLUSTERS).join(manifest.name.as_str()).join(LOCK);
+            write_within(&mut manifest.directory, &relative, text.into_bytes());
         }
-        for (path, copy) in copies {
-            if let Some(parent) = path.parent() {
-                fs_err::create_dir_all(parent)?;
-            }
-            fs_err::write(path, copy.to_bytes())?;
-        }
-        fs_err::write(self.dir.join(LOCK), lock.to_string())?;
-        Ok(())
+        Ok(Declaration::new(manifest, lock, root)?)
     }
-
     /// Resolves every host the declaration holds: its id is the one `id` returns, and each copy it
     /// receives is the one `copy` returns for the host, the intake's source, and the associated
-    /// data it is sealed with. Opening a declaration reads each copy, and authoring seals it.
+    /// data it is sealed with.
     fn hosts(
         &self,
-        mut id: impl FnMut(&Name) -> Result<Id<identity::Host>>,
+        id: impl Fn(&Name) -> Id<identity::Host>,
         mut copy: impl FnMut(&Name, &str, [&str; 2]) -> Result<SealedCopy>,
     ) -> Result<BTreeMap<Name, Host>> {
         let selections = self.walk()?;
@@ -329,10 +290,9 @@ impl Manifest {
             .hosts
             .keys()
             .map(|name| {
-                let id = id(name)?;
                 let mut copy =
                     |source: &str, associated_data: [&str; 2]| copy(name, source, associated_data);
-                let host = self.host(&selections, name, id, &mut copy)?;
+                let host = self.host(&selections, name, id(name), &mut copy)?;
                 Ok((name.clone(), host))
             })
             .collect()
@@ -360,7 +320,6 @@ impl Manifest {
         Ok(Host {
             name: name.clone(),
             id,
-            location: declared.location.clone(),
             platform: declared.architecture.platform(),
             roles,
             modules,
@@ -371,33 +330,25 @@ impl Manifest {
     }
 }
 
-/// Returns the pin of `reference` in `pins`.
-fn pin(pins: &Pins, reference: &FlakeRef) -> Result<Pin> {
-    pins.get(&reference.to_string()).cloned().ok_or_else(|| {
-        Error::coverage(format!(
-            "expected cluster.lock to pin `{reference}`, as cluster.toml names it"
-        ))
-    })
-}
-
-/// Returns where `host`'s copy of `source` sits below `secrets`.
-fn copy_path(secrets: &Path, host: &Name, source: &str) -> PathBuf {
-    secrets.join(host.as_str()).join(source)
-}
-
-/// Reads the sealed copy at `path`.
-fn read_copy(path: &Path) -> Result<Sealed> {
-    let bytes = match fs_err::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(Error::MissingCopy {
-                path: path.to_owned(),
-            });
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Sealed::try_from(bytes.as_slice()).map_err(|source| Error::Sealed {
-        path: path.to_owned(),
-        source,
-    })
+/// Sets the regular file `contents` at `relative`, below `directory`, whose directories exist.
+fn write_within(directory: &mut FileSystemObject, relative: &Path, contents: Vec<u8>) {
+    let mut entries = directory;
+    for name in relative.parent().into_iter().flat_map(Path::iter) {
+        let FileSystemObject::Directory(children) = entries else {
+            return;
+        };
+        let Some(child) = children.get_mut(name) else {
+            return;
+        };
+        entries = child;
+    }
+    if let (FileSystemObject::Directory(children), Some(name)) = (entries, relative.file_name()) {
+        children.insert(
+            name.to_owned(),
+            FileSystemObject::Regular {
+                executable: false,
+                contents,
+            },
+        );
+    }
 }

@@ -1,4 +1,5 @@
-//! [`Intake`]: a secret sealed under the root at its source, a file in a placement tree. `belmont secret` writes one with [`Intake::write`], and
+//! [`Intake`]: a secret sealed under the root at its source, a file in a placement tree.
+//! `belmont secret` writes one with [`Intake::write`], and
 //! [`Manifest::lock`](crate::Manifest::lock) opens each one a host receives to seal a copy for
 //! that host.
 

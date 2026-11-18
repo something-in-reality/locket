@@ -8,7 +8,6 @@ workspace = true
 
 [dependencies]
 fatfs.workspace = true
-flate2.workspace = true
 fs-err.workspace = true
 fscommon.workspace = true
 identity.workspace = true
@@ -17,13 +16,12 @@ nix.workspace = true
 serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true
-tar.workspace = true
-# The files a disk and a tarball are written to before they persist at their destinations.
+# The file a disk is written to before it persists at its destination.
 tempfile.workspace = true
 thiserror.workspace = true
 # The host input nix reads with `builtins.fromTOML`.
 toml.workspace = true
 
 [dev-dependencies]
-# The examples run stamping on the blocking pool.
-tokio = { workspace = true, features = ["rt"] }
+# The examples run stamping on the blocking pool; the tests open declarations.
+tokio = { workspace = true, features = ["macros", "rt"] }
