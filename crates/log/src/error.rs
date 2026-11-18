@@ -1,4 +1,7 @@
-//! The crate's error: the log refusing, and the store failing beneath the service.
+//! The crate's error: the log refusing, the log failing to answer, and the store failing beneath
+//! the service.
+
+use std::time::Duration;
 
 use crate::offset::Offset;
 
@@ -27,6 +30,15 @@ pub enum Error {
         expected: Option<Offset>,
         /// The topic's newest record.
         found: Offset,
+    },
+    /// The log answered nothing within the bound: its host is unreachable, or its store has
+    /// stopped writing. The log may hold an append that ends so.
+    #[error("expected the log to answer on `{topic}` within {bound:?}, found no answer")]
+    TimedOut {
+        /// The topic appended to or folded.
+        topic: &'static str,
+        /// How long the log went without answering.
+        bound: Duration,
     },
     /// The store failed. Every append of a batch that fails to store shares the failure, and
     /// every later append fails as fjall's `Poisoned`.
