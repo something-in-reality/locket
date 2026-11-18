@@ -65,14 +65,6 @@ impl fmt::Display for Configuration {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct System(StorePath);
 
-impl System {
-    /// Returns the toplevel's store path.
-    #[must_use]
-    pub fn store_path(&self) -> &StorePath {
-        &self.0
-    }
-}
-
 impl Output for System {
     type Error = nix::Error;
 
