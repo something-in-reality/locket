@@ -36,11 +36,11 @@ belmont                             # each host: declared, progress, running
 ```
 
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
-records the pins and ids. The log's host, an object host and a builder of its own system boot
-their own image, which carries their system; `belmont build` says which image it wrote. Every
-further host boots the base image of its platform with its credential, and fetches its system
-from the cluster once `belmont apply` declares it. Every later change is an edit and `belmont
-apply`, or `belmont apply --dry-run` to see the plan alone.
+records the pins, the cluster's id and the log's host. The log's host, an object host and a builder
+of its own system boot their own image, which carries their system; `belmont build` says which
+image it wrote. Every further host boots the base image of its platform with its credential, and
+fetches its system from the cluster once `belmont apply` declares it. Every later change is an edit
+and `belmont apply`, or `belmont apply --dry-run` to see the plan alone.
 
 ```sh
 belmont exec server                              # a shell, or the session left detached
@@ -90,7 +90,7 @@ every host that changes runs its system
 ```toml
 # clusters/home/cluster.toml
 [cluster]
-nixpkgs       = "nixos-unstable"
+nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 
@@ -115,9 +115,9 @@ users/<name>/      a user, on each host that imports it
 ```
 
 `belmont` reads the directory as it stands, less what its ignore files exclude, and writes
-`cluster.lock` beside `cluster.toml`: the pins, the ids, and the log's host. It keeps every pin it
-holds; `belmont apply --update` resolves them again, and the belmont pin is always the belmont
-that applies. The log stays on the host the first `cluster.lock` names.
+`cluster.lock` beside `cluster.toml`: the pins, the cluster's id, and the log's host. It keeps
+every pin it holds; `belmont apply --update` resolves them again, and the belmont pin is always the
+belmont that applies. The log stays on the host the first `cluster.lock` names.
 
 ## Concepts
 

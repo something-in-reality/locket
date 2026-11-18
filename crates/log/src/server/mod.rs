@@ -113,6 +113,7 @@ impl Server {
         });
         Log {
             client: irpc::Client::local(requests),
+            from: Offset::default(),
         }
     }
 

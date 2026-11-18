@@ -1,10 +1,11 @@
-//! The crate's error, one variant per failure: a malformed name, id or root seed file, sealed bytes
-//! that fail authentication, a signature that fails to verify, persisted bytes of an unknown version or that fail to decode, a
-//! missing systemd credentials directory, and a failed read or write.
+//! The crate's error, one variant per failure: a malformed name, user name, id or root seed file,
+//! sealed bytes that fail authentication, a signature that fails to verify, persisted bytes of an
+//! unknown version or that fail to decode, a missing systemd credentials directory, and a failed
+//! read or write.
 
 use std::path::PathBuf;
 
-use crate::name::MAX_LEN;
+use crate::name::{MAX_LEN, USER_NAME_MAX};
 
 /// The result of an `identity` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -20,6 +21,15 @@ pub enum Error {
     )]
     Name {
         /// The text offered as a name.
+        found: String,
+    },
+    /// The text breaks the user name grammar or names the superuser.
+    #[error(
+        "expected a user name of a lowercase letter or `_`, then lowercase letters, digits, `_` \
+         and `-`, at most {USER_NAME_MAX} characters, other than `root`, found `{found}`"
+    )]
+    UserName {
+        /// The text offered as a user name.
         found: String,
     },
     /// The text fails to parse as an endpoint id.

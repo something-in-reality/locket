@@ -1,6 +1,6 @@
 //! belmont-nixos: a NixOS host's one belmont process.
 //!
-//! `belmont-nixos serve --config <path>` binds the host's one endpoint and serves its protocols on
+//! `belmont-nixos serve` binds the host's one endpoint and serves its protocols on
 //! one router: admission, whose `protocol::admission::Admission` is also the endpoint's hook;
 //! exec; and the log and the blob store on the hosts whose roles name them. It runs its tasks in
 //! one set: the journal's forwarder and converge on every host, the task that keeps the blob

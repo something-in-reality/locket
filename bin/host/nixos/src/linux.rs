@@ -13,6 +13,7 @@ mod switch;
 use std::convert::Infallible;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
@@ -20,42 +21,50 @@ use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use lock::UserName;
-use lock::file::File;
-use lock::role::Roles;
+use log::Log;
 use log::server::Server;
-use log::{Log, Record};
 use object::server::Store;
 use protocol::admission::{self, Admission};
-use protocol::{Declaration, Deploys, Statuses};
-use serde::Deserialize;
+use protocol::process::Process;
+use protocol::{Declaration, Deploys, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::prelude::*;
 
 use install::Installer;
 
-/// The fold of the `declaration` topic to its newest record.
-type Declarations = tokio::sync::watch::Receiver<Option<Record<Declaration>>>;
+/// The host process's unit, `services.belmont`'s.
+const UNIT: &str = "belmont.service";
 
-/// The link to the directory the host's secrets are opened into, which `lib.compose` links each
-/// destination through.
-const SECRETS: &str = "/run/belmont-secrets";
+/// The transient unit a switch runs as.
+const SWITCH_UNIT: &str = "belmont-switch.service";
 
-/// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
-const SHPOOL: &str = "/run/shpool";
+/// The link to the system the host runs, which NixOS's activation writes.
+const CURRENT_SYSTEM: &str = "/run/current-system";
 
-/// What the process reads of its host: the users exec runs as, the managed files whose secrets it
-/// opens, and the roles the host holds. `services.belmont` renders it from the host's
-/// configuration, so a change to anything else of the host leaves the process's unit unchanged.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    users: Vec<UserName>,
-    files: Vec<File>,
-    #[serde(default)]
-    roles: Roles,
+/// The link to the system the host booted.
+const BOOTED_SYSTEM: &str = "/run/booted-system";
+
+/// The system profile, which names the boot loader's default.
+const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// The longest a fold takes to hold a record this process appended.
+const FOLDED: Duration = Duration::from_mins(1);
+
+/// Returns once `fold` holds a record this process appended, which `holds` recognises, so the
+/// task's next decision reads it.
+///
+/// # Errors
+///
+/// The fold outlasting [`FOLDED`], and the fold ending.
+async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool) -> Result<()> {
+    tokio::time::timeout(FOLDED, fold.wait_for(holds))
+        .await
+        .context("a fold holding the record this process appended")?
+        .context("a fold ended")?;
+    Ok(())
 }
 
 /// The command line.
@@ -74,6 +83,13 @@ enum Command {
         /// The process's configuration, as TOML.
         #[arg(long)]
         config: PathBuf,
+        /// The link to the directory the host's secrets are opened into, which each secret's
+        /// destination links through.
+        #[arg(long)]
+        secrets: PathBuf,
+        /// The directory that holds each user's shpool socket.
+        #[arg(long)]
+        sessions: PathBuf,
     },
     /// Switches the host to `system`, confirms the new process, and switches back on failure.
     #[command(hide = true)]
@@ -93,7 +109,11 @@ pub(crate) async fn main() -> Result<()> {
         .with(filter)
         .init();
     match arguments.command {
-        Command::Serve { config } => serve(&config).await,
+        Command::Serve {
+            config,
+            secrets,
+            sessions,
+        } => serve(&config, &secrets, sessions).await,
         Command::Switch(switch) => switch.run().await,
     }
 }
@@ -101,14 +121,14 @@ pub(crate) async fn main() -> Result<()> {
 /// Runs the host until systemd stops the process or a task fails or panics, then shuts the router
 /// down, which closes the blob store.
 ///
-/// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission,
-/// exec, and the log and the blob store when its roles name them, on one router, opens its
-/// secrets, and tells systemd it is ready. It then folds the `declaration`, `deploy` and `status`
-/// topics, hands the declaration fold to its admission, and runs the journal's forwarder and
-/// converge, on a host with a blob store the task that keeps its tags, and on a builder the
-/// builder, each a task of one set.
-async fn serve(config: &Path) -> Result<()> {
-    let config: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
+/// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission, exec
+/// over the shpool sockets below `sessions`, and the log and the blob store when its roles name
+/// them, on one router, opens its secrets below the link `secrets`, and tells systemd it is ready.
+/// It then folds the `declaration`, `deploy` and `status` topics, hands the declaration fold to its
+/// admission, and runs the journal's forwarder and converge, on a host with a blob store the task
+/// that keeps its tags, and on a builder the builder, each a task of one set.
+async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
+    let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "reading {} as the process's configuration",
             config.display()
@@ -130,7 +150,7 @@ async fn serve(config: &Path) -> Result<()> {
         .context("binding the host's endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let server = if config.roles.log {
+    let server = if process.roles.contains(&Role::Log) {
         let writes = admission.clone();
         let server = Server::open(state.join("log"), move |author, topic| {
             writes.writes(author, topic)
@@ -145,7 +165,7 @@ async fn serve(config: &Path) -> Result<()> {
         |server| server.client(endpoint.id()),
     );
 
-    let store = if config.roles.object || config.roles.builder.is_some() {
+    let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let store = Store::open(state.join("blobs")).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
@@ -154,33 +174,31 @@ async fn serve(config: &Path) -> Result<()> {
     };
 
     let signed = admission.clone();
-    let users = config.users.iter().map(|user| user.as_str().to_owned());
+    let users = process.users.iter().map(|user| user.as_str().to_owned());
     router = router.accept(
         exec::ALPN,
         exec::server::Server::new(
             move |endpoint| signed.is_signed(endpoint),
             users.collect(),
-            SHPOOL,
+            sessions,
         ),
     );
 
     let router = router.spawn();
-    info!(id = %endpoint.id(), roles = ?config.roles, "serving");
-    secrets::open(&config.files, credential.seed(), SECRETS.as_ref())?;
+    info!(id = %endpoint.id(), roles = ?process.roles, "serving");
+    secrets::open(&process.files, credential.seed(), secrets)?;
     let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
-    let declarations = log
-        .fold(|newest: &mut Option<Record<Declaration>>, record| *newest = Some(record))
-        .await?;
+    let declarations = log.fold(Declaration::newest).await?;
     admission.set_declarations(declarations.clone());
     let deploys = log.fold(Deploys::insert).await?;
     let statuses = log.fold(Statuses::insert).await?;
     let installer = Installer::new(endpoint.clone(), store.clone());
 
     let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-    let (journal, forwarded) =
-        journal::Journal::new(journal::UNITS, state.join("journal-cursor"), &log);
+    let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
+    let (journal, forwarded) = journal::Journal::new(units, state.join("journal-cursor"), &log);
     tasks.spawn(journal.run(declarations.clone()));
     if let Some(server) = server {
         tasks.spawn(async move {
@@ -196,14 +214,16 @@ async fn serve(config: &Path) -> Result<()> {
         hangups,
     ));
     if let Some(store) = &store {
-        let keep = blobs::Tags {
+        let tags = blobs::Tags {
             store: store.clone(),
             endpoint: endpoint.clone(),
             host,
         };
-        tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
+        tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
     }
-    if let (Some(_), Some(store)) = (&config.roles.builder, &store) {
+    if let Some(store) = &store
+        && process.roles.contains(&Role::Builder)
+    {
         let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }

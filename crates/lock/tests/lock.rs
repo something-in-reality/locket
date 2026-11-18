@@ -8,10 +8,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use identity::{Name, Root, Seed};
-use lock::file::{Content, RekeyedSecret};
+use identity::{Name, Root, Seed, UserName};
 use lock::{Declaration, Error, Manifest, Pin, PinName, Secret};
 use nix::{FileSystemObject, FlakeRef};
+use protocol::Role;
+use protocol::process::{Content, RekeyedSecret};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -160,11 +161,6 @@ async fn update(
         .await
 }
 
-/// Locks the cluster in `dir` as [`update`] does, resolving only what `cluster.lock` lacks.
-async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
-    update(dir, &[], calls).await
-}
-
 /// Opens the cluster of the infra directory `dir` under the known-answer root, refusing to
 /// resolve a pin.
 async fn open(dir: &Path) -> lock::Result<Declaration> {
@@ -194,7 +190,7 @@ async fn committed_fixture_is_what_authoring_writes() {
             .expect("a secret");
     }
     let calls = RefCell::default();
-    relock(dir.path(), &calls).await.expect("the lock");
+    update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS, NIX_DARWIN, BELMONT]);
     assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
@@ -229,14 +225,14 @@ async fn committed_fixture_is_what_authoring_writes() {
 // A second lock of an unchanged cluster keeps every pin, writes the same bytes, and resolves to
 // the same declaration: every host's configuration, its rekeyed secrets included, is equal.
 #[tokio::test]
-async fn relock_keeps_pins_and_writes_nothing_new() {
+async fn locking_again_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
     let before = authored_files(dir.path());
     let calls = RefCell::default();
-    let declaration = relock(dir.path(), &calls).await.expect("the lock");
+    let declaration = update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), Vec::<String>::new());
     assert_eq!(authored_files(dir.path()), before);
-    let again = relock(dir.path(), &RefCell::default())
+    let again = update(dir.path(), &[], &RefCell::default())
         .await
         .expect("the lock");
     assert_eq!(declaration, again);
@@ -339,7 +335,7 @@ async fn removed_pin_resolves_again_alone() {
     let before = authored_files(dir.path());
     rewrite(dir.path(), LOCKFILE, |text| without_pin(&text, NIXPKGS));
     let calls = RefCell::default();
-    relock(dir.path(), &calls).await.expect("the lock");
+    update(dir.path(), &[], &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), [NIXPKGS]);
     assert_eq!(authored_files(dir.path()), before);
 }
@@ -529,15 +525,15 @@ async fn declaration_refuses_each_broken_relation() {
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 2", |dir| {
+    let refusal = refused("version 3", |dir| {
         rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 3", "version = 2")
+            text.replace("version = 4", "version = 3")
         });
     })
     .await;
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 3, found version 2; remove it to resolve every pin again"
+        "expected cluster.lock of version 4, found version 3; remove it to resolve every pin again"
     );
 }
 
@@ -598,30 +594,25 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let declaration = open(&fixture()).await.expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
-    let roles = |host: &lock::Host| {
-        let roles = host.roles();
-        (roles.log, roles.object, roles.builder.is_some())
-    };
-    assert_eq!(roles(server), (true, true, true));
-    assert_eq!(roles(dev), (false, true, true));
+    let roles = declaration.topology().roles();
+    let held = |host: &lock::Host| roles.held(host.name()).collect::<Vec<_>>();
+    assert_eq!(held(server), [Role::Log, Role::Object, Role::Builder]);
+    assert_eq!(held(dev), [Role::Object, Role::Builder]);
     for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
-        let Some(builder) = &host.roles().builder else {
-            panic!("{} builds", host.name());
-        };
-        assert_eq!(builder.emulated_systems, BTreeSet::new());
+        assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
     assert_eq!(declaration.nixpkgs(), &pinned(NIXPKGS));
     assert_eq!(declaration.belmont(), &pinned("github:012-dev/belmont"));
     for host in [server, dev] {
-        let users: Vec<_> = host.users().iter().map(lock::UserName::as_str).collect();
+        let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
     }
 
     let content = |host: &lock::Host, destination: &str| {
         host.files()
             .iter()
-            .find(|file| file.destination == destination)
+            .find(|file| file.destination.as_str() == destination)
             .map(|file| file.content.clone())
             .expect("a managed file")
     };
@@ -666,7 +657,7 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
         ]
     );
     assert_eq!(laptop.packages(), dev.packages());
-    let users: Vec<_> = laptop.users().iter().map(lock::UserName::as_str).collect();
+    let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();
     assert_eq!(users, ["sam"]);
     let files: Vec<_> = laptop
         .files()
@@ -813,14 +804,14 @@ async fn topology_is_the_known_answer() {
 async fn ignored_secret_is_never_rekeyed() {
     let dir = fixture_copy();
     fs::write(dir.path().join(".gitignore"), "credentials.secret\n").expect("an ignore file");
-    let declaration = relock(dir.path(), &RefCell::default())
+    let declaration = update(dir.path(), &[], &RefCell::default())
         .await
         .expect("the lock");
     for host in declaration.hosts() {
         assert!(
             host.files()
                 .iter()
-                .all(|file| !file.destination.ends_with("credentials")),
+                .all(|file| !file.destination.as_str().ends_with("credentials")),
             "{}",
             host.name()
         );
@@ -847,4 +838,42 @@ async fn credential_is_minted_under_the_lock_root() {
         .host(&name("ghost"))
         .expect_err("an undeclared host");
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
+}
+
+/// Returns whether `host` boots its own image in a copy of the fixture whose `cluster.toml` has
+/// `from` replaced by `to`, locked afresh.
+async fn own_image(host: &str, from: &str, to: &str) -> bool {
+    let dir = fixture_copy();
+    fs::remove_file(dir.path().join(LOCKFILE)).expect("cluster.lock");
+    rewrite(dir.path(), MANIFEST, |text| {
+        assert!(text.contains(from), "cluster.toml states `{from}`");
+        text.replacen(from, to, 1)
+    });
+    let declaration = update(dir.path(), &[], &RefCell::default())
+        .await
+        .expect("the edited fixture");
+    declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
+}
+
+const OBJECT: &str = r#"object  = ["local-server", "dev-3"]"#;
+const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
+
+// The log's host, an object host and a builder of its own system boot their own images; a host
+// built by another builder boots the base image.
+#[tokio::test]
+async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
+    for (host, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
+        assert_eq!(own_image(host, OBJECT, OBJECT).await, own, "{host}");
+    }
+}
+
+// Each condition alone gives the plain host its own image.
+#[tokio::test]
+async fn each_condition_alone_boots_the_host_its_own_image() {
+    let log = (r#"log     = "local-server""#, r#"log     = "dev-5""#);
+    let object = (OBJECT, r#"object  = ["local-server", "dev-3", "dev-5"]"#);
+    let builder = (BUILDER, r#"builder = ["local-server", "dev-5", "dev-3"]"#);
+    for (from, to) in [log, object, builder] {
+        assert!(own_image("dev-5", from, to).await, "{to}");
+    }
 }

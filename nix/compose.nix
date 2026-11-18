@@ -8,23 +8,23 @@
 # are installed. belmont's own packages are this flake's.
 #
 # A NixOS host's name is absent for the base system; its state-version is system.stateVersion; its
-# users become normal users; its managed files become tmpfiles rules; a builder's emulated systems
-# run under binfmt; and the whole configuration is services.belmont's, the host's process, so
-# every closure holds the belmont-nixos of the belmont that evaluated it.
+# managed files become tmpfiles rules; its emulated systems run under binfmt; and its `process`
+# table is services.belmont's, what the host's process reads: the process's users become normal
+# users, and its files, each a secret, become tmpfiles rules too. Every closure holds the
+# belmont-nixos of the belmont that evaluated it.
 #
 # A darwin host's nix-darwin pin is the nix-darwin that evaluates it, as nix-darwin's flake calls
 # its eval-config.nix; its users are accounts of the Mac with their homes below /Users; and its
 # managed files are placed by nix-darwin's activation. Its system.stateVersion is infra's.
 #
-# TOML has no null, so an omitted field reads as `host.<field> or <default>`. Infra is read one
-# file at a time, so the system changes only with the files its configuration names.
+# TOML has no null, so the base system's configuration omits its name. Infra is read one file at
+# a time, so the system changes only with the files its configuration names.
 { self }:
 host: infra:
 let
   nixpkgs = builtins.fetchTree host.nixpkgs;
   lib = import "${nixpkgs}/lib";
   name = host.name or null;
-  roles = host.roles or { };
   class = if (lib.systems.elaborate host.platform).isDarwin then "darwin" else "nixos";
 
   # One file or directory of infra, alone in the store. The name is constant, since a store name
@@ -71,10 +71,10 @@ let
 
   # A managed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
   # file is, and an `L+` rule linking it to its store copy, or for a secret, to the secret the
-  # host's process opens at the destination below the link /run/belmont-secrets. One directory
+  # host's process opens at the destination below the link `secrets`. One directory
   # stated by two files must state one mode and owner.
   rules =
-    file:
+    secrets: file:
     lib.listToAttrs (
       map (
         directory:
@@ -91,7 +91,7 @@ let
       ${file.destination}."L+".argument = "${source file.source}";
     }
     // lib.optionalAttrs (file ? secret) {
-      ${file.destination}."L+".argument = "/run/belmont-secrets${file.destination}";
+      ${file.destination}."L+".argument = "${secrets}${file.destination}";
     };
 
   # A managed file's activation commands on darwin, where tmpfiles rules have no reader: each
@@ -115,22 +115,26 @@ let
         ./nixos/image.nix
         ./nixos/belmont.nix
         options
-        {
-          # The kernel takes the name from systemd-sysctl, which a switch restarts when its
-          # configuration changes, so a host converged from the base system runs under its name.
-          boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
-          system.stateVersion = host.state-version;
-          system.extraDependencies = [ self.outPath ];
-          users.users = lib.genAttrs host.users (_: {
-            isNormalUser = true;
-          });
-          systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules host.files);
-          boot.binfmt.emulatedSystems = roles.builder.emulated-systems or [ ];
-          services.belmont = {
-            enable = true;
-            configuration = host;
-          };
-        }
+        (
+          { config, ... }:
+          {
+            # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+            # configuration changes, so a host converged from the base system runs under its name.
+            boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
+            system.stateVersion = host.state-version;
+            users.users = lib.genAttrs host.process.users (_: {
+              isNormalUser = true;
+            });
+            systemd.tmpfiles.settings.belmont = lib.mkMerge (
+              map (rules config.services.belmont.secrets) (host.files ++ host.process.files)
+            );
+            boot.binfmt.emulatedSystems = host.emulated-systems;
+            services.belmont = {
+              enable = true;
+              inherit (host) process;
+            };
+          }
+        )
       ]
       ++ map module host.modules;
     };

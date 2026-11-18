@@ -46,6 +46,6 @@ pub use error::{Error, Result};
 pub use id::Id;
 pub use iroh_base::{EndpointId, SecretKey, Signature};
 pub use level::{Cluster, Host, Level, Parent, Root};
-pub use name::Name;
+pub use name::{Name, UserName};
 pub use sealed::Sealed;
 pub use seed::Seed;

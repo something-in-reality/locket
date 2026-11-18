@@ -1,20 +1,19 @@
 //! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
 //! unit, so it outlives the restart of the process the activation may cause.
 //!
-//! A switch tries, then commits. It records the trial in the state directory, as a failed
-//! `Status` of the system, and syncs every filesystem, so a reboot keeps the trial and the
-//! system's closure. It activates the system with
-//! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
-//! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
-//! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
-//! process, restarted or not, removes it once a new fold of the log resolves while it runs the
-//! system, which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
-//! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
-//! Failed, unconfirmed, or confirmed and then failing to commit, it activates the system that was
-//! running by its store path, records the failure in place of the trial, with the failure of
-//! that activation when it fails too, and reloads `belmont.service`, whose process appends the
-//! failure. A reboot during a trial boots the system profile, which still names the system that
-//! was running, and that process appends the failure as well.
+//! A switch tries, then commits. It records the trial in the state directory, as a failed `Status`
+//! of the system, and syncs every filesystem, so a reboot keeps the trial and the system's closure.
+//! It activates the system with `switch-to-configuration test`, which leaves the system profile and
+//! the boot entries alone and restarts `belmont.service` when the system changes its unit. It then
+//! reloads the unit, or starts it when it is stopped, and waits a bound for the trial's record to
+//! be removed: the host process, restarted or not, removes it once a new fold of the log resolves
+//! while it runs the system, which is the confirmation. Confirmed, it sets the system profile with
+//! `nix-env --set` and installs the boot entry with `switch-to-configuration boot`, as
+//! `nixos-rebuild switch` does. Failed, unconfirmed, or confirmed and then failing to commit, it
+//! activates the system that was running by its store path, records the failure in place of the
+//! trial, with the failure of that activation when it fails too, and reloads `belmont.service`,
+//! whose process appends the failure. A reboot during a trial boots the system profile, which still
+//! names the system that was running, and that process appends the failure as well.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,6 +26,8 @@ use nix::{StorePath, System};
 use protocol::Status;
 use tokio::process::Command;
 use tracing::{info, warn};
+
+use super::{CURRENT_SYSTEM, SYSTEM_PROFILE, UNIT};
 
 /// The file in the state directory that records a trial, and then its failure.
 pub(crate) const TRIAL: &str = "trial";
@@ -46,19 +47,16 @@ const RESTART: Duration = Duration::from_secs(90);
 /// How often the switch looks for the confirmation.
 const POLL: Duration = Duration::from_millis(500);
 
-/// The host process's unit.
-const UNIT: &str = "belmont.service";
-
 /// The switch to one system.
 #[derive(Debug, clap::Args)]
 pub(crate) struct Switch {
     /// The toplevel of the system to switch to.
     system: StorePath,
     /// The system profile.
-    #[arg(long, default_value = "/nix/var/nix/profiles/system")]
+    #[arg(long, default_value = SYSTEM_PROFILE)]
     profile: PathBuf,
     /// The link to the system the host runs.
-    #[arg(long, default_value = "/run/current-system")]
+    #[arg(long, default_value = CURRENT_SYSTEM)]
     current: PathBuf,
     /// The longest the system takes to reach the log once its process has started, in seconds.
     #[arg(long, default_value_t = 90)]
@@ -76,7 +74,7 @@ impl Switch {
     pub(crate) async fn run(self) -> Result<()> {
         let state = std::env::var_os("STATE_DIRECTORY")
             .map(PathBuf::from)
-            .context("expected $STATE_DIRECTORY, which the transient unit sets, found none")?;
+            .context("expected $STATE_DIRECTORY, the host process's, found none")?;
         let trial = state.join(TRIAL);
         let running = fs_err::read_link(&self.current)?;
         let system = System::from(self.system.clone());

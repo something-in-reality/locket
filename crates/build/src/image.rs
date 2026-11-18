@@ -51,7 +51,7 @@ struct Partition {
 /// use nix::Platform;
 ///
 /// # async fn disk(
-/// #     cluster: &Cluster,
+/// #     cluster: &Cluster<'_>,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,
 /// #     daemon: &mut nix::Daemon,

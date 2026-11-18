@@ -7,12 +7,13 @@ use std::path::Path;
 
 use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
-use protocol::Topology;
+use protocol::process::{File, RekeyedSecret};
+use protocol::{Role, Topology};
 use zeroize::Zeroizing;
 
 use crate::darwin;
 use crate::error::{Error, Result};
-use crate::file::{self, File, Rekey, RekeyedSecret};
+use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
@@ -70,7 +71,7 @@ impl Declaration {
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
             &imports,
-            |name| lock.hosts[name],
+            |name| cluster.child(name).id(),
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
                     let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
@@ -94,7 +95,7 @@ impl Declaration {
             .map(|(name, host)| (name.clone(), host.id))
             .collect();
         Ok(Declaration {
-            nixpkgs: lock.pins[&document.nixpkgs().to_string()].clone(),
+            nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
@@ -170,6 +171,19 @@ impl Declaration {
         .map(|name| &self.hosts[name])
     }
 
+    /// Returns whether a new machine for `host` boots its own image, which carries its closure:
+    /// whether no running host could build or serve its first closure. That is so when it holds
+    /// the log, is an object host, or builds its own system, or when the cluster declares no
+    /// builder.
+    #[must_use]
+    pub fn boots_own_image(&self, host: &Host) -> bool {
+        let mut held = self.topology.roles().held(host.name());
+        held.any(|role| matches!(role, Role::Log | Role::Object))
+            || self
+                .builder(host)
+                .is_none_or(|builder| builder.name() == host.name())
+    }
+
     /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
     #[must_use]
     pub fn topology(&self) -> &Topology {
@@ -188,7 +202,7 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `root` is other than the root the cluster was locked under.
+    /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         let derived = root.child(&self.name).id();
         if derived != self.id {
@@ -254,35 +268,25 @@ impl Manifest {
             };
             pins.insert(key, pin);
         }
-        let hosts: BTreeMap<Name, Id<identity::Host>> = self
-            .document
-            .nixos
-            .hosts
-            .keys()
-            .map(|host| (host.clone(), cluster.child(host).id()))
-            .collect();
         let declared = &self.document.roles.log;
-        let log = match &locked {
-            Some(locked) if locked.log != hosts[declared] => {
-                let pinned = locked
-                    .hosts
-                    .iter()
-                    .find(|(_, id)| **id == locked.log)
-                    .map_or_else(|| locked.log.to_string(), |(name, _)| format!("`{name}`"));
-                return Err(Error::LogMoved {
-                    pinned,
-                    declared: declared.clone(),
-                }
-                .into());
+        let log = cluster.child(declared).id();
+        if let Some(locked) = &locked
+            && locked.log != log
+        {
+            let mut hosts = self.document.nixos.hosts.keys();
+            let pinned = hosts
+                .find(|host| cluster.child(host).id() == locked.log)
+                .map_or_else(|| locked.log.to_string(), |name| format!("`{name}`"));
+            return Err(Error::LogMoved {
+                pinned,
+                declared: declared.clone(),
             }
-            Some(locked) => locked.log,
-            None => hosts[declared],
-        };
+            .into());
+        }
         let lock = Lock {
             cluster: cluster.id(),
             log,
             pins,
-            hosts,
         };
         let mut manifest = self;
         if locked.as_ref() != Some(&lock) {
@@ -312,7 +316,7 @@ impl Manifest {
                 name: name.clone(),
                 id: id(name),
                 platform: declared.architecture.platform(),
-                roles: self.document.roles(name),
+                emulated_systems: self.document.emulated_systems(name),
                 modules,
                 packages,
                 users: declared.users.clone(),

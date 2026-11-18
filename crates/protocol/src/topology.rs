@@ -1,6 +1,6 @@
 //! [`Topology`]: the cluster's hosts and the [`Roles`] they hold, as a `Declaration` carries them,
 //! and what the roles decide: the hosts of the cluster, the providers of blobs, and the writers
-//! of each host's topic.
+//! of each topic.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,10 @@ use crate::status::Status;
 
 /// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
 /// lowercase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
+)]
+#[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum Role {
     /// The log, the one totally ordered store of records.
@@ -96,6 +99,12 @@ impl Roles {
         let object = self.object.iter().map(|host| (Role::Object, host));
         let builder = self.builder.iter().map(|host| (Role::Builder, host));
         log.chain(object).chain(builder)
+    }
+
+    /// Returns each role `host` holds.
+    pub fn held<'a>(&'a self, host: &'a Name) -> impl Iterator<Item = Role> + 'a {
+        let held = self.iter().filter(move |(_, name)| *name == host);
+        held.map(|(role, _)| role)
     }
 }
 
@@ -206,17 +215,10 @@ impl Topology {
             return false;
         };
         match topic {
-            Deploy::TOPIC => self.holds(Role::Builder, name),
+            Deploy::TOPIC => self.roles.held(name).any(|role| role == Role::Builder),
             Status::TOPIC | Diagnostic::TOPIC => true,
             _ => false,
         }
-    }
-
-    /// Returns whether the host `name` holds `role`.
-    pub(crate) fn holds(&self, role: Role, name: &Name) -> bool {
-        self.roles
-            .iter()
-            .any(|(held, host)| held == role && host == name)
     }
 
     /// Returns the id of each host that holds `role`.

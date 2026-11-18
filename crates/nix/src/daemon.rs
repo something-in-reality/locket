@@ -7,11 +7,13 @@
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::process::Stdio;
 
 use sha2::{Digest as _, Sha256};
 use strum::{FromRepr, IntoStaticStr};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufStream};
 use tokio::net::UnixStream;
+use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
 use crate::log::{ActivityType, Event, Field, Log, ResultType};
@@ -139,8 +141,8 @@ macro_rules! operation {
 
 /// A connection to nix's daemon, which holds the store, after the worker protocol's handshake.
 ///
-/// [`Daemon::connect`] dials the daemon's socket, and [`Daemon::handshake`] speaks the protocol
-/// over any stream, as `nix daemon --stdio` serves it. Each operation holds the connection while
+/// [`Daemon::connect`] dials the daemon's socket, [`Daemon::spawn`] starts a daemon over a store
+/// of its own, and [`Daemon::handshake`] speaks the protocol over any stream. Each operation holds the connection while
 /// it runs. An operation the daemon completes or refuses, or whose NAR fails to read, leaves the
 /// connection ready for the next; any other failure, or dropping the operation, closes it, and
 /// every later operation fails with [`Error::Daemon`].
@@ -165,6 +167,7 @@ macro_rules! operation {
 pub struct Daemon {
     stream: Option<Stream>,
     trusted: bool,
+    _process: Option<Child>,
 }
 
 impl Daemon {
@@ -178,6 +181,32 @@ impl Daemon {
     pub async fn connect() -> Result<Daemon> {
         let stream = UnixStream::connect(SOCKET).await.map_err(Error::Daemon)?;
         Daemon::handshake(stream).await
+    }
+
+    /// Spawns `nix daemon --stdio` over the store at `store` and performs the handshake over its
+    /// standard streams, as nix's `ssh-ng` store reaches a daemon. The connection holds the
+    /// daemon's process, which is killed when the connection drops.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Daemon`] when `nix` fails to start, and whatever [`Daemon::handshake`] refuses.
+    pub async fn spawn(store: impl AsRef<Path>) -> Result<Daemon> {
+        let mut process = Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command"])
+            .args(["daemon", "--stdio", "--store"])
+            .arg(store.as_ref())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(Error::Daemon)?;
+        let stdout = process.stdout.take().expect("standard output is piped");
+        let stdin = process.stdin.take().expect("standard input is piped");
+        let daemon = Daemon::handshake(tokio::io::join(stdout, stdin)).await?;
+        Ok(Daemon {
+            _process: Some(process),
+            ..daemon
+        })
     }
 
     /// Performs the handshake with a daemon over `stream`: both sides' greetings and versions, the
@@ -231,6 +260,7 @@ impl Daemon {
         Ok(Daemon {
             stream: Some(stream),
             trusted,
+            _process: None,
         })
     }
 

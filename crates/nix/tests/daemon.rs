@@ -3,19 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Stdio;
 
 use nix::{
     Daemon, Derivation, Expression, FileSystemObject, NarHash, PathInfo, StorePath, System, Tree,
 };
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
-use tokio::process::{Child, Command};
 
 /// A store in a temporary directory, and the daemon serving it over its standard streams.
 struct Store {
     daemon: Daemon,
-    _process: Child,
     _dir: TempDir,
 }
 
@@ -24,25 +21,8 @@ impl Store {
     async fn new() -> Store {
         let dir = tempfile::tempdir().expect("a directory");
         let root = dir.path().canonicalize().expect("the directory's path");
-        let mut process = Command::new("nix")
-            .args(["--extra-experimental-features", "nix-command"])
-            .args(["daemon", "--stdio", "--store"])
-            .arg(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("nix runs");
-        let stream = tokio::io::join(
-            process.stdout.take().expect("standard output is piped"),
-            process.stdin.take().expect("standard input is piped"),
-        );
-        let daemon = Daemon::handshake(stream).await.expect("the handshake");
-        Store {
-            daemon,
-            _process: process,
-            _dir: dir,
-        }
+        let daemon = Daemon::spawn(&root).await.expect("the daemon");
+        Store { daemon, _dir: dir }
     }
 }
 

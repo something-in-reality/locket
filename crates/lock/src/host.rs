@@ -3,23 +3,16 @@
 //! records. A darwin host resolves to [`darwin::Host`](crate::darwin::Host).
 
 use std::collections::BTreeSet;
-use std::fmt;
 
-use identity::{Id, Name};
+use identity::{Id, Name, UserName};
 use nix::Platform;
-use serde::{Deserialize, Serialize};
+use protocol::process::File;
+use serde::Deserialize;
 
-use crate::error::{Error, Result};
-use crate::file::File;
-use crate::role::Roles;
 use crate::tree::{Root, RootName};
 
-/// The superuser: the owner of a managed file at an absolute path, and the name [`UserName`]
-/// refuses.
+/// The superuser: the owner of a managed file at an absolute path.
 pub(crate) const ROOT: &str = "root";
-
-/// The longest user name, the limit of Linux's shadow utilities.
-const USER_NAME_MAX: usize = 32;
 
 /// A machine architecture a host declares; the host's class supplies the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -128,8 +121,8 @@ fn carried<'a>(
     })
 }
 
-/// A NixOS host of the cluster, resolved: its name and id, what it builds for, the roles it holds
-/// with their configuration, what its imports compose, and its users.
+/// A NixOS host of the cluster, resolved: its name and id, what it builds for, and under
+/// emulation, what its imports compose, and its users. The roles it holds are the topology's.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every NixOS host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +130,7 @@ pub struct Host {
     pub(crate) name: Name,
     pub(crate) id: Id<identity::Host>,
     pub(crate) platform: Platform,
-    pub(crate) roles: Roles,
+    pub(crate) emulated_systems: BTreeSet<Platform>,
     pub(crate) modules: Vec<String>,
     pub(crate) packages: BTreeSet<String>,
     pub(crate) users: Vec<UserName>,
@@ -163,10 +156,11 @@ impl Host {
         self.platform
     }
 
-    /// Returns the roles the host holds.
+    /// Returns the platforms the host builds for under emulation, as a builder: those of the
+    /// hosts assigned to it other than its own, NixOS's `boot.binfmt.emulatedSystems`.
     #[must_use]
-    pub fn roles(&self) -> &Roles {
-        &self.roles
+    pub fn emulated_systems(&self) -> &BTreeSet<Platform> {
+        &self.emulated_systems
     }
 
     /// Returns the `.nix` fragments its imports hold, infra-relative, in import order.
@@ -191,83 +185,5 @@ impl Host {
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
-    }
-}
-
-/// A user a host declares: an import from `users/`, and the user of the host that carries its
-/// files.
-///
-/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
-/// superuser's files are managed by absolute path, so `root` is refused.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct UserName(String);
-
-impl UserName {
-    /// Returns the name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for UserName {
-    type Error = Error;
-
-    /// Parses a user name.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when the text breaks the grammar or names the superuser.
-    fn try_from(text: String) -> Result<Self> {
-        let portable = text.len() <= USER_NAME_MAX
-            && text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-        if !portable || text == ROOT {
-            return Err(Error::value(
-                "a user name of a lowercase letter or `_`, then lowercase letters, digits, `_` and \
-                 `-`, at most 32 characters, other than `root`",
-                text,
-            ));
-        }
-        Ok(UserName(text))
-    }
-}
-
-impl From<UserName> for String {
-    fn from(user: UserName) -> Self {
-        user.0
-    }
-}
-
-impl fmt::Display for UserName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn user_name_is_portable_and_other_than_root() {
-        for name in ["dyl", "_build", "a-b_c9"] {
-            assert!(UserName::try_from(name.to_owned()).is_ok(), "{name}");
-        }
-        for name in [
-            "",
-            "root",
-            "9dyl",
-            "-dyl",
-            "Dyl",
-            "dyl.bak",
-            &"a".repeat(33),
-        ] {
-            let refusal = UserName::try_from(name.to_owned()).expect_err(name);
-            assert!(matches!(refusal, Error::Value { .. }), "{name}: {refusal}");
-        }
     }
 }

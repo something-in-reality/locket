@@ -1,17 +1,16 @@
 //! `belmont`: each host the newest declaration names, with the system it declares for the host,
 //! the host's progress toward it, and the system the host runs, as a table.
 
-use std::fmt::Write as _;
 use std::io::Write as _;
 
 use anyhow::Result;
 use identity::{Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
-use protocol::{Declaration, Deploy, Deploys, Statuses};
+use protocol::{Declaration, Deploy, Deploys, Progress, Statuses};
 
 use crate::cluster::{Cluster, answer};
-use crate::progress::Progress;
+use crate::columns::Columns;
 use crate::settings::Settings;
 
 /// The table's columns.
@@ -23,9 +22,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
     let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let declarations = answer(&host, declarations).await??;
     let deploys = answer(&host, log.fold(Deploys::insert)).await??;
     let statuses = answer(&host, log.fold(Statuses::insert)).await??;
@@ -46,22 +43,10 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
 /// Returns the rows as a table: a header, then one line per row, its columns aligned.
 fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
     let rows: Vec<[String; 5]> = rows.collect();
-    let mut widths = HEADER.map(str::len);
-    for row in &rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.len());
-        }
-    }
-    let mut table = String::new();
-    for row in std::iter::once(HEADER.map(str::to_owned)).chain(rows) {
-        let mut line = String::new();
-        for (cell, width) in row.iter().zip(widths) {
-            write!(line, "{cell:<width$}  ").expect("a string takes every write");
-        }
-        table.push_str(line.trim_end());
-        table.push('\n');
-    }
-    table
+    let rows = || rows.iter().map(|row| row.each_ref().map(String::as_str));
+    let columns = Columns::fit(std::iter::once(HEADER).chain(rows()));
+    let lines = std::iter::once(HEADER).chain(rows());
+    lines.map(|row| columns.line(row) + "\n").collect()
 }
 
 /// Returns `host`'s row, named `name`: the system the declaration at `declaration` names for it,
@@ -75,15 +60,16 @@ fn row(
     deploy: Option<&Record<Deploy>>,
     statuses: &Statuses,
 ) -> [String; 5] {
-    let progress = system.as_ref().map(|system| {
-        match Progress::new(host, system, declaration, deploy, statuses) {
-            Progress::Failed(failure) => {
-                let failure = failure.to_string();
-                format!("failed: {}", failure.lines().next().unwrap_or_default())
-            }
-            progress => progress.to_string(),
-        }
-    });
+    let progress =
+        system.as_ref().map(
+            |system| match statuses.progress(host, system, declaration, deploy) {
+                Progress::Failed(failure) => {
+                    let failure = failure.to_string();
+                    format!("failed: {}", failure.lines().next().unwrap_or_default())
+                }
+                progress => progress.to_string(),
+            },
+        );
     let running = statuses.running(host);
     let dash = || String::from("-");
     [

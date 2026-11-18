@@ -8,14 +8,17 @@
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own that keeps the format's version before beside it once it has one.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of each host's topic.
+//!   the cluster, the providers of blobs, and the writers of each topic.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
+//! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
+//!   which `build` writes and the process reads.
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
-//!   idempotent under redelivery. The newest `Declaration` is a fold whose state is
-//!   `Option<Record<Declaration>>`.
-//! - The decisions: methods of the folds and of the newest `Declaration`, which read time only
+//!   idempotent under redelivery. The newest `Declaration` is the fold
+//!   [`Declarations`], folded with [`Declaration::newest`].
+//! - The decisions: methods of the folds and of the newest `Declaration`, among them a host's
+//!   [`Progress`], which read time only
 //!   from records, so a recorded log replays to the same decisions.
 //!
 //! # Examples
@@ -39,14 +42,17 @@ mod deploy;
 mod diagnostic;
 mod error;
 mod fold;
+pub mod process;
+mod progress;
 pub mod status;
 mod topology;
 
-pub use declaration::{Build, Declaration};
+pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
+pub use progress::{Failure, Progress};
 pub use semver::Version;
 pub use status::Status;
 pub use topology::{Role, Roles, Topology};

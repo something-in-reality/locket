@@ -64,13 +64,9 @@ impl Installer {
     }
 }
 
-/// Returns the providers of a closure: the providers of blobs the newest declaration's topology
-/// names, then `author`, the endpoint of the record that names the closure.
-pub(crate) fn providers(
-    declaration: Option<&Record<Declaration>>,
-    author: Option<EndpointId>,
-) -> Vec<EndpointId> {
-    let topology = declaration.map(|declaration| &declaration.payload.topology);
-    let providers = topology.into_iter().flat_map(protocol::Topology::providers);
-    providers.map(EndpointId::from).chain(author).collect()
+/// Returns the endpoints of the providers of blobs `declaration`'s topology names. A closure's
+/// providers are these, then the author of the record that names it when that is another.
+pub(crate) fn providers(declaration: &Record<Declaration>) -> impl Iterator<Item = EndpointId> {
+    let providers = declaration.payload.topology.providers();
+    providers.into_iter().map(EndpointId::from)
 }

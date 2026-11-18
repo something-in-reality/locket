@@ -3,7 +3,10 @@ nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash
 state-version = "26.11"
 modules = []
 packages = []
-users = []
+emulated-systems = []
 files = []
 
-[roles]
+[process]
+users = []
+files = []
+roles = []

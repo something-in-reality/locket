@@ -9,11 +9,10 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id};
 use iroh::Endpoint;
 use object::server::Store;
-use protocol::Deploys;
+use protocol::{Declarations, Deploys};
 use tokio::sync::watch;
 use tracing::warn;
 
-use super::Declarations;
 use super::backoff::Backoff;
 use super::install;
 
@@ -64,16 +63,13 @@ impl Tags {
         declarations: &Declarations,
         deploys: &watch::Receiver<Deploys>,
     ) -> Result<()> {
-        let (closures, providers) = {
-            let declaration = declarations.borrow();
-            let closures = declaration
-                .as_ref()
-                .map_or_else(BTreeSet::new, |declaration| {
-                    deploys.borrow().tags(declaration, self.host)
-                });
-            let author = declaration.as_ref().map(|declaration| declaration.author);
-            let providers = install::providers(declaration.as_ref(), author);
-            (closures, providers)
+        let (closures, providers) = match declarations.borrow().as_ref() {
+            Some(declaration) => {
+                let providers = install::providers(declaration).chain([declaration.author]);
+                let closures = deploys.borrow().tags(declaration, self.host);
+                (closures, providers.collect::<Vec<_>>())
+            }
+            None => (BTreeSet::new(), Vec::new()),
         };
         self.store.tag(&closures).await?;
         let mut failed = None;

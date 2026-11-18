@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, bail};
 use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use log::{Log, Writer};
-use protocol::{Diagnostic, Priority};
+use protocol::{Declarations, Diagnostic, Priority};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncRead;
@@ -28,12 +28,6 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::warn;
-
-use super::Declarations;
-
-/// The journal matches of belmont's units: the host process and the transient unit a switch runs
-/// as.
-pub(crate) const UNITS: [&str; 2] = ["--unit=belmont.service", "--unit=belmont-switch.service"];
 
 /// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and

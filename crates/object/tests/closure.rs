@@ -7,7 +7,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use identity::SecretKey;
@@ -19,25 +18,11 @@ use nix::{Daemon, StorePath};
 use object::server::Store;
 use object::{Closure, Error};
 use tempfile::TempDir;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
-/// Returns a connection to `nix daemon --stdio` serving the store at `root`, and its process.
-async fn daemon(root: &Path) -> (Daemon, Child) {
-    let mut process = Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command"])
-        .args(["daemon", "--stdio", "--store"])
-        .arg(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("nix runs");
-    let stream = tokio::io::join(
-        process.stdout.take().expect("standard output is piped"),
-        process.stdin.take().expect("standard input is piped"),
-    );
-    let daemon = Daemon::handshake(stream).await.expect("the handshake");
-    (daemon, process)
+/// Returns a connection to a daemon serving the store at `root`.
+async fn daemon(root: &Path) -> Daemon {
+    Daemon::spawn(root).await.expect("the daemon")
 }
 
 /// Returns a new directory and its canonical path, the root a store takes.
@@ -91,7 +76,7 @@ async fn closure_installs_from_an_object_host() {
         r#"builtins.toFile "referrer" "${builtins.toFile "referred" "hello"}""#,
     )
     .await;
-    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let mut builder_daemon = daemon(&built).await;
     let path_infos = store_path
         .closure(&mut builder_daemon)
         .await
@@ -133,7 +118,7 @@ async fn closure_installs_from_an_object_host() {
         .expect("the closure fetched");
 
     let (_installed, installed) = directory();
-    let (mut host_daemon, _host_process) = daemon(&installed).await;
+    let mut host_daemon = daemon(&installed).await;
     let host = endpoint(3, &lookup).await;
     closure
         .install(&host, [object.id()], &mut host_daemon)
@@ -162,7 +147,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let (_built, built) = directory();
     let large = "x".repeat(32 * 1024);
     let store_path = evaluate(&built, &format!(r#"builtins.toFile "large" "{large}""#)).await;
-    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let mut builder_daemon = daemon(&built).await;
     let path_info = builder_daemon
         .query_path_info(&store_path)
         .await
@@ -215,7 +200,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
 
     let object_store = Store::open(&object_root).await.expect("the store again");
     let (_installed, installed) = directory();
-    let (mut object_daemon, _object_process) = daemon(&installed).await;
+    let mut object_daemon = daemon(&installed).await;
     let install = object_store.install(closure, &object, [builder.id()], &mut object_daemon);
     tokio::time::timeout(Duration::from_secs(60), install)
         .await
@@ -284,7 +269,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
     let expression =
         format!(r#"builtins.toFile "referrer" "${{builtins.toFile "large" "{large}"}} {large}""#);
     let store_path = evaluate(&built, &expression).await;
-    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let mut builder_daemon = daemon(&built).await;
     let lookup = MemoryLookup::new();
     let builder_store = Store::memory();
     let held = builder_store
@@ -361,7 +346,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         r#"builtins.toFile "referrer" "${builtins.toFile "referred" "hello"}""#,
     )
     .await;
-    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let mut builder_daemon = daemon(&built).await;
     let path_infos = store_path
         .closure(&mut builder_daemon)
         .await
@@ -403,7 +388,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         .spawn();
 
     let (_installed, installed) = directory();
-    let (mut host_daemon, _host_process) = daemon(&installed).await;
+    let mut host_daemon = daemon(&installed).await;
     let alone = closure.install(&host, [part.id()], &mut host_daemon).await;
     assert!(matches!(alone, Err(Error::Nix(_))), "{alone:?}");
     let first = host_daemon
@@ -413,7 +398,7 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
     assert_eq!(first.as_ref(), Some(&path_infos[0]));
 
     let (_installed, installed) = directory();
-    let (mut host_daemon, _host_process) = daemon(&installed).await;
+    let mut host_daemon = daemon(&installed).await;
     closure
         .install(&host, [part.id(), whole.id()], &mut host_daemon)
         .await
@@ -442,7 +427,7 @@ async fn closure_moves_by_pull_from_memory() {
         r#"builtins.toFile "cluster.toml" "[cluster]\n""#,
     )
     .await;
-    let (mut process_daemon, _process_process) = daemon(&process_root).await;
+    let mut process_daemon = daemon(&process_root).await;
     let path_info = process_daemon
         .query_path_info(&store_path)
         .await
@@ -496,7 +481,7 @@ async fn closure_moves_by_pull_from_memory() {
     drop(held);
 
     let (_object_nix, object_nix_root) = directory();
-    let (mut object_daemon, _object_process) = daemon(&object_nix_root).await;
+    let mut object_daemon = daemon(&object_nix_root).await;
     object_store
         .install(closure, &object, [process.id()], &mut object_daemon)
         .await
@@ -508,7 +493,7 @@ async fn closure_moves_by_pull_from_memory() {
     assert_eq!(copied.as_ref(), Some(&path_info));
 
     let (_host_nix, host_nix_root) = directory();
-    let (mut host_daemon, _host_process) = daemon(&host_nix_root).await;
+    let mut host_daemon = daemon(&host_nix_root).await;
     let host = endpoint(3, &lookup).await;
     closure
         .install(&host, [host.id(), object.id()], &mut host_daemon)

@@ -38,7 +38,7 @@ type Answers = dyn Fn(&EndpointId) -> bool + Send + Sync;
 /// and closes any other with the reason. A request names a user among `users`, or root. A command
 /// runs in the user's login environment; a session attaches `shpool` to the daemon whose socket
 /// is `<sockets>/<user>/shpool.socket`, which the exec NixOS module runs as
-/// `shpool@<user>.service` with `sockets` at `/run/shpool`.
+/// `shpool@<user>.service` with `sockets` the directory `services.belmont.sessions` names.
 ///
 /// As root, the service runs every program through `runuser --user`; as another user, it serves
 /// that user alone.

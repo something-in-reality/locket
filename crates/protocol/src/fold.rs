@@ -68,10 +68,10 @@ impl Deploys {
         declaration: &Record<Declaration>,
         host: Id<Host>,
     ) -> Option<&Record<Deploy>> {
-        let (_, builder) = declaration.payload.build(host)?;
+        let builder = declaration.payload.builder(host)?;
         let deploys = self.0.get(&EndpointId::from(host))?;
         (deploys.declaration == declaration.offset)
-            .then(|| deploys.authors.get(&EndpointId::from(builder?)))
+            .then(|| deploys.authors.get(&EndpointId::from(builder)))
             .flatten()
     }
 
@@ -88,8 +88,7 @@ impl Deploys {
         host: Id<Host>,
         running: &System,
     ) -> Option<(System, Closure)> {
-        let (build, _) = declaration.payload.build(host)?;
-        let system = build.system();
+        let system = declaration.payload.build(host)?.system();
         let deploy = self.get(declaration, host)?;
         let closure = *deploy.payload.result.as_ref().ok()?;
         let failed = statuses.failure(host, &system, deploy.offset).is_some();
@@ -122,12 +121,10 @@ impl Deploys {
     #[must_use]
     pub fn tags(&self, declaration: &Record<Declaration>, host: Id<Host>) -> BTreeSet<Closure> {
         let topology = &declaration.payload.topology;
-        let holds = |role| {
-            topology
-                .name(&host.into())
-                .is_some_and(|name| topology.holds(role, name))
-        };
-        let (object, builder) = (holds(Role::Object), holds(Role::Builder));
+        let name = topology.name(&host.into());
+        let held: Vec<Role> =
+            name.map_or_else(Vec::new, |name| topology.roles().held(name).collect());
+        let (object, builder) = (held.contains(&Role::Object), held.contains(&Role::Builder));
         let builds = &declaration.payload.builds;
         let derivations: Vec<Closure> = if object {
             builds.values().map(|build| build.closure).collect()

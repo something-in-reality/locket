@@ -5,8 +5,7 @@ use std::io::{self, Write as _};
 
 use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record};
-use protocol::{Declaration, Deploy, Diagnostic, Status, Topology};
-use tokio::sync::watch;
+use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
 use crate::cluster::{Cluster, answer};
 use crate::settings::Settings;
@@ -24,17 +23,12 @@ pub(crate) enum Topic {
     Diagnostic,
 }
 
-/// The fold of the `declaration` topic to its newest record, which names each record's author.
-type Declarations = watch::Receiver<Option<Record<Declaration>>>;
-
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
     let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let declarations = answer(&host, declarations).await??;
     match topic {
         Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
@@ -47,6 +41,11 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 /// Folds `T`'s topic by printing each record as a line, with its author named by the newest
 /// declaration's topology, and with `follow` holds the fold until the log ends it. A line that
 /// fails to write stops the printing and returns its error.
+///
+/// The fold's function writes the line itself, so standard output paces the log's stream and
+/// the process holds one record at a time. It prints what the log holds: an append the log
+/// stored twice is two records and two lines, and a log found empty again is printed from its
+/// first record.
 async fn print<T: Payload + Display>(
     log: &Log,
     host: &str,

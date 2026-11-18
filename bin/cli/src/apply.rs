@@ -38,12 +38,14 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declaration, Deploy, Deploys, Diagnostic, Statuses};
+use protocol::{
+    Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
+};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{ANSWER, Cluster, answer};
-use crate::progress::{Failure, Progress};
+use crate::columns::Columns;
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -80,18 +82,18 @@ pub(crate) async fn run(
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let cluster = Cluster::new(declaration.clone(), &root).await?;
+    let cluster = Cluster::new(declaration, &root).await?;
+    let declaration = &cluster.declaration;
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
     let store = Store::memory();
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
-    for host in composition.declaration().hosts() {
+    for host in declaration.hosts() {
         let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
         let derivation = composition.system(host).await.with_context(evaluating)?;
-        let builder = composition
-            .declaration()
+        let builder = declaration
             .builder(host)
             .map(|builder| builder.name().clone());
         let (build, tag) = add(&store, derivation, builder, &mut daemon)
@@ -104,7 +106,7 @@ pub(crate) async fn run(
     let nodename = uname.nodename().to_string_lossy();
     let running = fs_err::read_link(CURRENT_SYSTEM).ok();
     let (mut darwin, mut elsewhere) = (Vec::new(), Vec::new());
-    for host in composition.declaration().darwin_hosts() {
+    for host in declaration.darwin_hosts() {
         let name = host.name();
         let derivation = composition
             .darwin_system(host)
@@ -119,9 +121,7 @@ pub(crate) async fn run(
 
     let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let statuses = log.fold(Statuses::insert);
     let folded = async { Ok::<_, log::Error>((declarations.await?, statuses.await?)) };
     let declarations = answer(&log_host, folded)
@@ -146,7 +146,7 @@ pub(crate) async fn run(
             .map(|(host, change, system)| (host, *change, system.to_string())),
     );
     planned.sort_by_key(|(host, ..)| *host);
-    let lines = Lines::new(planned.iter().map(|(host, ..)| *host));
+    let columns = columns(planned.iter().map(|(host, ..)| *host));
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
@@ -167,7 +167,7 @@ pub(crate) async fn run(
     }
     let mut stdout = io::stdout().lock();
     for (host, change, system) in &planned {
-        writeln!(stdout, "{}", lines.line(host, change, system))?;
+        writeln!(stdout, "{}", line(&columns, host, change, system))?;
     }
     drop(stdout);
     if dry_run {
@@ -175,7 +175,7 @@ pub(crate) async fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let (declarations, statuses) = declarations.context("nothing was appended")?;
-    let hosts = cluster.declaration.topology().hosts();
+    let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
         .filter(|(host, change, system)| match change {
@@ -189,7 +189,7 @@ pub(crate) async fn run(
         .map(|(host, _, system)| (host.clone(), hosts[host], system.clone()))
         .collect();
 
-    let heard: BTreeSet<EndpointId> = waiting
+    let authors: BTreeSet<EndpointId> = waiting
         .iter()
         .flat_map(|(host, id, _)| {
             let builder = builds[host]
@@ -207,7 +207,7 @@ pub(crate) async fn run(
     let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
     let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
     let record = Declaration {
-        topology: cluster.declaration.topology().clone(),
+        topology: declaration.topology().clone(),
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);
@@ -247,14 +247,12 @@ pub(crate) async fn run(
     );
 
     let deploys = answer(&log_host, log.fold(Deploys::insert)).await??;
-    let diagnostics = log.fold(
-        move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
-            if record.offset > appended && heard.contains(&record.author) {
-                diagnostics.entry(record.author).or_default().push(record);
-            }
-        },
-    );
-    let diagnostics = answer(&log_host, diagnostics).await??;
+    let insert = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
+        if authors.contains(&record.author) {
+            diagnostics.entry(record.author).or_default().push(record);
+        }
+    };
+    let diagnostics = answer(&log_host, log.after(appended).fold(insert)).await??;
     let mut report = Report::new(appended, waiting.into_iter());
     let folds = Folds {
         declarations,
@@ -262,7 +260,7 @@ pub(crate) async fn run(
         statuses,
         diagnostics,
     };
-    let outcome = follow(&mut report, &lines, folds).await?;
+    let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
     Ok(outcome.into())
@@ -346,37 +344,18 @@ fn darwin_change(
         })
 }
 
-/// The lines `apply` prints on standard output: a host, a word and a detail, each in its column,
-/// the detail's further lines indented to its column.
-struct Lines {
-    host: usize,
+/// Returns the columns of the lines `apply` prints on standard output, a host, a word and a
+/// detail: the host's as wide as the longest of `hosts`, the word's as wide as [`WORD`].
+fn columns<'a>(hosts: impl Iterator<Item = &'a Name>) -> Columns {
+    Columns::fit(hosts.map(|host| [host.as_str(), WORD]))
 }
 
-/// The width of the word column: its longest word, `unchanged`.
-const WORD: usize = 9;
+/// The longest word of a line.
+const WORD: &str = "unchanged";
 
-impl Lines {
-    /// Returns the lines of `hosts`, whose longest name sets the host column's width.
-    fn new<'a>(hosts: impl Iterator<Item = &'a Name>) -> Lines {
-        Lines {
-            host: hosts.map(|host| host.as_str().len()).max().unwrap_or(0),
-        }
-    }
-
-    /// Returns `host`'s line of `word` and `detail`.
-    fn line(&self, host: &Name, word: impl Display, detail: impl Display) -> String {
-        let indent = " ".repeat(self.host + 2 + WORD + 2);
-        let detail = detail
-            .to_string()
-            .trim_end()
-            .replace('\n', &format!("\n{indent}"));
-        let line = format!(
-            "{host:<width$}  {word:<WORD$}  {detail}",
-            width = self.host,
-            word = word.to_string()
-        );
-        line.trim_end().to_owned()
-    }
+/// Returns `host`'s line of `word` and `detail` in `columns`.
+fn line(columns: &Columns, host: &Name, word: impl Display, detail: impl Display) -> String {
+    columns.line([host.as_str(), &word.to_string(), &detail.to_string()])
 }
 
 /// What `apply` waits for once it has appended: the declaration's offset, and each host whose
@@ -387,14 +366,14 @@ struct Report {
     hosts: BTreeMap<Name, (Id<Host>, System, Progress)>,
 }
 
-/// How an `apply` ended: every host it waited for runs its system, some are still pending, or a
-/// build or a switch failed.
+/// How an `apply` ended: every host it waited for runs its system, some are still on their way,
+/// a build or a switch failed, or an interrupt came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     /// Every host runs its system.
     Converged,
     /// Some host neither runs its system nor failed, and none failed.
-    Pending,
+    Converging,
     /// A build or a switch failed.
     Failed,
     /// An interrupt ended the report.
@@ -405,7 +384,7 @@ impl From<Outcome> for ExitCode {
     /// Returns success unless a build or a switch failed or an interrupt came.
     fn from(outcome: Outcome) -> Self {
         match outcome {
-            Outcome::Converged | Outcome::Pending => ExitCode::SUCCESS,
+            Outcome::Converged | Outcome::Converging => ExitCode::SUCCESS,
             Outcome::Failed => ExitCode::FAILURE,
             Outcome::Interrupted => ExitCode::from(INTERRUPTED),
         }
@@ -441,7 +420,7 @@ impl Report {
                 continue;
             }
             let deploy = declaration.and_then(|declaration| deploys.get(declaration, *id));
-            let progress = Progress::new(*id, system, self.declaration, deploy, statuses);
+            let progress = statuses.progress(*id, system, self.declaration, deploy);
             if progress != *printed {
                 let detail = match (&progress, deploy) {
                     (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
@@ -484,7 +463,7 @@ impl Report {
         } else if progress().all(|progress| *progress == Progress::Running) {
             Outcome::Converged
         } else {
-            Outcome::Pending
+            Outcome::Converging
         }
     }
 }
@@ -511,7 +490,7 @@ fn build_log<'a>(
 
 /// The folds `apply` follows once it has appended.
 struct Folds {
-    declarations: watch::Receiver<Option<Record<Declaration>>>,
+    declarations: Declarations,
     deploys: watch::Receiver<Deploys>,
     statuses: watch::Receiver<Statuses>,
     diagnostics: watch::Receiver<Diagnostics>,
@@ -520,7 +499,7 @@ struct Folds {
 /// Follows the folds and prints each change of `report`'s hosts, until every host is running or
 /// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
 /// an interrupt comes. Returns how it ended.
-async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outcome> {
+async fn follow(report: &mut Report, columns: &Columns, folds: Folds) -> Result<Outcome> {
     let Folds {
         mut declarations,
         mut deploys,
@@ -530,7 +509,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
-    let mut heard = 0;
+    let mut count = 0;
     loop {
         let changed = report.update(
             declarations.borrow_and_update().as_ref(),
@@ -543,11 +522,11 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
         }
         let mut stdout = io::stdout().lock();
         for (host, progress, detail) in changed {
-            writeln!(stdout, "{}", lines.line(&host, progress, detail))?;
+            writeln!(stdout, "{}", line(columns, &host, progress, detail))?;
         }
         drop(stdout);
         let outcome = report.outcome();
-        if outcome != Outcome::Pending {
+        if outcome != Outcome::Converging {
             match outcome {
                 Outcome::Converged => eprintln!("every host that changes runs its system"),
                 _ => eprintln!(
@@ -577,15 +556,15 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
             changed = diagnostics.changed() => {
                 changed.map_err(|_| ended())?;
                 let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
-                if held > heard {
-                    heard = held;
+                if held > count {
+                    count = held;
                     deadline = Instant::now() + QUIET;
                 }
             }
             () = sleep_until(deadline) => {
                 let mut stdout = io::stdout().lock();
                 for (host, detail) in report.pending() {
-                    writeln!(stdout, "{}", lines.line(&host, Progress::Pending, detail))?;
+                    writeln!(stdout, "{}", line(columns, &host, Progress::Pending, detail))?;
                 }
                 eprintln!(
                     "nothing heard for {} s; the cluster keeps converging to declaration {}, \
@@ -593,7 +572,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
                     QUIET.as_secs(),
                     report.declaration
                 );
-                return Ok(Outcome::Pending);
+                return Ok(Outcome::Converging);
             }
             interrupted = &mut interrupt => {
                 interrupted.context("listening for an interrupt")?;
@@ -690,7 +669,7 @@ mod tests {
     use std::process::Stdio;
 
     use protocol::Status;
-    use tokio::process::{Child, Command};
+    use tokio::process::Command;
 
     use super::*;
 
@@ -699,7 +678,6 @@ mod tests {
     struct TestStore {
         daemon: Daemon,
         root: PathBuf,
-        _process: Child,
         _dir: tempfile::TempDir,
     }
 
@@ -707,23 +685,9 @@ mod tests {
         async fn new() -> TestStore {
             let dir = tempfile::tempdir().expect("a directory");
             let root = dir.path().canonicalize().expect("the directory's path");
-            let mut process = Command::new("nix")
-                .args(["--extra-experimental-features", "nix-command"])
-                .args(["daemon", "--stdio", "--store"])
-                .arg(&root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .expect("nix runs");
-            let stream = tokio::io::join(
-                process.stdout.take().expect("standard output is piped"),
-                process.stdin.take().expect("standard input is piped"),
-            );
             TestStore {
-                daemon: Daemon::handshake(stream).await.expect("the handshake"),
+                daemon: Daemon::spawn(&root).await.expect("the daemon"),
                 root,
-                _process: process,
                 _dir: dir,
             }
         }
@@ -772,7 +736,7 @@ mod tests {
       in { x86_64 = host "x86_64-linux"; aarch64 = host "aarch64-linux"; }
     "#;
 
-    // The closure lock publishes for a host, installed into an empty store, is exactly the
+    // The closure `apply` publishes for a host, installed into an empty store, is exactly the
     // requisites of the host's derivation, and holds no path of the other host's platform.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
@@ -897,9 +861,9 @@ mod tests {
             .map(|&(host, version)| (name(host), system(host, version)))
             .collect();
         let plan = plan(&declared, newest);
-        let lines = Lines::new(plan.iter().map(|(host, ..)| host));
+        let columns = columns(plan.iter().map(|(host, ..)| host));
         plan.iter()
-            .map(|(host, change, system)| lines.line(host, change, system))
+            .map(|(host, change, system)| line(&columns, host, change, system))
             .collect()
     }
 
@@ -981,7 +945,7 @@ mod tests {
     struct Recorded {
         declaration: Record<Declaration>,
         report: Report,
-        lines: Lines,
+        columns: Columns,
         deploys: Deploys,
         statuses: Statuses,
         diagnostics: Diagnostics,
@@ -998,7 +962,7 @@ mod tests {
             Recorded {
                 declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
-                lines: Lines::new([name("a"), name("b")].iter()),
+                columns: columns([name("a"), name("b")].iter()),
                 deploys: Deploys::default(),
                 statuses,
                 diagnostics: Diagnostics::new(),
@@ -1021,7 +985,8 @@ mod tests {
                 &self.statuses,
                 &self.diagnostics,
             ) {
-                self.printed.push(self.lines.line(&host, progress, detail));
+                self.printed
+                    .push(line(&self.columns, &host, progress, detail));
             }
         }
     }
@@ -1125,19 +1090,19 @@ mod tests {
             vec![deploy(11, A, 10, Ok(2)), deploy(12, B, 10, Ok(2))],
             vec![status(13, A, 2, Ok(()))],
         );
-        assert_eq!(recorded.report.outcome(), Outcome::Pending);
+        assert_eq!(recorded.report.outcome(), Outcome::Converging);
         let pending = recorded.report.pending();
         assert_eq!(
             pending
                 .iter()
-                .map(|(host, detail)| recorded.lines.line(host, Progress::Pending, detail))
+                .map(|(host, detail)| line(&recorded.columns, host, Progress::Pending, detail))
                 .collect::<Vec<_>>(),
             [format!(
                 "b  pending    built; no switch to {} reported",
                 system("b", 2)
             )]
         );
-        assert_eq!(ExitCode::from(Outcome::Pending), ExitCode::SUCCESS);
+        assert_eq!(ExitCode::from(Outcome::Converging), ExitCode::SUCCESS);
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
         assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
@@ -1179,12 +1144,12 @@ mod tests {
             }
         });
         let mut report = recorded.report;
-        let followed = follow(&mut report, &recorded.lines, folds);
+        let followed = follow(&mut report, &recorded.columns, folds);
         let outcome = tokio::time::timeout(QUIET * 4, followed).await;
         logging.abort();
         assert_eq!(
             outcome.expect("the bound ends it").expect("an outcome"),
-            Outcome::Pending
+            Outcome::Converging
         );
         assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }

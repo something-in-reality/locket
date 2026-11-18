@@ -20,34 +20,20 @@ use anyhow::{Context as _, Result, bail};
 use identity::{EndpointId, Host, Id};
 use log::{Log, Offset, Record, Writer};
 use nix::{Daemon, StorePath, System};
-use protocol::{Declaration, Deploys, Status, Statuses};
+use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::info;
 
-use super::Declarations;
 use super::backoff::Backoff;
+use super::folded;
 use super::install::{self, Installer};
 use super::switch;
-
-/// The link to the system the host runs.
-const CURRENT_SYSTEM: &str = "/run/current-system";
-
-/// The link to the system the host booted.
-const BOOTED_SYSTEM: &str = "/run/booted-system";
-
-/// The system profile, which names the boot loader's default.
-const PROFILE: &str = "/nix/var/nix/profiles/system";
-
-/// The transient unit a switch runs as.
-const UNIT: &str = "belmont-switch";
+use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE};
 
 /// The longest `systemd-run` takes to start the switch.
 const START: Duration = Duration::from_secs(30);
-
-/// The longest the status fold takes to hold a `Status` this host appended.
-const FOLDED: Duration = Duration::from_mins(1);
 
 /// The converge task: this host, the system it runs, its writer of `Status`, how it installs a
 /// closure, the state directory a switch records its trial in, the failures to report, and the
@@ -92,7 +78,12 @@ impl Converge {
 
     /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
     /// which a reload of the unit sends after a switch activates a system. A hangup ends the
-    /// reconcile under way, so a trial is confirmed while an installation is still running.
+    /// reconcile or the wait under way, so a trial is confirmed while an installation is still
+    /// running or a failed reconcile backs off.
+    ///
+    /// The host is observed at its process's start and on a hangup, and at no other time: a
+    /// switch records its trial before it activates the system, and signals once what it
+    /// changed is to be read.
     ///
     /// # Errors
     ///
@@ -106,34 +97,40 @@ impl Converge {
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let reconciled = tokio::select! {
-                reconciled = self.reconcile(&declarations, &deploys, &mut statuses) => {
-                    Some(reconciled)
+            let reconciles =
+                self.reconciles(&mut backoff, &mut declarations, &mut deploys, &mut statuses);
+            tokio::select! {
+                ended = reconciles => return ended,
+                _ = hangups.recv() => {}
+            }
+            let (running, failures, trial) = observe(&self.state)?;
+            info!(%running, "observed the host again");
+            self.running = running;
+            self.failures.extend(failures);
+            self.trial = trial;
+        }
+    }
+
+    /// Reconciles, then again on each change of the folds, and after a reconcile that failed,
+    /// once `backoff`'s next wait has passed.
+    async fn reconciles(
+        &mut self,
+        backoff: &mut Backoff,
+        declarations: &mut Declarations,
+        deploys: &mut watch::Receiver<Deploys>,
+        statuses: &mut watch::Receiver<Statuses>,
+    ) -> Result<Infallible> {
+        loop {
+            let reconciled = self.reconcile(declarations, deploys, statuses).await;
+            let changed = async {
+                tokio::select! {
+                    changed = declarations.changed() => changed,
+                    changed = deploys.changed() => changed,
+                    changed = statuses.changed() => changed,
                 }
-                _ = hangups.recv() => None,
+                .context("a fold ended")
             };
-            let mut hungup = reconciled.is_none();
-            if let Some(reconciled) = reconciled {
-                let changed = async {
-                    tokio::select! {
-                        changed = declarations.changed() => changed.context("a fold ended"),
-                        changed = deploys.changed() => changed.context("a fold ended"),
-                        changed = statuses.changed() => changed.context("a fold ended"),
-                        _ = hangups.recv() => {
-                            hungup = true;
-                            Ok(())
-                        }
-                    }
-                };
-                backoff.next("converge", reconciled, changed).await?;
-            }
-            if hungup {
-                let (running, failures, trial) = observe(&self.state)?;
-                info!(%running, "observed the host again");
-                self.running = running;
-                self.failures.extend(failures);
-                self.trial = trial;
-            }
+            backoff.next("converge", reconciled, changed).await?;
         }
     }
 
@@ -161,7 +158,7 @@ impl Converge {
         let Some((system, closure)) = target else {
             return Ok(());
         };
-        let providers = install::providers(Some(&declaration), None);
+        let providers = install::providers(&declaration).collect();
         let mut daemon = Daemon::connect().await?;
         let install = self
             .installer
@@ -171,7 +168,7 @@ impl Converge {
             let build = newest
                 .as_ref()
                 .and_then(|newest| newest.payload.build(self.host));
-            build.is_none_or(|(build, _)| build.system() != system)
+            build.is_none_or(|build| build.system() != system)
         });
         tokio::select! {
             installed = install => installed?,
@@ -242,7 +239,7 @@ impl Converge {
                 declaration
                     .payload
                     .build(self.host)
-                    .is_some_and(|(build, _)| build.system() == status.system)
+                    .is_some_and(|build| build.system() == status.system)
             })
             .map_or(Offset::default(), |deploy| deploy.offset);
         if !statuses.borrow().missing(self.host, status, since) {
@@ -250,26 +247,21 @@ impl Converge {
         }
         let offset = self.writer.append(status).await?;
         info!(system = %status.system, result = ?status.result, %offset, "reported");
-        let folded = statuses.wait_for(|statuses| {
-            statuses
-                .get(self.host)
-                .is_some_and(|newest| newest.offset >= offset)
-        });
-        tokio::time::timeout(FOLDED, folded)
-            .await
-            .context("the status fold holding the reported status")?
-            .context("the status fold ended")?;
-        Ok(())
+        let holds = |statuses: &Statuses| {
+            let newest = statuses.get(self.host);
+            newest.is_some_and(|newest| newest.offset >= offset)
+        };
+        folded(statuses, holds).await
     }
 }
 
 /// Returns what the host's boot and its last switch left: the system it runs, the failures of
 /// its boot, and the trial the state directory records.
 ///
-/// A trial of the system the host runs that records no failure of its own awaits its
-/// confirmation, and any other trial is that switch's failure: of another system, or of the
-/// running one when the switch failed and the way back failed too. A boot of the system the host runs, when the
-/// system profile names another, is the boot loader falling back from the profile's system.
+/// A trial of the system the host runs that records no failure of its own awaits its confirmation,
+/// and any other trial is that switch's failure: of another system, or of the running one when the
+/// switch failed and the way back failed too. A boot of the system the host runs, when the system
+/// profile names another, is the boot loader falling back from the profile's system.
 ///
 /// # Errors
 ///
@@ -278,7 +270,7 @@ fn observe(state: &Path) -> Result<(System, Vec<Status>, Option<Status>)> {
     let running = system(CURRENT_SYSTEM)?;
     let trial = switch::trial(state)?;
     let mut failures = Vec::new();
-    let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
+    let (booted, profile) = (system(BOOTED_SYSTEM)?, system(SYSTEM_PROFILE)?);
     if booted == running && profile != booted {
         failures.push(Status::new(
             profile,
@@ -302,15 +294,16 @@ fn system(path: impl AsRef<Path>) -> Result<System> {
 }
 
 /// Starts `belmont-nixos switch <system>` as the transient unit, as `nixos-rebuild` starts
-/// `switch-to-configuration`, with this unit's `PATH` and the state directory.
+/// `switch-to-configuration`, with this unit's `PATH` and state directory.
 async fn start(system: &System) -> Result<()> {
     let program = std::env::current_exe().context("locating this program")?;
     let mut command = Command::new("systemd-run");
     command
-        .arg(format!("--unit={UNIT}"))
+        .arg(format!("--unit={SWITCH_UNIT}"))
         .args(["--collect", "--no-ask-password", "--quiet"])
-        .args(["--service-type=exec", "--property=StateDirectory=belmont"])
+        .arg("--service-type=exec")
         .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
+        .args(["-E", "STATE_DIRECTORY"])
         .arg(program)
         .arg("switch")
         .arg(PathBuf::from(system.store_path()))

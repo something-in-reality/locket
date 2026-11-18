@@ -1,6 +1,5 @@
 //! The crate's error: the declaration refusing, nix failing to evaluate or to answer, a built image
-//! departing from the layout image.nix writes, a disk failing to write, and a host's configuration
-//! breaking its grammar.
+//! departing from the layout image.nix writes, and a disk failing to write.
 
 use std::path::PathBuf;
 
@@ -53,9 +52,6 @@ pub enum Error {
         /// What the operating system refused.
         source: std::io::Error,
     },
-    /// A host's configuration breaks the grammar build renders.
-    #[error("reading a host's configuration")]
-    Configuration(#[source] toml::de::Error),
 }
 
 impl From<lock::Error> for Error {

@@ -24,16 +24,18 @@ semver.workspace = true
 serde.workspace = true
 strum.workspace = true
 thiserror.workspace = true
+# The process's configuration, as TOML.
+toml.workspace = true
 # The declaration fold an admission reads.
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+# A rekeyed secret's plaintext.
+zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
 # The hash a closure is, built for the known answers.
 iroh-blobs.workspace = true
-# The replayed log and a topology, read from TOML.
-toml.workspace = true
 # The root seed file the admission test loads.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

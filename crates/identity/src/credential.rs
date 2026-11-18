@@ -173,12 +173,6 @@ impl Credential {
         &self.seed
     }
 
-    /// Returns the cluster's and the host's names.
-    #[must_use]
-    pub fn names(&self) -> &Names {
-        &self.contents.names
-    }
-
     /// Returns the cluster's id.
     #[must_use]
     pub fn cluster(&self) -> Id<Cluster> {
@@ -258,7 +252,7 @@ mod tests {
         let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
         let cluster = root.child(&name("dev"));
         assert_eq!(read.seed().id(), cluster.child(&name("dev-3")).id());
-        assert_eq!(read.names(), credential.names());
+        assert_eq!(read.contents.names, credential.contents.names);
         assert_eq!(read.cluster(), cluster.id());
         assert_eq!(read.log(), credential.log());
     }
@@ -343,7 +337,7 @@ mod tests {
             let bytes = minted.to_bytes();
             let read = Credential::try_from(bytes.as_slice()).expect("the credential decodes");
             prop_assert_eq!(read.seed().id(), minted.seed().id());
-            prop_assert_eq!(read.names(), minted.names());
+            prop_assert_eq!(&read.contents.names, &minted.contents.names);
             prop_assert_eq!(read.cluster(), minted.cluster());
             prop_assert_eq!(read.log(), minted.log());
             prop_assert_eq!(&*read.to_bytes(), &*bytes);

@@ -9,10 +9,10 @@
 mod apply;
 mod build;
 mod cluster;
+mod columns;
 mod exec;
 mod hosts;
 mod pin;
-mod progress;
 mod read;
 mod secret;
 mod seed;

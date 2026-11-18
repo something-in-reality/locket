@@ -14,6 +14,8 @@ fscommon.workspace = true
 identity.workspace = true
 lock.workspace = true
 nix.workspace = true
+# The process's configuration a host's configuration holds.
+protocol.workspace = true
 serde.workspace = true
 # systemd-repart's description of a built image's partitions.
 serde_json.workspace = true

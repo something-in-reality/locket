@@ -1,4 +1,4 @@
-//! The crate's error: roles that fail to parse.
+//! The crate's error: roles and a managed file's path that fail to parse.
 
 use identity::Name;
 
@@ -18,6 +18,14 @@ pub enum Error {
         role: Role,
         /// The name it gives.
         found: Name,
+    },
+    /// The text is other than an absolute path of plain components.
+    #[error(
+        "expected an absolute path whose components are other than `.` and `..`, found `{found}`"
+    )]
+    Path {
+        /// The text offered as a path.
+        found: String,
     },
     /// A role's list names a host twice.
     #[error("expected role `{role}` to name each host once, found `{found}` twice")]

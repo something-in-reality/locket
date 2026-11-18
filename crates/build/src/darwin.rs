@@ -1,14 +1,14 @@
-//! A darwin host in the chain: the [`Configuration`] `lib.compose` reads of it, and [`System`], what
-//! its derivation builds. A darwin system is activated on its Mac by nix-darwin, and no record
+//! A darwin host in the chain: the [`Configuration`] `lib.compose` reads of it, and [`System`],
+//! what its derivation builds. A darwin system is activated on its Mac by nix-darwin, and no record
 //! names one.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
-use identity::Name;
-use lock::file::File;
-use lock::{Declaration, UserName, darwin};
+use identity::{Name, UserName};
+use lock::{Declaration, darwin};
 use nix::{FlakeRef, Output, StorePath};
+use protocol::process::File;
 use serde::Serialize;
 
 /// What `lib.compose` reads of one darwin host: its name, platform, nixpkgs pin and nix-darwin

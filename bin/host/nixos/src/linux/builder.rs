@@ -21,20 +21,17 @@ use anyhow::{Context as _, Result};
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::api::TempTag;
 use jiff::Timestamp;
-use log::{Log, Offset, Writer};
+use log::{Log, Writer};
 use nix::{Daemon, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Deploy, Deploys};
+use protocol::{Build, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::Declarations;
 use super::backoff::Backoff;
+use super::folded;
 use super::install::{self, Installer};
-
-/// The longest the deploy fold takes to hold a `Deploy` this builder appended.
-const FOLDED: Duration = Duration::from_mins(1);
 
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
@@ -51,7 +48,6 @@ pub(crate) struct Builder {
     dir: PathBuf,
     store: Store,
     writer: Writer<Deploy>,
-    appended: Option<(Id<Host>, Offset)>,
     tags: BTreeMap<Id<Host>, TempTag>,
     forwarded: watch::Receiver<Timestamp>,
 }
@@ -77,7 +73,6 @@ impl Builder {
             dir,
             store,
             writer: log.writer(),
-            appended: None,
             tags: BTreeMap::new(),
             forwarded,
         })
@@ -114,14 +109,14 @@ impl Builder {
         }
     }
 
-    /// Waits for the deploy fold to hold this builder's last `Deploy`, then builds each host
-    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`. An
-    /// installation or a build ends, and the reconcile with it, once the newest `Declaration`
-    /// names its derivation for no host.
+    /// Builds each host `Deploys::unbuilt` names for this builder through `daemon`, appends its
+    /// `Deploy`, and returns from each append once the deploy fold holds it. An installation or
+    /// a build ends, and the reconcile with it, once the newest `Declaration` names its
+    /// derivation for no host.
     ///
     /// # Errors
     ///
-    /// The fold failing to hold the last `Deploy`, and any failure but a build's own.
+    /// The fold failing to hold an appended `Deploy`, and any failure but a build's own.
     async fn reconcile(
         &mut self,
         installer: &Installer,
@@ -129,37 +124,16 @@ impl Builder {
         deploys: &watch::Receiver<Deploys>,
         daemon: &mut Daemon,
     ) -> Result<()> {
-        if let Some((host, offset)) = self.appended.take() {
-            let mut deploys = deploys.clone();
-            let folded = deploys.wait_for(|deploys| {
-                let declaration = declarations.borrow();
-                declaration.as_ref().is_none_or(|declaration| {
-                    deploys
-                        .get(declaration, host)
-                        .is_some_and(|deploy| deploy.offset >= offset)
-                })
-            });
-            tokio::time::timeout(FOLDED, folded)
-                .await
-                .context("the deploy fold holding this builder's last `Deploy`")?
-                .context("the deploy fold ended")?;
-        }
-        let (declaration, unbuilt, providers) = {
-            let declaration = declarations.borrow();
-            let Some(declaration) = declaration.as_ref() else {
-                return Ok(());
-            };
-            let unbuilt: Vec<(Id<Host>, Build)> = deploys
-                .borrow()
-                .unbuilt(declaration, self.host)
-                .into_iter()
-                .map(|(host, build)| (host, build.clone()))
-                .collect();
-            let providers = install::providers(Some(declaration), Some(declaration.author));
-            (declaration.offset, unbuilt, providers)
+        let Some(declaration) = declarations.borrow().clone() else {
+            return Ok(());
         };
+        let unbuilt = deploys.borrow().unbuilt(&declaration, self.host);
+        let providers: Vec<EndpointId> = install::providers(&declaration)
+            .chain([declaration.author])
+            .collect();
+        let mut deploys = deploys.clone();
         for (host, build) in unbuilt {
-            let built = self.build(host, &build, installer, &providers, daemon);
+            let built = self.build(host, build, installer, &providers, daemon);
             let mut newest = declarations.clone();
             let undeclared = newest.wait_for(|newest| {
                 let builds = newest.as_ref().map(|newest| &newest.payload.builds);
@@ -199,12 +173,16 @@ impl Builder {
             };
             let deploy = Deploy {
                 host,
-                declaration,
+                declaration: declaration.offset,
                 result,
             };
             let offset = self.writer.append(&deploy).await?;
-            self.appended = Some((host, offset));
             info!(%host, %offset, result = ?deploy.result, "deployed");
+            let holds = |deploys: &Deploys| {
+                let held = deploys.get(&declaration, host);
+                held.is_some_and(|held| held.offset >= offset)
+            };
+            folded(&mut deploys, holds).await?;
         }
         Ok(())
     }
@@ -291,10 +269,10 @@ mod tests {
     use iroh::protocol::Router;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use log::{Payload as _, Record};
+    use log::{Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
     use protocol::{Declaration, Roles, Topology};
-    use tokio::process::{Child, Command};
+    use tokio::process::Command;
 
     use super::*;
 
@@ -303,7 +281,6 @@ mod tests {
     struct TestStore {
         daemon: Daemon,
         root: PathBuf,
-        _process: Child,
         _dir: tempfile::TempDir,
     }
 
@@ -311,23 +288,9 @@ mod tests {
         async fn new() -> TestStore {
             let dir = tempfile::tempdir().expect("a directory");
             let root = dir.path().canonicalize().expect("the directory's path");
-            let mut process = Command::new("nix")
-                .args(["--extra-experimental-features", "nix-command"])
-                .args(["daemon", "--stdio", "--store"])
-                .arg(&root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .expect("nix runs");
-            let stream = tokio::io::join(
-                process.stdout.take().expect("standard output is piped"),
-                process.stdin.take().expect("standard input is piped"),
-            );
             TestStore {
-                daemon: Daemon::handshake(stream).await.expect("the handshake"),
+                daemon: Daemon::spawn(&root).await.expect("the daemon"),
                 root,
-                _process: process,
                 _dir: dir,
             }
         }

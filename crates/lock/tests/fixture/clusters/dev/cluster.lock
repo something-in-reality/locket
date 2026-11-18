@@ -1,5 +1,5 @@
 # Written by `belmont`: the resolutions of cluster.toml.
-version = 3
+version = 4
 
 [cluster]
 id = "5f2d4837badfea62cebd55a4acdf3707868e8f20c058dbcf44707a0d3366c3ae"
@@ -13,8 +13,3 @@ locked = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=
 
 [pins."github:nix-darwin/nix-darwin"]
 locked = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
-
-[hosts]
-dev-3 = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
-dev-5 = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942"
-local-server = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
