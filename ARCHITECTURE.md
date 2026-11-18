@@ -148,9 +148,11 @@ users        = ["dyl"]
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
   host: unchanged, changes, new, or removed, against the newest `Declaration` the log holds, or
   against nothing, saying so, when the log does not answer. `--dry-run` stops there.
-- A darwin host is evaluated and planned with the rest, against the system its Mac runs: `apply`
-  reads `/run/current-system` when the machine it runs on bears the host's name, and plans the
-  host as new on any other machine. `apply` publishes and waits for nothing of a darwin host.
+- A darwin host is evaluated with the rest, and `apply` publishes and waits for nothing of it.
+  The log holds nothing of a darwin host, so only the host itself knows what it runs: on the
+  machine that bears the host's name the plan holds its line, against `/run/current-system`;
+  on any other machine the plan leaves it out, and standard error names it as a darwin host
+  built with `belmont build <host>` on that machine.
 - When the log's host or every object host is unreachable, `apply` stops with an error and
   appends nothing. Otherwise it appends a `Declaration`, changed or not, and the newest
   supersedes the ones before it. The append names the `Declaration` the plan was computed
