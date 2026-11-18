@@ -9,6 +9,7 @@ mod install;
 mod journal;
 mod secrets;
 mod switch;
+mod trial;
 
 use std::convert::Infallible;
 use std::env;

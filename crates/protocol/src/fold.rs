@@ -75,25 +75,26 @@ impl Deploys {
             .flatten()
     }
 
-    /// Returns the system `host` switches to from `running`, and its closure: the system
-    /// `declaration`, the newest `Declaration`, names for `host`, when that is another system,
-    /// its `Deploy` for `declaration` ([`Deploys::get`]) succeeded, and `statuses` holds no failed
-    /// switch of `host` to it newer than that `Deploy`. A newer `Deploy` therefore tries a failed
-    /// system again.
+    /// Returns the system `host` switches to from `committed`, the system it has committed, and
+    /// its closure: the system `declaration`, the newest `Declaration`, names for `host`, when
+    /// that is another system, its `Deploy` for `declaration` ([`Deploys::get`]) succeeded, and
+    /// `statuses` holds no failed switch of `host` to it newer than that `Deploy`. A newer
+    /// `Deploy` therefore tries a failed system again, and a host that runs its target without
+    /// having committed it, as one whose switch was cut short, switches to it again.
     #[must_use]
     pub fn switch(
         &self,
         declaration: &Record<Declaration>,
         statuses: &Statuses,
         host: Id<Host>,
-        running: &System,
+        committed: &System,
     ) -> Option<(System, Closure)> {
         let system = declaration.payload.build(host)?.system();
         let deploy = self.get(declaration, host)?;
         let closure = *deploy.payload.result.as_ref().ok()?;
         let since = self.since(declaration, host, &system);
         let failed = statuses.failure(host, &system, since).is_some();
-        (system != *running && !failed).then_some((system, closure))
+        (system != *committed && !failed).then_some((system, closure))
     }
 
     /// Returns the offset of the record a switch of `host` to `system` is tried from,

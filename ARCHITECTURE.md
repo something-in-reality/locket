@@ -411,6 +411,14 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
+- The rule holds for a host's own files that a switch crosses as it holds for records. A switch
+  is started by the belmont that was running and confirmed by the belmont its target carries, so
+  the trial the two share is a format of its own. Each belmont reads its version and the one
+  before, and settles a trial the way its version is settled: this version's by recording its
+  confirmation, the one before by removing it. The host records a trial at the version the
+  target's belmont reads, which a system states at `etc/belmont/version` in its toplevel, and a
+  system that states none carries a belmont before 0.55.0. A change of what a persisted value
+  means changes its version as a change of its bytes does.
 - A fold skips a record that fails to decode as it skips one of another version, and logs it at
   `error`, which reaches the `diagnostic` topic. One record a faulty writer appends therefore
   ends no fold and fails no host's start, and the cluster stays able to apply its repair.
@@ -451,36 +459,40 @@ pub struct Record<T> {
 - Every host serves admission and exec, converges, and forwards its journal. A host serves the
   log and the blob store, and runs a builder, when its configuration gives it that role.
 - Converge is level-triggered and pure in its decision. A host's target is the system the
-  newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
-  for that host and declaration exists, and the log holds no failed `Status` for the target
-  newer than that `Deploy`, it installs the closure and starts the switch as a transient
+  newest `Declaration` names for it. When the host has committed another system, a successful
+  `Deploy` for that host and declaration exists, and the log holds no failed `Status` for the
+  target newer than that `Deploy`, it installs the closure and starts the switch as a transient
   systemd unit. An installation ends once the newest `Declaration` names its system for no
   host, and a switch's reload ends the reconcile, the wait or the backoff under way.
-- A switch tries, then commits, and each step rests on a record it read. The process starts the
-  unit and records the trial in its state directory, where a reboot keeps it. The unit activates
-  nothing until it reads that record: a trial that fails to record, as on a full disk, activates
-  nothing, and the process appends the switch's failed `Status`. The unit activates the target
-  without recording it in the profile, as `switch-to-configuration test` does, reloads
-  `belmont.service`, and waits a bound to read the trial as confirmed: the host's process,
-  restarted or reloaded, observes the system it runs, and records the confirmation once a new
-  fold of the log resolves while it runs that system. A trial that is removed confirms nothing.
-  Confirmed, the unit sets the system profile and the boot entry, and reloads the process.
-  Unconfirmed, failed, or failing to commit, it activates the system that was running, by its
-  store path, and the host appends the failed `Status`, which names the failure of that
-  activation too when the way back fails. The profile and the boot menu therefore hold only
-  systems that were confirmed and committed, and a reboot during a trial boots the system from
-  before it.
-- A process that starts with an unconfirmed trial's record and another system running appends
-  the failed `Status`, so a target that takes the machine down is tried once. A process that
-  confirmed a trial waits the commit's bound for the switch's reload. A switch that never
-  commits, as one whose unit is killed, ends as the failed `Status` of a system that was
-  confirmed and not committed, and the host runs that system until its next boot.
+- A switch tries, then commits, and each step rests on a record it read: the trial in the state
+  directory, where a reboot keeps it, whose phase is unconfirmed, confirmed or failed. The
+  process starts the unit and records the trial. The unit activates nothing until it reads that
+  record: a trial that fails to record, as on a full disk, activates nothing, and the process
+  appends the switch's failed `Status`. The unit activates the target without recording it in
+  the profile, as `switch-to-configuration test` does, reloads `belmont.service`, and waits a
+  bound to read the trial as confirmed: the host's process, restarted or reloaded, observes the
+  system it runs, and records the confirmation once a new fold of the log resolves while it runs
+  that system. A trial removed or replaced meanwhile is a failed switch. Confirmed, the unit sets
+  the system profile and the boot entry, and reloads the process. Unconfirmed, failed, or failing
+  to commit, it activates the system that was running, by its store path, and the host appends
+  the failed `Status`, which names the failure of that activation too when the way back fails.
+  The profile and the boot menu therefore hold only systems that were confirmed and committed,
+  and a reboot during a trial boots the system from before it.
+- The process settles a switch from what it left on the disk, which it reads at its start, on
+  each reload, and once a switch's unit has ended without one; while the unit runs, converge
+  waits for it. An unconfirmed trial of another system than the host runs is a switch that did
+  not complete, so a target that takes the machine down is tried once, and a trial that fails
+  to decode is a failed `Status` of its own. A switch that commits and then fails its last
+  reload is read as the committed system it left. A switch cut short once its system ran, as one
+  whose unit is killed, leaves the host on a system it has not committed: that system is then
+  the host's target again and converge starts the switch again by itself, and once a switch of
+  it has failed, the next `Deploy`, which a repeated `belmont apply` brings, starts it.
 - Once the newest `Declaration` names the host, the process appends `Status` when the system it
   runs, or a failed switch, is one the log does not yet hold. It reports a system as running
-  once the system is committed: its profile names it, or the host booted it. A new `Deploy` for
-  the host, which a repeated `belmont apply` brings, is how a failed switch is tried again. A
-  reconcile that fails for another reason, as when no provider serves the closure or the log
-  does not answer, retries on a doubling backoff, logs each failure, and records nothing.
+  once the host has committed it: its profile names it, or the host booted it. A new `Deploy`
+  for the host is how a failed switch is tried again. A reconcile that fails for another reason,
+  as when no provider serves the closure or the log does not answer, retries on a doubling
+  backoff, logs each failure, and records nothing.
 - A builder reconciles on each change of the newest `Declaration` or the `Deploy` fold. For each
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds the
@@ -505,7 +517,7 @@ pub struct Record<T> {
 | `blobs/` | the blob store | the closures the folds name for the host, fetched from its peers; on an object host, the cluster's durable copy of them |
 | `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it: each link roots the system built for one, and a link of any other host is removed |
 | `journal-cursor` | the forwarder | the journal alone: the last entry the log answered for |
-| `trial` | converge and the switch | a switch under way alone |
+| `trial` | converge, the switch and the process that confirms it | a switch under way alone |
 | the opened secrets, below the directory `/run/belmont-secrets` links to | the process, at its start | the closure's rekeyed secrets and the host's seed |
 | store paths and their temporary roots | the nix daemon | the closures the records name |
 | the system profile and the boot entries | the switch | the systems that were confirmed and committed |

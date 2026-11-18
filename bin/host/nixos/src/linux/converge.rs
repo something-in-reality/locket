@@ -1,18 +1,17 @@
 //! [`Converge`]: every host moves itself to the system the newest `Declaration` names for it, and
 //! reports the system it runs.
 //!
-//! The process observes at its start, and on each reload of its unit, what the host's boot and its
-//! last switch left ([`observed`]). The observation reads the disk and nothing else: the links to
-//! the system the host runs, the system it booted and the system its profile names, and the trial
-//! the state directory records. Each reconcile runs once the newest `Declaration` names this host,
-//! whose log then takes its `Status`. It appends each failure the log is missing. It confirms an
-//! unconfirmed trial of the system it runs, by recording the confirmation once a new fold of the
-//! log resolves, and waits a bound for the switch to commit the system, which the switch's reload
-//! ends; past the bound it appends the failure. It removes a trial that is settled, and appends
-//! the `Status` of the system the host runs once that system is committed. It then reads
-//! `Deploys::switch`: when that names a system, it installs the system's closure, starts
-//! `belmont-nixos switch` as the transient unit `belmont-switch.service`, and records the trial
-//! the unit waits for.
+//! The process observes what the host's boot and its last switch left ([`observed`]) at its
+//! start, on each reload of its unit, and once a switch's unit has ended without one. The
+//! observation reads the disk and nothing else: the links to the system the host runs, the system
+//! it booted and the system its profile names, and the trial the state directory records. Each
+//! reconcile runs once the newest `Declaration` names this host, whose log then takes its
+//! `Status`. It appends each failure the log is missing and removes the trial it settled, confirms
+//! an unconfirmed trial of the system it runs once a new fold of the log resolves, and appends the
+//! `Status` of the system the host runs once that system is committed. While a switch's unit runs
+//! it waits for it. It then reads `Deploys::switch` for the system the host has committed: when
+//! that names a system, it installs the system's closure, starts `belmont-nixos switch` as the
+//! transient unit `belmont-switch.service`, and records the trial the unit waits for.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -20,7 +19,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use identity::{EndpointId, Host, Id};
+use identity::{EndpointId, Format as _, Host, Id};
 use log::{Log, Record, Writer};
 use nix::{StorePath, System};
 use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
@@ -31,17 +30,20 @@ use tracing::{info, warn};
 
 use super::backoff::Backoff;
 use super::install::{self, Installer};
-use super::switch::{self, Phase};
+use super::switch::POLL;
+use super::trial::{self, Phase, Trial};
 use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE, daemon, folded};
 
-/// The longest `systemd-run` takes to start the switch.
+/// The longest `systemd-run` takes to start the switch, and `systemctl` to answer whether it
+/// runs.
 const START: Duration = Duration::from_secs(30);
 
-/// The failure of a trial this process confirmed and the switch did not commit.
-const UNCOMMITTED: &str = "the system was confirmed, and the switch did not commit it";
+/// Where a system states the belmont it carries, below its toplevel: every belmont that reads
+/// this version of the trial states it, and a system that states none carries one before.
+const VERSION: &str = "etc/belmont/version";
 
-/// What converge reads the host from and starts the switch with: NixOS's links and systemd's
-/// program, by default.
+/// What converge reads the host from and reaches systemd with: NixOS's links and systemd's
+/// programs, by default.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
     /// The link to the system the host runs.
@@ -52,6 +54,8 @@ pub(crate) struct Paths {
     pub(crate) profile: PathBuf,
     /// The program that starts a transient unit.
     pub(crate) systemd_run: PathBuf,
+    /// The program that answers whether a unit runs.
+    pub(crate) systemctl: PathBuf,
 }
 
 impl Default for Paths {
@@ -61,15 +65,16 @@ impl Default for Paths {
             booted: BOOTED_SYSTEM.into(),
             profile: SYSTEM_PROFILE.into(),
             systemd_run: "systemd-run".into(),
+            systemctl: "systemctl".into(),
         }
     }
 }
 
 /// The converge task: this host, the paths it reads the host from, the state directory that
-/// records a switch's trial, its writer of `Status`, how it installs a closure, the log it
-/// confirms a trial against, and the longest a confirmed trial takes to commit; then what it
-/// observed: the system the host runs and whether that system is committed, the failures to
-/// report, the trial of the running system that is yet to settle, and the trial as recorded.
+/// records a switch's trial, its writer of `Status`, how it installs a closure, and the log it
+/// confirms a trial against; then what it observed: the system the host runs and the system it
+/// has committed, the failures to report, the trial to confirm, and the bytes of the trial this
+/// observation settled.
 #[derive(Debug)]
 pub(crate) struct Converge {
     host: Id<Host>,
@@ -78,33 +83,26 @@ pub(crate) struct Converge {
     writer: Writer<Status>,
     installer: Installer,
     log: Log,
-    commit: Duration,
     running: System,
-    committed: bool,
+    committed: System,
     failures: Vec<Status>,
-    trial: Option<Trial>,
-    recorded: Option<Status>,
-}
-
-/// A trial of the system the host runs that is yet to settle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Trial {
-    /// The switch waits for this process to confirm the system.
-    Unconfirmed,
-    /// This process confirmed the system, and the switch is yet to commit it.
-    Uncommitted,
+    confirm: Option<Trial>,
+    settled: Option<Vec<u8>>,
 }
 
 /// What a host's last boot and switch left for its process to settle.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Observed {
-    /// Whether the system the host runs is committed: its profile names it, or the host booted
-    /// it. A system a switch activated is neither until the switch commits it.
-    committed: bool,
+    /// The system the host has committed: the one it runs, once its profile names it or the host
+    /// booted it, and the one its profile names while a switch has activated another.
+    committed: System,
     /// The failed boot and the failed switch, each to append when the log is missing it.
     failures: Vec<Status>,
-    /// The trial of the running system that is yet to settle.
-    trial: Option<Trial>,
+    /// The trial of the running system that awaits this process's confirmation.
+    confirm: Option<Trial>,
+    /// Whether the trial is settled, and removed once its failure is appended: its switch failed
+    /// or was cut short, or its system is committed.
+    settled: bool,
 }
 
 impl Converge {
@@ -129,33 +127,36 @@ impl Converge {
             writer: log.writer(),
             installer,
             log: log.clone(),
-            commit: switch::COMMIT,
+            committed: running.clone(),
             running,
-            committed: false,
             failures: Vec::new(),
-            trial: None,
-            recorded: None,
+            confirm: None,
+            settled: None,
         };
         converge.observe()?;
         Ok(converge)
     }
 
     /// Reads the host's links and the trial its state directory records, and holds what
-    /// [`observed`] makes of them.
+    /// [`observed`] makes of them. A trial that fails to decode is read as such, with the reason.
     ///
     /// # Errors
     ///
-    /// A link or the trial failing to read.
+    /// A link or the trial's file failing to read.
     fn observe(&mut self) -> Result<()> {
         let running = system(&self.paths.current)?;
         let booted = system(&self.paths.booted)?;
         let profile = system(&self.paths.profile)?;
-        self.recorded = switch::trial(&self.state)?;
-        let observed = observed(&running, &booted, &profile, self.recorded.as_ref());
+        let bytes = trial::read(&self.state)?;
+        let recorded = bytes.as_deref().map(|bytes| {
+            Trial::decode(bytes).map_err(|error| format!("{:#}", anyhow::Error::from(error)))
+        });
+        let observed = observed(&running, &booted, &profile, recorded);
         self.running = running;
         self.committed = observed.committed;
         self.failures.extend(observed.failures);
-        self.trial = observed.trial;
+        self.confirm = observed.confirm;
+        self.settled = bytes.filter(|_| observed.settled);
         Ok(())
     }
 
@@ -163,9 +164,6 @@ impl Converge {
     /// which a reload of the unit sends once a switch activated a system, committed it, or went
     /// back from it. A hangup ends the reconcile or the wait under way, so a trial is confirmed
     /// while an installation is still running or a failed reconcile backs off.
-    ///
-    /// The host is observed at its process's start and on a hangup, and at no other time: a
-    /// switch signals once what it changed is to be read.
     ///
     /// # Errors
     ///
@@ -213,9 +211,17 @@ impl Converge {
         }
     }
 
-    /// Once the newest `Declaration` names this host, reports, then installs the system
-    /// `Deploys::switch` names, if any, and starts the switch to it. The installation ends once
-    /// the newest `Declaration` names the system for no host (`Declaration::names`).
+    /// Once the newest `Declaration` names this host: reports; waits for a switch under way and
+    /// observes what it left; then installs the system `Deploys::switch` names, if any, and
+    /// starts the switch to it; and so on until no switch runs and none is due.
+    ///
+    /// A switch's reload of this unit ends the reconcile, so the wait for a switch ends by
+    /// itself only when the switch's unit ended without its reload: killed, or failing to
+    /// reload. What it left is then read as at any observation. A host left on a system it has
+    /// not committed is therefore switched to its target again, unless that switch failed.
+    ///
+    /// An installation ends once the newest `Declaration` names its system for no host
+    /// (`Declaration::names`).
     async fn reconcile(
         &mut self,
         declarations: &Declarations,
@@ -229,44 +235,79 @@ impl Converge {
         if topology.name(&EndpointId::from(self.host)).is_none() {
             return Ok(());
         }
-        self.report(&declaration, deploys, statuses).await?;
-        let target =
-            deploys
-                .borrow()
-                .switch(&declaration, &statuses.borrow(), self.host, &self.running);
-        let Some((system, closure)) = target else {
-            return Ok(());
-        };
-        let providers = install::providers(&declaration).collect();
-        let mut daemon = daemon().await?;
-        let install = self
-            .installer
-            .install(system.store_path(), closure, providers, &mut daemon);
-        let mut newest = declarations.clone();
-        let undeclared = newest.wait_for(|newest| {
-            let named = newest.as_ref().map(|newest| newest.payload.names(&system));
-            named != Some(true)
-        });
-        tokio::select! {
-            installed = install => installed?,
-            _ = undeclared => {
-                info!(%system, "the newest declaration names the system for no host; leaving the installation");
-                return Ok(());
+        loop {
+            self.report(&declaration, deploys, statuses).await?;
+            if self.switching().await? {
+                while self.switching().await? {
+                    tokio::time::sleep(POLL).await;
+                }
+                self.observe()?;
+                info!(running = %self.running, "the switch ended; observed the host again");
+                continue;
             }
+            let Some((system, closure)) = self.target(&declaration, deploys, statuses) else {
+                return Ok(());
+            };
+            let providers = install::providers(&declaration).collect();
+            let mut daemon = daemon().await?;
+            let install =
+                self.installer
+                    .install(system.store_path(), closure, providers, &mut daemon);
+            let mut newest = declarations.clone();
+            let undeclared = newest.wait_for(|newest| {
+                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
+                named != Some(true)
+            });
+            tokio::select! {
+                installed = install => installed?,
+                _ = undeclared => {
+                    info!(%system, "the newest declaration names the system for no host; leaving the installation");
+                    return Ok(());
+                }
+            }
+            self.switch(&system, &declaration, deploys, statuses)
+                .await?;
         }
-        self.switch(&system, &declaration, deploys, statuses).await
+    }
+
+    /// Returns the system this host switches to, and its closure: what `Deploys::switch` names
+    /// for the system the host has committed.
+    fn target(
+        &self,
+        declaration: &Record<Declaration>,
+        deploys: &watch::Receiver<Deploys>,
+        statuses: &watch::Receiver<Statuses>,
+    ) -> Option<(System, object::Closure)> {
+        let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
+        deploys.switch(declaration, &statuses, self.host, &self.committed)
+    }
+
+    /// Returns whether a switch's unit runs.
+    ///
+    /// # Errors
+    ///
+    /// `systemctl` failing to run, and outlasting [`START`].
+    async fn switching(&self) -> Result<bool> {
+        let mut command = Command::new(&self.paths.systemctl);
+        command
+            .args(["is-active", "--quiet", SWITCH_UNIT])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(START, command.status())
+            .await
+            .context("systemctl outlasted its bound")??;
+        Ok(status.success())
     }
 
     /// Settles what the process observed, each append once the status fold holds the one before.
     ///
-    /// It appends each failure the log is missing. It confirms an unconfirmed trial: a new fold of
-    /// the `status` topic resolves once this process has read the log's history, so the system
-    /// reached the log, and while the host still runs the system the trial is recorded as
-    /// confirmed, which the switch commits on. It then waits its bound for the switch to commit,
-    /// whose reload of the unit ends this reconcile; past the bound, the confirmed system's
-    /// failure is appended, and its trial stays for the next observation. It removes the trial
-    /// the process observed once that is settled, and appends the `Status` of the system the
-    /// host runs once that is committed.
+    /// It appends each failure the log is missing, and removes the trial the observation settled
+    /// while the state directory still holds it. It confirms a trial: a new fold of the `status`
+    /// topic resolves once this process has read the log's history, so the system reached the
+    /// log, and while the host still runs the system the trial is recorded as confirmed, which
+    /// the switch commits on; a trial of the version before is removed, which that version's
+    /// switch commits on. It appends the `Status` of the system the host runs once the host has
+    /// committed it.
     async fn report(
         &mut self,
         declaration: &Record<Declaration>,
@@ -277,51 +318,32 @@ impl Converge {
             self.append(declaration, deploys, statuses, &status).await?;
         }
         self.failures.clear();
-        if self.trial == Some(Trial::Unconfirmed) {
+        if self.settled.is_some() && trial::read(&self.state)? == self.settled {
+            trial::remove(&self.state)?;
+        }
+        self.settled = None;
+        if let Some(trial) = &self.confirm {
             self.log.fold(|(): &mut (), _: Record<Status>| {}).await?;
             if system(&self.paths.current)? != self.running {
                 return Ok(());
             }
-            switch::record(&self.state, &switch::confirmed(&self.running))?;
-            info!(system = %self.running, "confirmed");
-            self.trial = Some(Trial::Uncommitted);
-        }
-        if self.trial == Some(Trial::Uncommitted) {
-            let uncommitted = Status::new(self.running.clone(), Err(UNCOMMITTED.to_owned()));
-            if self.missing(declaration, deploys, statuses, &uncommitted) {
-                tokio::time::sleep(self.commit).await;
-                warn!(system = %self.running, bound = ?self.commit, "the switch did not commit");
-                self.append(declaration, deploys, statuses, &uncommitted)
-                    .await?;
+            if trial.previous {
+                trial::remove(&self.state)?;
+            } else {
+                trial::record(&self.state, &trial.with(Phase::Confirmed))?;
             }
-            return Ok(());
+            info!(system = %self.running, "confirmed");
+            self.confirm = None;
         }
-        if let Some(recorded) = &self.recorded
-            && switch::trial(&self.state)?.as_ref() == Some(recorded)
-        {
-            switch::remove(&self.state)?;
-        }
-        self.recorded = None;
-        if !self.committed || system(&self.paths.current)? != self.running {
+        if self.committed != self.running || system(&self.paths.current)? != self.running {
             return Ok(());
         }
         let runs = Status::new(self.running.clone(), Ok(()));
         self.append(declaration, deploys, statuses, &runs).await
     }
 
-    /// Returns whether the log is missing `status` from this host ([`Statuses::missing`]).
-    fn missing(
-        &self,
-        declaration: &Record<Declaration>,
-        deploys: &watch::Receiver<Deploys>,
-        statuses: &watch::Receiver<Statuses>,
-        status: &Status,
-    ) -> bool {
-        let statuses = statuses.borrow();
-        statuses.missing(self.host, status, declaration, &deploys.borrow())
-    }
-
-    /// Appends `status` when the log is missing it, and returns once the status fold holds it.
+    /// Appends `status` when the log is missing it ([`Statuses::missing`]), and returns once the
+    /// status fold holds it.
     async fn append(
         &mut self,
         declaration: &Record<Declaration>,
@@ -329,7 +351,10 @@ impl Converge {
         statuses: &mut watch::Receiver<Statuses>,
         status: &Status,
     ) -> Result<()> {
-        if !self.missing(declaration, deploys, statuses, status) {
+        let missing = statuses
+            .borrow()
+            .missing(self.host, status, declaration, &deploys.borrow());
+        if !missing {
             return Ok(());
         }
         let offset = self.writer.append(status).await?;
@@ -342,8 +367,9 @@ impl Converge {
     }
 
     /// Starts the switch to `system` as its transient unit, then records the trial the unit waits
-    /// for. A trial that fails to record is that switch's failure: the unit activates nothing,
-    /// and the failed `Status` is appended, so the switch waits for the next `Deploy`.
+    /// for, at the version the belmont `system` carries reads. A trial that fails to record is
+    /// that switch's failure: the unit activates nothing, and the failed `Status` is appended, so
+    /// the switch waits for the next `Deploy`.
     async fn switch(
         &mut self,
         system: &System,
@@ -351,8 +377,9 @@ impl Converge {
         deploys: &watch::Receiver<Deploys>,
         statuses: &mut watch::Receiver<Statuses>,
     ) -> Result<()> {
+        let previous = reads_previous(&PathBuf::from(system.store_path()))?;
         start(&self.paths.systemd_run, system).await?;
-        let Err(error) = switch::record(&self.state, &switch::unconfirmed(system)) else {
+        let Err(error) = trial::record(&self.state, &Trial::new(system.clone(), previous)) else {
             return Ok(());
         };
         warn!(%system, error = format!("{error:#}"), "recording the trial");
@@ -363,24 +390,29 @@ impl Converge {
 }
 
 /// Returns what a host that runs `running`, booted `booted`, and whose profile names `profile`
-/// is left with by its last boot and by the switch whose trial is `recorded`. A function of
-/// these four values alone, each of which [`Converge::observe`] reads from the disk.
+/// is left with by its last boot and by the switch whose trial is `recorded`, or failed to
+/// decode for the reason given. A function of these four values alone, each of which
+/// [`Converge::observe`] reads from the disk.
 ///
 /// A boot of the system the host runs, when the profile names another, is the boot loader
 /// falling back from the profile's system. An unconfirmed trial of the running system awaits
-/// this process's confirmation, and of any other system it is the failure it records: the switch
-/// did not complete. A failed trial is its failure. A confirmed trial is settled once the
-/// profile names its system; while the host runs the system uncommitted it awaits the switch's
-/// commit, and once the host runs another system the switch did not commit it.
+/// this process's confirmation, and of any other system it is a switch that did not complete. A
+/// failed trial is its failure. A confirmed trial is settled once the profile names its system;
+/// while the host runs the system uncommitted its switch is committing or has ended, which
+/// converge tells apart; and once the host runs another system the switch did not commit it. A
+/// trial that failed to decode is a failure of the system the host runs, which names no switch.
 fn observed(
     running: &System,
     booted: &System,
     profile: &System,
-    recorded: Option<&Status>,
+    recorded: Option<Result<Trial, String>>,
 ) -> Observed {
+    let committed = running == profile || running == booted;
     let mut observed = Observed {
-        committed: running == profile || running == booted,
-        ..Observed::default()
+        committed: if committed { running } else { profile }.clone(),
+        failures: Vec::new(),
+        confirm: None,
+        settled: false,
     };
     if booted == running && profile != booted {
         let fallback = "the boot loader fell back from it to";
@@ -389,21 +421,40 @@ fn observed(
             .failures
             .push(Status::new(profile.clone(), Err(failure)));
     }
-    let Some(recorded) = recorded else {
-        return observed;
-    };
-    let runs = recorded.system == *running;
-    match Phase::of(recorded) {
-        Phase::Unconfirmed if runs => observed.trial = Some(Trial::Unconfirmed),
-        Phase::Unconfirmed | Phase::Failed => observed.failures.push(recorded.clone()),
-        Phase::Confirmed if recorded.system == *profile => {}
-        Phase::Confirmed if runs => observed.trial = Some(Trial::Uncommitted),
-        Phase::Confirmed => observed.failures.push(Status::new(
-            recorded.system.clone(),
-            Err(UNCOMMITTED.to_owned()),
-        )),
+    match recorded {
+        None => {}
+        Some(Err(error)) => {
+            let unread = format!("the trial failed to read: {error}");
+            let failure = Status::new(running.clone(), Err(unread));
+            observed.failures.push(failure);
+            observed.settled = true;
+        }
+        Some(Ok(trial)) => {
+            let runs = trial.system == *running;
+            match trial.phase {
+                Phase::Unconfirmed if runs => observed.confirm = Some(trial),
+                Phase::Confirmed if trial.system == *profile => observed.settled = true,
+                Phase::Confirmed if runs => {}
+                Phase::Unconfirmed | Phase::Confirmed | Phase::Failed(_) => {
+                    observed.failures.push(trial.failure());
+                    observed.settled = true;
+                }
+            }
+        }
     }
     observed
+}
+
+/// Returns whether the belmont the system at `toplevel` carries reads the trial at the version
+/// before this one: it states no belmont ([`VERSION`]).
+///
+/// # Errors
+///
+/// The toplevel failing to read.
+fn reads_previous(toplevel: &Path) -> Result<bool> {
+    let stated = toplevel.join(VERSION);
+    let states = stated.try_exists();
+    Ok(!states.with_context(|| format!("reading {}", stated.display()))?)
 }
 
 /// Returns the system the link at `path` names.
@@ -453,7 +504,9 @@ mod tests {
     use iroh::endpoint::presets;
     use iroh::{Endpoint, RelayMode};
     use log::server::Server;
-    use protocol::{Roles, Topology};
+    use nix::Derivation;
+    use object::Closure;
+    use protocol::{Build, Deploy, Roles, Topology};
 
     use super::*;
 
@@ -463,71 +516,102 @@ mod tests {
         System::from(path.parse::<StorePath>().expect("a store path"))
     }
 
-    // Each observation of a host's links and its trial is settled one way: a boot the boot
-    // loader fell back to and a switch that failed, went unconfirmed or went uncommitted are
-    // failures to append; a trial of the running system awaits its confirmation, then its
-    // commit; and the running system is committed once the profile names it or the host
-    // booted it.
+    // Each observation of a host's links and its trial is settled one way. A boot the boot
+    // loader fell back to, and a switch that failed, was cut short, or went uncommitted before a
+    // reboot, are failures to append. A trial of the running system awaits its confirmation, and
+    // once confirmed, its commit. The host has committed the system it runs once the profile
+    // names it or the host booted it, and until then the one its profile names. A trial of the
+    // version before settles alike, and one that fails to decode is a failure of its own.
     #[test]
     fn observation_settles_each_boot_and_trial() {
         let (old, new) = (named("old"), named("new"));
-        let failed = Status::new(new.clone(), Err("exit 1".to_owned()));
-        let uncommitted = Status::new(new.clone(), Err(UNCOMMITTED.to_owned()));
-        let (unconfirmed, confirmed) = (switch::unconfirmed(&new), switch::confirmed(&new));
-        let observation = |committed, failures: &[&Status], trial| Observed {
-            committed,
-            failures: failures.iter().copied().cloned().collect(),
-            trial,
-        };
+        let unconfirmed = Trial::new(new.clone(), false);
+        let confirmed = unconfirmed.with(Phase::Confirmed);
+        let failed = unconfirmed.with(Phase::Failed("exit 1".into()));
+        let observation =
+            |committed: &System, failures: &[&Trial], confirm: Option<&Trial>, settled| Observed {
+                committed: committed.clone(),
+                failures: failures.iter().map(|trial| trial.failure()).collect(),
+                confirm: confirm.cloned(),
+                settled,
+            };
+        let recorded = |trial: &Trial| Some(Ok(trial.clone()));
 
         // A host that runs the system it booted and its profile names.
         assert_eq!(
             observed(&old, &old, &old, None),
-            observation(true, &[], None)
+            observation(&old, &[], None, false)
         );
         // The boot loader fell back from the profile's system.
         let fallen = observed(&old, &old, &new, None);
-        assert!(fallen.committed && fallen.trial.is_none());
+        assert_eq!((&fallen.committed, fallen.settled), (&old, false));
         assert_eq!(fallen.failures.len(), 1);
         assert_eq!(fallen.failures[0].system, new);
         // A trial under way: activated, and neither confirmed nor committed.
         assert_eq!(
-            observed(&new, &old, &old, Some(&unconfirmed)),
-            observation(false, &[], Some(Trial::Unconfirmed))
+            observed(&new, &old, &old, recorded(&unconfirmed)),
+            observation(&old, &[], Some(&unconfirmed), false)
         );
-        // A reboot during the trial: the host runs the system from before it.
+        // A reboot during the trial, or a switch cut short before it activated the system.
         assert_eq!(
-            observed(&old, &old, &old, Some(&unconfirmed)),
-            observation(true, &[&unconfirmed], None)
+            observed(&old, &old, &old, recorded(&unconfirmed)),
+            observation(&old, &[&unconfirmed], None, true)
         );
         // A failed switch, back on the system from before it, and one whose way back failed.
         assert_eq!(
-            observed(&old, &old, &old, Some(&failed)),
-            observation(true, &[&failed], None)
+            observed(&old, &old, &old, recorded(&failed)),
+            observation(&old, &[&failed], None, true)
         );
         assert_eq!(
-            observed(&new, &old, &old, Some(&failed)),
-            observation(false, &[&failed], None)
+            observed(&new, &old, &old, recorded(&failed)),
+            observation(&old, &[&failed], None, true)
         );
-        // A confirmed trial the switch is yet to commit, as one whose unit was killed leaves it.
+        // A confirmed trial whose switch is committing, or was killed before it committed.
         assert_eq!(
-            observed(&new, &old, &old, Some(&confirmed)),
-            observation(false, &[], Some(Trial::Uncommitted))
+            observed(&new, &old, &old, recorded(&confirmed)),
+            observation(&old, &[], None, false)
         );
         // A reboot before the commit: the system was confirmed and never committed.
         assert_eq!(
-            observed(&old, &old, &old, Some(&confirmed)),
-            observation(true, &[&uncommitted], None)
+            observed(&old, &old, &old, recorded(&confirmed)),
+            observation(&old, &[&confirmed], None, true)
         );
         // A committed trial: the profile names the system.
         assert_eq!(
-            observed(&new, &old, &new, Some(&confirmed)),
-            observation(true, &[], None)
+            observed(&new, &old, &new, recorded(&confirmed)),
+            observation(&new, &[], None, true)
         );
+        // A trial of the version before, under way, and after a reboot.
+        let previous = Trial::new(new.clone(), true);
+        assert_eq!(
+            observed(&new, &old, &old, recorded(&previous)),
+            observation(&old, &[], Some(&previous), false)
+        );
+        assert_eq!(
+            observed(&old, &old, &old, recorded(&previous)),
+            observation(&old, &[&previous], None, true)
+        );
+        // A trial that fails to decode.
+        let unread = observed(&old, &old, &old, Some(Err("a version".into())));
+        assert_eq!((&unread.committed, unread.settled), (&old, true));
+        assert_eq!(unread.failures.len(), 1);
+        assert_eq!(unread.failures[0].system, old);
+    }
+
+    // A system states the belmont it carries, and one that states none carries a belmont that
+    // reads the trial at the version before.
+    #[test]
+    fn system_that_states_no_belmont_reads_the_trial_of_the_version_before() {
+        let toplevel = tempfile::tempdir().expect("a directory");
+        assert!(reads_previous(toplevel.path()).expect("the toplevel"));
+        let stated = toplevel.path().join(VERSION);
+        fs_err::create_dir_all(stated.parent().expect("a directory")).expect("a directory");
+        fs_err::write(stated, "0.55.0").expect("a file");
+        assert!(!reads_previous(toplevel.path()).expect("the toplevel"));
     }
 
     /// A host in a temporary directory: its links, each to a store path of this machine, its
-    /// state directory, the program that stands for `systemd-run`, and its log.
+    /// state directory, the programs that stand for `systemd-run` and `systemctl`, and its log.
     struct Fixture {
         dir: tempfile::TempDir,
         server: Server,
@@ -535,7 +619,8 @@ mod tests {
     }
 
     impl Fixture {
-        /// Returns a host that runs `running`, and booted and has committed `old`.
+        /// Returns a host that runs `running`, and booted and has committed `old`, on which no
+        /// switch's unit runs.
         fn new(running: &Path, old: &Path) -> Fixture {
             let dir = tempfile::tempdir().expect("a directory");
             for name in ["state", "log"] {
@@ -545,10 +630,13 @@ mod tests {
                 symlink(target, dir.path().join(link)).expect("a link");
             }
             let started = dir.path().join("systemd-run");
-            let script = format!("#!/bin/sh\necho \"$@\" >> {}.calls\n", started.display());
-            fs_err::write(&started, script).expect("a script");
-            let mode = std::fs::Permissions::from_mode(0o755);
-            fs_err::set_permissions(&started, mode).expect("an executable");
+            let calls = format!("echo \"$@\" >> {}.calls", started.display());
+            for (program, body) in [("systemd-run", calls.as_str()), ("systemctl", "exit 3")] {
+                let program = dir.path().join(program);
+                fs_err::write(&program, format!("#!/bin/sh\n{body}\n")).expect("a script");
+                let mode = std::fs::Permissions::from_mode(0o755);
+                fs_err::set_permissions(&program, mode).expect("an executable");
+            }
             let server = Server::open(dir.path().join("log"), |_: &EndpointId, _: &str| true);
             let key = SecretKey::from_bytes(&[1; 32]).public();
             Fixture {
@@ -566,9 +654,14 @@ mod tests {
             self.server.client(self.host.into())
         }
 
-        /// Returns the converge task of this host, as its process makes it at its start, with
-        /// `commit` as the longest a confirmed trial takes to commit.
-        async fn converge(&self, commit: Duration) -> Converge {
+        /// Points the link `name` at `target`.
+        fn link(&self, name: &str, target: &Path) {
+            fs_err::remove_file(self.dir.path().join(name)).expect("the link");
+            symlink(target, self.dir.path().join(name)).expect("a link");
+        }
+
+        /// Returns the converge task of this host, as its process makes it at its start.
+        async fn converge(&self) -> Converge {
             let endpoint = Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
                 .clear_ip_transports()
@@ -583,37 +676,58 @@ mod tests {
                 booted: path("booted"),
                 profile: path("profile"),
                 systemd_run: path("systemd-run"),
+                systemctl: path("systemctl"),
             };
             let installer = Installer::new(endpoint, None);
             let converge = Converge::new(self.host, &self.log(), installer, self.state(), paths);
-            Converge {
-                commit,
-                ..converge.expect("the host observed")
-            }
+            converge.expect("the host observed")
         }
 
-        /// Appends a `Declaration` that names this host and builds nothing, and returns its
-        /// record: the log's first, as on a cluster.
-        async fn declaration(&self) -> Record<Declaration> {
+        /// Appends a `Declaration` that names this host, its own builder, and `target` as its
+        /// system, then the host's `Deploy` of it, and returns the declaration's record: the
+        /// log's first, as on a cluster.
+        async fn declaration(&self, target: &System) -> Record<Declaration> {
             let name: Name = "host".parse().expect("a name");
             let roles = Roles {
                 log: name.clone(),
                 object: BTreeSet::new(),
-                builder: Vec::new(),
+                builder: vec![name.clone()],
             };
-            let hosts = BTreeMap::from([(name, self.host)]);
+            let drv_path = format!("{}.drv", target.store_path());
+            let build = Build {
+                derivation: Derivation::new(
+                    drv_path.parse().expect("a store path"),
+                    target.store_path().clone(),
+                ),
+                closure: Closure::from(iroh_blobs::Hash::new(b"derivation")),
+                builder: Some(name.clone()),
+            };
+            let hosts = BTreeMap::from([(name.clone(), self.host)]);
             let payload = Declaration {
                 topology: Topology::new(hosts, roles).expect("a topology"),
-                builds: BTreeMap::new(),
+                builds: BTreeMap::from([(name, build)]),
             };
             let author = SecretKey::from_bytes(&[9; 32]).public();
             let appended = self.server.client(author).writer().append(&payload).await;
-            Record {
+            let record = Record {
                 offset: appended.expect("the declaration"),
                 time: "2026-11-18T09:00:00Z".parse().expect("a time"),
                 author,
                 payload,
-            }
+            };
+            self.deploy(&record).await;
+            record
+        }
+
+        /// Appends the host's successful `Deploy` for `declaration`.
+        async fn deploy(&self, declaration: &Record<Declaration>) {
+            let deploy = Deploy {
+                host: self.host,
+                declaration: declaration.offset,
+                result: Ok(Closure::from(iroh_blobs::Hash::new(b"system"))),
+            };
+            let appended = self.log().writer().append(&deploy).await;
+            appended.expect("the deploy");
         }
 
         /// Returns each `Status` the log holds.
@@ -638,53 +752,126 @@ mod tests {
         (first, held.next().expect("a second store path"))
     }
 
-    // A trial the switch never commits, as when its unit is killed after its reload: the process
-    // records the confirmation once it reaches the log, waits the commit's bound, and appends the
-    // system's failure. The log holds no successful `Status` of a system nobody committed, and
-    // a second reconcile appends nothing more.
+    // A switch killed once its trial was confirmed, before it committed: the process appends no
+    // `Status` of the system nobody committed, successful or failed, and its target is the
+    // system again, so the switch is started again by itself. Once a switch of the system has
+    // failed, the host waits, and the `Deploy` a repeated `apply` brings makes it the target
+    // again.
     #[tokio::test]
-    async fn confirmed_trial_the_switch_never_commits_is_a_failed_status() {
+    async fn confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again() {
         let (old, new) = systems();
         let host = Fixture::new(&new, &old);
         let running = system(&new).expect("a system");
-        switch::record(&host.state(), &switch::unconfirmed(&running)).expect("a trial");
-        let mut converge = host.converge(Duration::from_secs(1)).await;
-        let declaration = host.declaration().await;
-        let deploys = host.log().fold(Deploys::insert).await.expect("the fold");
+        let unconfirmed = Trial::new(running.clone(), false);
+        trial::record(&host.state(), &unconfirmed).expect("a trial");
+        let mut converge = host.converge().await;
+        let declaration = host.declaration(&running).await;
+        let mut deploys = host.log().fold(Deploys::insert).await.expect("the fold");
         let mut statuses = host.log().fold(Statuses::insert).await.expect("the fold");
 
-        for _ in 0..2 {
-            let reported = converge.report(&declaration, &deploys, &mut statuses);
-            reported.await.expect("the report");
-            assert_eq!(
-                switch::trial(&host.state()).expect("a trial"),
-                Some(switch::confirmed(&running)),
-                "the confirmation is a record the switch reads"
-            );
-            let uncommitted = Status::new(running.clone(), Err(UNCOMMITTED.to_owned()));
-            assert_eq!(host.statuses().await, [uncommitted]);
-        }
+        let reported = converge.report(&declaration, &deploys, &mut statuses);
+        reported.await.expect("the report");
+        let confirmed = unconfirmed.with(Phase::Confirmed);
+        assert_eq!(
+            trial::recorded(&host.state()).expect("a trial"),
+            Some(confirmed),
+            "the confirmation is a record the switch reads"
+        );
+        assert!(!converge.switching().await.expect("systemctl answers"));
+        converge.observe().expect("the host observed");
+        let reported = converge.report(&declaration, &deploys, &mut statuses);
+        reported.await.expect("the report");
+        assert_eq!(host.statuses().await, []);
+        let target = converge.target(&declaration, &deploys, &statuses);
+        assert_eq!(target.map(|(system, _)| system), Some(running.clone()));
+
+        let failed = Status::new(running.clone(), Err("exit 1".to_owned()));
+        let appended = converge.append(&declaration, &deploys, &mut statuses, &failed);
+        appended.await.expect("the failure");
+        assert_eq!(converge.target(&declaration, &deploys, &statuses), None);
+        host.deploy(&declaration).await;
+        deploys.changed().await.expect("the fold");
+        let target = converge.target(&declaration, &deploys, &statuses);
+        assert_eq!(target.map(|(system, _)| system), Some(running));
     }
 
-    // A committed trial, as the switch's reload after its commit finds it: the process removes
+    // A committed trial, as the switch's reload after its commit finds it, and as the process
+    // finds it once the unit of a switch whose last reload failed has ended: the process removes
     // the trial and appends the successful `Status` of the system.
     #[tokio::test]
     async fn committed_trial_is_removed_and_its_system_reported() {
         let (old, new) = systems();
         let host = Fixture::new(&new, &old);
         let running = system(&new).expect("a system");
-        switch::record(&host.state(), &switch::confirmed(&running)).expect("a trial");
-        fs_err::remove_file(host.dir.path().join("profile")).expect("the profile");
-        symlink(&new, host.dir.path().join("profile")).expect("a link");
-        let mut converge = host.converge(Duration::from_secs(1)).await;
-        let declaration = host.declaration().await;
+        let confirmed = Trial::new(running.clone(), false).with(Phase::Confirmed);
+        trial::record(&host.state(), &confirmed).expect("a trial");
+        host.link("profile", &new);
+        let mut converge = host.converge().await;
+        let declaration = host.declaration(&running).await;
         let deploys = host.log().fold(Deploys::insert).await.expect("the fold");
         let mut statuses = host.log().fold(Statuses::insert).await.expect("the fold");
 
         let reported = converge.report(&declaration, &deploys, &mut statuses);
         reported.await.expect("the report");
-        assert_eq!(switch::trial(&host.state()).expect("no trial"), None);
+        assert_eq!(trial::read(&host.state()).expect("no trial"), None);
         assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
+        assert_eq!(converge.target(&declaration, &deploys, &statuses), None);
+    }
+
+    // A switch from the belmont before to this one: that belmont's unit recorded the trial at
+    // its version and commits once the trial is removed, and reloads nothing after. This process
+    // confirms by removing the trial, records no confirmation, and reports the system once the
+    // unit has committed it and ended.
+    #[tokio::test]
+    async fn trial_of_the_version_before_is_confirmed_by_its_removal() {
+        let (old, new) = systems();
+        let host = Fixture::new(&new, &old);
+        let running = system(&new).expect("a system");
+        trial::record(&host.state(), &Trial::new(running.clone(), true)).expect("a trial");
+        let recorded = trial::read(&host.state())
+            .expect("a trial")
+            .expect("a trial");
+        let status = Status::decode(&recorded).expect("a status, as the belmont before reads it");
+        assert_eq!(status.system, running);
+        let mut converge = host.converge().await;
+        let declaration = host.declaration(&running).await;
+        let deploys = host.log().fold(Deploys::insert).await.expect("the fold");
+        let mut statuses = host.log().fold(Statuses::insert).await.expect("the fold");
+
+        let reported = converge.report(&declaration, &deploys, &mut statuses);
+        reported.await.expect("the report");
+        assert_eq!(trial::read(&host.state()).expect("no trial"), None);
+        assert_eq!(host.statuses().await, [], "the unit is yet to commit");
+
+        host.link("profile", &new);
+        converge.observe().expect("the host observed");
+        let reported = converge.report(&declaration, &deploys, &mut statuses);
+        reported.await.expect("the report");
+        assert_eq!(host.statuses().await, [Status::new(running, Ok(()))]);
+    }
+
+    // A trial that fails to decode is a failed `Status` of the system the host runs and is
+    // removed: the process starts, and its next switch records a trial of its own.
+    #[tokio::test]
+    async fn trial_that_fails_to_decode_is_a_failed_status() {
+        let (old, _) = systems();
+        let host = Fixture::new(&old, &old);
+        let running = system(&old).expect("a system");
+        fs_err::write(host.state().join("trial"), [0xff; 8]).expect("a file");
+        let mut converge = host.converge().await;
+        let declaration = host.declaration(&running).await;
+        let deploys = host.log().fold(Deploys::insert).await.expect("the fold");
+        let mut statuses = host.log().fold(Statuses::insert).await.expect("the fold");
+
+        let reported = converge.report(&declaration, &deploys, &mut statuses);
+        reported.await.expect("the report");
+        assert_eq!(trial::read(&host.state()).expect("no trial"), None);
+        let appended = host.statuses().await;
+        assert_eq!(appended.len(), 2, "{appended:?}");
+        assert_eq!(appended[0].system, running);
+        let failure = appended[0].result.as_ref().expect_err("a failure");
+        assert!(failure.contains("the trial failed to read"), "{failure}");
+        assert_eq!(appended[1], Status::new(running, Ok(())));
     }
 
     // A trial that fails to record, as on a full disk: the unit converge started waits for a
@@ -695,12 +882,14 @@ mod tests {
         let (old, new) = systems();
         let host = Fixture::new(&old, &old);
         let target = system(&new).expect("a system");
-        let mut converge = host.converge(Duration::from_secs(1)).await;
-        let declaration = host.declaration().await;
+        let mut converge = host.converge().await;
+        let declaration = host.declaration(&target).await;
         let deploys = host.log().fold(Deploys::insert).await.expect("the fold");
         let mut statuses = host.log().fold(Statuses::insert).await.expect("the fold");
         let mode = std::fs::Permissions::from_mode(0o555);
         fs_err::set_permissions(host.state(), mode).expect("a directory nothing is written in");
+        let due = converge.target(&declaration, &deploys, &statuses);
+        assert_eq!(due.map(|(system, _)| system), Some(target.clone()));
 
         let switched = converge.switch(&target, &declaration, &deploys, &mut statuses);
         switched.await.expect("the switch's failure is appended");
@@ -711,6 +900,6 @@ mod tests {
         assert_eq!(appended[0].system, target);
         let failure = appended[0].result.as_ref().expect_err("a failed switch");
         assert!(failure.contains("recording the trial"), "{failure}");
-        assert!(!converge.missing(&declaration, &deploys, &statuses, &appended[0]));
+        assert_eq!(converge.target(&declaration, &deploys, &statuses), None);
     }
 }
