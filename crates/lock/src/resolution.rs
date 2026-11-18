@@ -1,11 +1,11 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, the ids of the cluster, its operator's endpoints and its hosts, and
-//! the [`Home`] the directory was locked from. TOML, with a `version` read first and an unknown one refused by number.
+//! flake reference it names, and the ids of the cluster, its operator's endpoints and its hosts.
+//! TOML, with a `version` read first and an unknown one refused by number.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::str::FromStr;
 
 use identity::{Cluster, EndpointId, Host, Id, Name};
@@ -13,7 +13,6 @@ use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::host::UserName;
 
 /// The file a cluster's resolutions are written to.
 pub(crate) const LOCK: &str = "cluster.lock";
@@ -49,7 +48,6 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 pub struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) operators: Vec<EndpointId>,
-    pub(crate) home: Option<Home>,
     pub(crate) pins: Pins,
     pub(crate) hosts: BTreeMap<Name, Id<Host>>,
 }
@@ -67,31 +65,12 @@ pub struct Pin {
     pub locked: FlakeRef,
 }
 
-/// The directory a lock was read from, as a place in a user's home: a plain file placed in that
-/// user's home links into it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Table")]
-pub struct Home {
-    user: UserName,
-    path: String,
-}
-
-/// A home as `cluster.lock` writes it, before its path is held to its grammar.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Table {
-    user: UserName,
-    path: String,
-}
-
 /// `cluster.lock` as written; the `version` key is the version.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Persisted {
     version: u32,
     cluster: ClusterTable,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    home: Option<Home>,
     #[serde(default)]
     pins: BTreeMap<String, Resolution>,
     #[serde(default)]
@@ -147,12 +126,6 @@ impl Lock {
     pub fn pins(&self) -> impl Iterator<Item = &Pin> {
         self.pins.values()
     }
-
-    /// Returns the home the directory was locked from, when the lock records one.
-    #[must_use]
-    pub fn home(&self) -> Option<&Home> {
-        self.home.as_ref()
-    }
 }
 
 impl FromStr for Lock {
@@ -183,7 +156,6 @@ impl FromStr for Lock {
         let Persisted {
             version: _,
             cluster,
-            home,
             pins,
             hosts,
         } = toml::from_str(text).map_err(refused)?;
@@ -200,7 +172,6 @@ impl FromStr for Lock {
         Ok(Lock {
             cluster: cluster.id,
             operators: cluster.operators,
-            home,
             pins,
             hosts,
         })
@@ -216,7 +187,6 @@ impl fmt::Display for Lock {
                 id: self.cluster,
                 operators: self.operators.clone(),
             },
-            home: self.home.clone(),
             pins: self
                 .pins
                 .iter()
@@ -256,56 +226,6 @@ impl From<&Pin> for FlakeRef {
     }
 }
 
-impl Home {
-    /// Returns the home of `user` at `path`, relative to it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Value`] when `path` is other than plain UTF-8 names joined by `/`.
-    pub fn new(user: UserName, path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        let refused = || {
-            Error::value(
-                "a path relative to a home, of plain names joined by `/`",
-                path.display().to_string(),
-            )
-        };
-        let names = path
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => name.to_str(),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .filter(|names| !names.is_empty())
-            .ok_or_else(refused)?;
-        Ok(Home {
-            user,
-            path: names.join("/"),
-        })
-    }
-
-    /// Returns the user whose home holds the directory.
-    #[must_use]
-    pub fn user(&self) -> &UserName {
-        &self.user
-    }
-
-    /// Returns the directory's path, relative to the user's home.
-    #[must_use]
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-}
-
-impl TryFrom<Table> for Home {
-    type Error = Error;
-
-    fn try_from(Table { user, path }: Table) -> Result<Self> {
-        Home::new(user, path)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::collection::btree_map;
@@ -333,24 +253,16 @@ mod tests {
         })
     }
 
-    fn home() -> impl Strategy<Value = Option<Home>> {
-        proptest::option::of("[a-z]{1,8}(/[a-z][a-z.]{0,7}){0,2}".prop_map(|path| {
-            Home::new(UserName::try_from("dyl".to_owned()).expect("a user"), path).expect("a home")
-        }))
-    }
-
     fn lock() -> impl Strategy<Value = Lock> {
         (
             id::<Cluster>(),
             proptest::collection::vec(id::<Cluster>(), 0..3),
-            home(),
             proptest::collection::vec(pin(), 0..4),
             btree_map(name(), id::<Host>(), 0..4),
         )
-            .prop_map(|(cluster, operators, home, pins, hosts)| Lock {
+            .prop_map(|(cluster, operators, pins, hosts)| Lock {
                 cluster,
                 operators: operators.into_iter().map(EndpointId::from).collect(),
-                home,
                 pins: pins
                     .into_iter()
                     .map(|pin| (pin.reference.to_string(), pin))
@@ -391,7 +303,6 @@ mod tests {
         let lock = Lock {
             cluster: hex_id([1; 32]).parse().expect("an id"),
             operators: Vec::new(),
-            home: None,
             pins: Pins::new(),
             hosts: BTreeMap::new(),
         };
@@ -399,7 +310,6 @@ mod tests {
         for edited in [
             text.replacen("version = 1", "version = 1\ndigest = \"x\"", 1),
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
-            format!("{text}[home]\nuser = \"dyl\"\npath = \"../infra\"\n"),
             format!("{text}[pins.\"github:a/b\"]\nrevision = \"x\"\n"),
             format!("{text}[pins.\"github:a/b\"]\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"),
         ] {

@@ -1,8 +1,7 @@
 //! What a host places: each file its selections' trees place, resolved onto the host. A `~`
 //! expands onto every user that carries it, ownership and the directories on the way follow from
 //! tree position, a sealed source is the copy sealed for the host, with the associated data that
-//! opens it, and a plain file in the home the directory was locked from links into that
-//! directory.
+//! opens it, and a plain file is a link to its store copy.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::host::{Declared, ROOT, UserName};
-use crate::resolution::Home;
 use crate::tree::{self, Destination, Selections};
 
 /// The mode a directory below a user's home is created with.
@@ -56,9 +54,6 @@ pub struct Directory {
 pub enum Content {
     /// A file of the infra directory, by its infra-relative path, linked to its store copy.
     Source(String),
-    /// A file of the infra directory, linked to it where it sits in the home the directory was
-    /// locked from: the absolute path of the link's target.
-    Link(String),
     /// The copy of a sealed source sealed for the host, which the host opens.
     Copy(SealedCopy),
 }
@@ -73,38 +68,16 @@ pub struct SealedCopy {
     pub associated_data: [String; 2],
 }
 
-/// What a copy seals for a host: the secret of the intake at a source, or the cluster seed's key
-/// for a purpose.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Plaintext<'a> {
-    /// The intake at this infra-relative source.
-    Intake(&'a str),
-    /// The cluster seed's key for this purpose.
-    Key(&'a str),
-}
-
-impl Plaintext<'_> {
-    /// Returns the name the copy is kept under below its host's directory: the intake's source,
-    /// or the purpose.
-    pub(crate) fn source(&self) -> &str {
-        match self {
-            Plaintext::Intake(source) | Plaintext::Key(source) => source,
-        }
-    }
-}
-
 /// Returns every file `declared` places on `host` from its selections, in placement order: a home
 /// placement once per carrying user, an absolute one once, and one source per destination.
 ///
 /// A sealed source holds the copy `copy` returns for it, given the source and the associated data
-/// the copy is sealed with: the source, then the destination as the tree states it. A plain file
-/// placed in the home of `live`'s user links into the directory `live` names.
+/// the copy is sealed with: the source, then the destination as the tree states it.
 pub(crate) fn files(
     host: &Name,
     declared: &Declared,
     selections: &Selections,
-    live: Option<&Home>,
-    copy: &mut impl FnMut(Plaintext<'_>, [&str; 2]) -> Result<SealedCopy>,
+    copy: &mut impl FnMut(&str, [&str; 2]) -> Result<SealedCopy>,
 ) -> Result<Vec<File>> {
     let mut files = Vec::new();
     let mut sources = BTreeMap::new();
@@ -117,12 +90,11 @@ pub(crate) fn files(
             }
             let content = if placed.sealed {
                 let destination = placed.destination.to_string();
-                let plaintext = Plaintext::Intake(&placed.source);
-                Content::Copy(copy(plaintext, [&placed.source, &destination])?)
+                Content::Copy(copy(&placed.source, [&placed.source, &destination])?)
             } else {
                 Content::Source(placed.source.clone())
             };
-            for file in place(&placed.destination, selected.carriers, live, content) {
+            for file in place(&placed.destination, selected.carriers, content) {
                 let source = placed.source.as_str();
                 if let Some(other) = sources.insert(file.destination.clone(), source) {
                     return Err(Error::declared(format!(
@@ -139,31 +111,19 @@ pub(crate) fn files(
 }
 
 /// Resolves one placement onto the host, holding `content`: a home destination once per carrier,
-/// owned by that user, and an absolute destination once, owned by root. A source in the home of
-/// `live`'s user is a link into the directory `live` names.
-fn place(
-    destination: &Destination,
-    carriers: &[UserName],
-    live: Option<&Home>,
-    content: Content,
-) -> Vec<File> {
+/// owned by that user, and an absolute destination once, owned by root.
+fn place(destination: &Destination, carriers: &[UserName], content: Content) -> Vec<File> {
     match destination {
         Destination::Home(below) => carriers
             .iter()
             .map(|user| {
                 let home = home(user);
-                let content = match (&content, live) {
-                    (Content::Source(source), Some(live)) if live.user() == user => {
-                        Content::Link(format!("{home}/{}/{source}", live.path()))
-                    }
-                    _ => content.clone(),
-                };
                 File {
                     destination: format!("{home}/{below}"),
                     owner: user.as_str().to_owned(),
                     group: USERS.to_owned(),
                     directories: directories(&home, ancestors(below), OWNED),
-                    content,
+                    content: content.clone(),
                 }
             })
             .collect(),

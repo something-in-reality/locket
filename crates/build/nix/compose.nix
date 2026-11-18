@@ -4,8 +4,7 @@
 # for the generic system; its platform is nixpkgs.hostPlatform; its nixpkgs pin is the package set
 # the system builds from; its state-version is system.stateVersion; its modules are imported from
 # infra; its packages are installed; its users become normal users; its files become tmpfiles
-# rules; each app it runs is built from its pinned source; a builder's emulated systems run under
-# binfmt; and the whole input is services.belmont's, the host's process. belmont's own packages
+# rules; a builder's emulated systems run under binfmt; and the whole input is services.belmont's, the host's process. belmont's own packages
 # are this flake's, so every closure holds the belmont-nixos a builder builds to evaluate, and this
 # flake's source. TOML has no null, so an omitted field reads as `host.<field> or <default>`.
 # Infra is read one file at a time, so the system changes only with the files its input names.
@@ -45,15 +44,10 @@ let
         ];
       };
 
-  # The component an app builds to: the package its pinned source names, one file.
-  component =
-    app: (builtins.getFlake app.source.locked).packages.${host.platform}.${app.attribute or "default"};
-
   # A placed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
-  # file is, and an `L+` rule linking it to its store copy; for a link into the locked directory,
-  # to the file there; and for a sealed copy, to the copy the host's process opens at the
-  # destination below /run/belmont/secrets. One directory stated by two files must state one
-  # mode and owner.
+  # file is, and an `L+` rule linking it to its store copy, or for a sealed copy, to the copy the
+  # host's process opens at the destination below /run/belmont/secrets. One directory stated by
+  # two files must state one mode and owner.
   rules =
     file:
     lib.listToAttrs (
@@ -70,9 +64,6 @@ let
     )
     // lib.optionalAttrs (file ? source) {
       ${file.destination}."L+".argument = "${source file.source}";
-    }
-    // lib.optionalAttrs (file ? link) {
-      ${file.destination}."L+".argument = file.link;
     }
     // lib.optionalAttrs (file ? copy) {
       ${file.destination}."L+".argument = "/run/belmont/secrets${file.destination}";
@@ -91,7 +82,7 @@ let
       system.stateVersion = host.state-version;
       system.extraDependencies = [ self.outPath ];
       users.users = lib.listToAttrs (
-        map (user: lib.nameValuePair user.name { isNormalUser = true; }) host.users
+        map (user: lib.nameValuePair user { isNormalUser = true; }) host.users
       );
       environment.systemPackages = map (
         package:
@@ -102,12 +93,6 @@ let
       services.belmont = {
         enable = true;
         input = host;
-        apps = pkgs.linkFarm "belmont-apps" (
-          map (app: {
-            name = "${app.name}.wasm";
-            path = component app;
-          }) host.apps
-        );
       };
     };
 in

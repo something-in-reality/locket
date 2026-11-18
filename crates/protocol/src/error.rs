@@ -9,11 +9,11 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// A role or an app names a host the topology lacks.
+    /// A role names a host the topology lacks.
     #[error("expected {holder} to name a host of the topology, found `{found}`")]
     Host {
-        /// The role or app: `the log`, `builder`, `` app `status` ``.
-        holder: String,
+        /// The role: `the log`, `object` or `builder`.
+        holder: &'static str,
         /// The name it gives.
         found: Name,
     },

@@ -4,20 +4,14 @@ nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash
 state-version = "26.11"
 modules = ["features/base/firewall.nix", "features/base/openssh.nix", "features/shell/tmux.nix", "features/shell/zsh", "settings/tuning", "users/dyl"]
 packages = ["eza", "zsh"]
-
-[[users]]
-name = "dyl"
-
-[users.home]
-sealed = "ADAWGn907OYE20bYVZurIqJPbseK7gt2oDryPXVveTaq/l7uggQSdQ9fs1P5VGukYyg="
-associated-data = ["home/dyl", "home/dyl"]
+users = ["dyl"]
 
 [[files]]
 destination = "/home/dyl/.zshrc"
 owner = "dyl"
 group = "users"
 directories = []
-link = "/home/dyl/infra/features/shell/zsh/home/.zshrc"
+source = "features/shell/zsh/home/.zshrc"
 
 [[files]]
 destination = "/etc/issue"
@@ -47,7 +41,7 @@ associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/li
 destination = "/home/dyl/.config/git/config"
 owner = "dyl"
 group = "users"
-link = "/home/dyl/infra/users/dyl/home/.config/git/config"
+source = "users/dyl/home/.config/git/config"
 
 [[files.directories]]
 path = "/home/dyl/.config"
@@ -73,13 +67,6 @@ mode = "0700"
 [files.copy]
 sealed = "AC9p6/9QOpJyqFnSWht9tECI7BRDd1y/1kfGPKRBrJawsoM0u25yrIysk9LrD2gpcQ=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
-
-[[apps]]
-name = "notes"
-
-[apps.source]
-reference = "github:012-dev/notes"
-locked = "github:012-dev/notes/da67096a3b9bf56a91d16901293e51ba5b49a27e?narHash=sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768%3D"
 
 [roles]
 object = true

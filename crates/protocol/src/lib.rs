@@ -3,8 +3,7 @@
 //!
 //! - The records: the operator appends a [`Declaration`] naming the published directory, the
 //!   belmont it pins and the cluster's [`Topology`]; a builder appends a [`Deploy`] per host; each
-//!   host appends a [`Status`]; the provisioner appends a [`Provision`]. Each is a `log::Payload`
-//!   on its own topic, encoded through `identity`'s `Format`.
+//!   host appends a [`Status`]. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`.
 //! - The topology decides who writes each topic ([`log::Access`]), which endpoints a host admits,
 //!   and which hosts hold blobs. A credential's bootstrap topology answers the same before the log
 //!   holds a `Declaration`.
@@ -36,8 +35,8 @@ mod fold;
 mod record;
 mod topology;
 
-pub use decision::{Overview, built, keep, missing, overview, provisioned, switch};
+pub use decision::{Overview, built, keep, missing, overview, switch};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Newest, Statuses};
-pub use record::{Declaration, Deploy, Provision, Status};
-pub use topology::{App, Roles, Topology};
+pub use record::{Declaration, Deploy, Status};
+pub use topology::{Roles, Topology};

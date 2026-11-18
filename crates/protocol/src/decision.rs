@@ -1,6 +1,6 @@
 //! The pure decisions over the folds. Each takes the folds it reads and nothing else: no clock, no
 //! I/O. Converge reads [`switch`] and [`missing`], a builder [`built`], a holder [`keep`], the
-//! `belmont` command and the status app [`overview`], and the provisioner [`provisioned`].
+//! `belmont` command [`overview`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +10,7 @@ use nix::{StorePath, System};
 use object::Closure;
 
 use crate::fold::{Deploys, Newest, Statuses};
-use crate::record::{Declaration, Deploy, Provision, Status};
+use crate::record::{Declaration, Deploy, Status};
 use crate::topology::Ids;
 
 /// Returns the system `host` switches to from `running`, and its closure: the system of its
@@ -162,16 +162,4 @@ pub fn overview<'a>(
             (name, overview)
         })
         .collect()
-}
-
-/// Returns whether the newest declaration is provisioned: the newest `Provision` names it and
-/// succeeded.
-#[must_use]
-pub fn provisioned(declarations: &Newest<Declaration>, provisions: &Newest<Provision>) -> bool {
-    declarations
-        .get()
-        .zip(provisions.get())
-        .is_some_and(|(declaration, provision)| {
-            provision.payload.declaration == declaration.offset && provision.payload.result.is_ok()
-        })
 }

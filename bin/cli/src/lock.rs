@@ -4,15 +4,13 @@
 //! store and evaluates every host's system, then publishes: it serves the directory's closure from
 //! memory, appends a `Declaration` naming it, and waits until an object host holds it.
 
-use std::env;
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::future::{join_all, select_ok};
 use identity::Name;
 use iroh::protocol::Router;
-use lock::{Home, Manifest, Pin, UserName};
+use lock::{Manifest, Pin};
 use log::Writer;
 use nix::{Daemon, FlakeRef, Tree};
 use object::Closure;
@@ -33,7 +31,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let manifest = Manifest::open(&dir).with_context(|| format!("reading {}", dir.display()))?;
     let belmont = pin::belmont(manifest.belmont())?;
     let declaration = manifest
-        .lock(&root, belmont, home(&settings.infra)?, Pin::resolve)
+        .lock(&root, belmont, Pin::resolve)
         .await
         .with_context(|| format!("locking {}", dir.display()))?;
     println!("locked {}", dir.display());
@@ -137,31 +135,9 @@ async fn reachable(operator: &Operator) -> Result<Vec<(Name, identity::EndpointI
     Ok(reachable)
 }
 
-/// Returns the infra directory's place in the user's home when it lies below it: a file placed in
-/// that user's home links into it.
-fn home(infra: &Path) -> Result<Option<Home>> {
-    let Some(user_home) = env::home_dir() else {
-        return Ok(None);
-    };
-    let infra = fs_err::canonicalize(infra)?;
-    let Ok(user_home) = fs_err::canonicalize(user_home) else {
-        return Ok(None);
-    };
-    let Some(path) = infra
-        .strip_prefix(&user_home)
-        .ok()
-        .filter(|path| !path.as_os_str().is_empty())
-    else {
-        return Ok(None);
-    };
-    let user = env::var("USER").context("expected $USER, the home's user, found none")?;
-    let user = UserName::try_from(user).context("reading $USER as the home's user")?;
-    Ok(Some(Home::new(user, path)?))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use identity::{Root, Seed};
 

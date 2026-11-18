@@ -50,7 +50,7 @@ struct Partition {
 ///
 /// # Examples
 ///
-/// The provisioner's disk for a cloud host: the generic image, stamped and packed.
+/// A cloud host's disk: the generic image, stamped and packed.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -58,7 +58,7 @@ struct Partition {
 /// use build::Cluster;
 /// use nix::Platform;
 ///
-/// # async fn provision(
+/// # async fn disk(
 /// #     cluster: &Cluster,
 /// #     credential: identity::Credential,
 /// #     dir: &Path,

@@ -1,8 +1,7 @@
 //! The cluster's root of trust: the seed hierarchy, purpose keys, sealing, the boot credential,
 //! and the workspace's one persisted encoding. One root [`Seed`] derives every key, level by level
 //! ([`Root`], [`Cluster`], [`Host`]), each child by [`Name`]. Every seed has one ed25519 endpoint
-//! key, whose public half is its [`Id`], one AES-256-SIV sealing key, and one 32-byte key per
-//! purpose ([`Seed::derive_key`]). Sealing is symmetric: a seed opens what was sealed to it, so
+//! key, whose public half is its [`Id`], and one AES-256-SIV sealing key. Sealing is symmetric: a seed opens what was sealed to it, so
 //! whoever derives a seed opens what it opens, and authority flows down the hierarchy. A
 //! [`Credential`] carries a host's seed and the ids it boots with. Every persisted value is a
 //! [`Format`]: postcard after a version.

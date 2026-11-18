@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use log::{Access, Offset, Record};
 use nix::{FlakeRef, StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Deploys, Newest, Provision, Status, Statuses, Topology};
+use protocol::{Declaration, Deploy, Deploys, Newest, Status, Statuses, Topology};
 use serde::Deserialize;
 
 /// The recorded log.
@@ -21,7 +21,6 @@ struct Replay {
     declaration: Vec<Recorded<RecordedDeclaration>>,
     deploy: Vec<Recorded<RecordedDeploy>>,
     status: Vec<Recorded<RecordedStatus>>,
-    provision: Vec<Recorded<RecordedProvision>>,
     decisions: Decisions,
     retry: Vec<Retry>,
 }
@@ -72,19 +71,12 @@ struct RecordedStatus {
     error: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RecordedProvision {
-    declaration: u64,
-    error: Option<String>,
-}
-
 /// What the decisions answer over the whole log.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decisions {
     /// The offset of the last record the decisions read.
     at: u64,
-    provisioned: bool,
     switch: Vec<Switch>,
     missing: Vec<Missing>,
     built: Vec<Built>,
@@ -179,7 +171,6 @@ struct Folds {
     declarations: Newest<Declaration>,
     deploys: Deploys,
     statuses: Statuses,
-    provisions: Newest<Provision>,
 }
 
 impl Replay {
@@ -216,17 +207,10 @@ impl Replay {
                 result: result(payload.error.as_ref(), || ()),
             })
         });
-        let provisions = self.provision.iter().map(|recorded| {
-            recorded.record(|payload| Provision {
-                declaration: Offset::from(payload.declaration),
-                result: result(payload.error.as_ref(), || ()),
-            })
-        });
         Folds {
             declarations: twice(declarations, at),
             deploys: twice(deploys, at),
             statuses: twice(statuses, at),
-            provisions: twice(provisions, at),
         }
     }
 }
@@ -343,16 +327,6 @@ fn overview_replays_to_the_known_answer() {
             .topology;
         assert_eq!(topology.hosts()[*name], overview.host);
     }
-}
-
-#[test]
-fn provisioner_replays_to_the_known_answer() {
-    let replay = Replay::read();
-    let folds = replay.folds(replay.decisions.at);
-    assert_eq!(
-        protocol::provisioned(&folds.declarations, &folds.provisions),
-        replay.decisions.provisioned
-    );
 }
 
 #[test]

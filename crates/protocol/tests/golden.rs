@@ -7,7 +7,7 @@ use identity::{Format, Name};
 use log::Offset;
 use nix::{StorePath, System};
 use object::Closure;
-use protocol::{App, Declaration, Deploy, Provision, Roles, Status, Topology};
+use protocol::{Declaration, Deploy, Roles, Status, Topology};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
@@ -42,25 +42,18 @@ fn known<T: Format + PartialEq + std::fmt::Debug>(record: &T, known: &str) {
 }
 
 // The version, the source, the closure's 32 bytes, the belmont pin, then the topology: one host
-// and its id; the log, the provisioner as `Some`, one object host and one builder; one app with
-// one host and its domain as `Some`; one operator endpoint.
+// and its id; the log, one object host and one builder; one operator endpoint.
 #[test]
 fn declaration_is_the_known_answer() {
     let server = name("server");
     let roles = Roles {
         log: server.clone(),
-        provisioner: Some(server.clone()),
         object: BTreeSet::from([server.clone()]),
         builder: vec![server.clone()],
-    };
-    let app = App {
-        hosts: BTreeSet::from([server.clone()]),
-        domain: Some("status.example.dev".into()),
     };
     let topology = Topology::new(
         BTreeMap::from([(server, SERVER.parse().expect("an id"))]),
         roles,
-        BTreeMap::from([(name("status"), app)]),
         BTreeSet::from([OPERATOR.parse().expect("an endpoint id")]),
     )
     .expect("a topology");
@@ -79,14 +72,11 @@ fn declaration_is_the_known_answer() {
              {closure}\
              {belmont}\
              01{server}{SERVER}\
-             {server}01{server}01{server}01{server}\
-             01{status}01{server}01{domain}\
+             {server}01{server}01{server}\
              01{OPERATOR}",
             source = string(SOURCE),
             closure = "0e".repeat(32),
             belmont = string("github:012-dev/belmont/0123abc"),
-            status = string("status"),
-            domain = string("status.example.dev"),
         ),
     );
 }
@@ -134,19 +124,4 @@ fn status_is_the_known_answer() {
         &failed,
         &format!("00{}01{}", string(SYSTEM), string("activation failed")),
     );
-}
-
-// The version, the declaration's offset, then the result as `Ok` or as `Err` and its reason.
-#[test]
-fn provision_is_the_known_answer() {
-    let provisioned = Provision {
-        declaration: Offset::from(9),
-        result: Ok(()),
-    };
-    known(&provisioned, "000900");
-    let failed = Provision {
-        declaration: Offset::from(9),
-        result: Err("zone not found".into()),
-    };
-    known(&failed, &format!("000901{}", string("zone not found")));
 }
