@@ -3,9 +3,9 @@
 # The first declaration names server (the log, the object host and the builder), dev-1, dev-2 and
 # dev-3, each with the build of its system, all assigned to server. Every host deploys and
 # switches. The second declaration removes dev-2 and makes dev-1 a builder of its own system.
-# dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. A late pass over the first declaration deploys a stale system for dev-3,
-# which changes nothing. dev-2, removed, still reports; nothing reads it. The offsets these
-# records skip belong to other topics.
+# dev-3's new system deploys and fails to switch, and is not retried. dev-1's build fails. A late
+# pass over the first declaration deploys a stale system for dev-3, which changes nothing. dev-2,
+# removed, still reports; nothing reads it. The offsets these records skip belong to other topics.
 #
 # A belmont process then locks again: a third declaration, the same topology and builds, and the
 # builder deploys dev-3's failed system once more. dev-3 retries the switch, and it fails a second
