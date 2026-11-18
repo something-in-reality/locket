@@ -9,7 +9,8 @@ use anyhow::{Context as _, Result, anyhow};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
 use iroh::endpoint::presets;
-use log::{ANSWER, Log};
+use log::{ANSWER, Log, Offset, Record, Undecoded};
+use protocol::Declaration;
 use protocol::admission::Client;
 
 use crate::settings::Settings;
@@ -69,8 +70,36 @@ pub(crate) async fn answer<T>(host: impl Display, future: impl Future<Output = T
         .map_err(|_| anyhow!("{host} did not answer within {} s", ANSWER.as_secs()))
 }
 
+/// The newest record of the `declaration` topic that this belmont skips, with why, while no
+/// record it reads is newer: the cluster's declaration is then one this process does not act on.
+type Skipped = Option<(Offset, String)>;
+
+/// Folds `record` into `skipped`: a record that fails to read is the newest skipped, and one
+/// that reads leaves none.
+fn skipped(skipped: &mut Skipped, record: Record<Undecoded<Declaration>>) {
+    let unread = record.payload.decoded().err();
+    *skipped = unread.map(|error| (record.offset, format!("{:#}", anyhow::Error::from(error))));
+}
+
+/// Says on standard error when the newest record of `log`'s `declaration` topic is one this
+/// belmont skips, with its offset and the reason: the hosts that read it act on it, and this
+/// process acts on the newest it reads. `host` names the log's host.
+pub(crate) async fn warn_skipped(log: &Log, host: impl Display) -> Result<()> {
+    let folded = answer(host, log.fold(skipped)).await??;
+    if let Some((offset, reason)) = &*folded.borrow() {
+        eprintln!(
+            "the newest record of `declaration`, at offset {offset}, is skipped: {reason}; this \
+             belmont acts on the newest `Declaration` it reads, and a host that reads the \
+             skipped one acts on that"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use identity::Format as _;
+
     use super::*;
 
     // `belmont` waits for a host as long as the log's client waits for the log, and no longer.
@@ -79,9 +108,41 @@ mod tests {
         let started = tokio::time::Instant::now();
         let refused = answer("the log's host `a`", std::future::pending::<()>()).await;
         assert_eq!(started.elapsed(), ANSWER);
-        let refused = refused
-            .expect_err("a host that does not answer")
-            .to_string();
+        let refused = refused.expect_err("a host that does not answer").to_string();
         assert_eq!(refused, "the log's host `a` did not answer within 30 s");
+    }
+
+    // The newest record of the topic is the skipped one only while it fails to read: a
+    // readable record after it leaves none, and a record that fails after a readable one is it.
+    #[test]
+    fn newest_declaration_that_fails_to_read_is_the_skipped_one() {
+        let record = |offset: u64, bytes: &[u8]| Record {
+            offset: Offset::from(offset),
+            time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+            author: identity::SecretKey::from_bytes(&[9; 32]).public(),
+            payload: Undecoded::<Declaration>::decode(bytes).expect("bytes as they are"),
+        };
+        let other_version = [9];
+        let mut newest = None;
+        skipped(&mut newest, record(3, &other_version));
+        assert!(matches!(&newest, Some((offset, _)) if *offset == Offset::from(3)));
+        let reason = newest.expect("a skipped record").1;
+        assert!(reason.contains("version"), "{reason}");
+
+        let mut newest = Some((Offset::from(3), reason));
+        let name: Name = "a".parse().expect("a name");
+        let roles = protocol::Roles {
+            log: name.clone(),
+            object: BTreeSet::new(),
+            builder: Vec::new(),
+        };
+        let host = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+        let hosts = std::collections::BTreeMap::from([(name, host.parse().expect("an id"))]);
+        let readable = Declaration {
+            topology: protocol::Topology::new(hosts, roles).expect("a topology"),
+            builds: std::collections::BTreeMap::new(),
+        };
+        skipped(&mut newest, record(4, &readable.encode()));
+        assert_eq!(newest, None);
     }
 }

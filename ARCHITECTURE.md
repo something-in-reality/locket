@@ -421,7 +421,11 @@ pub struct Record<T> {
   means changes its version as a change of its bytes does.
 - A fold skips a record that fails to decode as it skips one of another version, and logs it at
   `error`, which reaches the `diagnostic` topic. One record a faulty writer appends therefore
-  ends no fold and fails no host's start, and the cluster stays able to apply its repair.
+  ends no fold and fails no host's start, and the cluster stays able to apply its repair. A
+  skipped record is shown where an operator reads: `belmont read` prints it in its place as
+  skipped, with the reason, since it folds the topic's payloads undecoded (`log::Undecoded`); and
+  `belmont` and `belmont apply` say when the newest record of the `declaration` topic is one
+  they skip, since a host that reads it acts on it: its topology is then the one that admits.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
   `protocol` reads no clock, which its lint holds. What a host decides from anything else is a
@@ -603,7 +607,8 @@ belmont seed new           create the root seed
   error.
 - A `belmont` process appends `Declaration` and nothing else. `belmont read` names a topic of the
   records and prints each record as one line, its author named by the newest `Declaration`'s
-  topology, or by its endpoint id.
+  topology, or by its endpoint id, and a record this belmont fails to read as `skipped:` and
+  the reason.
 
 ## Later
 

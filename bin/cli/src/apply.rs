@@ -44,7 +44,7 @@ use protocol::{
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::cluster::{Cluster, answer};
+use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -131,6 +131,9 @@ pub(crate) async fn run(
         Ok((declarations, _)) => declarations.borrow().clone(),
         Err(_) => None,
     };
+    if declarations.is_ok() {
+        warn_skipped(&log, &log_host).await?;
+    }
     let declared: BTreeMap<Name, System> = builds
         .iter()
         .map(|(host, build)| (host.clone(), build.system()))
