@@ -2,7 +2,8 @@
 //! unit, so it outlives the restart of the process the activation may cause.
 //!
 //! A switch tries, then commits. It records the trial in the state directory, as a failed
-//! `Status` of the system, and syncs it to disk. It activates the system with
+//! `Status` of the system, and syncs every filesystem, so a reboot keeps the trial and the
+//! system's closure. It activates the system with
 //! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
 //! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
 //! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
@@ -80,6 +81,7 @@ impl Switch {
         let system = System::from(self.system.clone());
         info!(%system, running = %running.display(), "trying");
         record(&trial, &failed(&system, INCOMPLETE))?;
+        run(&mut Command::new("sync"), PROFILE).await?;
         let Err(error) = self.try_system(&trial).await else {
             info!(%system, "confirmed");
             return self.commit().await;
