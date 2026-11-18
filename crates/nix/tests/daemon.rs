@@ -237,6 +237,7 @@ async fn evaluate(name: &str, script: &str) -> Derivation<System> {
 // A derivation builds through this machine's daemon, its out-link points at its output, and a
 // builder that fails is refused with its status.
 #[tokio::test]
+#[ignore = "needs this machine's nix daemon to build"]
 async fn derivation_builds_through_the_daemon() {
     let derivation = evaluate("belmont-daemon-build", "echo built > $out").await;
     let dir = tempfile::tempdir().expect("a directory");

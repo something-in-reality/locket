@@ -3,10 +3,11 @@
 //! in order, failing at the first that does not hold.
 //!
 //! It needs Linux, KVM and nix with flakes, and the network: the guests fetch nixpkgs, substitute
-//! from the public cache and reach each other through n0's relays. It is ignored by default:
+//! from the public cache and reach each other through n0's relays. It is ignored, and runs with
+//! the other ignored tests:
 //!
 //! ```text
-//! cargo test -p belmont --test cluster -- --ignored --nocapture
+//! cargo nextest run --workspace --run-ignored only
 //! ```
 //!
 //! Everything it makes is under `$CARGO_TARGET_TMPDIR/cluster`, emptied at the start: the infra

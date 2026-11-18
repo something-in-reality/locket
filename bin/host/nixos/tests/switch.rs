@@ -123,6 +123,7 @@ fn script(path: &Path, body: &str) {
 
 // A switch that activates and is confirmed leaves the profile at the new system and no failure.
 #[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
 fn confirmed_switch_keeps_the_new_system() {
     let (host, _) = Host::new(0);
     let new = host.system("new", 0);
@@ -139,6 +140,7 @@ fn confirmed_switch_keeps_the_new_system() {
 // A switch whose activation fails switches back to the system before, leaves its failure, and
 // restarts the host process to report it.
 #[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
 fn failed_switch_returns_to_the_generation_before() {
     let (host, old) = Host::new(0);
     let new = host.system("new", 1);
@@ -162,6 +164,7 @@ fn failed_switch_returns_to_the_generation_before() {
 // A switch the new process never confirms switches back to the system before and leaves its
 // failure.
 #[test]
+#[ignore = "needs this machine's nix daemon to set a profile"]
 fn unconfirmed_switch_returns_to_the_generation_before() {
     let (host, old) = Host::new(1);
     let new = host.system("new", 0);

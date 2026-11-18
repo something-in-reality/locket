@@ -376,6 +376,7 @@ mod tests {
     // failed one for a host whose build fails, leaves a host built for the declaration alone, and
     // a second pass over the same declaration appends nothing.
     #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs this machine's nix daemon to build"]
     async fn pass_appends_a_deploy_per_changed_result() {
         let mut test = TestStore::new().await;
         let (builder, built, failing, unchanged) = (id(1), id(2), id(3), id(4));
