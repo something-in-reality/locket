@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 use strum::{FromRepr, IntoStaticStr};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufStream};
 use tokio::net::UnixStream;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::error::{Error, Result};
 use crate::log::{ActivityType, Event, Field, Log, ResultType};
@@ -167,6 +167,7 @@ macro_rules! operation {
 pub struct Daemon {
     stream: Option<Stream>,
     trusted: bool,
+    _process: Option<Child>,
 }
 
 impl Daemon {
@@ -183,8 +184,8 @@ impl Daemon {
     }
 
     /// Spawns `nix daemon --stdio` over the store at `store` and performs the handshake over its
-    /// standard streams, as nix's `ssh-ng` store reaches a daemon. The daemon ends with the
-    /// connection.
+    /// standard streams, as nix's `ssh-ng` store reaches a daemon. The connection holds the
+    /// daemon's process, which is killed when the connection drops.
     ///
     /// # Errors
     ///
@@ -196,11 +197,16 @@ impl Daemon {
             .arg(store.as_ref())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(Error::Daemon)?;
         let stdout = process.stdout.take().expect("standard output is piped");
         let stdin = process.stdin.take().expect("standard input is piped");
-        Daemon::handshake(tokio::io::join(stdout, stdin)).await
+        let daemon = Daemon::handshake(tokio::io::join(stdout, stdin)).await?;
+        Ok(Daemon {
+            _process: Some(process),
+            ..daemon
+        })
     }
 
     /// Performs the handshake with a daemon over `stream`: both sides' greetings and versions, the
@@ -254,6 +260,7 @@ impl Daemon {
         Ok(Daemon {
             stream: Some(stream),
             trusted,
+            _process: None,
         })
     }
 
