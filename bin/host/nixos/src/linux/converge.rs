@@ -50,8 +50,8 @@ const START: Duration = Duration::from_secs(30);
 const FOLDED: Duration = Duration::from_mins(1);
 
 /// The converge task: this host, the system it runs, its writer of `Status`, how it installs a
-/// closure, the state directory a switch records its trial in, the failures to report, and
-/// whether the trial of the running system awaits its confirmation.
+/// closure, the state directory a switch records its trial in, the failures to report, and the
+/// trial it observed.
 #[derive(Debug)]
 pub(crate) struct Converge {
     host: Id<Host>,
@@ -60,7 +60,7 @@ pub(crate) struct Converge {
     installer: Installer,
     state: PathBuf,
     failures: Vec<Status>,
-    trial: bool,
+    trial: Option<Status>,
 }
 
 impl Converge {
@@ -122,7 +122,7 @@ impl Converge {
                 info!(%running, "observed the host again");
                 self.running = running;
                 self.failures.extend(failures);
-                self.trial |= trial;
+                self.trial = trial;
             }
         }
     }
@@ -159,9 +159,9 @@ impl Converge {
     }
 
     /// Appends each failure the log is missing, then the `Status` of the running system when the
-    /// log is missing it, each once the status fold holds the one before. Once the log holds the
-    /// running system's `Status`, it removes the trial: a failure's once it is reported, and the
-    /// running system's, which confirms it.
+    /// log is missing it, each once the status fold holds the one before. It then removes the
+    /// trial it observed, while the state directory still records that trial: a failure's, and
+    /// the running system's while the host still runs it, which confirms it.
     async fn report(
         &mut self,
         declaration: &Record<Declaration>,
@@ -172,7 +172,12 @@ impl Converge {
             system: self.running.clone(),
             result: Ok(()),
         };
-        for status in self.failures.iter().chain([&runs]) {
+        let failed = self
+            .trial
+            .iter()
+            .filter(|trial| trial.system != self.running);
+        let reports: Vec<Status> = self.failures.iter().chain(failed).cloned().collect();
+        for status in reports.iter().chain([&runs]) {
             let since = deploys
                 .borrow()
                 .get(declaration, self.host)
@@ -198,36 +203,35 @@ impl Converge {
                 .context("the status fold holding the reported status")?
                 .context("the status fold ended")?;
         }
-        if !self.failures.is_empty() || self.trial {
-            switch::remove(&self.state)?;
-            if self.trial {
-                info!(system = %self.running, "confirmed");
+        self.failures.clear();
+        if let Some(trial) = self.trial.take() {
+            let confirms = trial.system == self.running;
+            let moved = confirms && system(CURRENT_SYSTEM)? != self.running;
+            if !moved && switch::trial(&self.state)?.as_ref() == Some(&trial) {
+                switch::remove(&self.state)?;
+                if confirms {
+                    info!(system = %self.running, "confirmed");
+                }
             }
-            self.failures.clear();
-            self.trial = false;
         }
         Ok(())
     }
 }
 
-/// Returns what the host's boot and its last switch left: the system it runs, the failures to
-/// report, and whether the trial of the running system awaits its confirmation.
+/// Returns what the host's boot and its last switch left: the system it runs, the failures of
+/// its boot, and the trial the state directory records.
 ///
-/// A trial of another system than the one the host runs is that switch's failure. A boot of the
-/// system the host runs, when the system profile names another, is the boot loader falling back
-/// from the profile's system.
+/// A trial of another system than the one the host runs is that switch's failure, and a trial of
+/// the system it runs awaits its confirmation. A boot of the system the host runs, when the
+/// system profile names another, is the boot loader falling back from the profile's system.
 ///
 /// # Errors
 ///
 /// The running, booted or profile system unreadable, and the trial unreadable.
-fn observe(state: &Path) -> Result<(System, Vec<Status>, bool)> {
+fn observe(state: &Path) -> Result<(System, Vec<Status>, Option<Status>)> {
     let running = system(CURRENT_SYSTEM)?;
     let trial = switch::trial(state)?;
-    let tried = trial.as_ref().is_some_and(|trial| trial.system == running);
-    let mut failures: Vec<Status> = trial
-        .into_iter()
-        .filter(|trial| trial.system != running)
-        .collect();
+    let mut failures = Vec::new();
     let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
     if booted == running && profile != booted {
         failures.push(Status {
@@ -237,7 +241,7 @@ fn observe(state: &Path) -> Result<(System, Vec<Status>, bool)> {
             )),
         });
     }
-    Ok((running, failures, tried))
+    Ok((running, failures, trial))
 }
 
 /// Returns the system the link at `path` names.
