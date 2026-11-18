@@ -7,9 +7,9 @@
 //! an exponential backoff. Every wait for the log has one bound, [`ANSWER`]: an append and a
 //! fold's history end with [`Error::TimedOut`] once the log has gone that long without answering,
 //! and a live fold, which holds what it read and subscribes again without end, logs at `warn`
-//! that the log is away, once, and at `info` that it answers again. A fold reads a record whose payload is its format's version or the one
-//! before, and skips every other record: one of another version, logged at `warn`, and one that
-//! fails to decode, logged at `error`.
+//! that the log is away, once, and at `info` that it answers again. A fold reads a record whose
+//! payload is its format's version or the one before, and skips every other record: one of
+//! another version, logged at `warn`, and one that fails to decode, logged at `error`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -129,8 +129,8 @@ impl Log {
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when the
-    /// log sends none of the topic's history for 30 s. The live fold has no error of its own: it
-    /// subscribes again for as long as a receiver is held.
+    /// log sends none of the topic's history for [`ANSWER`]. The live fold subscribes again for
+    /// as long as a receiver is held.
     pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Payload,

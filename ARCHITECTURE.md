@@ -449,11 +449,11 @@ pub struct Record<T> {
   `Diagnostic` it appends as it is, which needs no cursor, so the cluster reads why the host's
   journal has gone quiet; everything else the host logs meanwhile waits in its journal. An entry
   is therefore appended once however long the disk stays full, and a process killed between an
-  append and its cursor's save appends that one burst again. An entry longer than 1 MiB, under the 16 MiB one message of the log's
-  protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is
-  the cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
-  only bound: forwarding logs nothing per entry, and the log's service nothing per append, so the
-  topic never feeds itself.
+  append and its cursor's save appends that one burst again. An entry longer than 1 MiB, under
+  the 16 MiB one message of the log's protocol carries, is skipped, and the host logs that it
+  was. `belmont read diagnostic --follow` is the cluster's journal of belmont, each entry named
+  by its host. What belmont logs is the topic's only bound: forwarding logs nothing per entry,
+  and the log's service nothing per append, so the topic never feeds itself.
 
 ## The host process
 

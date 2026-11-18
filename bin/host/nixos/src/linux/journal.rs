@@ -123,9 +123,10 @@ impl Journal {
     /// Appends the entries `journal` yields, one JSON object a line, until it ends, once the
     /// cursor's directory takes a write: the entries it has yielded together go to the log
     /// together, and the cursor of the last one stored is saved once the log answers, before the
-    /// next burst is appended ([`Journal::save`]). An append the log refuses waits for the next change of
-    /// `declarations`, and it and the entries after it are sent again; so is an append the log
-    /// fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in its place.
+    /// next burst is appended ([`Journal::save`]). An append the log refuses waits for the next
+    /// change of `declarations`, and it and the entries after it are sent again; so is an append
+    /// the log fails to answer, at once. A line longer than [`ENTRY`] is skipped, and logged in
+    /// its place.
     async fn forward(
         &mut self,
         journal: impl AsyncRead + Unpin,
