@@ -58,6 +58,10 @@ const UNSIGNED: usize = 256;
 /// Open admission connections, counted by their endpoint.
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
+/// The topics a `belmont` process the cluster's key signed writes: `declaration`, and
+/// `provision`, the provider changes `belmont apply` makes.
+pub const SIGNED: [&str; 2] = [Declaration::TOPIC, "provision"];
+
 /// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
 /// set, the endpoints whose signature the host holds, each with its count of open admission
 /// connections, and the admission connections that have presented no signature.
@@ -140,11 +144,11 @@ impl Admission {
         self.is_signed(endpoint) || self.topology(|topology| topology.name(endpoint).is_some())
     }
 
-    /// Returns whether `author` writes `topic`: `declaration` is written by a signed process, and
-    /// every other topic by the hosts the newest `Declaration`'s topology names as its writers.
+    /// Returns whether `author` writes `topic`: each of [`SIGNED`] is written by a signed process,
+    /// and every other topic by the hosts the newest `Declaration`'s topology names as its writers.
     #[must_use]
     pub fn writes(&self, author: &EndpointId, topic: &str) -> bool {
-        if topic == Declaration::TOPIC {
+        if SIGNED.contains(&topic) {
             self.is_signed(author)
         } else {
             self.topology(|topology| topology.writes(author, topic))

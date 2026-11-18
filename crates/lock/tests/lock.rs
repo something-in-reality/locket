@@ -1014,3 +1014,96 @@ async fn each_condition_alone_boots_the_host_its_own_image() {
         assert!(own_image("dev-5", from, to).await, "{to}");
     }
 }
+
+/// The fixture's cluster with a host `cloud` on a Compute Engine instance named `cloud.012.dev`,
+/// and the two accounts it needs, the Google account's token sealed under the known-answer root.
+fn with_providers(dir: &Path) {
+    let cluster = dir.join("clusters/dev");
+    rewrite(dir, "clusters/dev/cluster.toml", |text| {
+        text.replacen(
+            "[darwin.hosts]",
+            "[nixos.hosts.cloud]\narchitecture = \"x86_64\"\n\n\
+             [nixos.hosts.cloud.instance.google]\nmachine-type = \"e2-micro\"\n\
+             zone = \"us-west1-b\"\nboot-disk-size = 30\nhostname = \"cloud.012.dev\"\n\n\
+             [darwin.hosts]",
+            1,
+        )
+    });
+    for (provider, text) in [
+        ("google", "project = \"belmont-012\"\n"),
+        ("cloudflare", "[zones.\"012.dev\"]\n"),
+    ] {
+        let path = cluster.join("providers").join(provider);
+        fs::create_dir_all(&path).expect("the provider's directory");
+        fs::write(path.join("dev.toml"), text).expect("the account");
+    }
+    let token: Secret = "clusters/dev/providers/google/dev.secret"
+        .parse()
+        .expect("a token's path");
+    token
+        .write(&known_root(), dir, b"{}")
+        .expect("the sealed token");
+}
+
+// A cluster's accounts are read from its `providers/` directory with each token sealed, and a
+// host's instance derives its resources; an instance on a darwin host, a file of another name and
+// a token without its account are refused.
+#[tokio::test]
+async fn providers_are_read_from_the_clusters_directory() {
+    let dir = fixture_copy();
+    with_providers(dir.path());
+    let declaration = open(dir.path()).await.expect("the declaration");
+    let providers = declaration.providers();
+    assert!(!providers.is_empty());
+    let held = provision::Held::from([
+        ((provision::Provider::Google, name("dev")), Ok(Vec::new())),
+        (
+            (provision::Provider::Cloudflare, name("dev")),
+            Ok(Vec::new()),
+        ),
+    ]);
+    let declared = providers
+        .declared(&provision::Provisions::default(), &held, &BTreeSet::new())
+        .expect("declared");
+    let names: Vec<String> = declared.keys().map(ToString::to_string).collect();
+    assert_eq!(
+        names,
+        [
+            "google/dev/address/us-west1/belmont-dev-cloud",
+            "google/dev/instance/belmont-dev-cloud",
+            "google/dev/firewall/belmont-dev-cloud",
+            "cloudflare/dev/dns_record/012.dev/A/cloud.012.dev",
+        ]
+    );
+
+    let darwin = refused("an instance on a darwin host", |dir| {
+        rewrite(dir, "clusters/dev/cluster.toml", |text| {
+            format!(
+                "{text}\n[darwin.hosts.mac]\narchitecture = \"aarch64\"\n\
+                 instance.google = {{ machine-type = \"e2-micro\", zone = \"us-west1-b\", \
+                 boot-disk-size = 30 }}\n"
+            )
+        });
+    })
+    .await;
+    assert!(
+        chain(&darwin).contains("expected an instance on a NixOS host alone"),
+        "{}",
+        chain(&darwin)
+    );
+    for (case, file) in [
+        ("a file of another name", "notes.txt"),
+        ("a token without its account", "other.secret"),
+    ] {
+        let refusal = refused(case, |dir| {
+            with_providers(dir);
+            fs::write(dir.join("clusters/dev/providers/google").join(file), b"").expect("the file");
+        })
+        .await;
+        assert!(
+            chain(&refusal).contains("<provider>/<account>.toml and <account>.secret"),
+            "{case}: {}",
+            chain(&refusal)
+        );
+    }
+}

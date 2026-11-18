@@ -204,7 +204,9 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     );
     assert!(reaches(client.endpoint(), host).await, "a signed process");
     assert!(admission.is_signed(&process));
-    assert!(admission.writes(&process, Declaration::TOPIC));
+    for topic in admission::SIGNED {
+        assert!(admission.writes(&process, topic), "{topic}");
+    }
     for topic in [Status::TOPIC, Deploy::TOPIC] {
         assert!(!admission.writes(&host, topic), "{topic}");
         assert!(!admission.writes(&process, topic), "{topic}");
@@ -220,6 +222,7 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
     assert!(!admission.writes(&dev, Deploy::TOPIC));
     assert!(admission.writes(&host, Deploy::TOPIC));
     assert!(!admission.writes(&dev, Declaration::TOPIC));
+    assert!(!admission.writes(&dev, "provision"));
     assert!(!admission.writes(&process, Status::TOPIC));
 
     router.shutdown().await.expect("the router stops");

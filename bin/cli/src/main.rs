@@ -37,8 +37,9 @@ use crate::settings::Settings;
     version,
     about = "Declared clusters of NixOS hosts",
     override_usage = "belmont                    each host: declared, progress, running
-       belmont apply [--update [<name>...]] [--dry-run]
-                                  plan, publish, and report each build and switch
+       belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+                                  plan, publish, make the provider changes, and report each
+                                  build and switch
        belmont build <host>       the image for a new machine
        belmont exec [[<user>@]<host> [-- <command>]]
        belmont read <topic> [--follow]
@@ -56,8 +57,10 @@ struct Arguments {
 /// The verbs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// plan, publish, and report each build and switch
-    #[command(override_usage = "belmont apply [--update [<name>...]] [--dry-run]")]
+    /// plan, publish, make the provider changes, and report each build and switch
+    #[command(
+        override_usage = "belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]"
+    )]
     Apply {
         /// Resolve the named pins of [cluster] again, `nixpkgs` or `nix-darwin`; alone, every pin
         #[arg(long, value_name = "name", num_args = 0.., value_parser = updated)]
@@ -65,6 +68,12 @@ enum Command {
         /// Print the plan, and append nothing
         #[arg(long)]
         dry_run: bool,
+        /// Delete the resources the plan removes, when standard input is no terminal to ask at
+        #[arg(long)]
+        delete: bool,
+        /// Replace the host's instance: delete it and its disk, then create it
+        #[arg(long, value_name = "host")]
+        replace: Vec<Name>,
     },
     /// the image for a new machine, or a darwin host's system
     Build {
@@ -148,7 +157,12 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
         None => hosts::run(settings).await?,
-        Some(Command::Apply { update, dry_run }) => {
+        Some(Command::Apply {
+            update,
+            dry_run,
+            delete,
+            replace,
+        }) => {
             let update = match update {
                 Some(names) if names.is_empty() => PinName::ALL
                     .into_iter()
@@ -157,7 +171,13 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
                 Some(names) => names.into_iter().collect(),
                 None => BTreeSet::new(),
             };
-            return apply::run(settings, update, dry_run).await;
+            let options = apply::Options {
+                update,
+                dry_run,
+                delete,
+                replace: replace.into_iter().collect(),
+            };
+            return apply::run(settings, options).await;
         }
         Some(Command::Build { host }) => build::run(settings, &host).await?,
         Some(Command::Exec { target, command }) => {
@@ -204,7 +224,9 @@ mod tests {
     #[test]
     fn apply_takes_update_and_dry_run() {
         let apply = |line: &[&str]| match command(line) {
-            Some(Command::Apply { update, dry_run }) => (update, dry_run),
+            Some(Command::Apply {
+                update, dry_run, ..
+            }) => (update, dry_run),
             other => panic!("expected apply, found {other:?}"),
         };
         assert_eq!(apply(&["apply"]), (None, false));
@@ -231,6 +253,25 @@ mod tests {
             "{refused}"
         );
         assert!(parse(&["apply", "dev"]).is_err());
+        let Some(Command::Apply {
+            delete, replace, ..
+        }) = command(&[
+            "apply",
+            "--delete",
+            "--replace",
+            "cloud",
+            "--replace",
+            "dev-3",
+        ])
+        else {
+            panic!("expected apply");
+        };
+        assert!(delete);
+        assert_eq!(
+            replace.iter().map(Name::as_str).collect::<Vec<_>>(),
+            ["cloud", "dev-3"]
+        );
+        assert!(parse(&["apply", "--replace", "Cloud"]).is_err());
         assert!(parse(&["lock"]).is_err());
     }
 
