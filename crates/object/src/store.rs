@@ -264,7 +264,8 @@ impl Store {
     }
 
     /// Returns once `peer`, dialled with `endpoint`, holds `content` whole, as iroh-blobs' observe
-    /// request reports each blob. A hash sequence's hashes are read from this store.
+    /// request reports each blob. A hash sequence's hashes are read from this store. The
+    /// observation of this store's own blob is iroh-blobs', `blobs().observe`.
     ///
     /// The future stays pending while `peer` lacks a blob; the caller bounds it.
     ///

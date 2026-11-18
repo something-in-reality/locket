@@ -92,3 +92,53 @@ impl Tags {
         failed.map_or(Ok(()), Err)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures_util::StreamExt as _;
+    use iroh::RelayMode;
+    use iroh::endpoint::presets;
+    use iroh_blobs::api::Tag;
+    use iroh_blobs::{Hash, HashAndFormat};
+
+    use super::*;
+
+    // The store holds a closure the folds no longer name and a blob another consumer tagged under
+    // its own prefix. A reconcile removes the closure's tag and leaves the other consumer's.
+    #[tokio::test]
+    async fn reconcile_removes_only_the_tags_of_its_prefix() {
+        let store = Store::memory();
+        let model = store.add_slice(b"model").temp_tag().await.expect("a blob");
+        store
+            .tag("model/", [model.hash()])
+            .await
+            .expect("the model tagged");
+        store
+            .tag(PREFIX, [HashAndFormat::hash_seq(Hash::new(b"stale"))])
+            .await
+            .expect("a closure tagged");
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
+        let host = endpoint.id().to_string().parse().expect("an id");
+        let tags = Tags {
+            store: store.clone(),
+            endpoint,
+            host,
+        };
+        let (_declared, declarations) = watch::channel(None);
+        let (_deployed, deploys) = watch::channel(Deploys::default());
+        tags.reconcile(&declarations, &deploys)
+            .await
+            .expect("the reconcile");
+
+        let mut names = Vec::new();
+        let mut listed = store.tags().list().await.expect("the tags");
+        while let Some(tag) = listed.next().await {
+            names.push(tag.expect("a tag").name);
+        }
+        assert_eq!(names, [Tag::from(format!("model/{}", model.hash()))]);
+    }
+}
