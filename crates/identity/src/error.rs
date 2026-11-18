@@ -48,14 +48,14 @@ pub enum Error {
         "expected bytes sealed to this seed with this associated data, found bytes that do not open"
     )]
     Open,
-    /// The bytes are a version of a persisted format other than the one this build reads.
+    /// The bytes are a version of a persisted format other than those this build reads.
     #[error("expected {format} of version {expected}, found version {found}")]
     Version {
         /// The format the bytes were read as.
         format: &'static str,
         /// The version the bytes declare.
         found: u32,
-        /// The version this build reads.
+        /// The newest version this build reads.
         expected: u32,
     },
     /// The signature fails to verify: another key signed it, or it signs another endpoint's id.

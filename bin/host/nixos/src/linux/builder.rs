@@ -5,10 +5,12 @@
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
-//! has forwarded the build's log, so on the log a failed build's output precedes its `Deploy`.
-//! Any other failure, of the
-//! daemon's connection, an installation, the blob store or the log, fails the reconcile and
-//! appends nothing, so it runs again after a backoff.
+//! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
+//! build's output precedes its `Deploy` unless the forwarder is that far behind.
+//! So does a derivation's closure that fails to install from the providers that were reached,
+//! and a built system the blob store fails to take. Any other failure, of the daemon's
+//! connection, of reaching a provider or of the log, fails the reconcile and appends nothing,
+//! so it runs again after a backoff.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -113,7 +115,9 @@ impl Builder {
     }
 
     /// Waits for the deploy fold to hold this builder's last `Deploy`, then builds each host
-    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`.
+    /// `Deploys::unbuilt` names for this builder through `daemon` and appends its `Deploy`. An
+    /// installation or a build ends, and the reconcile with it, once the newest `Declaration`
+    /// names its derivation for no host.
     ///
     /// # Errors
     ///
@@ -155,17 +159,36 @@ impl Builder {
             (declaration.offset, unbuilt, providers)
         };
         for (host, build) in unbuilt {
-            let result = match self
-                .build(host, &build, installer, &providers, daemon)
-                .await?
-            {
-                Ok(system) => {
-                    let tag = self.store.add(system.store_path(), daemon).await?;
-                    let closure = Closure::from(tag.hash());
-                    self.tags.insert(host, tag);
-                    info!(%host, %system, "built");
-                    Ok(closure)
+            let built = self.build(host, &build, installer, &providers, daemon);
+            let mut newest = declarations.clone();
+            let undeclared = newest.wait_for(|newest| {
+                let builds = newest.as_ref().map(|newest| &newest.payload.builds);
+                !builds.is_some_and(|builds| {
+                    let mut declared = builds.values().map(|declared| &declared.derivation);
+                    declared.any(|declared| *declared == build.derivation)
+                })
+            });
+            let built = tokio::select! {
+                built = built => built?,
+                _ = undeclared => {
+                    info!(%host, "the newest declaration names another derivation; leaving the build");
+                    return Ok(());
                 }
+            };
+            let result = match built {
+                Ok(system) => match self.store.add(system.store_path(), daemon).await {
+                    Ok(tag) => {
+                        let closure = Closure::from(tag.hash());
+                        self.tags.insert(host, tag);
+                        info!(%host, %system, "built");
+                        Ok(closure)
+                    }
+                    Err(error @ object::Error::Store(_)) => {
+                        warn!(%host, %system, %error, "adding the built system to the blob store");
+                        Err(format!("adding {system} to the blob store: {error}"))
+                    }
+                    Err(error) => return Err(error.into()),
+                },
                 Err(error) => {
                     let failed = Timestamp::now();
                     warn!(%host, %error, "building");
@@ -187,14 +210,14 @@ impl Builder {
     }
 
     /// Installs the closure of `build`'s derivation from `providers` unless the store holds its
-    /// system, and builds the system, rooted at `host`'s out-link. Returns the build's own failure
-    /// inside `Ok`: the daemon refusing the build, or the build outlasting [`BUILD`], which a
-    /// `Deploy` records.
+    /// system, and builds the system, rooted at `host`'s out-link. Returns inside `Ok` the failure
+    /// a `Deploy` records: the daemon refusing the build, the build outlasting [`BUILD`], or the
+    /// derivation's closure failing to install from providers that were reached.
     ///
     /// # Errors
     ///
-    /// Any other failure, such as an installation failing or the daemon's connection breaking,
-    /// which fails the reconcile.
+    /// Any other failure, which fails the reconcile: an installation that [`retries`], or the
+    /// daemon's connection breaking.
     async fn build(
         &self,
         host: Id<Host>,
@@ -209,14 +232,19 @@ impl Builder {
             .await?
             .is_none()
         {
-            installer
+            let installed = installer
                 .install(
                     derivation.drv_path(),
                     build.closure,
                     providers.to_vec(),
                     daemon,
                 )
-                .await?;
+                .await;
+            match installed {
+                Ok(()) => {}
+                Err(error) if retries(&error) => return Err(error),
+                Err(error) => return Ok(Err(format!("{error:#}"))),
+            }
         }
         let out_link = self.dir.join("systems").join(host.to_string());
         let built = derivation.build(daemon, &out_link);
@@ -230,6 +258,23 @@ impl Builder {
             ))),
         }
     }
+}
+
+/// Returns whether an installation that failed with `error` is tried again as it is: a provider
+/// was unreachable or none is named, the daemon's connection failed, or the installation
+/// outlasted its bound. Any other failure stands until the closure is published again: a
+/// provider that was reached lacks the closure, or the closure fails to read or to install.
+fn retries(error: &anyhow::Error) -> bool {
+    !matches!(
+        error.downcast_ref::<object::Error>(),
+        Some(
+            object::Error::Fetch { .. }
+                | object::Error::Metadata { .. }
+                | object::Error::Layout { .. }
+                | object::Error::Store(_)
+                | object::Error::Nix(nix::Error::Refused { .. } | nix::Error::Source(_))
+        )
+    )
 }
 
 #[cfg(test)]
@@ -357,22 +402,102 @@ mod tests {
         endpoint
     }
 
-    // A `belmont` process evaluates three hosts' systems into its own store and serves two
+    // A build that outlasts the test is under way when a newer `Declaration` arrives that names
+    // its derivation for no host: the reconcile ends, and appends no `Deploy`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs this machine's nix daemon to build"]
+    async fn reconcile_leaves_a_build_the_newest_declaration_no_longer_names() {
+        let mut builder_store = TestStore::new().await;
+        let (builder, slow) = (id(1), id(2));
+        let sleeps = builder_store
+            .derivation("belmont-builder-sleeps", "while :; do :; done")
+            .await;
+        let topology = Topology::new(
+            [("builder", builder), ("slow", slow)]
+                .into_iter()
+                .map(|(text, id)| (name(text), id))
+                .collect(),
+            Roles {
+                log: name("builder"),
+                object: BTreeSet::new(),
+                builder: vec![name("builder")],
+            },
+        )
+        .expect("a topology");
+        let build = Build {
+            derivation: sleeps,
+            closure: Closure::from(iroh_blobs::Hash::new(b"sleeps")),
+            builder: Some(name("builder")),
+        };
+        let declaration = |offset: u64, builds: BTreeMap<Name, Build>| Record {
+            offset: Offset::from(offset),
+            time: "2026-11-01T09:00:00Z".parse().expect("a time"),
+            author: key(9).public(),
+            payload: Declaration {
+                topology: topology.clone(),
+                builds,
+            },
+        };
+        let first = declaration(0, BTreeMap::from([(name("slow"), build)]));
+        let (declared, declarations) = watch::channel(Some(first));
+
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let log = server.client(builder.into());
+        let lookup = MemoryLookup::new();
+        let store = Store::memory();
+        let installer = Installer::new(endpoint(1, &lookup).await, Some(store.clone()));
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
+        let deploys = log.fold(Deploys::insert).await.expect("the fold");
+
+        let superseding = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            declared.send_replace(Some(declaration(1, BTreeMap::new())));
+        };
+        let reconcile = task.reconcile(
+            &installer,
+            &declarations,
+            &deploys,
+            &mut builder_store.daemon,
+        );
+        let (reconciled, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(30), reconcile),
+            superseding
+        );
+        reconciled
+            .expect("the reconcile ends once its build is superseded")
+            .expect("the reconcile");
+        let records = log
+            .fold(Vec::<Record<Deploy>>::push)
+            .await
+            .expect("the deploys");
+        assert!(records.borrow().is_empty(), "{:?}", records.borrow());
+    }
+
+    // A `belmont` process evaluates four hosts' systems into its own store and serves two
     // derivation closures; the third host's system is in the builder's store already, and its
-    // closure is held nowhere. A reconcile installs and builds the first, appends a `Deploy`
-    // holding the closure of the system the `Declaration` names, appends a `Deploy` holding the
-    // error of the second's failing build, and deploys the third without fetching. A second
-    // reconcile appends nothing.
+    // closure is held nowhere, as is the fourth's, whose system is yet to build. A reconcile
+    // installs and builds the first, appends a `Deploy` holding the closure of the system the
+    // `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
+    // deploys the third without fetching, and appends a `Deploy` holding the error of the
+    // fourth's installation, which the provider it reached does not serve. A second reconcile
+    // appends nothing.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn reconcile_installs_builds_and_deploys_each_unbuilt_host() {
         let mut process = TestStore::new().await;
         let mut builder_store = TestStore::new().await;
-        let (builder, built, failing, held) = (id(1), id(2), id(3), id(4));
+        let (builder, built, failing, held, unserved) = (id(1), id(2), id(3), id(4), id(5));
         let succeeds = process
             .derivation("belmont-builder-succeeds", "echo built > $out")
             .await;
         let fails = process.derivation("belmont-builder-fails", "exit 1").await;
+        let lacking = process
+            .derivation("belmont-builder-unserved", "echo unserved > $out")
+            .await;
         let in_store = builder_store
             .derivation("belmont-builder-held", "echo held > $out")
             .await;
@@ -403,6 +528,7 @@ mod tests {
                 ("built", built),
                 ("failing", failing),
                 ("held", held),
+                ("unserved", unserved),
             ]
             .into_iter()
             .map(|(text, id)| (name(text), id))
@@ -419,8 +545,8 @@ mod tests {
             closure,
             builder: Some(name("builder")),
         };
-        let declaration = Record {
-            offset: Offset::from(7),
+        let mut declaration = Record {
+            offset: Offset::default(),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
             author: process_endpoint.id(),
             payload: Declaration {
@@ -438,24 +564,36 @@ mod tests {
                         name("held"),
                         assigned(&in_store, Closure::from(iroh_blobs::Hash::new(b"held"))),
                     ),
+                    (
+                        name("unserved"),
+                        assigned(&lacking, Closure::from(iroh_blobs::Hash::new(b"unserved"))),
+                    ),
                 ]),
             },
         };
-        let (_declared, declarations) = watch::channel(Some(declaration));
-
         // The log authorizes the builder only after the builder is made, as a `Declaration`
         // naming it does on a host's first boot.
         let state = tempfile::tempdir().expect("a directory");
         let authorized = Arc::new(AtomicBool::new(false));
+        let declaration_author = declaration.author;
         let writes = {
             let authorized = Arc::clone(&authorized);
             move |author: &EndpointId, topic: &str| {
-                topic == Deploy::TOPIC
-                    && *author == builder.into()
-                    && authorized.load(Ordering::SeqCst)
+                (topic == Declaration::TOPIC && *author == declaration_author)
+                    || (topic == Deploy::TOPIC
+                        && *author == builder.into()
+                        && authorized.load(Ordering::SeqCst))
             }
         };
         let server = Server::open(state.path().join("log"), writes).expect("a log");
+        declaration.offset = server
+            .client(declaration.author)
+            .writer()
+            .append(&declaration.payload)
+            .await
+            .expect("the declaration");
+        let declared = declaration.offset;
+        let (_declared, declarations) = watch::channel(Some(declaration));
         let log = server.client(builder.into());
         let builder_endpoint = endpoint(1, &lookup).await;
         let store = Store::memory();
@@ -479,9 +617,9 @@ mod tests {
         .await
         .expect("the reconcile");
         records
-            .wait_for(|records| records.len() == 3)
+            .wait_for(|records| records.len() == 4)
             .await
-            .expect("three deploys");
+            .expect("four deploys");
         let appended: BTreeMap<Id<Host>, Deploy> = records
             .borrow_and_update()
             .iter()
@@ -489,7 +627,7 @@ mod tests {
             .collect();
         let closure = appended[&built].result.as_ref().expect("a built system");
         assert_eq!(task.tags[&built].hash(), (*closure).into());
-        assert_eq!(appended[&built].declaration, Offset::from(7));
+        assert_eq!(appended[&built].declaration, declared);
         let built_contents = builder_store
             .daemon
             .query_path_info(succeeds.out_path())
@@ -509,6 +647,14 @@ mod tests {
         );
         let closure = appended[&held].result.as_ref().expect("the held system");
         assert_eq!(task.tags[&held].hash(), (*closure).into());
+        assert!(
+            appended[&unserved]
+                .result
+                .as_ref()
+                .is_err_and(|error| error.contains("to serve closure")),
+            "{:?}",
+            appended[&unserved]
+        );
 
         // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to
         // build.
@@ -523,18 +669,18 @@ mod tests {
         let mut writer = log.writer::<Deploy>();
         let sentinel = Deploy {
             host: builder,
-            declaration: Offset::from(7),
+            declaration: declared,
             result: Err("a sentinel".to_owned()),
         };
         writer.append(&sentinel).await.expect("the sentinel");
         records
-            .wait_for(|records| records.len() >= 4)
+            .wait_for(|records| records.len() >= 5)
             .await
             .expect("the sentinel folds");
         let after: Vec<Deploy> = records
             .borrow()
             .iter()
-            .skip(3)
+            .skip(4)
             .map(|record| record.payload.clone())
             .collect();
         assert_eq!(after, [sentinel], "a second reconcile appends nothing");

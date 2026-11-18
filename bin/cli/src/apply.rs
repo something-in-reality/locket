@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::future::{join_all, select_ok, try_join_all};
-use identity::{EndpointId, Host, Id, Name};
+use identity::{EndpointId, Format as _, Host, Id, Name};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use lock::PinName;
@@ -211,16 +211,31 @@ pub(crate) async fn run(
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);
-    let appended = answer(&log_host, log.writer().after(planned).append(&record))
-        .await?
-        .map_err(|error| match error {
-            log::Error::Conflict { found, .. } => anyhow!(
-                "the log holds declaration {found}, appended since this plan read {}; nothing \
+    let mut writer = log.writer().after(planned);
+    let belmont = protocol::version();
+    if !statuses
+        .borrow()
+        .run_at_least(hosts.values().copied(), &belmont)
+    {
+        if record.encode_previous() != record.encode() {
+            eprintln!(
+                "a host has yet to report belmont {belmont}; the declaration is appended at the \
+                 version the belmont before reads"
+            );
+        }
+        writer = writer.previous();
+    }
+    let appended =
+        answer(&log_host, writer.append(&record))
+            .await?
+            .map_err(|error| match error {
+                log::Error::Conflict { found, .. } => anyhow!(
+                    "the log holds declaration {found}, appended since this plan read {}; nothing \
                  was appended; run `belmont apply` again to plan against it",
-                planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
-            ),
-            error => anyhow::Error::from(error).context("nothing was appended"),
-        })?;
+                    planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
+                ),
+                error => anyhow::Error::from(error).context("nothing was appended"),
+            })?;
     eprintln!("appended declaration {appended}");
 
     let object_host = hold(&store, &cluster, &object_hosts, &closures)
@@ -515,6 +530,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
+    let mut heard = 0;
     loop {
         let changed = report.update(
             declarations.borrow_and_update().as_ref(),
@@ -560,7 +576,11 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
             changed = declarations.changed() => changed.map_err(|_| ended())?,
             changed = diagnostics.changed() => {
                 changed.map_err(|_| ended())?;
-                deadline = Instant::now() + QUIET;
+                let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
+                if held > heard {
+                    heard = held;
+                    deadline = Instant::now() + QUIET;
+                }
             }
             () = sleep_until(deadline) => {
                 let mut stdout = io::stdout().lock();
@@ -790,8 +810,13 @@ mod tests {
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
         store
-            .install(build.closure, &mut installed.daemon)
+            .install(build.closure, &endpoint, [], &mut installed.daemon)
             .await
             .expect("the installation");
         let requisites = evaluated
@@ -944,10 +969,10 @@ mod tests {
     }
 
     fn status(offset: u64, host: &str, version: u8, result: Result<(), &str>) -> Record<Status> {
-        let status = Status {
-            system: system(if host == A { "a" } else { "b" }, version),
-            result: result.map_err(str::to_owned),
-        };
+        let status = Status::new(
+            system(if host == A { "a" } else { "b" }, version),
+            result.map_err(str::to_owned),
+        );
         record(offset, host, status)
     }
 
@@ -1116,6 +1141,52 @@ mod tests {
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
         assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
+    }
+
+    // The diagnostic fold notifies on every record of the topic, and holds only those of the
+    // hosts the report waits for and their builders: a cluster that keeps logging elsewhere
+    // leaves the report pending once the bound passes, and a diagnostic the fold holds is heard.
+    #[tokio::test(start_paused = true)]
+    async fn a_diagnostic_from_another_host_is_not_heard() {
+        let recorded = Recorded::new();
+        let (_declarations, declarations) = watch::channel(Some(recorded.declaration.clone()));
+        let (_deploys, deploys) = watch::channel(Deploys::default());
+        let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
+        let (logged, diagnostics) = watch::channel(Diagnostics::new());
+        let folds = Folds {
+            declarations,
+            deploys,
+            statuses,
+            diagnostics,
+        };
+        let started = Instant::now();
+        let logging = tokio::spawn(async move {
+            tokio::time::sleep(QUIET / 2).await;
+            let diagnostic = Diagnostic {
+                unit: "belmont.service".into(),
+                priority: protocol::Priority::Informational,
+                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+                message: "building".into(),
+            };
+            logged.send_modify(|held| {
+                held.entry(A.parse().expect("an endpoint id"))
+                    .or_default()
+                    .push(record(11, A, diagnostic));
+            });
+            loop {
+                tokio::time::sleep(QUIET / 2).await;
+                logged.send_modify(|_| {});
+            }
+        });
+        let mut report = recorded.report;
+        let followed = follow(&mut report, &recorded.lines, folds);
+        let outcome = tokio::time::timeout(QUIET * 4, followed).await;
+        logging.abort();
+        assert_eq!(
+            outcome.expect("the bound ends it").expect("an outcome"),
+            Outcome::Pending
+        );
+        assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }
 
     // A belmont built outside the flake has no pin, and a declaration whose cluster.lock lacks the

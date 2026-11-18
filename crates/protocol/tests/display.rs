@@ -84,15 +84,9 @@ fn deploy_names_its_host_declaration_and_closure_or_error() {
 
 #[test]
 fn status_names_its_system_or_failed_switch() {
-    let switched = Status {
-        system: system(),
-        result: Ok(()),
-    };
+    let switched = Status::new(system(), Ok(()));
     assert_eq!(switched.to_string(), format!("running {SYSTEM}"));
-    let failed = Status {
-        system: system(),
-        result: Err("activation failed\n".into()),
-    };
+    let failed = Status::new(system(), Err("activation failed\n".into()));
     assert_eq!(
         failed.to_string(),
         format!("failed to switch to {SYSTEM}: activation failed\\n")

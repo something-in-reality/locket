@@ -563,9 +563,9 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
-/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's
-/// start limit reboots it until systemd-boot boots the generation before, whose process appends
-/// the failed `Status`.
+/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot each boot
+/// that fails its check before `boot-complete.target` reboots it until systemd-boot boots the
+/// generation before, whose process appends the failed `Status`.
 /// The repaired declaration finds `b` running.
 fn fallback(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.hosts()?["b"].running.clone();

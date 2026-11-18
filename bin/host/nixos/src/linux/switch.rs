@@ -10,8 +10,9 @@
 //! process, restarted or not, removes it once a new fold of the log resolves while it runs the
 //! system, which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
 //! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
-//! Failed or unconfirmed, it records the failure in place of the trial, activates the system that
-//! was running by its store path, and reloads `belmont.service`, whose process appends the
+//! Failed, unconfirmed, or confirmed and then failing to commit, it activates the system that was
+//! running by its store path, records the failure in place of the trial, with the failure of
+//! that activation when it fails too, and reloads `belmont.service`, whose process appends the
 //! failure. A reboot during a trial boots the system profile, which still names the system that
 //! was running, and that process appends the failure as well.
 
@@ -65,8 +66,8 @@ pub(crate) struct Switch {
 }
 
 impl Switch {
-    /// Tries the system, and commits it once confirmed; otherwise records the failure in
-    /// `$STATE_DIRECTORY`, activates the system that was running and reloads the host process.
+    /// Tries the system, and commits it once confirmed; when either fails, activates the system
+    /// that was running, records the failure in `$STATE_DIRECTORY` and reloads the host process.
     ///
     /// # Errors
     ///
@@ -82,15 +83,26 @@ impl Switch {
         info!(%system, running = %running.display(), "trying");
         record(&trial, &failed(&system, INCOMPLETE))?;
         run(&mut Command::new("sync"), PROFILE).await?;
-        let Err(error) = self.try_system(&trial).await else {
-            info!(%system, "confirmed");
-            return self.commit().await;
+        let tried = match self.try_system(&trial).await {
+            Ok(()) => {
+                info!(%system, "confirmed");
+                self.commit()
+                    .await
+                    .context("committing the confirmed system")
+            }
+            Err(error) => Err(error),
+        };
+        let Err(mut error) = tried else {
+            return Ok(());
         };
         warn!(%system, error = format!("{error:#}"), "switching back");
-        record(&trial, &failed(&system, &format!("{error:#}")))?;
         if let Err(back) = activate(&running, "test").await {
-            warn!(error = format!("{back:#}"), "switching back");
+            error = error.context(format!(
+                "switching back to {} failed: {back:#}",
+                running.display()
+            ));
         }
+        record(&trial, &failed(&system, &format!("{error:#}")))?;
         if let Err(reload) = reload().await {
             warn!(error = format!("{reload:#}"), "reloading the host process");
         }
@@ -114,25 +126,43 @@ impl Switch {
             .with_context(|| format!("the system did not reach the log within {bound:?}"))?
     }
 
-    /// Sets the profile to the system and installs its boot entry.
+    /// Sets the profile to the system and installs its boot entry. When the boot entry fails to
+    /// install, sets the profile back to the system it named.
     async fn commit(&self) -> Result<()> {
+        let committed = fs_err::canonicalize(&self.profile)?;
+        self.set_profile(&PathBuf::from(&self.system)).await?;
+        let installed = activate(&PathBuf::from(&self.system), "boot").await;
+        if installed.is_err() {
+            self.set_profile(&committed).await?;
+        }
+        installed
+    }
+
+    /// Sets the profile to `system`.
+    async fn set_profile(&self, system: &Path) -> Result<()> {
         let mut profile = Command::new("nix-env");
         profile
             .arg("--profile")
             .arg(&self.profile)
             .arg("--set")
-            .arg(PathBuf::from(&self.system));
-        run(&mut profile, PROFILE).await?;
-        activate(&PathBuf::from(&self.system), "boot").await
+            .arg(system);
+        run(&mut profile, PROFILE).await
     }
 }
 
 /// Returns the failed `Status` of `system` with `error`.
 fn failed(system: &System, error: &str) -> Status {
-    Status {
-        system: system.clone(),
-        result: Err(error.to_owned()),
-    }
+    Status::new(system.clone(), Err(error.to_owned()))
+}
+
+/// Returns whether `trial` awaits its confirmation on a host that runs `running`: it is a trial of
+/// that system and records no failure of its own. Any other trial is a failed switch.
+pub(crate) fn awaits_confirmation(trial: &Status, running: &System) -> bool {
+    trial.system == *running
+        && trial
+            .result
+            .as_ref()
+            .is_err_and(|error| error == INCOMPLETE)
 }
 
 /// Writes `status` to `path` and syncs it, so a reboot keeps it.
@@ -154,14 +184,8 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 }
 
 /// Reloads the host process, which observes the host again, or starts it when it is stopped, and
-/// waits for it to serve. The unit's start limit counts boots that fail, so this first resets the
-/// starts a trial counted.
+/// waits for it to serve.
 async fn reload() -> Result<()> {
-    run(
-        Command::new("systemctl").args(["reset-failed", UNIT]),
-        RESTART,
-    )
-    .await?;
     run(
         Command::new("systemctl").args(["reload-or-restart", UNIT]),
         RESTART,
@@ -205,5 +229,24 @@ pub(crate) fn remove(state: &Path) -> Result<()> {
     match fs_err::remove_file(state.join(TRIAL)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A trial awaits confirmation only while the host runs its system and it records the
+    // switch as incomplete; a recorded failure of the running system is a failed switch.
+    #[test]
+    fn trial_with_a_failure_of_its_own_is_a_failed_switch() {
+        let system = |name: &str| {
+            let path = format!("/nix/store/{}-{name}", "a".repeat(32));
+            System::from(path.parse::<StorePath>().expect("a store path"))
+        };
+        let (new, old) = (system("new"), system("old"));
+        assert!(awaits_confirmation(&failed(&new, INCOMPLETE), &new));
+        assert!(!awaits_confirmation(&failed(&new, INCOMPLETE), &old));
+        assert!(!awaits_confirmation(&failed(&new, "exit 1"), &new));
     }
 }

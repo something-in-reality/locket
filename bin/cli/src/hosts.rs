@@ -149,10 +149,7 @@ mod tests {
     }
 
     fn status(toplevel: &str, result: Result<(), &str>) -> Status {
-        Status {
-            system: system(toplevel),
-            result: result.map_err(str::to_owned),
-        }
+        Status::new(system(toplevel), result.map_err(str::to_owned))
     }
 
     // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,

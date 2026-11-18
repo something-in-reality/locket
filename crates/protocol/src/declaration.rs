@@ -1,0 +1,105 @@
+//! [`Declaration`], the record of a published declaration, with each host's [`Build`]: a `Format`
+//! on the `declaration` topic, and `Display` as one line.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use identity::{EndpointId, Format, Host, Id, Name};
+use log::Payload;
+use nix::{Derivation, System};
+use object::Closure;
+use serde::{Deserialize, Serialize};
+
+use crate::topology::Topology;
+
+/// The record of a published declaration, which a `belmont` process the cluster's key signed
+/// appends: the cluster's topology, and the build of each host's system. The newest
+/// `Declaration` is the cluster's declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Declaration {
+    /// The hosts and their roles.
+    pub topology: Topology,
+    /// The build of each host's system, by the host's name.
+    pub builds: BTreeMap<Name, Build>,
+}
+
+/// One host's system as `belmont apply` evaluated it: the derivation, whose output is the system,
+/// the derivation's closure in the object store, and the builder that builds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Build {
+    /// The system's derivation: its `.drv` file and the toplevel it builds.
+    pub derivation: Derivation<System>,
+    /// The closure of the derivation's `.drv` file: every derivation and source the system is
+    /// built from.
+    pub closure: Closure,
+    /// The builder that builds the system, or none when the cluster declares no builder.
+    pub builder: Option<Name>,
+}
+
+impl Build {
+    /// Returns the system the derivation builds.
+    #[must_use]
+    pub fn system(&self) -> System {
+        System::from(self.derivation.out_path().clone())
+    }
+}
+
+impl Format for Declaration {
+    const NAME: &'static str = "a declaration";
+    const VERSION: u32 = 2;
+}
+
+impl Declaration {
+    /// Returns the build this declaration names for `host`, and the id of its builder, when the
+    /// topology names both.
+    #[must_use]
+    pub fn build(&self, host: Id<Host>) -> Option<(&Build, Option<Id<Host>>)> {
+        let hosts = self.topology.hosts();
+        let name = self.topology.name(&EndpointId::from(host))?;
+        let build = self.builds.get(name)?;
+        let builder = build
+            .builder
+            .as_ref()
+            .and_then(|name| hosts.get(name))
+            .copied();
+        Some((build, builder))
+    }
+
+    /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
+    /// order of the hosts' names. A build naming a host or a builder the topology lacks is
+    /// assigned to none.
+    pub(crate) fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
+        let hosts = self.topology.hosts();
+        self.builds
+            .iter()
+            .filter(move |(_, build)| {
+                build
+                    .builder
+                    .as_ref()
+                    .and_then(|name| hosts.get(name))
+                    .is_some_and(|id| *id == builder)
+            })
+            .filter_map(|(name, build)| Some((*hosts.get(name)?, build)))
+    }
+}
+
+impl Payload for Declaration {
+    const TOPIC: &'static str = "declaration";
+}
+
+impl fmt::Display for Declaration {
+    /// Writes `hosts <name>: <system> by <builder>, ...`, each build in the order of the hosts'
+    /// names, `by none` for a build without a builder.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "hosts")?;
+        for (index, (name, build)) in self.builds.iter().enumerate() {
+            let separator = if index == 0 { " " } else { ", " };
+            write!(f, "{separator}{name}: {} by ", build.derivation.out_path())?;
+            match &build.builder {
+                Some(builder) => write!(f, "{builder}")?,
+                None => write!(f, "none")?,
+            }
+        }
+        Ok(())
+    }
+}

@@ -8,8 +8,10 @@ use identity::{EndpointId, Host, Id, Name};
 use log::Payload as _;
 use serde::{Deserialize, Serialize};
 
+use crate::deploy::Deploy;
+use crate::diagnostic::Diagnostic;
 use crate::error::{Error, Result};
-use crate::record::{Deploy, Diagnostic, Status};
+use crate::status::Status;
 
 /// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
 /// lowercase.

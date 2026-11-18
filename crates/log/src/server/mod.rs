@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::future::{self, Either};
 use identity::EndpointId;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
@@ -22,6 +23,9 @@ use store::{MAX_TOPIC, READ, Store};
 
 /// How many requests wait for the service from a client in process.
 const QUEUE: usize = 64;
+
+/// How many appends of one stream wait in the store's queue for their answers.
+const PIPELINE: usize = 256;
 
 /// Whether an author writes a topic: the function the log asks for each append.
 type Writes = dyn Fn(&EndpointId, &str) -> bool + Send + Sync;
@@ -120,11 +124,12 @@ impl Server {
         }
     }
 
-    /// Answers each payload `author` sends on the stream: stores it when `author` writes the
-    /// topic as it arrives and, for a conditional append, the topic holds no record at or after
-    /// its end; refuses it otherwise. The topic's keyspace opens at the first authorized payload.
-    /// A store failure ends the stream unanswered, and the writer sends the payload again on
-    /// another.
+    /// Answers each payload `author` sends on the stream, in the order sent: stores it when
+    /// `author` writes the topic as it arrives and, for a conditional append, the topic holds no
+    /// record at or after its end; refuses it otherwise. The topic's keyspace opens at the first
+    /// authorized payload. Payloads are queued for the store as they arrive, so those a writer
+    /// sends together are committed together. A store failure ends the stream unanswered, and the
+    /// writer sends the payload again on another.
     async fn append(&self, author: EndpointId, append: WithChannels<Append, Protocol>) {
         let WithChannels {
             inner: Append { topic },
@@ -132,40 +137,58 @@ impl Server {
             mut rx,
             ..
         } = append;
-        let mut keyspace = None;
-        while let Ok(Some(Payload { bytes, end })) = rx.recv().await {
-            let refusal = refusal(&topic).or_else(|| {
-                let writes = (self.writes)(&author, &topic);
-                (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
-            });
-            let answer = match refusal {
-                Some(reason) => Answer::Refused(reason),
-                None => {
-                    let opened = match keyspace.take() {
-                        Some(opened) => Ok(opened),
-                        None => self.store.keyspace(&topic),
-                    };
-                    let stored = match opened {
-                        Ok(opened) => {
-                            let stored = self.store.append(&opened, author, bytes, end).await;
-                            keyspace = Some(opened);
-                            stored
+        let (queued, mut queue) = mpsc::channel(PIPELINE);
+        let queueing = async {
+            let mut keyspace = None;
+            while let Ok(Some(Payload { bytes, end })) = rx.recv().await {
+                let refusal = refusal(&topic).or_else(|| {
+                    let writes = (self.writes)(&author, &topic);
+                    (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
+                });
+                let answer = match refusal {
+                    Some(reason) => Either::Left(future::ready(Ok(Answer::Refused(reason)))),
+                    None => {
+                        let opened = match keyspace.take() {
+                            Some(opened) => Ok(opened),
+                            None => self.store.keyspace(&topic),
+                        };
+                        let submitted = match opened {
+                            Ok(opened) => {
+                                let submitted =
+                                    self.store.submit(&opened, author, bytes, end).await;
+                                keyspace = Some(opened);
+                                submitted
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match submitted {
+                            Ok(answer) => Either::Right(answer),
+                            Err(error) => Either::Left(future::ready(Err(error))),
                         }
-                        Err(error) => Err(error),
-                    };
-                    match stored {
-                        Ok(answer) => answer,
-                        Err(error) => {
-                            warn!(%author, topic, %error, "storing an append");
+                    }
+                };
+                if queued.send(answer).await.is_err() {
+                    return;
+                }
+            }
+        };
+        let answering = async {
+            let tx = tx;
+            while let Some(answer) = queue.recv().await {
+                match answer.await {
+                    Ok(answer) => {
+                        if tx.send(answer).await.is_err() {
                             return;
                         }
                     }
+                    Err(error) => {
+                        warn!(%author, topic, %error, "storing an append");
+                        return;
+                    }
                 }
-            };
-            if tx.send(answer).await.is_err() {
-                return;
             }
-        }
+        };
+        tokio::join!(queueing, answering);
     }
 
     /// Sends the topic's records from the offset asked for: every record below the log's end as
@@ -254,6 +277,49 @@ mod tests {
 
     use super::*;
 
+    /// A payload of the test's topic.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct Note(u32);
+
+    impl identity::Format for Note {
+        const NAME: &'static str = "a note";
+    }
+
+    impl crate::Payload for Note {
+        const TOPIC: &'static str = "note";
+    }
+
+    // The payloads a writer appends together are stored in their order, and committed in groups:
+    // the log's end moves fewer times than once for each four payloads.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn payloads_appended_together_commit_in_groups() {
+        const COUNT: u32 = 512;
+        let dir = tempfile::tempdir().expect("a directory");
+        let author = identity::SecretKey::from_bytes(&[2; 32]).public();
+        let server = Server::open(dir.path(), |_, _| true).expect("the store");
+        let mut end = server.store.end();
+        let commits = tokio::spawn(async move {
+            let mut commits = 0;
+            while end.changed().await.is_ok() {
+                commits += 1;
+                if u64::from(*end.borrow_and_update()) >= u64::from(COUNT) {
+                    break;
+                }
+            }
+            commits
+        });
+        let notes: Vec<Note> = (0..COUNT).map(Note).collect();
+        let mut writer = server.client(author).writer::<Note>();
+        let appended = writer.append_all(&notes).await;
+        let offsets: Vec<u64> = appended
+            .into_iter()
+            .map(|offset| u64::from(offset.expect("an offset")))
+            .collect();
+        assert_eq!(offsets, (0..u64::from(COUNT)).collect::<Vec<_>>());
+        let commits = commits.await.expect("the count");
+        assert!(commits <= COUNT / 4, "{commits} commits of {COUNT} appends");
+    }
+
     // A subscription's catch-up marker follows the records stored as it opens, across reads of
     // the history, and precedes a record appended once it opened.
     #[tokio::test]
@@ -266,7 +332,8 @@ mod tests {
         let append = || async {
             match server
                 .store
-                .append(&keyspace, author, Vec::new(), None)
+                .submit(&keyspace, author, Vec::new(), None)
+                .await?
                 .await?
             {
                 Answer::Appended(offset) => Ok::<_, crate::Error>(offset),

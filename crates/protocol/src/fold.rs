@@ -9,14 +9,19 @@ use identity::{EndpointId, Host, Id};
 use log::{Offset, Record};
 use nix::System;
 use object::Closure;
+use semver::Version;
 
-use crate::record::{Build, Declaration, Deploy, Status};
+use crate::declaration::{Build, Declaration};
+use crate::deploy::Deploy;
+use crate::status::Status;
 use crate::topology::Role;
 
 /// The `deploy` topic folded per host: the `Deploy`s naming the newest declaration any `Deploy`
 /// for the host names, the newest of each author.
 ///
-/// A `Deploy` naming an older declaration than the one held for its host changes nothing.
+/// A `Deploy` naming an older declaration than the one held for its host changes nothing, and
+/// neither does one naming an offset at or after its own, which no `Declaration` it could have
+/// been built from holds.
 #[derive(Debug, Clone, Default)]
 pub struct Deploys(BTreeMap<EndpointId, HostDeploys>);
 
@@ -32,6 +37,9 @@ impl Deploys {
     pub fn insert(&mut self, record: Record<Deploy>) {
         let host = EndpointId::from(record.payload.host);
         let declaration = record.payload.declaration;
+        if declaration >= record.offset {
+            return;
+        }
         let deploys = self.0.entry(host).or_insert_with(|| HostDeploys {
             declaration,
             authors: BTreeMap::new(),
@@ -182,6 +190,21 @@ impl Statuses {
             .map(|statuses| &statuses.newest)
     }
 
+    /// Returns whether each of `hosts` runs a belmont of at least `belmont`, as its newest
+    /// `Status` reports. A host that has reported none counts as older: what it reads is
+    /// unknown.
+    #[must_use]
+    pub fn run_at_least(
+        &self,
+        hosts: impl IntoIterator<Item = Id<Host>>,
+        belmont: &Version,
+    ) -> bool {
+        hosts.into_iter().all(|host| {
+            self.get(host)
+                .is_some_and(|newest| newest.payload.belmont >= *belmont)
+        })
+    }
+
     /// Returns `host`'s newest successful `Status`: the system it runs.
     #[must_use]
     pub fn running(&self, host: Id<Host>) -> Option<&Record<Status>> {
@@ -212,5 +235,53 @@ impl Statuses {
                 .is_none_or(|held| held.payload.system != status.system),
             Err(_) => self.failure(host, &status.system, since).is_none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use identity::SecretKey;
+    use nix::StorePath;
+
+    use super::*;
+
+    fn host(seed: u8) -> Id<Host> {
+        let key = SecretKey::from_bytes(&[seed; 32]).public();
+        key.to_string().parse().expect("an id")
+    }
+
+    fn status(offset: u64, host: Id<Host>, belmont: Version) -> Record<Status> {
+        let path = format!("/nix/store/{}-nixos-system", "a".repeat(32));
+        Record {
+            offset: Offset::from(offset),
+            time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+            author: host.into(),
+            payload: Status {
+                system: System::from(path.parse::<StorePath>().expect("a store path")),
+                result: Ok(()),
+                belmont,
+            },
+        }
+    }
+
+    // Every host runs at least a belmont once the newest `Status` of each reports it or a newer
+    // one; a host that reports an older one, or none, holds the cluster at the version before.
+    #[test]
+    fn hosts_run_at_least_the_belmont_their_newest_status_reports() {
+        let (older, newer) = (Version::new(0, 51, 0), Version::new(0, 52, 0));
+        let (a, b) = (host(1), host(2));
+        let mut statuses = Statuses::default();
+        assert!(!statuses.run_at_least([a], &older), "no status");
+        statuses.insert(status(1, a, older.clone()));
+        statuses.insert(status(2, b, newer.clone()));
+        assert!(statuses.run_at_least([a, b], &older));
+        assert!(
+            !statuses.run_at_least([a, b], &newer),
+            "a reports the older"
+        );
+        assert!(statuses.run_at_least([b], &newer));
+        statuses.insert(status(3, a, newer.clone()));
+        assert!(statuses.run_at_least([a, b], &newer));
+        assert!(statuses.run_at_least([], &newer));
     }
 }

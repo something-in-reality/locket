@@ -196,6 +196,65 @@ async fn nar_other_than_described_is_refused() {
     assert_eq!(absent, None);
 }
 
+/// A source that fails to read: a connection lost.
+struct Lost;
+
+impl tokio::io::AsyncRead for Lost {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+    }
+}
+
+// A NAR whose source fails part way leaves its path out of the store and the connection ready:
+// the same path then adds from its whole NAR.
+#[tokio::test]
+async fn nar_whose_source_fails_leaves_the_connection_ready() {
+    let mut from = Store::new().await;
+    let mut to = Store::new().await;
+    let tree = Tree::add(&mut from.daemon, &tree())
+        .await
+        .expect("the tree");
+    let path_info = from
+        .daemon
+        .query_path_info(tree.store_path())
+        .await
+        .expect("the query")
+        .expect("a valid path");
+    let mut nar = Vec::new();
+    from.daemon
+        .nar_from_path(&path_info, &mut nar)
+        .await
+        .expect("the NAR");
+
+    let cut = tokio::io::AsyncReadExt::chain(&nar[..nar.len() / 2], Lost);
+    let failed = to
+        .daemon
+        .add_to_store_nar(&path_info, cut)
+        .await
+        .expect_err("a NAR cut short");
+    assert!(matches!(failed, nix::Error::Source(_)), "{failed}");
+    let absent = to
+        .daemon
+        .query_path_info(&path_info.store_path)
+        .await
+        .expect("the query after a failed source");
+    assert_eq!(absent, None);
+    to.daemon
+        .add_to_store_nar(&path_info, nar.as_slice())
+        .await
+        .expect("the whole NAR");
+    let added = to
+        .daemon
+        .query_path_info(&path_info.store_path)
+        .await
+        .expect("the query");
+    assert_eq!(added, Some(path_info));
+}
+
 /// Evaluates a derivation for this machine, named `name`, whose builder runs `script`.
 async fn evaluate(name: &str, script: &str) -> Derivation<System> {
     let os = match std::env::consts::OS {

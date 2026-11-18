@@ -38,7 +38,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 # The daemon of a test store, served over a child's standard streams.
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 
 [[bin]]
 name = "belmont"

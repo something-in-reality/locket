@@ -91,7 +91,8 @@ impl Converge {
     }
 
     /// Reconciles on each change of the folds, and observes the host again on each of `hangups`,
-    /// which a reload of the unit sends after a switch activates a system.
+    /// which a reload of the unit sends after a switch activates a system. A hangup ends the
+    /// reconcile under way, so a trial is confirmed while an installation is still running.
     ///
     /// # Errors
     ///
@@ -105,20 +106,27 @@ impl Converge {
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let reconciled = self.reconcile(&declarations, &deploys, &mut statuses).await;
-            let mut hungup = false;
-            let changed = async {
-                tokio::select! {
-                    changed = declarations.changed() => changed.context("a fold ended"),
-                    changed = deploys.changed() => changed.context("a fold ended"),
-                    changed = statuses.changed() => changed.context("a fold ended"),
-                    _ = hangups.recv() => {
-                        hungup = true;
-                        Ok(())
-                    }
+            let reconciled = tokio::select! {
+                reconciled = self.reconcile(&declarations, &deploys, &mut statuses) => {
+                    Some(reconciled)
                 }
+                _ = hangups.recv() => None,
             };
-            backoff.next("converge", reconciled, changed).await?;
+            let mut hungup = reconciled.is_none();
+            if let Some(reconciled) = reconciled {
+                let changed = async {
+                    tokio::select! {
+                        changed = declarations.changed() => changed.context("a fold ended"),
+                        changed = deploys.changed() => changed.context("a fold ended"),
+                        changed = statuses.changed() => changed.context("a fold ended"),
+                        _ = hangups.recv() => {
+                            hungup = true;
+                            Ok(())
+                        }
+                    }
+                };
+                backoff.next("converge", reconciled, changed).await?;
+            }
             if hungup {
                 let (running, failures, trial) = observe(&self.state)?;
                 info!(%running, "observed the host again");
@@ -130,7 +138,8 @@ impl Converge {
     }
 
     /// Once the newest `Declaration` names this host, reports, then installs the system
-    /// `Deploys::switch` names, if any, and starts the switch to it.
+    /// `Deploys::switch` names, if any, and starts the switch to it. The installation ends once
+    /// the newest `Declaration` names another system for this host.
     async fn reconcile(
         &mut self,
         declarations: &Declarations,
@@ -154,9 +163,23 @@ impl Converge {
         };
         let providers = install::providers(Some(&declaration), None);
         let mut daemon = Daemon::connect().await?;
-        self.installer
-            .install(system.store_path(), closure, providers, &mut daemon)
-            .await?;
+        let install = self
+            .installer
+            .install(system.store_path(), closure, providers, &mut daemon);
+        let mut newest = declarations.clone();
+        let undeclared = newest.wait_for(|newest| {
+            let build = newest
+                .as_ref()
+                .and_then(|newest| newest.payload.build(self.host));
+            build.is_none_or(|(build, _)| build.system() != system)
+        });
+        tokio::select! {
+            installed = install => installed?,
+            _ = undeclared => {
+                info!(%system, "the newest declaration names another system; leaving the installation");
+                return Ok(());
+            }
+        }
         start(&system).await
     }
 
@@ -178,14 +201,14 @@ impl Converge {
         let failed = self
             .trial
             .iter()
-            .filter(|trial| trial.system != self.running);
+            .filter(|trial| !switch::awaits_confirmation(trial, &self.running));
         let failures: Vec<Status> = self.failures.iter().chain(failed).cloned().collect();
         for status in &failures {
             self.append(declaration, deploys, statuses, status).await?;
         }
         self.failures.clear();
         if let Some(trial) = self.trial.take() {
-            let confirms = trial.system == self.running;
+            let confirms = switch::awaits_confirmation(&trial, &self.running);
             if confirms {
                 self.log.fold(|(): &mut (), _: Record<Status>| {}).await?;
             }
@@ -200,10 +223,7 @@ impl Converge {
         if system(CURRENT_SYSTEM)? != self.running {
             return Ok(());
         }
-        let runs = Status {
-            system: self.running.clone(),
-            result: Ok(()),
-        };
+        let runs = Status::new(self.running.clone(), Ok(()));
         self.append(declaration, deploys, statuses, &runs).await
     }
 
@@ -246,8 +266,9 @@ impl Converge {
 /// Returns what the host's boot and its last switch left: the system it runs, the failures of
 /// its boot, and the trial the state directory records.
 ///
-/// A trial of another system than the one the host runs is that switch's failure, and a trial of
-/// the system it runs awaits its confirmation. A boot of the system the host runs, when the
+/// A trial of the system the host runs that records no failure of its own awaits its
+/// confirmation, and any other trial is that switch's failure: of another system, or of the
+/// running one when the switch failed and the way back failed too. A boot of the system the host runs, when the
 /// system profile names another, is the boot loader falling back from the profile's system.
 ///
 /// # Errors
@@ -259,12 +280,12 @@ fn observe(state: &Path) -> Result<(System, Vec<Status>, Option<Status>)> {
     let mut failures = Vec::new();
     let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
     if booted == running && profile != booted {
-        failures.push(Status {
-            system: profile,
-            result: Err(format!(
+        failures.push(Status::new(
+            profile,
+            Err(format!(
                 "the boot loader fell back from it to {booted}: its boots did not complete"
             )),
-        });
+        ));
     }
     Ok((running, failures, trial))
 }

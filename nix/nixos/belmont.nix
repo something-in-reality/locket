@@ -9,10 +9,12 @@
 # which systemd hands it as the credential `belmont`. It keeps its state in the unit's state
 # directory, /var/lib/belmont, and opens the host's secrets below /run/belmont-secrets.d, outside
 # the unit's lifetime. The unit is of `Type=notify`: the process notifies systemd once it serves.
-# boot-complete.target requires the unit, so a boot whose process fails to serve is not blessed. A
-# process that fails five times in five minutes reboots the host, and after an entry's three
-# boots systemd-boot boots the generation before. exec.nix holds the sessions of the users the
-# configuration declares.
+# boot-complete.target requires belmont-boot-check.service, the boot's check that the process
+# serves, as systemd-boot-check-no-failures.service is a check of its own: on a boot systemd
+# counts, a process that fails to serve fails the check, which reboots the host and leaves the
+# boot unblessed, and after an entry's three boots systemd-boot boots the generation before. The
+# check runs once a boot, so after it a process that fails is restarted, without a limit and
+# without a reboot. exec.nix holds the sessions of the users the configuration declares.
 {
   config,
   lib,
@@ -48,8 +50,6 @@ in
     systemd.services.belmont = {
       description = "belmont";
       wantedBy = [ "multi-user.target" ];
-      requiredBy = [ "boot-complete.target" ];
-      before = [ "boot-complete.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       # nix-env for the switch's system profile, and systemd for its transient unit. The process
@@ -58,13 +58,8 @@ in
         config.nix.package
         config.systemd.package
       ];
-      # A task that fails ends the process, which systemd restarts; the fifth start within five
-      # minutes reboots the host instead.
-      unitConfig = {
-        StartLimitIntervalSec = "5min";
-        StartLimitBurst = 5;
-        StartLimitAction = "reboot";
-      };
+      # A task that fails ends the process, which systemd restarts, however often.
+      unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         # The blob store keeps a file open per blob it writes, and the log's store and the daemon's
         # connections add their own. systemd leaves the soft limit at 1024 for programs that use
@@ -79,6 +74,24 @@ in
         LoadCredential = "belmont:/boot/belmont";
         Restart = "on-failure";
         RestartSec = "5s";
+      };
+    };
+
+    # The check a counted boot passes before it is blessed: ordered after the process's start, it
+    # succeeds while the process serves, and its failure reboots the host. It stays active for the
+    # boot and a switch leaves it alone, so it judges the boot and nothing after it.
+    systemd.services.belmont-boot-check = {
+      description = "belmont serves on this boot";
+      requiredBy = [ "boot-complete.target" ];
+      before = [ "boot-complete.target" ];
+      wants = [ "belmont.service" ];
+      after = [ "belmont.service" ];
+      restartIfChanged = false;
+      unitConfig.FailureAction = "reboot";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/systemctl is-active --quiet belmont.service";
       };
     };
   };

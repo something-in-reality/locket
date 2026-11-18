@@ -1,12 +1,14 @@
 //! [`Journal`]: the host forwards the journal entries of belmont's units to the `diagnostic` topic.
 //!
 //! It follows the journal with `journalctl --output=json --follow` after the cursor it saved, as
-//! Vector's journald source does, appends a `Diagnostic` for each entry, and saves the entry's
-//! cursor once the append returns, so a restarted process resumes after the last entry the log
-//! holds. An append the log refuses, as it refuses every host the newest `Declaration` does not
-//! name, waits for the next `Declaration` and is sent again, so the journal waits in its place.
-//! Forwarding logs nothing per entry, and neither does the log's service per append, so the topic
-//! holds what belmont logs and nothing it causes itself.
+//! Vector's journald source does, appends a `Diagnostic` for each entry, the entries the journal
+//! has yielded together in one burst, and saves the cursor of the last entry stored once the log
+//! answers, so a restarted process resumes after the last entry the log holds. An append the log
+//! refuses, as it refuses every host the newest `Declaration` does not name, waits for the next
+//! `Declaration` and is sent again with the entries after it, so the journal waits in its place.
+//! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
+//! else per entry, and neither does the log's service per append, so the topic holds what belmont
+//! logs and nothing it causes itself.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -15,20 +17,31 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result, bail};
+use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use log::{Log, Writer};
 use protocol::{Diagnostic, Priority};
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::io::AsyncRead;
 use tokio::process::Command;
 use tokio::sync::watch;
+use tokio_util::codec::{FramedRead, LinesCodec};
+use tracing::warn;
 
 use super::Declarations;
 
 /// The journal matches of belmont's units: the host process and the transient unit a switch runs
 /// as.
 pub(crate) const UNITS: [&str; 2] = ["--unit=belmont.service", "--unit=belmont-switch.service"];
+
+/// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
+/// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
+/// below the 16 MiB one message of the log's protocol carries.
+const ENTRY: usize = 1 << 20;
+
+/// The most entries one burst appends: the most the log's store commits as one group.
+const BATCH: usize = 256;
 
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, its writer of
 /// `Diagnostic`, and the journal time of the newest entry the log holds.
@@ -59,13 +72,14 @@ impl Journal {
         (journal, receiver)
     }
 
-    /// Follows the journal from the saved cursor, or from its first entry, and appends each entry,
-    /// sending an append the log refuses again on each change of `declarations`.
+    /// Follows the journal from the saved cursor, or from its first entry, and forwards its
+    /// entries ([`Journal::forward`]).
     ///
     /// # Errors
     ///
     /// `journalctl` failing to start or ending, an entry it writes failing to parse, an append
-    /// failing otherwise, the declaration fold ending, and the cursor failing to save.
+    /// failing other than by a refusal, the declaration fold ending, and the cursor failing to
+    /// save.
     pub(crate) async fn run(mut self, mut declarations: Declarations) -> Result<Infallible> {
         let mut command = Command::new("journalctl");
         command
@@ -83,25 +97,59 @@ impl Journal {
         }
         let mut journalctl = command.spawn().context("starting journalctl")?;
         let stdout = journalctl.stdout.take().context("journalctl's output")?;
-        let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = lines.next_line().await? {
-            let entry: Entry = serde_json::from_str(&line)
-                .with_context(|| format!("reading a journal entry from {line}"))?;
-            let (cursor, diagnostic) = entry.diagnostic()?;
-            while let Err(error) = self.writer.append(&diagnostic).await {
-                match error {
-                    log::Error::Refused { .. } => declarations
+        self.forward(stdout, &mut declarations).await?;
+        let status = journalctl.wait().await?;
+        bail!("journalctl ended with {status}")
+    }
+
+    /// Appends the entries `journal` yields, one JSON object a line, until it ends: the entries
+    /// it has yielded together go to the log together, and the cursor of the last one stored is
+    /// saved once the log answers. An append the log refuses waits for the next change of
+    /// `declarations`, and it and the entries after it are sent again. A line longer than
+    /// [`ENTRY`] is skipped, and logged in its place.
+    async fn forward(
+        &mut self,
+        journal: impl AsyncRead + Unpin,
+        declarations: &mut Declarations,
+    ) -> Result<()> {
+        let mut yielded = FramedRead::new(journal, LinesCodec::new()).ready_chunks(BATCH);
+        while let Some(lines) = yielded.next().await {
+            let mut entries = Vec::with_capacity(lines.len());
+            for line in lines {
+                let line = line?;
+                if line.len() > ENTRY {
+                    warn!(
+                        length = line.len(),
+                        bound = ENTRY,
+                        "skipping a journal entry longer than the bound"
+                    );
+                    continue;
+                }
+                let entry: Entry = serde_json::from_str(&line)
+                    .with_context(|| format!("reading a journal entry from {line}"))?;
+                entries.push(entry.diagnostic()?);
+            }
+            let mut pending = entries.as_slice();
+            while !pending.is_empty() {
+                let diagnostics = pending.iter().map(|(_, diagnostic)| diagnostic);
+                let appended = self.writer.append_all(diagnostics).await;
+                let stored = appended.iter().take_while(|stored| stored.is_ok()).count();
+                if let Some((cursor, diagnostic)) = stored.checked_sub(1).map(|at| &pending[at]) {
+                    self.save(cursor)?;
+                    self.forwarded.send_replace(diagnostic.time);
+                }
+                pending = &pending[stored..];
+                match appended.into_iter().nth(stored) {
+                    None | Some(Ok(_)) => {}
+                    Some(Err(log::Error::Refused { .. })) => declarations
                         .changed()
                         .await
                         .context("the declaration fold ended")?,
-                    error => return Err(error.into()),
+                    Some(Err(error)) => return Err(error.into()),
                 }
             }
-            self.save(&cursor)?;
-            self.forwarded.send_replace(diagnostic.time);
         }
-        let status = journalctl.wait().await?;
-        bail!("journalctl ended with {status}")
+        Ok(())
     }
 
     /// Saves `cursor`, replacing the file whole.
@@ -215,6 +263,62 @@ mod tests {
         let (_, diagnostic) = entry.diagnostic().expect("a diagnostic");
         assert_eq!(diagnostic.unit, "belmont-switch.service");
         assert_eq!(diagnostic.message, "failed");
+    }
+
+    /// Returns the line `journalctl --output=json` writes for the entry `index` with `message`.
+    fn line(index: usize, message: &str) -> String {
+        format!(
+            r#"{{"__CURSOR":"s=1;i={index}","__REALTIME_TIMESTAMP":"{}","_SYSTEMD_UNIT":"belmont.service","MESSAGE":"{message}"}}"#,
+            1_794_994_200_000_000 + index
+        ) + "\n"
+    }
+
+    /// Forwards `journal` to a new log that authorizes every append, and returns each
+    /// diagnostic's message and the saved cursor.
+    async fn forwarded(journal: String) -> (Vec<String>, String) {
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let log = server.client(SecretKey::from_bytes(&[7; 32]).public());
+        let cursor = state.path().join("cursor");
+        let (mut forwarder, _) = Journal::new(["unused"], cursor.clone(), &log);
+        let (_declared, mut declarations) = watch::channel(None);
+        forwarder
+            .forward(journal.as_bytes(), &mut declarations)
+            .await
+            .expect("the journal forwarded to its end");
+        let folded = log
+            .fold(Vec::<Record<Diagnostic>>::push)
+            .await
+            .expect("the fold");
+        let messages = folded
+            .borrow()
+            .iter()
+            .map(|record| record.payload.message.clone())
+            .collect();
+        (messages, fs_err::read_to_string(cursor).expect("a cursor"))
+    }
+
+    // More entries than one burst holds, yielded at once, reach the log in the journal's order,
+    // and the saved cursor is the last entry's.
+    #[tokio::test]
+    async fn entries_yielded_together_are_appended_in_order() {
+        let journal: String = (0..1000)
+            .map(|index| line(index, &index.to_string()))
+            .collect();
+        let (messages, cursor) = forwarded(journal).await;
+        let expected: Vec<String> = (0..1000).map(|index| index.to_string()).collect();
+        assert_eq!(messages, expected);
+        assert_eq!(cursor, "s=1;i=999");
+    }
+
+    // An entry longer than the bound is skipped, and the entries around it are forwarded.
+    #[tokio::test]
+    async fn entry_longer_than_the_bound_is_skipped() {
+        let journal = line(0, "before") + &line(1, &"x".repeat(ENTRY)) + &line(2, "after");
+        let (messages, cursor) = forwarded(journal).await;
+        assert_eq!(messages, ["before", "after"]);
+        assert_eq!(cursor, "s=1;i=2");
     }
 
     /// Writes `messages` to the journal under the identifier `identifier`.

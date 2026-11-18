@@ -7,6 +7,8 @@
 # reports a build of server's system, which it is not assigned. A late build over the first
 # declaration deploys a stale system for dev-3, which changes nothing. dev-2,
 # removed, still reports; nothing reads it. The offsets these records skip belong to other topics.
+# Before the second declaration the builder reports a build of dev-3 over a declaration the log
+# has yet to hold, which changes nothing.
 #
 # A belmont process then locks again: a third declaration, the same topology and builds, and the
 # builder deploys dev-3's failed system once more. dev-3 retries the switch, and it fails a second
@@ -129,6 +131,14 @@ builder = "server"
 derivation = { drv_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbz-nixos-system-server-26.11.drv", out_path = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-server-26.11" }
 closure = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 builder = "server"
+
+[[deploy]]
+offset = 5
+time = "2026-11-01T09:10:04Z"
+author = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98"
+host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+declaration = 1000
+closure = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 
 [[deploy]]
 offset = 12

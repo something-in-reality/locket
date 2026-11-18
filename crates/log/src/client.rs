@@ -2,10 +2,10 @@
 //! append conditional on the topic's newest record once [`Writer::after`] names it, and a fold
 //! keeps a value of one topic current.
 //!
-//! The client reconnects on its own: a writer reopens its stream and sends its payload again, a
+//! The client reconnects on its own: a writer reopens its stream and sends its payloads again, a
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
-//! an exponential backoff. A fold skips a record whose payload is a version of its format other
-//! than the one this build reads, logging it at `warn`.
+//! an exponential backoff. A fold reads a record whose payload is its format's version or the one
+//! before, and skips a record of any other version, logging it at `warn`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -86,6 +86,7 @@ impl Log {
             client: self.client.clone(),
             opened: None,
             end: None,
+            previous: false,
             payload: PhantomData,
         }
     }
@@ -97,7 +98,7 @@ impl Log {
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
     /// the log is found empty again, the topic is folded again from `S::default()` and replaces
     /// the value once complete. A task extends the value until every receiver is dropped. A
-    /// record of a version other than the one `T` reads is skipped.
+    /// record of a version other than those `T` reads is skipped.
     ///
     /// # Errors
     ///
@@ -124,13 +125,15 @@ impl Log {
     }
 }
 
-/// A writer of `T`'s topic, the stream it appends on while one is open, and, for a conditional
-/// writer, the offset the topic's records must end before.
+/// A writer of `T`'s topic, the stream it appends on while one is open, for a conditional
+/// writer the offset the topic's records must end before, and whether it writes the version
+/// before `T`'s own.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
     opened: Option<Opened>,
     end: Option<Offset>,
+    previous: bool,
     payload: PhantomData<fn(&T)>,
 }
 
@@ -154,12 +157,18 @@ impl<T: Payload> Writer<T> {
         }
     }
 
-    /// Appends `payload` and returns its offset.
-    ///
-    /// The log authorizes the append as it arrives. An append whose answer is lost is sent again
-    /// on a new stream, so a payload is stored at least once; a conditional append delivered
-    /// again is answered with the offset it was stored at. The open stream leaves the writer while
-    /// an append awaits its answer, so a dropped append leaves the next append to open another.
+    /// Makes the writer append each payload at the version before `T`'s own
+    /// (`Format::encode_previous`), which a reader one belmont older folds, and a reader of this
+    /// belmont folds as well.
+    #[must_use]
+    pub fn previous(self) -> Writer<T> {
+        Writer {
+            previous: true,
+            ..self
+        }
+    }
+
+    /// Appends `payload` and returns its offset, as [`Writer::append_all`] appends one payload.
     ///
     /// # Errors
     ///
@@ -167,54 +176,106 @@ impl<T: Payload> Writer<T> {
     /// writers, or the topic's name is outside the log's bounds. [`Error::Conflict`] when the
     /// writer is conditional and the topic's newest record is another. The writer stays usable.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
-        let bytes = payload.encode();
+        let mut appended = self.append_all([payload]).await;
+        appended.pop().expect("one result for each payload")
+    }
+
+    /// Appends each of `payloads` in order, and returns each one's offset or its refusal, as
+    /// [`Writer::append`] returns it, in that order.
+    ///
+    /// The payloads go to the log together on the writer's stream, and the log commits those
+    /// that arrive together as one group, so a burst costs one round trip. A conditional writer
+    /// sends each payload once the one before is answered, since each stored append is the
+    /// record the next expects.
+    ///
+    /// The log authorizes each append as it arrives. Appends whose answers are lost are sent
+    /// again on a new stream, so a payload is stored at least once; a conditional append
+    /// delivered again is answered with the offset it was stored at. The open stream leaves the
+    /// writer while appends await their answers, so a dropped call leaves the next to open
+    /// another.
+    pub async fn append_all<'a>(
+        &mut self,
+        payloads: impl IntoIterator<Item = &'a T>,
+    ) -> Vec<Result<Offset>>
+    where
+        T: 'a,
+    {
+        let encode = if self.previous {
+            T::encode_previous
+        } else {
+            T::encode
+        };
+        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(encode).collect();
+        let mut appended = Vec::with_capacity(encoded.len());
         let mut backoff = BACKOFF.build();
-        loop {
-            let opened = match self.opened.take() {
-                Some(opened) => Some(opened),
-                None => {
-                    let request = Append {
-                        topic: T::TOPIC.to_owned(),
-                    };
-                    match self.client.bidi_streaming(request, BUFFER, BUFFER).await {
-                        Ok((payloads, answers)) => Some(Opened { payloads, answers }),
-                        Err(error) => {
-                            debug!(topic = T::TOPIC, %error, "opening a stream of appends");
-                            None
-                        }
-                    }
-                }
-            };
-            if let Some(Opened {
+        while appended.len() < encoded.len() {
+            let rest = &encoded[appended.len()..];
+            let window = if self.end.is_some() { 1 } else { BUFFER };
+            let burst = &rest[..rest.len().min(window)];
+            let Some(Opened {
                 payloads,
                 mut answers,
-            }) = opened
-            {
-                let appended = Appended {
-                    bytes: bytes.clone(),
-                    end: self.end,
-                };
-                let answer = match payloads.send(appended).await {
-                    Ok(()) => answers.recv().await.ok().flatten(),
-                    Err(_) => None,
-                };
-                if let Some(answer) = answer {
-                    self.opened = Some(Opened { payloads, answers });
-                    return match answer {
-                        Answer::Appended(offset) => {
-                            self.end = self.end.map(|_| offset.next());
-                            Ok(offset)
-                        }
-                        Answer::Conflict(newest) => Err(Error::Conflict {
-                            expected: self.end.and_then(Offset::previous),
-                            found: newest,
-                        }),
-                        Answer::Refused(reason) => Err(Error::Refused { reason }),
-                    };
+            }) = self.open().await
+            else {
+                wait(&mut backoff).await;
+                continue;
+            };
+            let end = self.end;
+            let send = async {
+                for bytes in burst {
+                    let bytes = bytes.clone();
+                    payloads.send(Appended { bytes, end }).await.ok()?;
                 }
-                debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
+                Some(())
+            };
+            let receive = async {
+                let mut received = Vec::with_capacity(burst.len());
+                while received.len() < burst.len()
+                    && let Ok(Some(answer)) = answers.recv().await
+                {
+                    received.push(answer);
+                }
+                received
+            };
+            let (sent, received) = tokio::join!(send, receive);
+            let answered = sent.is_some() && received.len() == burst.len();
+            for answer in received {
+                appended.push(match answer {
+                    Answer::Appended(offset) => {
+                        self.end = self.end.map(|_| offset.next());
+                        Ok(offset)
+                    }
+                    Answer::Conflict(newest) => Err(Error::Conflict {
+                        expected: self.end.and_then(Offset::previous),
+                        found: newest,
+                    }),
+                    Answer::Refused(reason) => Err(Error::Refused { reason }),
+                });
             }
-            wait(&mut backoff).await;
+            if answered {
+                self.opened = Some(Opened { payloads, answers });
+            } else {
+                debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
+                wait(&mut backoff).await;
+            }
+        }
+        appended
+    }
+
+    /// Returns the writer's open stream, which leaves the writer, or opens one.
+    async fn open(&mut self) -> Option<Opened> {
+        if let Some(opened) = self.opened.take() {
+            return Some(opened);
+        }
+        let request = Append {
+            topic: T::TOPIC.to_owned(),
+        };
+        match self.client.bidi_streaming(request, BUFFER, BUFFER).await {
+            Ok((payloads, answers)) => Some(Opened { payloads, answers }),
+            Err(error) => {
+                debug!(topic = T::TOPIC, %error, "opening a stream of appends");
+                None
+            }
         }
     }
 }
@@ -361,7 +422,7 @@ where
 }
 
 /// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
-/// a version of `T`'s format other than the one this build reads.
+/// a version of `T`'s format other than those this build reads.
 ///
 /// # Errors
 ///

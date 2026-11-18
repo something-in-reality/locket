@@ -136,7 +136,9 @@ impl Store {
         self.appends.closed().await;
     }
 
-    /// Stores `payload` in `keyspace` as `author`'s, and answers its offset once it is synced.
+    /// Queues `payload` to be stored in `keyspace` as `author`'s, and returns the future of its
+    /// answer: its offset once it is synced. Appends queued one after another are stored in that
+    /// order, and those the writer thread finds queued together are committed as one batch.
     ///
     /// With `end`, the append is conditional: when the topic holds a record at or after `end`,
     /// nothing is stored and the answer is [`Answer::Conflict`] with the newest record's offset,
@@ -145,16 +147,16 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`Error::Store`] when its batch fails to commit or the topic's newest record fails to
-    /// read, or as fjall's `Poisoned` once the writer thread has stopped after an earlier
-    /// failure.
-    pub(crate) async fn append(
+    /// When queueing and from the future: [`Error::Store`] when its batch fails to commit or the
+    /// topic's newest record fails to read, or as fjall's `Poisoned` once the writer thread has
+    /// stopped after an earlier failure.
+    pub(crate) async fn submit(
         &self,
         keyspace: &Keyspace,
         author: EndpointId,
         payload: Vec<u8>,
         end: Option<Offset>,
-    ) -> Result<Answer> {
+    ) -> Result<impl Future<Output = Result<Answer>> + use<>> {
         let poisoned = || Error::from(fjall::Error::Poisoned);
         let (stored, answer) = oneshot::channel();
         let append = Append {
@@ -165,7 +167,7 @@ impl Store {
             stored,
         };
         self.appends.send(append).await.map_err(|_| poisoned())?;
-        answer.await.unwrap_or_else(|_| Err(poisoned()))
+        Ok(async move { answer.await.unwrap_or_else(|_| Err(poisoned())) })
     }
 
     /// Returns up to [`READ`] of `topic`'s records from `from`, in order, below `end` when one is

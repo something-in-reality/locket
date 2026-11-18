@@ -5,7 +5,8 @@
 //!   the cluster's [`Topology`] and the [`Build`] of each host's system, which names the host's
 //!   target; a builder appends a [`Deploy`] reporting each build; each host appends a
 //!   [`Status`] of the system it runs and a [`Diagnostic`] for each journal entry of belmont's
-//!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`.
+//!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
+//!   a module of its own that keeps the format's version before beside it once it has one.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
 //!   the cluster, the providers of blobs, and the writers of each host's topic.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
@@ -26,21 +27,37 @@
 //!
 //! let toplevel: StorePath =
 //!     "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-3-26.11".parse()?;
-//! let status = Status {
-//!     system: System::from(toplevel),
-//!     result: Ok(()),
-//! };
+//! let status = Status::new(System::from(toplevel), Ok(()));
 //! assert_eq!(Status::decode(&status.encode())?, status);
+//! assert_eq!(Status::decode(&status.encode_previous())?.system, status.system);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 pub mod admission;
+mod declaration;
+mod deploy;
+mod diagnostic;
 mod error;
 mod fold;
-mod record;
+pub mod status;
 mod topology;
 
+pub use declaration::{Build, Declaration};
+pub use deploy::Deploy;
+pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
-pub use record::{Build, Declaration, Deploy, Diagnostic, Priority, Status};
+pub use semver::Version;
+pub use status::Status;
 pub use topology::{Role, Roles, Topology};
+
+/// Returns the version of this belmont: the workspace's, which every crate of a build shares, and
+/// which a host's process reports in its [`Status`].
+///
+/// # Panics
+///
+/// Never: cargo refuses a package version that is not a semantic version.
+#[must_use]
+pub fn version() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).expect("cargo's package version is a semver")
+}

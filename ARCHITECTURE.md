@@ -61,6 +61,9 @@ once, where it is written.
   connection's endpoint id, and the endpoint is admitted while that connection stays open. A
   process presents its signature to a host before its first connection to it, and again before
   a connection once that admission connection has closed.
+- An admission connection that has presented no signature is bounded, as a QUIC server bounds
+  its handshakes: the host closes it after five seconds, one endpoint holds 4 open, and the host
+  256.
 - Each host holds one `protocol::admission::Admission`: the newest `Declaration`'s topology and the
   processes whose signature it holds. The endpoint's hook, the log's service and exec all ask
   it, so each admits exactly what the others do.
@@ -122,7 +125,7 @@ users        = ["dyl"]
   `belmont apply --update <name>` only the `[cluster]` keys it names. Two evaluations of an
   unchanged directory by one belmont give the same systems.
 - The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
-  from where `[cluster] belmont` names, and `--update` leaves it alone. The `belmont-nixos`
+  from where `[cluster] belmont` names; `--update` leaves it alone and refuses it as a name. The `belmont-nixos`
   every system carries is therefore built from the belmont that parsed, resolved and evaluated
   its declaration, and a cluster moves to a newer belmont when a newer `belmont` applies it. A
   `belmont` built from a tree without a commit pins its source's store path. `belmont build`
@@ -159,9 +162,9 @@ users        = ["dyl"]
   against, and the log refuses it when a newer one exists, so of two `apply` runs at once the
   second is told and neither change is lost.
 - `apply` then stays attached and prints, for each host, its build's result and its switch as
-  the records arrive, and with a failed build the last lines its builder forwarded of it. It
-  ends when every host that changed runs its declared system or has failed, or when nothing has
-  been heard for ten minutes, longer than a host takes to fall back from a system that fails at
+  the records arrive, and with a failed build the last lines its builder forwarded before the
+  build's `Deploy`, of whichever of its units. It ends when every host that changed runs its
+  declared system or has failed, or when nothing has been heard for ten minutes, longer than a host takes to fall back from a system that fails at
   boot, naming the hosts it still waits for. A record or a diagnostic from a host it waits for,
   or from that host's builder, is heard. It exits non-zero when a build or a switch failed. An
   interrupt ends it and leaves the cluster converging, saying so. A `Declaration` stands
@@ -222,9 +225,11 @@ users        = ["dyl"]
   process running. Nothing in a closure names the rest of the cluster: the
   topology reaches a host through the log, so adding a host rebuilds no other.
 - Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on
-  the ESP, and `belmont.service` is required by `boot-complete.target`. A host whose belmont
-  process cannot start after boot reboots itself, and systemd-boot returns to the generation
-  before; a kernel that panics reboots after 10 s. The process of the generation booted in its
+  the ESP, and `boot-complete.target`, which systemd starts on a boot it counts, requires a check
+  that `belmont.service` serves, as systemd's own `systemd-boot-check-no-failures.service` is a
+  check before that target. A boot whose belmont process fails to serve fails the check, whose
+  `FailureAction=` reboots the host, and systemd-boot returns to the generation before; a
+  kernel that panics reboots after 10 s, and an initrd that fails panics it. The process of the generation booted in its
   place appends a failed `Status` for the system the profile names. A host that cannot reach the
   log stays up and retries. `nix.gc` collects old generations, so the ESP and `/nix` stay
   bounded.
@@ -264,9 +269,16 @@ users        = ["dyl"]
   the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
   derivations the newest declaration assigns it, and the closures of those `Deploy`s it
   appended. iroh-blobs' collector takes every blob no tag names.
-- A host installs a closure only when its nix store lacks the closure's root. A host whose blob
-  store holds the closure installs from it; any other host streams each NAR from a provider into
-  the daemon, each path a temporary root first. No host dials its own endpoint.
+- The process shuts its blob store down with its router, on SIGTERM and when a task fails. A
+  store that was not shut down says so as it opens, which reaches the `diagnostic` topic, and
+  reports no more of a closure than its files hold, so the host fetches the rest again.
+- A host installs a closure only when its nix store lacks the closure's root. A host with a blob
+  store fetches the closure into it and installs from it, and streams from a provider what its
+  own store fails to give; any other host streams each NAR from a provider into
+  the daemon, each path a temporary root first. A NAR whose provider fails part way ends its
+  stream, the daemon refuses it, and the installation continues on the same connection with the
+  next provider at the paths the store lacks, as `nix copy` resumes. No host dials its own
+  endpoint.
 
 ## The log
 
@@ -287,6 +299,10 @@ impl Log {
 impl<T: Payload> Writer<T> {
     pub fn after(self, newest: Option<Offset>) -> Writer<T>;
     pub async fn append(&mut self, payload: &T) -> Result<Offset>;
+    pub async fn append_all<'a>(
+        &mut self,
+        payloads: impl IntoIterator<Item = &'a T>,
+    ) -> Vec<Result<Offset>>;
 }
 
 pub struct Record<T> {
@@ -297,7 +313,9 @@ pub struct Record<T> {
 }
 ```
 
-- There is one way to write a topic and one way to read one. `writer` appends. `fold` folds a
+- There is one way to write a topic and one way to read one. `writer` appends: `append` is
+  `append_all` of one payload, and the payloads of one `append_all` reach the log together and
+  are committed as a group. `fold` folds a
   topic's records into a state from the topic's first record, resolves when it has folded the
   topic's history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
@@ -319,7 +337,7 @@ pub struct Record<T> {
 |---|---|---|---|
 | `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
-| `Status` | `status` | every host | `system`, `result` |
+| `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
 
 - A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
@@ -338,17 +356,27 @@ pub struct Record<T> {
   system each host should run, the closures a store tags, and what a builder has yet to build.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
-- A record's `Format` reads its own version alone, and a fold logs and skips a record of any
-  other version. A change to a record's format therefore strands a running cluster, whose hosts
-  skip the records the newer belmont appends, until its hosts are re-imaged.
+- A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
+  each record and persisted format at its own version and the one before: a format whose
+  encoding changes keeps the type of the version before beside its own, in the format's module,
+  with the conversions between the two and a golden test for each. Each host's `Status` reports
+  the belmont it runs, as a kubelet reports its version. While the newest `Status` of any host
+  the declaration names reports an older belmont, or none, `belmont apply` appends the
+  `Declaration` at the version before, which every host reads; once every host reports this
+  belmont it appends its own version. A change of format therefore reaches the log one `apply`
+  after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
+  any other version, so a host that missed two versions reads no newer `Declaration`, and is
+  re-imaged.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
   included, and a build's output reaches the journal under the builder's unit. Each host follows
   the journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json
   --follow` after its saved cursor, as Vector's journald source does, appends one `Diagnostic`
-  per entry, and saves the entry's cursor when the append returns, so a restarted process
-  resumes after the last entry the log holds. `belmont read diagnostic --follow` is the
+  per entry, the entries the journal has yielded together in one burst that the log commits as a
+  group, and saves the cursor of the last entry stored when the log answers, so a restarted
+  process resumes after the last entry the log holds. An entry longer than 1 MiB, under the 16 MiB
+  one message of the log's protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is the
   cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so
   the topic never feeds itself.
@@ -365,14 +393,17 @@ pub struct Record<T> {
   newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
   for that host and declaration exists, and the log holds no failed `Status` for the target
   newer than that `Deploy`, it installs the closure and starts the switch as a transient
-  systemd unit.
+  systemd unit. An installation ends once the newest `Declaration` names another system for the
+  host, and a switch's reload ends the reconcile under way.
 - A switch tries, then commits. The unit activates the target without recording it, as
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
   confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
   new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed or failed, it activates the system that was running,
-  by its store path. The profile and the boot menu therefore hold only systems that were
-  confirmed, and a reboot during a trial boots the system from before it.
+  profile and the boot entry. Unconfirmed, failed, or failing to commit, it activates the system
+  that was running, by its store path, and the host appends the failed `Status`, which names the
+  failure of that activation too when the way back fails. The profile and the boot menu
+  therefore hold only systems that were confirmed and committed, and a reboot during a trial
+  boots the system from before it.
 - Before a trial the host records its target where a reboot keeps it. A process that starts
   with that record and another system running appends the failed `Status`, so a target that
   takes the machine down is tried once.
@@ -383,12 +414,15 @@ pub struct Record<T> {
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds
   the system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the
-  error once the host has forwarded the build's output, so on the log a failed build's output
-  precedes its `Deploy`. A reconcile that fails for another reason retries on a doubling backoff
-  and records nothing.
+  error once the host has forwarded the build's output, or after 30 s without it, so on the log
+  a failed build's output precedes its `Deploy` unless the forwarder is that far behind. A derivation's closure that fails to install from the providers that
+  were reached, and a built system the blob store fails to take, append a failed `Deploy` too.
+  A reconcile that fails for another reason, as when no provider is reached, retries on a
+  doubling backoff and records nothing. An installation or a build ends once the newest
+  `Declaration` names its derivation for no host.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
-  restarts it; the fifth start within five minutes reboots the host. A switch resets that count
-  for the starts its trial caused. The unit's open-file limit is systemd's hard limit, which a
+  restarts it, without a limit and without a reboot: the check runs once a boot, so the reboot
+  is for a boot that fails. The unit's open-file limit is systemd's hard limit, which a
   blob store installing a closure of thousands of paths needs.
 
 ## Exec
@@ -404,6 +438,8 @@ pub struct Record<T> {
   a `belmont` process the cluster's key signed, and no other endpoint.
 - A session runs as a unix user the host declares, or root: the client's own user name unless it
   names another, as `user@host`.
+- exec logs each request as its user and whether it is a command or a session. A command's
+  arguments reach no journal and no record.
 - shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
   scrollback and keys, and a session survives a restart of the host process. When a session's
   connection ends and the session has not, as when its host's process restarts, a laptop
@@ -451,7 +487,6 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Secrets on a darwin host.
 - A darwin host on the log: a process that appends the system it runs.
 - Moving the log to another host; replication of the log; self-hosted relays.
-- A cluster that moves across a change of a record's format without being re-imaged.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.
 
 ## Code map
@@ -492,8 +527,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   of one name are told apart by their paths: `lock::Declaration` is an opened directory, and
   `protocol::Declaration` the record naming a published one.
 - **Formats.** TOML for configuration. Postcard on the wire and at rest. JSON only where nix
-  speaks it. Every persisted value is a `Format`, which states its version and refuses every
-  other by number.
+  speaks it. Every persisted value is a `Format`, which states its version, reads it and the
+  one before, and refuses every other by number.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
