@@ -64,8 +64,14 @@ impl Id<Cluster> {
     /// [`Error::Signature`] when another key made the signature, or it signs another endpoint's
     /// id.
     pub fn verify(&self, endpoint: &EndpointId, signature: &Signature) -> Result<()> {
+        self.verify_message(&admission(endpoint), signature)
+    }
+
+    /// Verifies `signature`, the cluster seed's endpoint key's signature over `message`, against
+    /// this id.
+    pub(crate) fn verify_message(&self, message: &[u8], signature: &Signature) -> Result<()> {
         self.endpoint_id
-            .verify(&admission(endpoint), signature)
+            .verify(message, signature)
             .map_err(|_| Error::Signature)
     }
 }

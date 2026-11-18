@@ -1,11 +1,12 @@
 //! [`Credential`]: a host's identity at boot, minted from the root seed, written into the host's
 //! image, and read back from systemd's credentials directory at every boot. Its bytes are a
-//! [`Format`]: the host seed, then the names and ids it carries and the cluster's relay.
+//! [`Format`]: the host seed, the names and ids it carries and the cluster's relay, then the
+//! cluster key's signature over the host's id and those contents.
 
 use std::borrow::Cow;
 use std::path::Path;
 
-use iroh_base::RelayUrl;
+use iroh_base::{EndpointId, RelayUrl, Signature};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -16,14 +17,25 @@ use crate::level::{Cluster, Host, Root};
 use crate::name::Name;
 use crate::seed::Seed;
 
+/// The context of a credential's signature: the bytes the cluster key's signed message begins
+/// with, so the signature certifies a credential and nothing else.
+const CERTIFICATE: &[u8] = b"belmont 2026-11-19 credential";
+
 /// A host's identity at boot: its seed, its names, the cluster's id, the id of the host that holds
 /// the log, which the host reads every other fact of the cluster from, and the relay the cluster
 /// declares, through which the host first reaches it.
 ///
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
-/// cluster's name and the host seed from the host's name. `build::Image::stamp` writes
-/// [`Credential::to_bytes`] into the host's disk, and the host reads it at every boot with
-/// [`Credential::read`], from where systemd hands it to the host's unit.
+/// cluster's name and the host seed from the host's name, and signs the host's id and the
+/// credential's contents with the cluster seed's endpoint key, as a certificate authority signs a
+/// host key. `build::Image::stamp` writes [`Credential::to_bytes`] into the host's disk, and the
+/// host reads it at every boot with [`Credential::read`], from where systemd hands it to the
+/// host's unit.
+///
+/// A credential decodes only as a root minted it: [`Credential::try_from`] verifies the signature
+/// against the cluster id the credential carries, so a seed, a name, an id or a relay changed
+/// after minting is refused. The file itself is trusted as read, as a host's private key is: the
+/// signature names which cluster minted it, and the ESP's permissions keep it.
 ///
 /// # Examples
 ///
@@ -46,9 +58,10 @@ use crate::seed::Seed;
 pub struct Credential {
     seed: Seed<Host>,
     contents: Contents,
+    signature: Signature,
 }
 
-/// What a credential carries beside the host seed.
+/// What a credential carries beside the host seed and the signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Contents {
     names: Names,
@@ -66,74 +79,28 @@ pub struct Names {
     pub host: Name,
 }
 
-/// A credential as its format writes it: the seed's bytes, then the contents, borrowed to encode.
+/// A credential as its format writes it: the seed's bytes, the contents, borrowed to encode, and
+/// the signature.
 #[derive(Serialize, Deserialize)]
 struct Persisted<'a> {
     seed: Zeroizing<[u8; 32]>,
     contents: Cow<'a, Contents>,
+    signature: Signature,
 }
 
+/// Version 4 keeps no version before: a version 3 credential carries no signature and names ids
+/// its cluster's keys no longer derive.
 impl Format for Persisted<'_> {
     const NAME: &'static str = "a credential";
-    const VERSION: u32 = 3;
-
-    fn encode_previous(&self) -> Vec<u8> {
-        let previous = v2::Persisted {
-            seed: self.seed.clone(),
-            contents: v2::Contents {
-                names: self.contents.names.clone(),
-                cluster: self.contents.cluster,
-                log: self.contents.log,
-            },
-        };
-        previous.encode()
-    }
-
-    fn decode_previous(bytes: &[u8]) -> Result<Self> {
-        let v2::Persisted { seed, contents } = v2::Persisted::decode(bytes)?;
-        let contents = Contents {
-            names: contents.names,
-            cluster: contents.cluster,
-            log: contents.log,
-            relay: None,
-        };
-        Ok(Persisted {
-            seed,
-            contents: Cow::Owned(contents),
-        })
-    }
+    const VERSION: u32 = 4;
 }
 
-/// The credential's format at version 2, which holds no relay: a version 2 credential reads as
-/// one of a cluster that declares none.
-mod v2 {
-    use serde::{Deserialize, Serialize};
-    use zeroize::Zeroizing;
-
-    use super::Names;
-    use crate::encoding::Format;
-    use crate::id::Id;
-    use crate::level::{Cluster, Host};
-
-    /// A version 2 credential as its format writes it.
-    #[derive(Serialize, Deserialize)]
-    pub(super) struct Persisted {
-        pub(super) seed: Zeroizing<[u8; 32]>,
-        pub(super) contents: Contents,
-    }
-
-    /// What a version 2 credential carries beside the host seed.
-    #[derive(Serialize, Deserialize)]
-    pub(super) struct Contents {
-        pub(super) names: Names,
-        pub(super) cluster: Id<Cluster>,
-        pub(super) log: Id<Host>,
-    }
-
-    impl Format for Persisted {
-        const NAME: &'static str = "a credential";
-        const VERSION: u32 = 2;
-    }
+/// Returns the message a cluster key signs to certify `contents` for the host whose id is `host`:
+/// [`CERTIFICATE`], the id's 32 bytes, then the contents' postcard encoding.
+fn certified(host: Id<Host>, contents: &Contents) -> Vec<u8> {
+    let contents =
+        postcard::to_allocvec(contents).expect("postcard encodes a credential's contents");
+    [CERTIFICATE, EndpointId::from(host).as_bytes(), &contents].concat()
 }
 
 impl Credential {
@@ -146,7 +113,8 @@ impl Credential {
     ///
     /// The cluster seed derives from `root` by `names.cluster` and the host seed from it by
     /// `names.host`. The credential carries the cluster's id, `names`, `log`, the id of the host
-    /// that holds the log, and `relay`, the relay the cluster declares.
+    /// that holds the log, and `relay`, the relay the cluster declares, and the cluster seed signs
+    /// them with the host's id.
     ///
     /// # Examples
     ///
@@ -179,14 +147,20 @@ impl Credential {
     #[must_use]
     pub fn new(root: &Seed<Root>, names: Names, log: Id<Host>, relay: Option<RelayUrl>) -> Self {
         let cluster = root.child(&names.cluster);
+        let seed = cluster.child(&names.host);
+        let contents = Contents {
+            cluster: cluster.id(),
+            names,
+            log,
+            relay,
+        };
+        let signature = cluster
+            .endpoint_key()
+            .sign(&certified(seed.id(), &contents));
         Credential {
-            seed: cluster.child(&names.host),
-            contents: Contents {
-                cluster: cluster.id(),
-                names,
-                log,
-                relay,
-            },
+            seed,
+            contents,
+            signature,
         }
     }
 
@@ -216,6 +190,7 @@ impl Credential {
         let persisted = Persisted {
             seed: Zeroizing::new(*self.seed.as_bytes()),
             contents: Cow::Borrowed(&self.contents),
+            signature: self.signature,
         };
         Zeroizing::new(persisted.encode())
     }
@@ -248,20 +223,31 @@ impl Credential {
 impl TryFrom<&[u8]> for Credential {
     type Error = Error;
 
-    /// Decodes the bytes [`Credential::to_bytes`] writes, and those of the version before, which
-    /// holds no relay.
+    /// Decodes the bytes [`Credential::to_bytes`] writes, and verifies the cluster key's
+    /// signature over the host seed's id and the contents.
     ///
     /// # Errors
     ///
-    /// [`Error::Version`] when the bytes declare a version other than this crate's and the one
-    /// before, and [`Error::Decode`] when they carry a name that breaks the DNS label grammar, an
-    /// endpoint id off the ed25519 curve or a relay that is no URL, or differ from the encoding
-    /// of the credential they decode to.
+    /// [`Error::Version`] when the bytes declare a version other than this crate's,
+    /// [`Error::Decode`] when they carry a name that breaks the DNS label grammar, an endpoint id
+    /// off the ed25519 curve or a relay that is no URL, or differ from the encoding of the
+    /// credential they decode to, and [`Error::Signature`] when the cluster whose id they carry
+    /// signed other contents or another host's seed.
     fn try_from(bytes: &[u8]) -> Result<Self> {
-        let Persisted { seed, contents } = Persisted::decode(bytes)?;
+        let Persisted {
+            seed,
+            contents,
+            signature,
+        } = Persisted::decode(bytes)?;
+        let seed = Seed::new(seed);
+        let contents = contents.into_owned();
+        contents
+            .cluster
+            .verify_message(&certified(seed.id(), &contents), &signature)?;
         Ok(Credential {
-            seed: Seed::new(seed),
-            contents: contents.into_owned(),
+            seed,
+            contents,
+            signature,
         })
     }
 }
@@ -277,29 +263,28 @@ mod tests {
         text.parse().expect("a DNS label")
     }
 
-    // The version 2 credential framed by hand over seeds and ids from independent BLAKE3 and
-    // Ed25519 implementations: the version, the host seed, the names, the cluster's id, then the
-    // id of the log's host.
-    const KNOWN_V2: &str = "\
-        01\
-        017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a0\
-        03646576\
-        056465762d33\
-        208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
-        9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93";
+    // The credentials framed by hand over seeds, ids and signatures from independent BLAKE3 and
+    // Ed25519 implementations: the version, the host seed, the names, the cluster's id, the id of
+    // the log's host, the relay, then the cluster key's signature.
+    const KNOWN: [&str; 2] = [
+        "03017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
+         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
+         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+         011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f\
+         d9347884e2ca4e2d20d3c6e63e30298ff0504ca1586ad9fbb413432064aaa7fe\
+         8b8a4fc9482aff745d01667b4d0bf767e54930378a9e442acc4a1afc15c2cf07",
+        "03017ff809cce0b0cfcb2ebd5f94d649e73813d45917df89ca7d3d394cc407d4a003646576056465762d33\
+         208de09e6948c8f7d7bfe39eec074c41ccb4e248aead2e7b68c5a4923bb4d80b\
+         9f0d2e549fc723b164b3c05c01a596407725b4ba9090fed7e96c1650be296f93\
+         00\
+         89b0e12b32bb1150a68abc87ae7870684b04e003f6f4c10412188a99234ac648\
+         00272003dd7393b3ce7565450c4207e021a96d4617c6db8362c05ac331b73108",
+    ];
 
-    // The relay `https://relay.example.org/` as version 3 ends with it: present, its length, its
-    // text.
-    const RELAY: &str = "011a68747470733a2f2f72656c61792e6578616d706c652e6f72672f";
-
-    // The version 3 credential: version 2's fields under its own version, then `relay`.
-    fn known_bytes(relay: &str) -> String {
-        format!("02{}{relay}", &KNOWN_V2[2..])
-    }
-
-    // Where the cluster's id starts in a credential: after the version, the seed and the two
-    // names.
-    const CLUSTER_ID: usize = 1 + 32 + 4 + 6;
+    // Where the host seed starts in a credential, after the version, and where the cluster's id
+    // starts: after the seed and the two names.
+    const SEED: usize = 1;
+    const CLUSTER_ID: usize = SEED + 32 + 4 + 6;
 
     // The credential of host `dev-3` in cluster `dev` under the known-answer root, with the log on
     // `dev-1` and the relay `relay`.
@@ -317,10 +302,10 @@ mod tests {
 
     #[test]
     fn credential_matches_the_known_answer() {
-        for (relay, bytes) in [
-            (Some("https://relay.example.org"), known_bytes(RELAY)),
-            (None, known_bytes("00")),
-        ] {
+        for (relay, bytes) in [Some("https://relay.example.org"), None]
+            .into_iter()
+            .zip(KNOWN)
+        {
             let (root, credential) = known(relay);
             assert_eq!(hex::encode(&*credential.to_bytes()), bytes);
 
@@ -339,23 +324,51 @@ mod tests {
         }
     }
 
-    // A version 2 credential, as a host imaged by the belmont before holds it, reads as the
-    // credential of a cluster that declares no relay, and a credential's version before is those
-    // bytes.
+    // A credential whose seed, names, ids or relay changed after minting fails to verify: its
+    // cluster's key signed other contents.
     #[test]
-    fn credential_of_the_version_before_is_the_known_answer() {
-        let bytes = Zeroizing::new(hex::decode(KNOWN_V2).expect("the vector is hex"));
-        let read = Credential::try_from(bytes.as_slice()).expect("the vector decodes");
-        let (_, credential) = known(None);
-        assert_eq!(read.to_bytes().as_slice(), credential.to_bytes().as_slice());
+    fn credential_no_root_minted_is_refused() {
+        let bytes = known(Some("https://relay.example.org")).1.to_bytes();
+        let refused = |bytes: &[u8]| matches!(Credential::try_from(bytes), Err(Error::Signature));
 
-        let (_, credential) = known(Some("https://relay.example.org"));
-        let persisted = Persisted {
-            seed: Zeroizing::new(*credential.seed.as_bytes()),
-            contents: Cow::Borrowed(&credential.contents),
-        };
-        let previous = Zeroizing::new(persisted.encode_previous());
-        assert_eq!(hex::encode(&*previous), KNOWN_V2);
+        let mut seed = bytes.to_vec();
+        seed[SEED..SEED + 32].fill(7);
+        assert!(refused(&seed));
+        let mut host = bytes.to_vec();
+        host[SEED + 32 + 4 + 5] = b'4';
+        assert!(refused(&host));
+        let other = fixture::known_root().child(&name("prod")).id();
+        let mut cluster = bytes.to_vec();
+        cluster[CLUSTER_ID..CLUSTER_ID + 32].copy_from_slice(EndpointId::from(other).as_bytes());
+        assert!(refused(&cluster));
+        let mut relay = bytes.to_vec();
+        relay[CLUSTER_ID + 64 + 2 + "https://".len()] = b's';
+        assert!(refused(&relay));
+        let mut signature = bytes.to_vec();
+        *signature.last_mut().expect("a signature") ^= 1;
+        assert!(matches!(
+            Credential::try_from(signature.as_slice()),
+            Err(Error::Signature | Error::Decode { .. })
+        ));
+    }
+
+    // A version 3 credential, which carries no signature, is refused by number.
+    #[test]
+    fn credential_of_the_version_before_is_refused() {
+        let mut bytes = known(None).1.to_bytes().to_vec();
+        bytes[0] = 2;
+        let refusal = Credential::try_from(bytes.as_slice()).expect_err("version 3");
+        assert!(
+            matches!(
+                refusal,
+                Error::Version {
+                    found: 3,
+                    expected: 4,
+                    ..
+                }
+            ),
+            "{refusal}"
+        );
     }
 
     // Each host reads its credential back from bytes, as at boot, and opens the copy its cluster
@@ -402,7 +415,7 @@ mod tests {
         // A cluster name that is no DNS label: `dev` becomes `Dev`. The name's first byte
         // follows the version, the seed and the name's length.
         let mut uppercase = bytes.to_vec();
-        uppercase[1 + 32 + 1] = b'D';
+        uppercase[SEED + 32 + 1] = b'D';
         assert!(refused(&uppercase));
         // A cluster id that is no ed25519 public key: y = 2 is off the curve.
         let mut off_curve = bytes.to_vec();
@@ -413,10 +426,8 @@ mod tests {
         let mut relay = bytes.to_vec();
         relay[CLUSTER_ID + 64 + 2 + "https".len()] = b' ';
         assert!(refused(&relay));
-        // A relay other than the text its URL writes: the path's `/` is cut, with the length.
-        let mut cut = bytes[..bytes.len() - 1].to_vec();
-        cut[CLUSTER_ID + 64 + 1] -= 1;
-        assert!(refused(&cut));
+        // A credential cut short: its signature lacks its last byte.
+        assert!(refused(&bytes[..bytes.len() - 1]));
     }
 
     #[test]

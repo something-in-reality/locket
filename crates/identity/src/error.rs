@@ -1,5 +1,5 @@
 //! The crate's error, one variant per failure: a malformed name, user name, id or root seed file,
-//! sealed bytes that fail authentication, a signature that fails to verify, persisted bytes of an
+//! sealed bytes that fail authentication, a signature or a credential that fails to verify, persisted bytes of an
 //! unknown version or that fail to decode, and a failed read or write.
 
 use std::path::PathBuf;
@@ -67,8 +67,9 @@ pub enum Error {
         /// The newest version this build reads.
         expected: u32,
     },
-    /// The signature fails to verify: another key signed it, or it signs another endpoint's id.
-    #[error("expected the cluster key's signature over the endpoint's id, found another signature")]
+    /// The signature fails to verify: another key signed it, or it signs other bytes than the
+    /// endpoint's id or the credential it is checked against.
+    #[error("expected the cluster key's signature, found another signature")]
     Signature,
     /// The bytes fail to decode as a persisted format.
     ///

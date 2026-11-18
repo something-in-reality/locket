@@ -73,13 +73,20 @@ once, where it is written.
   to its source and destination.
 - The credential holds the host seed, the cluster and host names, the cluster's id, the id of
   the log's host, and the cluster's relay when it declares one. It is everything a host knows
-  before it reads the log. Minting one takes the root seed.
+  before it reads the log. Minting one takes the root seed: the cluster seed signs the host's id
+  and the credential's contents, as a certificate authority signs a host key, and a credential
+  decodes only when that signature verifies against the cluster id it carries. A credential is
+  trusted as read, as a host's private key is: the signature states which root minted it, and
+  the ESP's permissions keep the file.
 - A credential is written once, when `belmont build` stamps its host's image, and no host
   rewrites it: it stays at the version of the belmont that imaged the host, which the next
   version's belmont reads as the version before. A belmont two versions of the credential on
   refuses it, so its `belmont.service` fails to start when the host tries that system, the
   switch goes back, and the host stays on the system it ran and reports the failed switch
-  until it is imaged again. A change of the credential's format therefore strands no host.
+  until it is imaged again. A change of the credential's format therefore strands no host,
+  with one exception: version 4, the first that carries the signature, reads no version
+  before it, since a version 3 credential names ids its cluster's keys no longer derive, and a
+  host imaged before it is imaged again.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential never
   enters the nix store.
