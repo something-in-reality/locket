@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use identity::{Cluster, EndpointId, Host, Id, Root, SecretKey, Seed, Signature};
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{Builder, Connection, presets};
+use iroh::endpoint::{Builder, Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, RelayMode};
 use log::{Offset, Payload as _, Record};
@@ -267,6 +267,66 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     assert!(!admission.is_signed(&impostor.id()));
     assert!(!reaches(&impostor, host).await);
     assert!(present(&impostor, host, &cluster.sign(&impostor.id())).await);
+
+    router.shutdown().await.expect("the router stops");
+}
+
+// An endpoint that opens an admission connection and presents nothing is closed by the host
+// within its bound; the connections one endpoint holds open without a signature are bounded, the
+// next is closed at once, and a process is still admitted beside them.
+#[tokio::test(flavor = "multi_thread")]
+async fn unsigned_admission_connections_are_bounded() {
+    let (cluster, _) = clusters();
+    let lookup = MemoryLookup::new();
+    let admission = Admission::new(cluster.id());
+    let router = host(
+        SecretKey::from_bytes(&[1; 32]),
+        &admission,
+        &lookup,
+        LOOPBACK,
+    )
+    .await;
+    let host = router.endpoint().id();
+    let silent = endpoint(SecretKey::from_bytes(&[4; 32]), &lookup).await;
+    let opened = tokio::time::Instant::now();
+    let mut connections = Vec::new();
+    for _ in 0..4 {
+        let connection = silent.connect(host, admission::ALPN).await;
+        connections.push(connection.expect("an admission connection"));
+    }
+
+    let past = silent.connect(host, admission::ALPN).await;
+    let past = past.expect("an admission connection");
+    let closed = tokio::time::timeout(Duration::from_secs(2), past.closed()).await;
+    assert!(
+        matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == 4u32.into()),
+        "the fifth connection: {closed:?}"
+    );
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
+        .await
+        .expect("the client");
+    assert!(reaches(client.endpoint(), host).await);
+
+    for connection in &connections {
+        let closed = tokio::time::timeout(WAIT, connection.closed()).await;
+        assert!(
+            matches!(&closed, Ok(ConnectionError::ApplicationClosed(close)) if close.error_code == 3u32.into()),
+            "a connection that presents nothing: {closed:?}"
+        );
+    }
+    assert!(
+        opened.elapsed() >= Duration::from_secs(4),
+        "{:?}",
+        opened.elapsed()
+    );
+    let again = silent.connect(host, admission::ALPN).await;
+    let again = again.expect("an admission connection");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), again.closed())
+            .await
+            .is_err(),
+        "a connection within the bound stays open"
+    );
 
     router.shutdown().await.expect("the router stops");
 }

@@ -3,12 +3,14 @@
 //! A host admits two kinds of endpoint. It admits a host the newest `Declaration`'s topology
 //! names, and a `belmont` process the cluster's key signed: on [`ALPN`], which a host accepts
 //! from any endpoint, the process sends the cluster key's signature over its own endpoint id, and
-//! the host admits the endpoint while that connection stays open. [`Admission`] is the host's
-//! half, and [`Client`] the process's.
+//! the host admits the endpoint while that connection stays open. A connection that presents no
+//! signature is closed after a bound, and the host bounds how many it holds open. [`Admission`]
+//! is the host's half, and [`Client`] the process's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use identity::{Cluster, EndpointId, Id, Seed, Signature};
 use iroh::endpoint::{
@@ -34,15 +36,35 @@ const NOT_ADMITTED: VarInt = VarInt::from_u32(1);
 /// The application error code of an admission connection whose signature fails to verify.
 const REFUSED: VarInt = VarInt::from_u32(2);
 
+/// The application error code of an admission connection that presents no signature within
+/// [`PRESENT`].
+const TIMED_OUT: VarInt = VarInt::from_u32(3);
+
+/// The application error code of an admission connection opened past the bounds on connections
+/// that have presented no signature.
+const BUSY: VarInt = VarInt::from_u32(4);
+
 /// The byte a host answers a verified signature with.
 const ADMITTED: u8 = 1;
+
+/// The longest an admission connection takes to present its signature.
+const PRESENT: Duration = Duration::from_secs(5);
+
+/// The most admission connections one endpoint holds open before it presents a signature.
+const UNSIGNED_PER_ENDPOINT: usize = 4;
+
+/// The most admission connections a host holds open that have presented no signature.
+const UNSIGNED: usize = 256;
+
+/// Open admission connections, counted by their endpoint.
+type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
 
 /// The newest `Declaration`, as the declaration fold holds it.
 type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
-/// set, and the endpoints whose signature the host holds, each with its count of open admission
-/// connections.
+/// set, the endpoints whose signature the host holds, each with its count of open admission
+/// connections, and the admission connections that have presented no signature.
 ///
 /// It answers every question of who may do what on the host: the endpoint's hook admits an
 /// endpoint ([`Admission::admits`]), the log's service asks whether an author writes a topic
@@ -52,6 +74,10 @@ type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 ///
 /// Before the declaration fold is set, and while it holds no `Declaration`, the host admits
 /// signed processes alone, and only `declaration` is written.
+///
+/// Any endpoint opens an admission connection, so the host bounds the ones that have presented
+/// no signature, as a QUIC server bounds its handshakes: each has five seconds to present one,
+/// one endpoint holds 4 open, and the host 256.
 ///
 /// # Examples
 ///
@@ -81,7 +107,8 @@ pub struct Admission(Arc<State>);
 struct State {
     cluster: Id<Cluster>,
     declarations: OnceLock<Declarations>,
-    signed: Mutex<BTreeMap<EndpointId, usize>>,
+    signed: Connections,
+    unsigned: Connections,
 }
 
 impl Admission {
@@ -92,7 +119,8 @@ impl Admission {
         Admission(Arc::new(State {
             cluster,
             declarations: OnceLock::new(),
-            signed: Mutex::default(),
+            signed: Connections::default(),
+            unsigned: Connections::default(),
         }))
     }
 
@@ -131,7 +159,7 @@ impl Admission {
     /// connection is open.
     #[must_use]
     pub fn is_signed(&self, endpoint: &EndpointId) -> bool {
-        self.signed().contains_key(endpoint)
+        lock(&self.0.signed).contains_key(endpoint)
     }
 
     /// Returns `f` of the newest `Declaration`'s topology, or `false` before the host has read
@@ -143,11 +171,6 @@ impl Admission {
                 .as_ref()
                 .is_some_and(|declaration| f(&declaration.payload.topology))
         })
-    }
-
-    /// Returns the signed endpoints, locked.
-    fn signed(&self) -> MutexGuard<'_, BTreeMap<EndpointId, usize>> {
-        lock(&self.0.signed)
     }
 }
 
@@ -170,14 +193,29 @@ impl EndpointHooks for Admission {
 impl ProtocolHandler for Admission {
     /// Reads the signature the remote endpoint sends, verifies it against the cluster's id over
     /// the remote's endpoint id, and holds the endpoint as signed until the connection closes. A
-    /// signature that fails to verify closes the connection.
+    /// signature that fails to verify closes the connection, as does one that takes longer than
+    /// [`PRESENT`] to arrive, and a connection opened past the bounds on unsigned connections.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
-        let (mut send, mut recv) = connection.accept_bi().await?;
-        let bytes = recv
-            .read_to_end(Signature::LENGTH)
-            .await
-            .map_err(AcceptError::from_err)?;
+        let Some(unsigned) = Held::within(&self.0.unsigned, remote) else {
+            debug!(%remote, "closing an admission connection past the bounds on unsigned ones");
+            connection.close(BUSY, b"too many connections without a signature");
+            return Ok(());
+        };
+        let presented = async {
+            let (send, mut recv) = connection.accept_bi().await?;
+            let bytes = recv
+                .read_to_end(Signature::LENGTH)
+                .await
+                .map_err(AcceptError::from_err)?;
+            Ok::<_, AcceptError>((send, bytes))
+        };
+        let Ok(presented) = tokio::time::timeout(PRESENT, presented).await else {
+            debug!(%remote, "closing an admission connection that presented no signature");
+            connection.close(TIMED_OUT, b"no signature presented");
+            return Ok(());
+        };
+        let (mut send, bytes) = presented?;
         let verified = <[u8; Signature::LENGTH]>::try_from(bytes.as_slice()).is_ok_and(|bytes| {
             let signature = Signature::from_bytes(&bytes);
             self.0.cluster.verify(&remote, &signature).is_ok()
@@ -187,7 +225,8 @@ impl ProtocolHandler for Admission {
             connection.close(REFUSED, b"the signature fails to verify");
             return Ok(());
         }
-        let _held = Held::new(self.clone(), remote);
+        let _held = Held::new(&self.0.signed, remote);
+        drop(unsigned);
         send.write_all(&[ADMITTED])
             .await
             .map_err(AcceptError::from_err)?;
@@ -198,31 +237,46 @@ impl ProtocolHandler for Admission {
     }
 }
 
-/// One open admission connection of a signed endpoint, counted while it lives.
+/// One open admission connection of an endpoint, counted among `connections` while it lives.
 struct Held {
-    admission: Admission,
+    connections: Connections,
     endpoint: EndpointId,
 }
 
 impl Held {
-    /// Counts one more open admission connection of `endpoint`.
-    fn new(admission: Admission, endpoint: EndpointId) -> Self {
-        *admission.signed().entry(endpoint).or_default() += 1;
+    /// Counts one more open admission connection of `endpoint` among `connections`.
+    fn new(connections: &Connections, endpoint: EndpointId) -> Self {
+        *lock(connections).entry(endpoint).or_default() += 1;
         Held {
-            admission,
+            connections: Arc::clone(connections),
             endpoint,
         }
+    }
+
+    /// Counts one more unsigned connection of `endpoint` among `unsigned`, or returns `None`
+    /// when `endpoint` holds [`UNSIGNED_PER_ENDPOINT`] or the host [`UNSIGNED`].
+    fn within(unsigned: &Connections, endpoint: EndpointId) -> Option<Self> {
+        let mut counts = lock(unsigned);
+        let held = counts.get(&endpoint).copied().unwrap_or_default();
+        if held >= UNSIGNED_PER_ENDPOINT || counts.values().sum::<usize>() >= UNSIGNED {
+            return None;
+        }
+        counts.insert(endpoint, held + 1);
+        Some(Held {
+            connections: Arc::clone(unsigned),
+            endpoint,
+        })
     }
 }
 
 impl Drop for Held {
-    /// Counts one fewer, and drops the endpoint from the signed endpoints at none.
+    /// Counts one fewer, and drops the endpoint from the connections at none.
     fn drop(&mut self) {
-        let mut signed = self.admission.signed();
-        if let Some(count) = signed.get_mut(&self.endpoint) {
+        let mut connections = lock(&self.connections);
+        if let Some(count) = connections.get_mut(&self.endpoint) {
             *count -= 1;
             if *count == 0 {
-                signed.remove(&self.endpoint);
+                connections.remove(&self.endpoint);
             }
         }
     }
@@ -405,4 +459,40 @@ impl EndpointHooks for Hooks {
 /// Locks `mutex`, recovering its value from a poisoned lock: each value here is replaced whole.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoint(index: u16) -> EndpointId {
+        let mut seed = [0; 32];
+        seed[..2].copy_from_slice(&index.to_be_bytes());
+        SecretKey::from_bytes(&seed).public()
+    }
+
+    // The host holds 256 unsigned connections and refuses the next from any endpoint, until one
+    // of them closes; one endpoint holds 4.
+    #[test]
+    fn unsigned_connections_are_bounded_in_total_and_per_endpoint() {
+        let unsigned = Connections::default();
+        let mut held: Vec<Held> = (0..64)
+            .flat_map(|index| [index; UNSIGNED_PER_ENDPOINT])
+            .map(|index| Held::within(&unsigned, endpoint(index)).expect("within the bounds"))
+            .collect();
+        assert_eq!(held.len(), UNSIGNED);
+        assert!(Held::within(&unsigned, endpoint(64)).is_none(), "the total");
+        held.pop();
+        assert!(Held::within(&unsigned, endpoint(64)).is_some());
+
+        let unsigned = Connections::default();
+        let _held: Vec<Held> = (0..UNSIGNED_PER_ENDPOINT)
+            .map(|_| Held::within(&unsigned, endpoint(0)).expect("within the bounds"))
+            .collect();
+        assert!(
+            Held::within(&unsigned, endpoint(0)).is_none(),
+            "one endpoint"
+        );
+        assert!(Held::within(&unsigned, endpoint(1)).is_some());
+    }
 }

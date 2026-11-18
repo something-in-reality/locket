@@ -61,6 +61,9 @@ once, where it is written.
   connection's endpoint id, and the endpoint is admitted while that connection stays open. A
   process presents its signature to a host before its first connection to it, and again before
   a connection once that admission connection has closed.
+- An admission connection that has presented no signature is bounded, as a QUIC server bounds
+  its handshakes: the host closes it after five seconds, one endpoint holds 4 open, and the host
+  256.
 - Each host holds one `protocol::admission::Admission`: the newest `Declaration`'s topology and the
   processes whose signature it holds. The endpoint's hook, the log's service and exec all ask
   it, so each admits exactly what the others do.
