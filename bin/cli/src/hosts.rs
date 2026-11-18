@@ -8,10 +8,9 @@ use anyhow::Result;
 use identity::{Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
-use protocol::{Declaration, Deploy, Deploys, Statuses};
+use protocol::{Declaration, Deploy, Deploys, Progress, Statuses};
 
 use crate::cluster::{Cluster, answer};
-use crate::progress::Progress;
 use crate::settings::Settings;
 
 /// The table's columns.
@@ -73,15 +72,16 @@ fn row(
     deploy: Option<&Record<Deploy>>,
     statuses: &Statuses,
 ) -> [String; 5] {
-    let progress = system.as_ref().map(|system| {
-        match Progress::new(host, system, declaration, deploy, statuses) {
-            Progress::Failed(failure) => {
-                let failure = failure.to_string();
-                format!("failed: {}", failure.lines().next().unwrap_or_default())
-            }
-            progress => progress.to_string(),
-        }
-    });
+    let progress =
+        system.as_ref().map(
+            |system| match statuses.progress(host, system, declaration, deploy) {
+                Progress::Failed(failure) => {
+                    let failure = failure.to_string();
+                    format!("failed: {}", failure.lines().next().unwrap_or_default())
+                }
+                progress => progress.to_string(),
+            },
+        );
     let running = statuses.running(host);
     let dash = || String::from("-");
     [

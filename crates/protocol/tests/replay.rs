@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use log::{Offset, Record};
 use nix::{StorePath, System};
 use object::Closure;
-use protocol::{Declaration, Deploy, Deploys, Status, Statuses};
+use protocol::{Declaration, Deploy, Deploys, Progress, Status, Statuses};
 use serde::Deserialize;
 
 /// The recorded log.
@@ -126,7 +126,8 @@ struct Tags {
 }
 
 /// One host the newest declaration names, by the offsets of its `Deploy` for that declaration,
-/// its newest successful `Status`, and its failed switch to its target since that `Deploy`.
+/// its newest successful `Status`, and its failed switch to its target since that `Deploy`, and
+/// its progress toward its target.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAnswers {
@@ -134,6 +135,7 @@ struct HostAnswers {
     deployed: Option<u64>,
     running: Option<u64>,
     failure: Option<u64>,
+    progress: String,
 }
 
 /// What the newest declaration's topology decides.
@@ -294,7 +296,8 @@ fn tags_replay_to_the_known_answer() {
 }
 
 // Each host the newest declaration names reads as `belmont` shows it: its `Deploy` for that
-// declaration, the system it runs, and its failed switch to its target since that `Deploy`.
+// declaration, the system it runs, its failed switch to its target since that `Deploy`, and its
+// progress.
 #[test]
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
@@ -310,13 +313,23 @@ fn hosts_replay_to_the_known_answer() {
             let deployed = folds.deploys.get(declaration, host);
             let target = declaration.payload.build(host).map(protocol::Build::system);
             let failure = deployed
-                .zip(target)
-                .and_then(|(deploy, system)| folds.statuses.failure(host, &system, deploy.offset));
+                .zip(target.as_ref())
+                .and_then(|(deploy, system)| folds.statuses.failure(host, system, deploy.offset));
+            let progress = target.as_ref().map(|system| {
+                let progress = folds
+                    .statuses
+                    .progress(host, system, declaration.offset, deployed);
+                match progress {
+                    Progress::Failed(failure) => failure.to_string(),
+                    progress => progress.to_string(),
+                }
+            });
             (
                 name.clone(),
                 deployed.map(|deploy| u64::from(deploy.offset)),
                 offset(folds.statuses.running(host)),
                 offset(failure),
+                progress.unwrap_or_default(),
             )
         })
         .collect();
@@ -324,7 +337,16 @@ fn hosts_replay_to_the_known_answer() {
         .decisions
         .host
         .iter()
-        .map(|case| (case.host.clone(), case.deployed, case.running, case.failure))
+        .map(|case| {
+            let progress = case.progress.clone();
+            (
+                case.host.clone(),
+                case.deployed,
+                case.running,
+                case.failure,
+                progress,
+            )
+        })
         .collect();
     assert_eq!(hosts, expected);
 }

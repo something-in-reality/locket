@@ -38,12 +38,13 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Statuses};
+use protocol::{
+    Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Failure, Progress, Statuses,
+};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::cluster::{ANSWER, Cluster, answer};
-use crate::progress::{Failure, Progress};
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
@@ -439,7 +440,7 @@ impl Report {
                 continue;
             }
             let deploy = declaration.and_then(|declaration| deploys.get(declaration, *id));
-            let progress = Progress::new(*id, system, self.declaration, deploy, statuses);
+            let progress = statuses.progress(*id, system, self.declaration, deploy);
             if progress != *printed {
                 let detail = match (&progress, deploy) {
                     (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {

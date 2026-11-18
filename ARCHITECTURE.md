@@ -358,7 +358,8 @@ pub struct Record<T> {
   and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
   the host runs.
 - `protocol` owns the records, the topology, admission and the decisions over their folds: the
-  system each host should run, the closures a store tags, and what a builder has yet to build.
+  system each host should run, the closures a store tags, what a builder has yet to build, and
+  each host's progress toward its system, which `belmont` and `belmont apply` report.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
 - A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads

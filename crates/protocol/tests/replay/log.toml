@@ -328,23 +328,27 @@ host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
 closures = []
 
 # Each host the newest declaration names, by the offsets of its Deploy for that declaration, its
-# newest successful Status, and its failed switch to its target since that Deploy: dev-3 runs its
-# first system, and its switch to the second failed. dev-2 is gone.
+# newest successful Status, and its failed switch to its target since that Deploy, and by its
+# progress toward its target: dev-1's build failed; dev-3 runs its first system, and its switch
+# to the second failed; server's system is built, and it runs its first. dev-2 is gone.
 [[decisions.host]]
 host = "dev-1"
 deployed = 13
 running = 9
+progress = "build: builder for nixos-system-dev-1-26.11 failed with exit code 1"
 
 [[decisions.host]]
 host = "dev-3"
 deployed = 12
 running = 7
 failure = 14
+progress = "switch: activation failed"
 
 [[decisions.host]]
 host = "server"
 deployed = 15
 running = 8
+progress = "built"
 
 # What the second declaration's topology decides: dev-2 is neither a host nor a writer, and a
 # host writes no declaration.

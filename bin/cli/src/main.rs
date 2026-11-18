@@ -12,7 +12,6 @@ mod cluster;
 mod exec;
 mod hosts;
 mod pin;
-mod progress;
 mod read;
 mod secret;
 mod seed;
