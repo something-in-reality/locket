@@ -12,8 +12,11 @@ use iroh::{Endpoint, RelayMode, SecretKey};
 use iroh_blobs::get::request::get_blob;
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::{BlobFormat, Hash, HashAndFormat};
-use object::{Error, Store};
+use object::{Error, Prefix, Store};
 use tempfile::TempDir;
+
+/// The prefix the stores tag under: a consumer's own.
+const MODELS: Prefix = Prefix::from_static("model");
 
 /// The size of the file a store publishes: a model's, hundreds of megabytes.
 const FILE: usize = 300 << 20;
@@ -91,7 +94,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!observed.is_finished(), "observed before the fetch");
     keeper_store
-        .tag("model/", [model])
+        .tag(&MODELS, [model])
         .await
         .expect("the file tagged");
     keeper_store
@@ -211,7 +214,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
     let running = Store::open(keeper_root.join("running"))
         .await
         .expect("a store");
-    running.tag("kept/", [content]).await.expect("tagged");
+    running.tag(&MODELS, [content]).await.expect("tagged");
     running
         .fetch(content, &keeper, [publisher.id()])
         .await

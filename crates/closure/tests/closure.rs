@@ -16,12 +16,12 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
 use nix::{Daemon, FileSystemObject, PathInfo, StorePath, Tree};
-use object::Store;
+use object::{Prefix, Store};
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt as _;
 
 /// The prefix the tests' stores tag closures under.
-const TAG: &str = "closure/";
+const TAG: Prefix = Prefix::from_static("closure");
 
 /// Returns a connection to a daemon serving the store at `root`.
 async fn daemon(root: &Path) -> Daemon {
@@ -111,7 +111,7 @@ async fn closure_installs_from_an_object_host() {
         .expect("the closure");
     let closure = Closure::from(held.hash());
     builder_store
-        .tag(TAG, [closure])
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     drop(held);
@@ -127,7 +127,7 @@ async fn closure_installs_from_an_object_host() {
         .accept(object::ALPN, object_store.clone())
         .spawn();
     object_store
-        .tag(TAG, [closure])
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
@@ -182,7 +182,7 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let object = endpoint(2, &lookup).await;
     let object_store = Store::open(&object_root).await.expect("a store");
     object_store
-        .tag(TAG, [closure])
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
@@ -352,7 +352,7 @@ async fn closure_moves_by_pull_from_memory() {
         "observed before the object host fetched"
     );
     object_store
-        .tag(TAG, [closure])
+        .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store

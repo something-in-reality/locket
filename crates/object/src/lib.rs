@@ -8,17 +8,20 @@
 //!
 //! The store adds what a host needs beside that API. [`Store::fetch`] fetches content the store
 //! lacks from the first provider that serves it, refusing content the disk lacks room for.
-//! [`Store::tag`] holds exactly the content one consumer names under that consumer's prefix, so
-//! each consumer keeps its own content and the collector takes what no consumer holds.
+//! [`Store::tag`] holds exactly the content one consumer names under that consumer's [`Prefix`],
+//! one segment of a tag's name, so each consumer keeps its own content, reaches no other
+//! consumer's tags, and the collector takes what no consumer holds.
 //! [`Store::observe`] returns once a peer holds content.
 //!
 //! Blobs move by pull alone: the store refuses every push. BLAKE3 verifies every blob as it
 //! streams. What a blob means is its consumer's: a nix closure's layout is the `closure` crate's.
 
 mod error;
+mod prefix;
 mod store;
 
 pub use error::{Error, Result};
 /// The ALPN the store is served on: iroh-blobs' own protocol.
 pub use iroh_blobs::ALPN;
+pub use prefix::Prefix;
 pub use store::Store;

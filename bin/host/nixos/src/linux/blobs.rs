@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use identity::{Host, Id};
 use iroh::Endpoint;
-use object::Store;
+use object::{Prefix, Store};
 use protocol::{Declarations, Deploys};
 use tokio::sync::watch;
 use tracing::warn;
@@ -18,7 +18,7 @@ use super::install;
 
 /// The prefix of the tags this task keeps: a closure's tag is `closure/<hash>`. The store's other
 /// consumers tag under prefixes of their own, which this task leaves alone.
-const PREFIX: &str = "closure/";
+const PREFIX: Prefix = Prefix::from_static("closure");
 
 /// The longest a fetch of one closure takes.
 const FETCH: Duration = Duration::from_hours(2);
@@ -76,7 +76,7 @@ impl Tags {
             }
             None => (BTreeSet::new(), Vec::new()),
         };
-        self.store.tag(PREFIX, closures.iter().copied()).await?;
+        self.store.tag(&PREFIX, closures.iter().copied()).await?;
         let mut failed = None;
         for closure in closures {
             let fetch = self.store.fetch(closure, &self.endpoint, providers.clone());
@@ -110,11 +110,11 @@ mod tests {
         let store = Store::memory();
         let model = store.add_slice(b"model").temp_tag().await.expect("a blob");
         store
-            .tag("model/", [model.hash()])
+            .tag(&Prefix::from_static("model"), [model.hash()])
             .await
             .expect("the model tagged");
         store
-            .tag(PREFIX, [HashAndFormat::hash_seq(Hash::new(b"stale"))])
+            .tag(&PREFIX, [HashAndFormat::hash_seq(Hash::new(b"stale"))])
             .await
             .expect("a closure tagged");
         let endpoint = Endpoint::builder(presets::Minimal)

@@ -28,6 +28,7 @@ use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash, HashAndFormat};
 
 use crate::error::{Error, Result};
+use crate::prefix::Prefix;
 
 /// How often an on-disk store collects the blobs nothing holds.
 const COLLECT: Duration = Duration::from_hours(1);
@@ -67,19 +68,21 @@ const SEQUENCE: u64 = 32 << 20;
 /// ```no_run
 /// use iroh::protocol::Router;
 /// use iroh::{Endpoint, EndpointId};
-/// use object::Store;
+/// use object::{Prefix, Store};
+///
+/// const MODELS: Prefix = Prefix::from_static("model");
 ///
 /// # async fn publish(endpoint: Endpoint) -> object::Result<()> {
 /// let store = Store::open("/var/lib/models/blobs").await?;
 /// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
 /// let held = store.add_path("/srv/model.bin").temp_tag().await?;
-/// store.tag("model/", [held.hash()]).await?;
+/// store.tag(&MODELS, [held.hash()]).await?;
 /// # Ok(())
 /// # }
 ///
 /// # async fn keep(endpoint: Endpoint, model: iroh_blobs::Hash, publisher: EndpointId) -> object::Result<()> {
 /// let store = Store::open("/var/lib/models/blobs").await?;
-/// store.tag("model/", [model]).await?;
+/// store.tag(&MODELS, [model]).await?;
 /// store.fetch(model, &endpoint, [publisher]).await?;
 /// store.export(model, "/srv/model.bin").await?;
 /// # Ok(())
@@ -142,26 +145,27 @@ impl Store {
     /// that is absent or names other content, then removes every other tag under the prefix, so
     /// the collector takes what none of them holds. Tags outside the prefix stay.
     ///
-    /// A prefix belongs to one consumer of the store, and no consumer's prefix starts with
-    /// another's. The tags of an on-disk store persist across a restart. A consumer tags content
-    /// before it fetches it, so content it fetches is never untagged.
+    /// A prefix belongs to one consumer of the store. It is one segment, so no prefix starts
+    /// with another, and a tagging lists and removes its own consumer's tags alone. The tags of
+    /// an on-disk store persist across a restart. A consumer tags content before it fetches it,
+    /// so content it fetches is never untagged.
     ///
     /// # Errors
     ///
     /// [`Error::Store`] when the store fails to list or write a tag.
     pub async fn tag(
         &self,
-        prefix: &str,
+        prefix: &Prefix,
         contents: impl IntoIterator<Item = impl Into<HashAndFormat>>,
     ) -> Result<()> {
         let wanted: BTreeMap<Tag, HashAndFormat> = contents
             .into_iter()
             .map(Into::into)
-            .map(|content| (Tag::from(format!("{prefix}{}", content.hash)), content))
+            .map(|content| (prefix.tag(content.hash), content))
             .collect();
         let tags = self.tags();
         let mut held = BTreeMap::new();
-        let mut listed = tags.list_prefix(prefix).await?;
+        let mut listed = tags.list_prefix(prefix.to_string()).await?;
         while let Some(tag) = listed.next().await {
             let tag = tag?;
             held.insert(tag.name.clone(), HashAndFormat::from(tag));
@@ -422,7 +426,7 @@ mod tests {
     }
 
     /// The prefix the tests tag under.
-    const PREFIX: &str = "kept/";
+    const PREFIX: Prefix = Prefix::from_static("kept");
 
     /// Adds a hash sequence over `blobs` to `store`, and returns it with the hash of every blob
     /// it holds, each held by a temporary tag until the tags drop.
@@ -454,8 +458,8 @@ mod tests {
         held
     }
 
-    // Tags persist across a restart, and once a tagging omits a hash sequence, the collector takes
-    // its every blob and spares the tagged sequence.
+    // Tags persist across a restart, and once a tagging omits a hash sequence or a blob, the
+    // collector takes it whole and spares what stays tagged.
     #[tokio::test(flavor = "multi_thread")]
     async fn collector_takes_what_tagging_omits() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -463,19 +467,26 @@ mod tests {
         let (kept, kept_blobs, kept_tags) = sequence(&store, [b"kept", b"kept nar"]).await;
         let (omitted, omitted_blobs, omitted_tags) =
             sequence(&store, [b"omitted", b"omitted nar"]).await;
-        store.tag(PREFIX, [kept, omitted]).await.expect("both kept");
-        drop((kept_tags, omitted_tags));
+        let file = store.add_slice(b"a file").temp_tag().await.expect("a blob");
+        let files = [file.hash()];
+        store
+            .tag(&PREFIX, [kept, omitted, HashAndFormat::raw(file.hash())])
+            .await
+            .expect("all kept");
+        drop((kept_tags, omitted_tags, file));
         ProtocolHandler::shutdown(&store).await;
 
         let (store, mut started) = open(dir.path()).await;
         collected(&mut started).await;
         assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &omitted_blobs).await, [true; 3]);
+        assert_eq!(holds(&store, &files).await, [true]);
 
-        store.tag(PREFIX, [kept]).await.expect("one kept");
+        store.tag(&PREFIX, [kept]).await.expect("one kept");
         collected(&mut started).await;
         assert_eq!(holds(&store, &kept_blobs).await, [true; 3]);
         assert_eq!(holds(&store, &omitted_blobs).await, [false; 3]);
+        assert_eq!(holds(&store, &files).await, [false]);
     }
 
     /// Returns the name of every tag `store` holds.
@@ -488,44 +499,54 @@ mod tests {
         names
     }
 
-    // Two consumers tag in one store, each under its prefix. A tagging removes the tags its own
-    // prefix omits, and leaves the other consumer's tags and a tag set outside both.
+    // Three consumers tag in one store, each under its prefix, and one prefix's text begins
+    // another's. Each tagging of nothing removes its own consumer's tag and leaves the other
+    // consumers' tags and a tag set outside every prefix.
     #[tokio::test(flavor = "multi_thread")]
-    async fn tagging_holds_only_the_tags_of_its_prefix() {
+    async fn consumers_tags_survive_each_others_taggings() {
+        let (closures, model, models) = (
+            Prefix::from_static("closure"),
+            Prefix::from_static("model"),
+            Prefix::from_static("models"),
+        );
         let store = Store::memory();
         let (closure, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
-        let model = store.add_slice(b"model").temp_tag().await.expect("a blob");
+        let blob = store.add_slice(b"model").temp_tag().await.expect("a blob");
+        let other = Tag::from("other");
         store
             .tags()
-            .set("other", Hash::new(b"other"))
+            .set(&other, Hash::new(b"other"))
             .await
             .expect("a tag");
-        store.tag("closure/", [closure]).await.expect("a closure");
-        store.tag("model/", [model.hash()]).await.expect("a model");
-        let model_tag = Tag::from(format!("model/{}", model.hash()));
-        let closure_tag = Tag::from(format!("closure/{}", closure.hash));
-        assert_eq!(
-            names(&store).await,
-            [closure_tag.clone(), model_tag.clone(), Tag::from("other")]
-        );
-
-        store
-            .tag("closure/", [] as [Hash; 0])
-            .await
-            .expect("no closure");
-        assert_eq!(names(&store).await, [model_tag.clone(), Tag::from("other")]);
-        let kept = store.tags().get(&model_tag).await.expect("the tag");
+        let tag_all = async || {
+            store.tag(&closures, [closure]).await.expect("a closure");
+            store.tag(&model, [blob.hash()]).await.expect("a model");
+            store.tag(&models, [blob.hash()]).await.expect("a model");
+        };
+        tag_all().await;
+        let all = [
+            closures.tag(closure.hash),
+            model.tag(blob.hash()),
+            models.tag(blob.hash()),
+            other,
+        ];
+        assert_eq!(names(&store).await, all);
+        let kept = store.tags().get(&all[1]).await.expect("the tag");
         assert_eq!(
             kept.map(HashAndFormat::from),
-            Some(HashAndFormat::raw(model.hash()))
+            Some(HashAndFormat::raw(blob.hash()))
         );
 
-        store.tag("closure/", [closure]).await.expect("a closure");
-        store
-            .tag("model/", [] as [Hash; 0])
-            .await
-            .expect("no model");
-        assert_eq!(names(&store).await, [closure_tag, Tag::from("other")]);
+        for (index, prefix) in [&closures, &model, &models].into_iter().enumerate() {
+            store
+                .tag(prefix, [] as [Hash; 0])
+                .await
+                .expect("no content");
+            let mut others = all.to_vec();
+            others.remove(index);
+            assert_eq!(names(&store).await, others, "after {prefix}");
+            tag_all().await;
+        }
     }
 
     // A tag under the prefix that names other content than its hash's is set again.
@@ -533,13 +554,13 @@ mod tests {
     async fn tagging_sets_a_tag_that_names_other_content() {
         let store = Store::memory();
         let (sequence, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
-        let name = Tag::from(format!("{PREFIX}{}", sequence.hash));
+        let name = PREFIX.tag(sequence.hash);
         store
             .tags()
             .set(&name, HashAndFormat::raw(sequence.hash))
             .await
             .expect("a tag");
-        store.tag(PREFIX, [sequence]).await.expect("tagged");
+        store.tag(&PREFIX, [sequence]).await.expect("tagged");
         let held = store.tags().get(&name).await.expect("the tag");
         assert_eq!(held.map(HashAndFormat::from), Some(sequence));
     }

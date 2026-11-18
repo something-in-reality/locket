@@ -1,5 +1,6 @@
 //! The crate's error: the blob store failing, a provider failing to serve or report content, a
-//! list of providers without one to dial, and a disk without room for content.
+//! tag prefix of other than one segment, a list of providers without one to dial, and a disk
+//! without room for content.
 
 use std::path::PathBuf;
 
@@ -45,6 +46,12 @@ pub enum Error {
         provider: EndpointId,
         /// What the observation refused.
         source: std::io::Error,
+    },
+    /// A tag prefix is other than one segment.
+    #[error("expected a tag prefix of one segment, non-empty and without `/`, found `{found}`")]
+    Prefix {
+        /// The text read as a prefix.
+        found: String,
     },
     /// Content the caller lacks has no provider to dial: the list is empty or names only the
     /// caller's own endpoint.
