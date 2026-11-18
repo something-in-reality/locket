@@ -554,12 +554,13 @@ pub struct Record<T> {
 
 - The journal's cursor is the forwarder's place in the journal, which no record states: a
   `Diagnostic` holds its entry's time, and the journal holds entries of one time. A host that
-  loses its cursor forwards again every entry its journal retains, after the ones the log holds.
+  loses its cursor forwards again what `journalctl --follow` yields without one, the journal of
+  the host's current boot, after the entries the log holds.
 - The trial is the record of a switch under way. It rests beside the log because the system on
   trial may be one that cannot reach the log, and the boot after it must still find it was tried.
 - A host that loses its state directory therefore loses, for the cluster, only what it alone
-  held. Its cursor and its out-links return with its work: the process forwards its journal again
-  and reports nothing the log holds, and the builder links each system it builds for the next
+  held. Its cursor and its out-links return with its work: the process forwards its boot's
+  journal again and reports nothing the log holds, and the builder links each system it builds for the next
   `Declaration`. A blob store's closures return from the cluster's other stores. A closure no
   other store holds, as a built system no object host has fetched yet or anything on a cluster's
   only object host, stays lost until the next `apply`: it publishes each derivation again, and
@@ -751,8 +752,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
     `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the end-to-end test's
     checkpoint "a wiped state directory", which empties each host's state directory of its
     journal's cursor and the builder's of its out-links, keeps the log and the cluster's only
-    blob store, and holds the log to every record it held, the diagnostics appended again and
-    the out-links back with the next `apply`. A blob store emptied and fetched again is held by
+    blob store, and holds the log to every record it held, the boot's diagnostics appended
+    again and the out-links back with the next `apply`. A blob store emptied and fetched again is held by
     `object`'s own tests, and by no test of a cluster.
   - *Decisions are pure.* `protocol`'s replay of the recorded log; its `clippy.toml`, which
     refuses a clock read in the crate; and the host's

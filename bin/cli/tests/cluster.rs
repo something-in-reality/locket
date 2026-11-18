@@ -553,9 +553,9 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 ///
 /// Each host serves again and runs its declared system; `b` appends no `Status`; `reader` reads
 /// the secret it read; and each forwarder, its cursor gone, saves a new one and appends its
-/// journal again, so the log holds each host's diagnostics twice. The out-links stay gone until
-/// the next `apply`, whose `Declaration` the builder builds each system for again, linking it.
-/// The log holds every record it held.
+/// journal again from the host's boot on, so the log holds those entries twice. The out-links
+/// stay gone until the next `apply`, whose `Declaration` the builder builds each system for
+/// again, linking it. The log holds every record it held.
 fn wipe(cluster: &mut Cluster) -> Result<()> {
     let topics = ["declaration", "deploy", "status", "diagnostic"];
     let mut records = BTreeMap::new();
@@ -603,9 +603,14 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
         })?;
         Ok(())
     };
-    // Waits for `guest`'s forwarder to save a new cursor and append its journal again, after
-    // the `forwarded` diagnostics the log held of it.
-    let forwards = |cluster: &mut Cluster, guest: &str, forwarded: usize| -> Result<()> {
+    // Returns what a line of `belmont read diagnostic` holds of its journal entry: the entry's
+    // time, unit, priority and message, past the record's offset, time and author.
+    fn entry(line: &str) -> &str {
+        line.splitn(4, ' ').nth(3).unwrap_or_default()
+    }
+    // Waits for `guest`'s forwarder to save a new cursor and append again, after the `forwarded`
+    // diagnostics the log held of it, an entry among them: its journal from its boot on.
+    let forwards = |cluster: &mut Cluster, guest: &str, forwarded: &[String]| -> Result<()> {
         let target = format!("root@{guest}");
         let saved = format!("{guest}'s forwarder saving a new cursor");
         cluster.eventually(&saved, COMMAND, |cluster| {
@@ -616,17 +621,24 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
                 .success()
                 .then_some(()))
         })?;
-        let twice = format!("{guest}'s {forwarded} diagnostics appended again");
-        cluster.eventually(&twice, COMMAND, |cluster| {
-            let again = cluster.records("diagnostic", guest)?.len();
-            Ok((again >= 2 * forwarded).then_some(()))
+        let again = format!("an entry of {guest}'s journal appended again");
+        cluster.eventually(&again, COMMAND, |cluster| {
+            let held = cluster.records("diagnostic", guest)?;
+            ensure!(
+                held.starts_with(forwarded),
+                "expected the log to hold every diagnostic of {guest} it held"
+            );
+            let again = held[forwarded.len()..]
+                .iter()
+                .any(|appended| forwarded.iter().any(|line| entry(line) == entry(appended)));
+            Ok(again.then_some(()))
         })?;
         cluster.converged(guest)
     };
 
-    let forwarded = cluster.records("diagnostic", "b")?.len();
+    let forwarded = cluster.records("diagnostic", "b")?;
     empty(cluster, "b")?;
-    forwards(cluster, "b", forwarded)?;
+    forwards(cluster, "b", &forwarded)?;
     ensure!(
         cluster.records("status", "b")? == statuses,
         "expected b to append no `Status` over its emptied state directory"
@@ -637,7 +649,7 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
         "expected reader to read the secret throughout, found {after:?} after {read:?}"
     );
 
-    let forwarded = cluster.records("diagnostic", "a")?.len();
+    let forwarded = cluster.records("diagnostic", "a")?;
     empty(cluster, "a")?;
     ensure!(
         links(cluster)? == 0,
@@ -648,7 +660,7 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
         applied.lines().all(|line| line.contains("  unchanged  ")),
         "expected an unchanged apply, found {applied}"
     );
-    forwards(cluster, "a", forwarded)?;
+    forwards(cluster, "a", &forwarded)?;
     let declarations = cluster.belmont(&["read", "declaration"])?.success()?;
     let declared = declarations.lines().last().context("a declaration")?;
     let declared = declared.split(' ').next().context("its offset")?.to_owned();
