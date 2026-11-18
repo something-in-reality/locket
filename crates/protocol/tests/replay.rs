@@ -48,12 +48,11 @@ impl<T> Recorded<T> {
     }
 }
 
-/// A `Deploy`'s payload: a system and its closure, or the build's error.
+/// A `Deploy`'s payload: the system's closure, or the build's error.
 #[derive(Debug, Deserialize)]
 struct RecordedDeploy {
     host: Id<Host>,
     declaration: u64,
-    system: Option<StorePath>,
     closure: Option<Closure>,
     error: Option<String>,
 }
@@ -96,13 +95,16 @@ struct Switch {
     closure: Option<Closure>,
 }
 
-/// Whether the log is missing a `Status` of `system`, failed with `error` or successful.
+/// Whether the log is missing a `Status` of `system`, failed with `error` since the record at
+/// `since`, or successful.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Missing {
     host: Id<Host>,
     system: StorePath,
     error: Option<String>,
+    #[serde(default)]
+    since: u64,
     missing: bool,
 }
 
@@ -123,8 +125,8 @@ struct Keep {
     closures: BTreeSet<Closure>,
 }
 
-/// One host the newest declaration names, by the offsets of its newest `Deploy`, its newest
-/// successful `Status`, and its failed switch to the system of its newest `Deploy`.
+/// One host the newest declaration names, by the offsets of its `Deploy` for that declaration,
+/// its newest successful `Status`, and its failed switch to its target since that `Deploy`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostAnswers {
@@ -181,10 +183,7 @@ impl Replay {
                 host: payload.host,
                 declaration: Offset::from(payload.declaration),
                 result: result(payload.error.as_ref(), || {
-                    (
-                        System::from(payload.system.clone().expect("a system")),
-                        payload.closure.expect("a closure"),
-                    )
+                    payload.closure.expect("a closure")
                 }),
             })
         });
@@ -220,12 +219,13 @@ fn twice<T: Clone, S: Default>(
 
 /// Holds converge's decisions over `folds` to `switch` and `missing`.
 fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
+    let declaration = folds.declaration.as_ref().expect("a declaration");
     for case in switch {
         let running = System::from(case.running.clone());
         let switched = folds
             .deploys
-            .switch(&folds.statuses, case.host, &running)
-            .map(|(system, closure)| (system.store_path().clone(), *closure));
+            .switch(declaration, &folds.statuses, case.host, &running)
+            .map(|(system, closure)| (system.store_path().clone(), closure));
         let expected = case.system.clone().zip(case.closure);
         assert_eq!(switched, expected, "{case:?}");
     }
@@ -234,7 +234,8 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
             system: System::from(case.system.clone()),
             result: result(case.error.as_ref(), || ()),
         };
-        let missing = folds.statuses.missing(&folds.deploys, case.host, &status);
+        let since = Offset::from(case.since);
+        let missing = folds.statuses.missing(case.host, &status, since);
         assert_eq!(missing, case.missing, "{case:?}");
     }
 }
@@ -250,7 +251,7 @@ fn converge_replays_to_the_known_answer() {
     );
 }
 
-// A failed switch stops converge until a newer Deploy of the system, which resets it once.
+// A failed switch stops converge until a newer Deploy of the target, which resets it once.
 #[test]
 fn failed_switch_retries_after_a_new_deploy() {
     let replay = Replay::read();
@@ -283,15 +284,15 @@ fn builder_replays_to_the_known_answer() {
 fn keep_replays_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
+    let declaration = folds.declaration.as_ref().expect("a declaration");
     for case in &replay.decisions.keep {
-        let declaration = &folds.declaration.as_ref().expect("a declaration").payload;
-        let keep = declaration.keep(&folds.deploys, &folds.statuses, case.holder);
+        let keep = folds.deploys.keep(declaration, case.holder);
         assert_eq!(keep, case.closures, "{case:?}");
     }
 }
 
-// Each host the newest declaration names reads as `belmont` shows it: its newest `Deploy`, the
-// system it runs, and its failed switch to the system of its newest `Deploy`.
+// Each host the newest declaration names reads as `belmont` shows it: its `Deploy` for that
+// declaration, the system it runs, and its failed switch to its target since that `Deploy`.
 #[test]
 fn hosts_replay_to_the_known_answer() {
     let replay = Replay::read();
@@ -304,10 +305,14 @@ fn hosts_replay_to_the_known_answer() {
         .hosts()
         .iter()
         .map(|(name, &host)| {
-            let deployed = folds.deploys.get(host);
+            let deployed = folds.deploys.get(declaration, host);
+            let target = declaration
+                .payload
+                .build(host)
+                .map(|(build, _)| build.system());
             let failure = deployed
-                .and_then(|deploy| deploy.payload.result.as_ref().ok())
-                .and_then(|(system, _)| folds.statuses.failure(&folds.deploys, host, system));
+                .zip(target)
+                .and_then(|(deploy, system)| folds.statuses.failure(host, &system, deploy.offset));
             (
                 name.clone(),
                 deployed.map(|deploy| u64::from(deploy.offset)),

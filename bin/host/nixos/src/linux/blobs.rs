@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id};
 use iroh::Endpoint;
 use object::server::Store;
-use protocol::{Deploys, Statuses};
+use protocol::Deploys;
 use tokio::sync::watch;
 use tracing::warn;
 
@@ -41,16 +41,14 @@ impl Keep {
         self,
         mut declarations: Declarations,
         mut deploys: watch::Receiver<Deploys>,
-        mut statuses: watch::Receiver<Statuses>,
     ) -> Result<Infallible> {
         let mut backoff = Backoff::default();
         loop {
-            let passed = self.pass(&declarations, &deploys, &statuses).await;
+            let passed = self.pass(&declarations, &deploys).await;
             let changed = async {
                 tokio::select! {
                     changed = declarations.changed() => changed,
                     changed = deploys.changed() => changed,
-                    changed = statuses.changed() => changed,
                 }
                 .context("a fold ended")
             };
@@ -64,15 +62,13 @@ impl Keep {
         &self,
         declarations: &Declarations,
         deploys: &watch::Receiver<Deploys>,
-        statuses: &watch::Receiver<Statuses>,
     ) -> Result<()> {
         let (closures, providers) = {
             let declaration = declarations.borrow();
             let closures = declaration
                 .as_ref()
                 .map_or_else(BTreeSet::new, |declaration| {
-                    let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
-                    declaration.payload.keep(&deploys, &statuses, self.host)
+                    deploys.borrow().keep(declaration, self.host)
                 });
             let author = declaration.as_ref().map(|declaration| declaration.author);
             let providers = install::providers(declaration.as_ref(), author);

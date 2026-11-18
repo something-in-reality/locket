@@ -81,30 +81,24 @@ fn declaration_is_the_known_answer() {
     );
 }
 
-// The version, the host's id, the declaration's offset, then the result: `Ok` and the system and
-// the closure's 32 bytes, or `Err` and its reason.
+// Version 2, the host's id, the declaration's offset, then the result: `Ok` and the closure's 32
+// bytes, or `Err` and its reason.
 #[test]
 fn deploy_is_the_known_answer() {
     let host = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
     let built = Deploy {
         host: host.parse().expect("an id"),
         declaration: Offset::from(300),
-        result: Ok((
-            system(),
-            Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32])),
-        )),
+        result: Ok(Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32]))),
     };
-    known(
-        &built,
-        &format!("00{host}ac0200{}{}", string(SYSTEM), "0c".repeat(32)),
-    );
+    known(&built, &format!("01{host}ac0200{}", "0c".repeat(32)));
     let failed = Deploy {
         result: Err("build failed".into()),
         ..built
     };
     known(
         &failed,
-        &format!("00{host}ac0201{}", string("build failed")),
+        &format!("01{host}ac0201{}", string("build failed")),
     );
 }
 

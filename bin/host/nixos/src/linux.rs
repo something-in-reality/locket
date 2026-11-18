@@ -168,20 +168,15 @@ async fn serve(config: &Path) -> Result<()> {
             bail!("the log's store stopped writing after a failed commit")
         });
     }
-    tasks.spawn(
-        converge::Converge::new(host, &log, installer.clone(), state.clone()).run(
-            declarations.clone(),
-            deploys.clone(),
-            statuses.clone(),
-        ),
-    );
+    let converge = converge::Converge::new(host, &log, installer.clone(), state.clone())?;
+    tasks.spawn(converge.run(declarations.clone(), deploys.clone(), statuses.clone()));
     if let Some(store) = &store {
         let keep = blobs::Keep {
             store: store.clone(),
             endpoint: endpoint.clone(),
             host,
         };
-        tasks.spawn(keep.run(declarations.clone(), deploys.clone(), statuses.clone()));
+        tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
     }
     if let (Some(_), Some(store)) = (&input.roles.builder, &store) {
         let builder = builder::Builder::new(host, &state, store.clone(), &log)?;
