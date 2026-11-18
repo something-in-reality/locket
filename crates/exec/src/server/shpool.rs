@@ -92,19 +92,39 @@ impl<'a> Shpool<'a> {
         Ok(reply.sessions)
     }
 
-    /// Attaches a pseudo-terminal of `size` to a session, and returns `shpool attach` with the
-    /// terminal's master.
+    /// Attaches a pseudo-terminal of `size` to a session, and returns the session's name with
+    /// `shpool attach` and the terminal's master.
     ///
-    /// The session is the most recently detached, else the next, else a new one named by the
-    /// least positive integer no session holds. An attach that ends before its session lists as
-    /// attached lost the session to another terminal, and the next is tried. The caller holds
-    /// every other attach off until this returns.
+    /// With `name`, the session is the listed session of that name, taken from any terminal
+    /// attached to it. Without, it is the most recently detached, else the next, else a new one
+    /// named by the least positive integer no session holds. An attach that ends before its
+    /// session lists as attached lost the session to another terminal, and the next is tried.
+    /// The caller holds every other attach off until this returns.
     ///
     /// # Errors
     ///
-    /// [`Error::Attach`] when every attach ends first, and the errors of [`Shpool::list`].
-    pub(crate) async fn attach(&self, size: Size, term: &str) -> Result<(Child, Pty)> {
+    /// [`Error::Ended`] when no session of `name` is listed, [`Error::Attach`] when every attach
+    /// ends first, and the errors of [`Shpool::list`].
+    pub(crate) async fn attach(
+        &self,
+        size: Size,
+        term: &str,
+        name: Option<&str>,
+    ) -> Result<(String, Child, Pty)> {
         let sessions = self.list().await?;
+        if let Some(name) = name {
+            if sessions.iter().all(|session| session.name != name) {
+                return Err(Error::Ended {
+                    session: name.to_owned(),
+                });
+            }
+            return match self.try_attach(name, size, term, true).await? {
+                Some((child, pty)) => Ok((name.to_owned(), child, pty)),
+                None => Err(Error::Attach {
+                    user: self.user.to_owned(),
+                }),
+            };
+        }
         let mut detached: Vec<_> = sessions
             .iter()
             .filter(|session| matches!(session.status, SessionStatus::Disconnected))
@@ -119,8 +139,8 @@ impl<'a> Shpool<'a> {
             .map(|session| session.name.clone())
             .chain([unused]);
         for name in names {
-            if let Some(attached) = self.try_attach(&name, size, term).await? {
-                return Ok(attached);
+            if let Some((child, pty)) = self.try_attach(&name, size, term, false).await? {
+                return Ok((name, child, pty));
             }
         }
         Err(Error::Attach {
@@ -128,14 +148,25 @@ impl<'a> Shpool<'a> {
         })
     }
 
-    /// Runs `shpool attach <name>` in a new pseudo-terminal, and returns it once the session lists
-    /// as attached, or once [`CONFIRM`] passes with the attach running; `None` when the attach
-    /// ends first.
-    async fn try_attach(&self, name: &str, size: Size, term: &str) -> Result<Option<(Child, Pty)>> {
+    /// Runs `shpool attach <name>` in a new pseudo-terminal, with `--force` when `force` takes
+    /// the session from a terminal attached to it, and returns it once the session lists as
+    /// attached, or once [`CONFIRM`] passes with the attach running; `None` when the attach ends
+    /// first.
+    async fn try_attach(
+        &self,
+        name: &str,
+        size: Size,
+        term: &str,
+        force: bool,
+    ) -> Result<Option<(Child, Pty)>> {
         let (pty, pts) = pty_process::open()?;
         pty.resize(size.into())?;
         let mut attach = self.command()?;
-        attach.args(["attach", name]);
+        attach.arg("attach");
+        if force {
+            attach.arg("--force");
+        }
+        attach.arg(name);
         let mut child = pty_process::Command::from(attach)
             .env("TERM", term)
             .spawn(pts)?;

@@ -23,4 +23,4 @@ pub use error::{Error, Result};
 pub use protocol::{Session, Status};
 
 /// The ALPN exec's protocol runs on.
-pub const ALPN: &[u8] = b"belmont/exec/1";
+pub const ALPN: &[u8] = b"belmont/exec/2";

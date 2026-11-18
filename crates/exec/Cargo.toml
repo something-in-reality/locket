@@ -11,6 +11,8 @@ workspace = true
 server = ["dep:pty-process", "dep:serde_json", "dep:shpool-protocol", "dep:uzers", "dep:which"]
 
 [dependencies]
+# The doubling waits before a session whose connection ended is attached again.
+backon.workspace = true
 # A terminal's input, read on a thread, as the reader a command's stdin is.
 bytes.workspace = true
 futures-util.workspace = true

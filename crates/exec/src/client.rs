@@ -1,5 +1,6 @@
 //! [`Client`]: a host's exec, reached over iroh. Each request opens a connection of its own, whose
-//! short idle timeout bounds how long a vanished client holds a session attached.
+//! short idle timeout bounds how long a vanished client holds a session attached; a session whose
+//! connection ends is attached again on a new one.
 
 use std::convert::Infallible;
 use std::fs::File;
@@ -7,6 +8,7 @@ use std::io::{self, Read as _};
 use std::os::fd::AsFd;
 use std::time::Duration;
 
+use backon::{BackoffBuilder as _, ExponentialBuilder};
 use bytes::Bytes;
 use futures_util::stream;
 use iroh::endpoint::{ConnectError, ConnectOptions, Connection, QuicTransportConfig};
@@ -14,7 +16,7 @@ use iroh::{Endpoint, EndpointId};
 use irpc::channel::mpsc;
 use rustix::termios::{OptionalActions, Termios};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::io::StreamReader;
 
 use crate::ALPN;
@@ -32,6 +34,20 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the client sends a packet on an idle connection.
 const KEEP_ALIVE: Duration = Duration::from_secs(1);
+
+/// The first wait before a session whose connection ended is attached again; each wait after
+/// doubles, up to 8 s.
+const AGAIN: Duration = Duration::from_millis(250);
+
+/// How long a session whose connection ended is attached again before the client gives up.
+const AGAIN_WITHIN: Duration = Duration::from_secs(300);
+
+/// The waits before each attach of a session whose connection ended.
+const AGAIN_BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
+    .with_min_delay(AGAIN)
+    .with_max_delay(Duration::from_secs(8))
+    .with_total_delay(Some(AGAIN_WITHIN))
+    .without_max_times();
 
 /// The `TERM` a session starts with when the client's own is unset or empty.
 const TERM: &str = "xterm-256color";
@@ -99,7 +115,8 @@ impl Client {
             command: Command::Run(argv),
         };
         let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
-        let receiving = receive(outputs, stdout, stderr);
+        let mut named = None;
+        let receiving = receive(outputs, stdout, stderr, &mut named);
         tokio::pin!(receiving);
         let status = tokio::select! {
             status = &mut receiving => status,
@@ -117,38 +134,93 @@ impl Client {
     /// shell's exit status once it exits.
     ///
     /// The session is the most recently detached of the user's sessions, else a new one; a
-    /// session another terminal holds is never taken over. The terminal is in raw mode until the
-    /// method returns or its future is dropped, and each `SIGWINCH` the process receives sends the
-    /// terminal's new size. The session starts with the process's `TERM`. Dropping the future
-    /// detaches the session, which keeps running.
+    /// session another terminal holds is never taken over. When the connection ends and the
+    /// session has not, as when the host's process restarts, a laptop sleeps or a network
+    /// changes, the client connects and attaches the same session again, on a doubling backoff
+    /// from [`AGAIN`] for at most [`AGAIN_WITHIN`], and writes one line to the terminal saying
+    /// so. The terminal is in raw mode until the method returns or its future is dropped, and
+    /// each `SIGWINCH` the process receives sends the terminal's new size. The session starts
+    /// with the process's `TERM`. Dropping the future detaches the session, which keeps running.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, or the
-    /// user's shpool is not running. [`Error::Connect`] and [`Error::Connection`] as for
-    /// [`Client::run`]. [`Error::Io`] when `terminal` is no terminal or fails, and when its input
+    /// [`Error::Refused`] when the host refuses: `user` is neither one it declares nor root, the
+    /// user's shpool is not running, or the session ended while detached. [`Error::Connect`] and
+    /// [`Error::Connection`] as for [`Client::run`], before the session is attached, or once the
+    /// backoff gives up. [`Error::Io`] when `terminal` is no terminal or fails, and when its input
     /// ends, as a terminal's does when it hangs up, which detaches the session.
     pub async fn session(&self, user: &str, terminal: impl AsFd) -> Result<Status> {
         let terminal = File::from(terminal.as_fd().try_clone_to_owned()?);
-        let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
         let term = std::env::var("TERM")
             .ok()
             .filter(|term| !term.is_empty())
             .unwrap_or_else(|| TERM.to_owned());
         let mut window = signal(SignalKind::window_change())?;
         let _raw = RawMode::enable(&terminal)?;
-        let input = reader(terminal.try_clone()?);
-        let output = tokio::fs::File::from_std(terminal.try_clone()?);
+        let mut input = reader(terminal.try_clone()?);
+        let mut output = tokio::fs::File::from_std(terminal.try_clone()?);
+        let mut name = None;
+        let mut backoff = AGAIN_BACKOFF.build();
+        loop {
+            let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
+            let request = Exec {
+                user: user.to_owned(),
+                command: Command::Session {
+                    size,
+                    term: term.clone(),
+                    name: name.clone(),
+                },
+            };
+            let mut named = None;
+            let attached = self
+                .attach(
+                    request,
+                    &terminal,
+                    &mut window,
+                    &mut input,
+                    &mut output,
+                    &mut named,
+                )
+                .await;
+            if named.is_some() {
+                name = named;
+                backoff = AGAIN_BACKOFF.build();
+            }
+            let error = match attached {
+                Ok(status) => return Ok(status),
+                Err(error) if error.is_lost() => error,
+                Err(error) => return Err(error),
+            };
+            let (Some(session), Some(delay)) = (&name, backoff.next()) else {
+                return Err(error);
+            };
+            let line = format!(
+                "\r\nbelmont: the connection to the host ended; attaching session `{session}` \
+                 again\r\n"
+            );
+            output.write_all(line.as_bytes()).await?;
+            output.flush().await?;
+            tokio::time::sleep(delay).await;
+        }
+    }
 
+    /// Sends `request`, a session's, on a new connection and relays `terminal` to it until the
+    /// shell exits, which returns its status, or the connection or the terminal fails, which
+    /// returns the error. The session's name, once the host sends it, is set in `named`.
+    async fn attach(
+        &self,
+        request: Exec,
+        terminal: &File,
+        window: &mut Signal,
+        input: &mut (impl AsyncRead + Unpin),
+        output: &mut tokio::fs::File,
+        named: &mut Option<String>,
+    ) -> Result<Status> {
         let (connection, client) = self.connect().await?;
-        let request = Exec {
-            user: user.to_owned(),
-            command: Command::Session { size, term },
-        };
         let (inputs, outputs) = client.bidi_streaming(request, BUFFER, BUFFER).await?;
         let resizes = async {
             while window.recv().await.is_some() {
-                let size = Size::from(rustix::termios::tcgetwinsize(&terminal)?);
+                let size = Size::from(rustix::termios::tcgetwinsize(terminal)?);
                 inputs
                     .send(Input::Resize(size))
                     .await
@@ -156,7 +228,7 @@ impl Client {
             }
             std::future::pending::<Result<Infallible>>().await
         };
-        let receiving = receive(outputs, output, tokio::io::sink());
+        let receiving = receive(outputs, output, tokio::io::sink(), named);
         tokio::pin!(receiving);
         let status = tokio::select! {
             status = &mut receiving => status,
@@ -212,11 +284,13 @@ impl Client {
     }
 }
 
-/// Writes each output to `stdout` or `stderr` until the exit status, which it returns.
+/// Writes each output to `stdout` or `stderr` until the exit status, which it returns, and sets
+/// the name of the session the host attached in `named`.
 async fn receive(
     mut outputs: mpsc::Receiver<Output>,
     mut stdout: impl AsyncWrite + Unpin,
     mut stderr: impl AsyncWrite + Unpin,
+    named: &mut Option<String>,
 ) -> Result<Status> {
     loop {
         let output = outputs.recv().await.map_err(irpc::Error::from)?;
@@ -231,6 +305,7 @@ async fn receive(
             }
             Some(Output::Exit(status)) => return Ok(status),
             Some(Output::Refused(reason)) => return Err(Error::Refused { reason }),
+            Some(Output::Session(name)) => *named = Some(name),
             None => {
                 return Err(Error::Protocol {
                     expected: "the command's exit status",

@@ -39,13 +39,16 @@ pub(crate) enum Command {
     /// The argument vector, executed unparsed in the user's login environment, with stdin,
     /// stdout and stderr piped.
     Run(Vec<String>),
-    /// The user's login shell in a terminal, held by a session: the most recently detached
-    /// session, else a new one.
+    /// The user's login shell in a terminal, held by a session: the session `name` names, taken
+    /// from any terminal attached to it, or without a name the most recently detached session,
+    /// else a new one.
     Session {
         /// The client's window size.
         size: Size,
         /// The client's `TERM`.
         term: String,
+        /// The session to attach again, as [`Output::Session`] named it.
+        name: Option<String>,
     },
 }
 
@@ -100,6 +103,8 @@ pub(crate) enum Output {
     Exit(Status),
     /// The server refused the request, for the reason given.
     Refused(String),
+    /// The session the terminal is attached to, by name, sent before the terminal's output.
+    Session(String),
 }
 
 /// How a remote command exited, as `std::process::ExitStatus` reports it on unix.
@@ -178,6 +183,15 @@ mod tests {
             command: Command::Session {
                 size,
                 term: "xterm".into(),
+                name: None,
+            },
+        });
+        let again = Protocol::Exec(Exec {
+            user: "root".into(),
+            command: Command::Session {
+                size,
+                term: "xterm".into(),
+                name: Some("1".into()),
             },
         });
         let list = Protocol::List(List { user: "dyl".into() });
@@ -185,7 +199,8 @@ mod tests {
             golden(&run),
             "000364796c00020465636 86f03612062".replace(' ', "")
         );
-        assert_eq!(golden(&session), "0004726f6f7401287805787465726d");
+        assert_eq!(golden(&session), "0004726f6f7401287805787465726d00");
+        assert_eq!(golden(&again), "0004726f6f7401287805787465726d010131");
         assert_eq!(golden(&list), "010364796c");
         assert_eq!(golden(&Input::Stdin(b"ls\r".to_vec())), "00036c730d");
         assert_eq!(golden(&Input::Eof), "01");
@@ -195,6 +210,7 @@ mod tests {
         assert_eq!(golden(&Output::Exit(Status::Code(3))), "020006");
         assert_eq!(golden(&Output::Exit(Status::Signal(15))), "02011e");
         assert_eq!(golden(&Output::Refused("why".into())), "0303776879");
+        assert_eq!(golden(&Output::Session("1".into())), "040131");
         let sessions: Result<Vec<Session>, String> = Ok(vec![Session {
             name: "1".into(),
             attached: true,

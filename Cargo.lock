@@ -1195,6 +1195,7 @@ dependencies = [
 name = "exec"
 version = "0.48.0"
 dependencies = [
+ "backon",
  "bytes",
  "exec",
  "futures-util",
