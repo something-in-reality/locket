@@ -215,12 +215,12 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
         hangups,
     ));
     if let Some(store) = &store {
-        let keep = blobs::Tags {
+        let tags = blobs::Tags {
             store: store.clone(),
             endpoint: endpoint.clone(),
             host,
         };
-        tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
+        tasks.spawn(tags.run(declarations.clone(), deploys.clone()));
     }
     if let Some(store) = &store
         && process.roles.contains(&Role::Builder)

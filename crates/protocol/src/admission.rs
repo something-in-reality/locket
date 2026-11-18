@@ -193,7 +193,7 @@ impl ProtocolHandler for Admission {
     /// [`PRESENT`] to arrive, and a connection opened past the bounds on unsigned connections.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote = connection.remote_id();
-        let Some(unsigned) = Held::within(&self.0.unsigned, remote) else {
+        let Some(unsigned) = Guard::within(&self.0.unsigned, remote) else {
             debug!(%remote, "closing an admission connection past the bounds on unsigned ones");
             connection.close(BUSY, b"too many connections without a signature");
             return Ok(());
@@ -221,7 +221,7 @@ impl ProtocolHandler for Admission {
             connection.close(REFUSED, b"the signature fails to verify");
             return Ok(());
         }
-        let _held = Held::new(&self.0.signed, remote);
+        let _signed = Guard::new(&self.0.signed, remote);
         drop(unsigned);
         send.write_all(&[ADMITTED])
             .await
@@ -233,17 +233,18 @@ impl ProtocolHandler for Admission {
     }
 }
 
-/// One open admission connection of an endpoint, counted among `connections` while it lives.
-struct Held {
+/// The guard of one open admission connection of an endpoint, counted among `connections` while
+/// it lives.
+struct Guard {
     connections: Connections,
     endpoint: EndpointId,
 }
 
-impl Held {
+impl Guard {
     /// Counts one more open admission connection of `endpoint` among `connections`.
     fn new(connections: &Connections, endpoint: EndpointId) -> Self {
         *lock(connections).entry(endpoint).or_default() += 1;
-        Held {
+        Guard {
             connections: Arc::clone(connections),
             endpoint,
         }
@@ -258,14 +259,14 @@ impl Held {
             return None;
         }
         counts.insert(endpoint, held + 1);
-        Some(Held {
+        Some(Guard {
             connections: Arc::clone(unsigned),
             endpoint,
         })
     }
 }
 
-impl Drop for Held {
+impl Drop for Guard {
     /// Counts one fewer, and drops the endpoint from the connections at none.
     fn drop(&mut self) {
         let mut connections = lock(&self.connections);
@@ -472,23 +473,26 @@ mod tests {
     #[test]
     fn unsigned_connections_are_bounded_in_total_and_per_endpoint() {
         let unsigned = Connections::default();
-        let mut held: Vec<Held> = (0..64)
+        let mut held: Vec<Guard> = (0..64)
             .flat_map(|index| [index; UNSIGNED_PER_ENDPOINT])
-            .map(|index| Held::within(&unsigned, endpoint(index)).expect("within the bounds"))
+            .map(|index| Guard::within(&unsigned, endpoint(index)).expect("within the bounds"))
             .collect();
         assert_eq!(held.len(), UNSIGNED);
-        assert!(Held::within(&unsigned, endpoint(64)).is_none(), "the total");
+        assert!(
+            Guard::within(&unsigned, endpoint(64)).is_none(),
+            "the total"
+        );
         held.pop();
-        assert!(Held::within(&unsigned, endpoint(64)).is_some());
+        assert!(Guard::within(&unsigned, endpoint(64)).is_some());
 
         let unsigned = Connections::default();
-        let _held: Vec<Held> = (0..UNSIGNED_PER_ENDPOINT)
-            .map(|_| Held::within(&unsigned, endpoint(0)).expect("within the bounds"))
+        let _held: Vec<Guard> = (0..UNSIGNED_PER_ENDPOINT)
+            .map(|_| Guard::within(&unsigned, endpoint(0)).expect("within the bounds"))
             .collect();
         assert!(
-            Held::within(&unsigned, endpoint(0)).is_none(),
+            Guard::within(&unsigned, endpoint(0)).is_none(),
             "one endpoint"
         );
-        assert!(Held::within(&unsigned, endpoint(1)).is_some());
+        assert!(Guard::within(&unsigned, endpoint(1)).is_some());
     }
 }
