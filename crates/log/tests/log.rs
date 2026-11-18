@@ -2,7 +2,7 @@
 //! clients on others, every endpoint on loopback with relays disabled.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
 use identity::{EndpointId, Format, SecretKey};
@@ -357,5 +357,60 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
         .clone();
     assert_eq!(refolded[0].offset, again);
 
+    router.shutdown().await.expect("the router stops");
+}
+
+/// Counts the events at `info` and above, the levels a host's journal receives.
+struct Count(Arc<AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() <= tracing::Level::INFO {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+// Appends log nothing a host's journal receives, from a remote writer and from the log's own host
+// in process, while a fold follows them: a host that forwards its journal to the log appends
+// nothing that its appends cause.
+#[tokio::test(flavor = "multi_thread")]
+async fn appends_emit_no_event_the_journal_receives() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let events = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::registry().with(Count(Arc::clone(&events))),
+    )
+    .expect("the test's subscriber");
+    tracing::info!("counted");
+    assert_eq!(events.load(Ordering::SeqCst), 1);
+
+    let lookup = MemoryLookup::new();
+    let store = tempfile::tempdir().expect("a directory");
+    let host_id = key(1).public();
+    let (router, server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
+    let remote = Log::new(endpoint(key(2), &lookup).await, host_id);
+    let own = server.client(host_id);
+    let mut writers = [remote.writer::<Note>(), own.writer::<Note>()];
+    let mut notes = remote.fold(Vec::<Record<Note>>::push).await.expect("a fold");
+    for writer in &mut writers {
+        writer.append(&Note("open".into())).await.expect("an append");
+    }
+
+    let before = events.load(Ordering::SeqCst);
+    for index in 0..50 {
+        for writer in &mut writers {
+            writer
+                .append(&Note(index.to_string()))
+                .await
+                .expect("an append");
+        }
+    }
+    notes
+        .wait_for(|notes| notes.len() == 102)
+        .await
+        .expect("the fold");
+    assert_eq!(events.load(Ordering::SeqCst), before);
     router.shutdown().await.expect("the router stops");
 }

@@ -5,6 +5,7 @@ mod blobs;
 mod builder;
 mod converge;
 mod install;
+mod journal;
 mod pass;
 mod secrets;
 mod switch;
@@ -98,8 +99,9 @@ pub(crate) async fn main() -> Result<()> {
 /// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission,
 /// exec, and the log and the blob store when its roles name them, on one router, opens its
 /// secrets, and tells systemd it is ready. It then folds the `declaration`, `deploy` and `status`
-/// topics, hands the declaration fold to its admission, and runs converge, and on a host with a
-/// blob store the keep loop and on a builder the builder, each a task of one set.
+/// topics, hands the declaration fold to its admission, and runs the journal's forwarder and
+/// converge, and on a host with a blob store the keep loop and on a builder the builder, each a
+/// task of one set.
 async fn serve(config: &Path) -> Result<()> {
     // Events at `info` and above reach the journal, or those `RUST_LOG` names.
     let filter = tracing_subscriber::EnvFilter::builder()
@@ -181,6 +183,9 @@ async fn serve(config: &Path) -> Result<()> {
     let installer = Installer::new(endpoint.clone(), store.clone());
 
     let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
+    let (journal, forwarded) =
+        journal::Journal::new(journal::UNITS, state.join("journal-cursor"), &log);
+    tasks.spawn(journal.run());
     if let Some(server) = server {
         tasks.spawn(async move {
             server.closed().await;
@@ -203,7 +208,7 @@ async fn serve(config: &Path) -> Result<()> {
         tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
     }
     if let (Some(_), Some(store)) = (&input.roles.builder, &store) {
-        let builder = builder::Builder::new(host, &state, store.clone(), &log)?;
+        let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }
 

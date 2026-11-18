@@ -21,6 +21,8 @@ iroh.workspace = true
 # The temporary tag that holds a closure the builder adds until the keep loop tags it.
 iroh-blobs.workspace = true
 iroh-mdns-address-lookup.workspace = true
+# A diagnostic's time, from the journal's.
+jiff.workspace = true
 # The placed files and role inputs the host input carries.
 lock.workspace = true
 log = { workspace = true, features = ["server"] }
@@ -30,7 +32,9 @@ protocol.workspace = true
 sd-notify.workspace = true
 # The process's configuration.
 serde.workspace = true
-# The opened secrets, each written whole before it replaces its path.
+# The journal's entries, as `journalctl --output=json` writes them.
+serde_json.workspace = true
+# The opened secrets and the journal's cursor, each written whole before it replaces its path.
 tempfile.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
@@ -38,9 +42,6 @@ tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber.workspace = true
 uzers.workspace = true
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-jiff.workspace = true
 
 [[bin]]
 name = "belmont-nixos"

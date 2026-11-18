@@ -31,3 +31,5 @@ tracing.workspace = true
 log = { path = ".", features = ["server"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# The events appends emit, counted.
+tracing-subscriber.workspace = true

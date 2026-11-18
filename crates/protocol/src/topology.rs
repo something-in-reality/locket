@@ -9,7 +9,7 @@ use log::Payload as _;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::record::{Deploy, Status};
+use crate::record::{Deploy, Diagnostic, Status};
 
 /// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
 /// lowercase.
@@ -197,7 +197,7 @@ impl Topology {
     }
 
     /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
-    /// by the builders, and `status` by every host.
+    /// by the builders, and `status` and `diagnostic` by every host.
     #[must_use]
     pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
         let Some(name) = self.name(endpoint) else {
@@ -205,7 +205,7 @@ impl Topology {
         };
         match topic {
             Deploy::TOPIC => self.holds(Role::Builder, name),
-            Status::TOPIC => true,
+            Status::TOPIC | Diagnostic::TOPIC => true,
             _ => false,
         }
     }
