@@ -169,15 +169,17 @@ users        = ["dyl"]
   pins and state version, its modules, packages, users and managed files, and the roles it
   holds. Nix derives nothing. The base system is the composition of a configuration without a
   host.
-- The host's process reads from its closure only what it acts on: the host's name, the roles it
-  holds, the users exec runs as and the secrets it opens. A change to a host's modules
-  therefore leaves the process running. Nothing in a closure names the rest of the cluster: the
+- The host's process reads from its closure only what it acts on: the roles the host holds, the
+  users exec runs as and the secrets it opens. A change to a host's modules therefore leaves the
+  process running. Nothing in a closure names the rest of the cluster: the
   topology reaches a host through the log, so adding a host rebuilds no other.
 - Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on
   the ESP, and `belmont.service` is required by `boot-complete.target`. A host whose belmont
   process cannot start after boot reboots itself, and systemd-boot returns to the generation
-  before. A host that cannot reach the log stays up and retries. `nix.gc` collects old
-  generations, so the ESP and `/nix` stay bounded.
+  before; a kernel that panics reboots after 10 s. The process of the generation booted in its
+  place appends a failed `Status` for the system the profile names. A host that cannot reach the
+  log stays up and retries. `nix.gc` collects old generations, so the ESP and `/nix` stay
+  bounded.
 - An image is a composed system's own `system.build.image`, from nixpkgs `image.repart`: an ESP
   holding systemd-boot and the system's generation, and one ext4 pool holding the closure and its
   nix database. Rust copies an image and writes only the credential into its ESP.
@@ -211,9 +213,9 @@ users        = ["dyl"]
   from the author of the record that names it. BLAKE3 verifies every blob as it streams.
 - The closures a store tags are one pure function of the folds and the topology, with no clock.
   An object host tags the newest declaration's closures, and for each host the topology names,
-  the closure of its newest successful `Deploy` and of the system it runs. A builder tags the
-  closures of the derivations the newest declaration assigns it, and the systems' closures of the
-  hosts whose newest `Deploy` it appended. iroh-blobs' collector takes every blob no tag names.
+  the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
+  derivations the newest declaration assigns it, and the closures of those `Deploy`s it
+  appended. iroh-blobs' collector takes every blob no tag names.
 - A host installs a closure only when its nix store lacks the closure's root. A host whose blob
   store holds the closure installs from it; any other host streams each NAR from a provider into
   the daemon, each path a temporary root first. No host dials its own endpoint.
@@ -303,9 +305,10 @@ pub struct Record<T> {
   newer than that `Deploy`, it installs the closure and starts the switch as a transient
   systemd unit.
 - A switch tries, then commits. The unit activates the target without recording it, as
-  `switch-to-configuration test` does, and waits a bound for confirmation: the host's process,
-  restarted or not, has read the log since the activation. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed or failed, it activates the system that was running,
+  `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
+  confirmation: the host's process, restarted or reloaded, observes the system it runs, and the
+  log holds its `Status` of that system. Confirmed, the unit sets the system profile and the boot
+  entry. Unconfirmed or failed, it activates the system that was running,
   by its store path. The profile and the boot menu therefore hold only systems that were
   confirmed, and a reboot during a trial boots the system from before it.
 - Before a trial the host records its target where a reboot keeps it. A process that starts
@@ -321,7 +324,8 @@ pub struct Record<T> {
   error. A reconcile that fails for another reason retries on a doubling backoff and records
   nothing.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
-  restarts it.
+  restarts it; the fifth start within five minutes reboots the host. A switch resets that count
+  for the starts its trial caused.
 
 ## Exec
 
