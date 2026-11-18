@@ -617,7 +617,7 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let content = |host: &lock::Host, destination: &str| {
         host.files()
             .iter()
-            .find(|file| file.destination == destination)
+            .find(|file| file.destination.as_str() == destination)
             .map(|file| file.content.clone())
             .expect("a managed file")
     };
@@ -816,7 +816,7 @@ async fn ignored_secret_is_never_rekeyed() {
         assert!(
             host.files()
                 .iter()
-                .all(|file| !file.destination.ends_with("credentials")),
+                .all(|file| !file.destination.as_str().ends_with("credentials")),
             "{}",
             host.name()
         );
