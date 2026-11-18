@@ -20,7 +20,6 @@ identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds a closure the builder adds until the keep loop tags it.
 iroh-blobs.workspace = true
-iroh-mdns-address-lookup.workspace = true
 # A diagnostic's time, from the journal's.
 jiff.workspace = true
 # The placed files and role inputs the host input carries.

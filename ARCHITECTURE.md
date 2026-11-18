@@ -67,7 +67,7 @@ once, where it is written.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
   topic admits only its writers. Records carry no signatures.
-- iroh runs with n0's relays and discovery, and with mDNS on the local network.
+- iroh runs with n0's relays and lookup.
 
 ## The declaration
 

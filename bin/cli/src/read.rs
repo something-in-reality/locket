@@ -5,7 +5,7 @@ use std::io::{self, Write as _};
 
 use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record};
-use protocol::{Declaration, Deploy, Status, Topology};
+use protocol::{Declaration, Deploy, Diagnostic, Status, Topology};
 use tokio::sync::watch;
 
 use crate::operator::{Operator, answer};
@@ -20,6 +20,8 @@ pub(crate) enum Topic {
     Deploy,
     /// The `Status` records.
     Status,
+    /// The `Diagnostic` records: the journal entries of belmont's units on each host.
+    Diagnostic,
 }
 
 /// The fold of the `declaration` topic to its newest record, which names each record's author.
@@ -38,6 +40,7 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
         Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,
         Topic::Deploy => print::<Deploy>(&log, &host, declarations, follow).await,
         Topic::Status => print::<Status>(&log, &host, declarations, follow).await,
+        Topic::Diagnostic => print::<Diagnostic>(&log, &host, declarations, follow).await,
     }
 }
 

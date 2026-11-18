@@ -10,7 +10,6 @@ use anyhow::{Context as _, Result, anyhow};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
 use iroh::endpoint::presets;
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use log::Log;
 use protocol::admission::Client;
 
@@ -36,13 +35,13 @@ impl Operator {
         Operator::new(declaration, &root).await
     }
 
-    /// Binds an endpoint under a fresh key, with n0's relays and discovery and mDNS, which
+    /// Binds an endpoint under a fresh key, with n0's relays and lookup, which
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
     pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Operator> {
         let cluster = root.child(declaration.name());
         let hosts = declaration.topology().hosts().values().copied();
-        let builder = Endpoint::builder(presets::N0).address_lookup(MdnsAddressLookup::builder());
+        let builder = Endpoint::builder(presets::N0);
         let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
             .await
             .context("binding this process's endpoint")?;

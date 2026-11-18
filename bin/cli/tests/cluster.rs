@@ -45,9 +45,12 @@ const CHECKPOINTS: [(&str, Checkpoint); 11] = [
     ("11. a fallback", fallback),
 ];
 
-/// The cluster's guests: name, the last byte of the mesh interface's MAC address, memory in MiB,
-/// and processors.
-const GUESTS: [(&str, &str, u32, u32); 2] = [("a", "0a", 8192, 8), ("b", "0b", 4096, 4)];
+/// The cluster's guests: name, the last byte of the shared link's MAC address and of its IPv4
+/// address in [`SHARED`], memory in MiB, and processors.
+const GUESTS: [(&str, u8, u32, u32); 2] = [("a", 10, 8192, 8), ("b", 11, 4096, 4)];
+
+/// The private IPv4 network of the link the guests share, a /24.
+const SHARED: &str = "10.99.0";
 
 /// The cluster's declared user.
 const USER: &str = "tester";
@@ -234,6 +237,17 @@ fn second_host(cluster: &mut Cluster) -> Result<()> {
     cluster.boot("b")?;
     cluster.converged("b")?;
     eprintln!("b converged {:.0?} after it booted", start.elapsed());
+    let (_, a, ..) = GUESTS[0];
+    let flow = format!("dst={SHARED}.{a} ");
+    cluster.eventually("a direct path from b to a", BOOT, |cluster| {
+        let flows = cluster
+            .exec("root@b", &["cat", "/proc/net/nf_conntrack"])?
+            .success()?;
+        Ok(flows
+            .lines()
+            .any(|line| line.contains(" udp ") && line.contains(&flow))
+            .then_some(()))
+    })?;
     let read = cluster.read_secret()?;
     ensure!(
         read.last().is_some_and(|line| line == "first"),
@@ -420,6 +434,23 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
             "expected no retry of the failed switch to `{setting}`"
         );
     }
+    let diagnostics = cluster.belmont(&["read", "diagnostic"])?.success()?;
+    for (guest, ..) in GUESTS {
+        ensure!(
+            diagnostics
+                .lines()
+                .any(|line| line.split(' ').nth(2) == Some(guest)),
+            "expected a diagnostic from {guest}, found {diagnostics}"
+        );
+    }
+    ensure!(
+        diagnostics.lines().any(|line| {
+            line.split(' ').nth(2) == Some("b")
+                && line.contains(" belmont-switch.service warning: switching back")
+                && line.contains("switch-to-configuration")
+        }),
+        "expected b's diagnostic of the failed switch, found {diagnostics}"
+    );
     let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     ensure!(
         repaired
@@ -547,6 +578,23 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
     cluster.failed("b", "fell back")?;
     eprintln!("b fell back {:.0?} after its reboot", start.elapsed());
     cluster.runs("b", &good)?;
+    let diagnostics = cluster.belmont(&["read", "diagnostic"])?.success()?;
+    for (guest, ..) in GUESTS {
+        ensure!(
+            diagnostics
+                .lines()
+                .any(|line| line.split(' ').nth(2) == Some(guest)),
+            "expected a diagnostic from {guest}, found {diagnostics}"
+        );
+    }
+    ensure!(
+        diagnostics.lines().any(|line| {
+            line.split(' ').nth(2) == Some("b")
+                && line.contains(" belmont-switch.service warning: switching back")
+                && line.contains("switch-to-configuration")
+        }),
+        "expected b's diagnostic of the failed switch, found {diagnostics}"
+    );
     let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     ensure!(
         repaired
@@ -643,9 +691,13 @@ impl Cluster {
     }
 
     /// Boots `guest` from its disk, its first interface on user networking and its second on the
-    /// mesh it shares with the other guest.
+    /// link it shares with the other guest, with its private address there from first boot.
+    ///
+    /// The address reaches every system the guest boots, the base image's included, as SMBIOS
+    /// credentials systemd reads: a unit that adds the address to the interface of the shared
+    /// link's MAC address, and a drop-in by which `multi-user.target` wants it.
     fn boot(&mut self, guest: &'static str) -> Result<()> {
-        let (_, mac, memory, processors) = GUESTS
+        let (_, byte, memory, processors) = GUESTS
             .into_iter()
             .find(|(name, ..)| *name == guest)
             .context("a declared guest")?;
@@ -661,7 +713,22 @@ impl Cluster {
             fs_err::set_permissions(&variables, Permissions::from_mode(0o644))?;
         }
         let path = |name: &str| dir.join(name).display().to_string();
-        let mesh = |name: &str| self.dir.join(format!("{name}.mesh")).display().to_string();
+        let shared = |name: &str| self.dir.join(format!("{name}.link")).display().to_string();
+        let mac = format!("52:54:00:be:00:{byte:02x}");
+        let unit = format!(
+            "[Unit]\n\
+             Description=The address of the link the guests share\n\
+             [Service]\n\
+             Type=oneshot\n\
+             RemainAfterExit=yes\n\
+             Restart=on-failure\n\
+             RestartSec=1\n\
+             ExecStart=/bin/sh -c 'for link in /sys/class/net/*; do \
+             if /run/current-system/sw/bin/grep -q {mac} $$link/address; then \
+             /run/current-system/sw/bin/ip link set dev $${{link##*/}} up && \
+             exec /run/current-system/sw/bin/ip address add {SHARED}.{byte}/24 dev $${{link##*/}}; \
+             fi; done; exit 1'\n"
+        );
         let child = Command::new(&self.qemu)
             .args([
                 "-enable-kvm",
@@ -706,14 +773,24 @@ impl Cluster {
             .args([
                 "-netdev",
                 &format!(
-                    "dgram,id=mesh,local.type=unix,local.path={},remote.type=unix,remote.path={}",
-                    mesh(guest),
-                    mesh(peer)
+                    "dgram,id=shared,local.type=unix,local.path={},remote.type=unix,remote.path={}",
+                    shared(guest),
+                    shared(peer)
                 ),
             ])
             .args([
                 "-device",
-                &format!("virtio-net-pci,netdev=mesh,mac=52:54:00:be:00:{mac},romfile="),
+                &format!("virtio-net-pci,netdev=shared,mac={mac},romfile="),
+            ])
+            .args([
+                "-smbios",
+                &format!(
+                    "type=11,value=io.systemd.credential:systemd.extra-unit.shared-link.service={}",
+                    unit.replace(',', ",,")
+                ),
+                "-smbios",
+                "type=11,value=io.systemd.credential:systemd.unit-dropin.multi-user.target=\
+                 [Unit]\nWants=shared-link.service\n",
             ])
             .stdin(Stdio::null())
             .stdout(File::create(dir.join("qemu.log"))?)

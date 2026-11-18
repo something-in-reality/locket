@@ -20,7 +20,6 @@ use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use iroh_mdns_address_lookup::MdnsAddressLookup;
 use lock::UserName;
 use lock::placement::File;
 use lock::role::Roles;
@@ -83,14 +82,19 @@ enum Command {
 
 #[tokio::main]
 pub(crate) async fn main() -> Result<()> {
-    match Arguments::parse().command {
+    let arguments = Arguments::parse();
+    // Events at `info` and above reach the journal under the process's unit, or those `RUST_LOG`
+    // names.
+    let filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
+        .from_env_lossy();
+    tracing_subscriber::registry()
+        .with(tracing_journald::layer().context("connecting to the journal")?)
+        .with(filter)
+        .init();
+    match arguments.command {
         Command::Serve { config } => serve(&config).await,
-        Command::Switch(switch) => {
-            tracing_subscriber::fmt()
-                .with_writer(std::io::stderr)
-                .init();
-            switch.run().await
-        }
+        Command::Switch(switch) => switch.run().await,
     }
 }
 
@@ -103,14 +107,6 @@ pub(crate) async fn main() -> Result<()> {
 /// converge, and on a host with a blob store the keep loop and on a builder the builder, each a
 /// task of one set.
 async fn serve(config: &Path) -> Result<()> {
-    // Events at `info` and above reach the journal, or those `RUST_LOG` names.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-        .from_env_lossy();
-    tracing_subscriber::registry()
-        .with(tracing_journald::layer().context("connecting to the journal")?)
-        .with(filter)
-        .init();
     let input: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
         format!(
             "reading {} as the process's configuration",
@@ -127,7 +123,6 @@ async fn serve(config: &Path) -> Result<()> {
 
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(credential.seed().endpoint_key())
-        .address_lookup(MdnsAddressLookup::builder())
         .hooks(admission.clone())
         .bind()
         .await
