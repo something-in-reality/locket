@@ -116,7 +116,7 @@ impl Declaration {
         &self.name
     }
 
-    /// Returns the cluster's id.
+    /// Returns the cluster's id. Public for `tests/lock.rs`, which holds it to the root seed.
     #[must_use]
     pub fn id(&self) -> Id<identity::Cluster> {
         self.id
