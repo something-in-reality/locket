@@ -194,6 +194,9 @@ impl Entry {
                 String::from("bears the cluster's id; the log names no owner")
             }
             Change::Remove { .. } => remove_effect(&self.resource.kind).to_owned(),
+            Change::Forget { .. } if matches!(self.resource.kind, Kind::Cloudflare(_)) => {
+                String::from("not listed; read by its id, and deleted if it stands")
+            }
             Change::Forget { .. } => String::from("already gone"),
             Change::Pending { offset, author } => format!(
                 "the create begun at {offset} by {author} has no outcome, and the provider holds \
@@ -227,7 +230,9 @@ impl Entry {
 /// Returns what an update of a resource of `kind` does beside setting its fields.
 fn update_effect(kind: &Kind) -> Option<&'static str> {
     match kind {
-        Kind::Google(google::Kind::Instance { .. }) => Some("stops and starts the instance"),
+        Kind::Google(google::Kind::Instance { .. }) => {
+            Some("stops the instance, sets its machine type, and starts it")
+        }
         Kind::Google(_) | Kind::Cloudflare(_) => None,
     }
 }
@@ -326,9 +331,30 @@ pub fn plan(
             })
         })
         .collect();
+    let unreachable: Vec<String> = entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry.resource.kind, Kind::Cloudflare(_))
+                && matches!(entry.change, Change::Remove { id: None, .. })
+        })
+        .map(|entry| entry.resource.to_string())
+        .collect();
+    if !unreachable.is_empty() {
+        for entry in &mut entries {
+            if matches!(entry.resource.kind, Kind::Google(google::Kind::Address { .. }))
+                && matches!(entry.change, Change::Remove { id: Some(_), .. })
+            {
+                entry.change = Change::Failed(format!(
+                    "kept: {} may point at it, and its account is no longer declared to delete it",
+                    unreachable.join(", ")
+                ));
+            }
+        }
+    }
     entries.sort_by_key(|entry| {
         let position = step(&entry.resource.kind);
-        let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. });
+        let removal = matches!(entry.change, Change::Remove { .. } | Change::Forget { .. })
+            || (entry.declared.is_none() && matches!(entry.change, Change::Failed(_)));
         (
             removal,
             if removal {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, RelayUrl};
 use nix::{FileSystemObject, FlakeRef, Platform};
-use protocol::Roles;
+use protocol::{Role, Roles};
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
@@ -174,6 +174,16 @@ impl Document {
                 host.0
             )));
         }
+        for (host, declared) in &self.nixos.hosts {
+            let held = self.roles.held(host).find(|role| matches!(role, Role::Log | Role::Object));
+            if let (Some(role), Some(_)) = (held, &declared.instance) {
+                return Err(Error::declared(format!(
+                    "host `{host}`: expected no instance on a host holding role `{role}`, found \
+                     one; replacing or removing the instance deletes its disk, and with it the \
+                     records the cluster's ownership of every provider resource is held in"
+                )));
+            }
+        }
         for (host, declared) in self.hosts() {
             let mut seen = BTreeSet::new();
             if let Some(twice) = declared
@@ -255,8 +265,6 @@ impl Manifest {
 
 #[cfg(test)]
 mod tests {
-    use protocol::Role;
-
     use super::*;
 
     fn parse(text: &str) -> Result<Document> {
@@ -369,6 +377,28 @@ mod tests {
             }),
             None
         );
+    }
+
+    // A host that holds the log or an object store declares no instance, whichever is written
+    // first: the role on a host with an instance, or an instance on the role's host.
+    #[test]
+    fn a_log_or_object_host_declares_no_instance() {
+        let instance = "[nixos.hosts.b.instance.google]\nmachine-type = \"e2-micro\"\n\
+                        zone = \"us-west1-b\"\nboot-disk-size = 10\n";
+        let base = format!("{}{instance}", with("log = \"a\"\nobject = [\"c\"]"));
+        parse(&base).expect("an instance on a host of no role");
+        for (roles, role) in [
+            ("log = \"b\"", "log"),
+            ("log = \"a\"\nobject = [\"b\"]", "object"),
+        ] {
+            let text = format!("{}{instance}", with(roles));
+            let refusal = chain(&parse(&text).expect_err(roles));
+            assert!(
+                refusal.contains(&format!("expected no instance on a host holding role `{role}`"))
+                    && refusal.contains("ownership"),
+                "{roles}: {refusal}"
+            );
+        }
     }
 
     #[test]

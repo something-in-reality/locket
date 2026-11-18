@@ -138,7 +138,7 @@ pub(crate) fn region(zone: &str) -> Option<&str> {
 }
 
 impl Instance {
-    /// Returns the declared fields of the instance.
+    /// Returns the declared fields of the instance: its machine, and that it runs.
     pub(crate) fn fields(&self) -> Fields<Value> {
         Fields::from([
             ("machine-type", Value::Known(self.machine_type.clone())),
@@ -147,6 +147,7 @@ impl Instance {
                 "boot-disk-size",
                 Value::Known(self.boot_disk_size.to_string()),
             ),
+            ("status", Value::Known(String::from("RUNNING"))),
         ])
     }
 }
@@ -243,6 +244,7 @@ struct Aggregated {
 struct ComputeInstance {
     id: String,
     name: String,
+    status: String,
     zone: String,
     machine_type: String,
     #[serde(default)]
@@ -493,6 +495,7 @@ impl Client {
             let mut fields = Fields::from([
                 ("machine-type", last(&instance.machine_type).to_owned()),
                 ("zone", last(&instance.zone).to_owned()),
+                ("status", instance.status.clone()),
             ]);
             if let Some(size) = disk.and_then(|disk| disk.disk_size_gb.clone()) {
                 fields.insert("boot-disk-size", size);
@@ -546,17 +549,18 @@ impl Client {
             .list(&self.compute("global/images"), &[("filter", &filter)])
             .await?;
         let mut deleted = Vec::new();
-        for image in images {
+        let marked = |labelled: &Labelled| {
+            labelled.labels.get(Mark::LABEL).map(String::as_str) == Some(self.mark.label())
+        };
+        for image in images.into_iter().filter(marked) {
             self.delete_image(&Image(image.name.clone())).await?;
             deleted.push(format!("image {}", image.name));
         }
         let url = format!("{}storage/v1/b", self.storage);
         let buckets: Vec<Labelled> = self.list(&url, &[("project", &self.project)]).await?;
-        for bucket in buckets {
-            if bucket.labels.get(Mark::LABEL).map(String::as_str) == Some(self.mark.label()) {
-                self.delete_bucket(&bucket.name).await?;
-                deleted.push(format!("bucket {}", bucket.name));
-            }
+        for bucket in buckets.into_iter().filter(marked) {
+            self.delete_bucket(&bucket.name).await?;
+            deleted.push(format!("bucket {}", bucket.name));
         }
         Ok(deleted)
     }
@@ -573,7 +577,10 @@ impl Client {
         let id = self
             .operate(Method::POST, &url, Some(request_id), Some(&body))
             .await?;
-        let address: ComputeAddress = self.get(&format!("{url}/{name}"), &[]).await?;
+        let address: ComputeAddress = self
+            .get(&format!("{url}/{name}"), &[])
+            .await
+            .map_err(|failure| Failure::Unknown(failure.message().to_owned()))?;
         Ok((id, address.address))
     }
 
@@ -614,25 +621,43 @@ impl Client {
 
     /// Stages the stamped disk at `raw` as an image named `image` in `region`: packs it into a
     /// temporary file beside it, uploads it to a bucket of a random name, makes the image, and
-    /// deletes the upload and the bucket.
-    pub(crate) async fn stage(&self, raw: &Path, image: &str, region: &str) -> Call<Image> {
+    /// deletes the upload, the bucket and the packed file. Returns the image, with each of the
+    /// three whose deletion failed.
+    pub(crate) async fn stage(
+        &self,
+        raw: &Path,
+        image: &str,
+        region: &str,
+    ) -> (Call<Image>, Vec<String>) {
         let packed = raw.with_extension("tar.gz");
         let (from, to) = (raw.to_owned(), packed.clone());
-        tokio::task::spawn_blocking(move || pack(&from, &to))
-            .await
-            .map_err(|error| Failure::Unknown(format!("packing the image: {error}")))?
-            .map_err(|error| Failure::Unknown(format!("packing the image: {error}")))?;
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|error| Failure::Unknown(format!("a bucket's name: {error}")))?;
-        let bucket = format!("belmont-{}", data_encoding::HEXLOWER.encode(&random));
-        let staged = self.upload(&packed, &bucket, image, region).await;
-        let removed = tokio::fs::remove_file(&packed).await;
-        let cleaned = self.delete_bucket(&bucket).await;
-        let image = staged?;
-        removed.map_err(|error| Failure::Unknown(format!("removing the packed image: {error}")))?;
-        cleaned?;
-        Ok(image)
+        let packing = tokio::task::spawn_blocking(move || pack(&from, &to)).await;
+        let mut left = Vec::new();
+        let staged = match packing {
+            Ok(Ok(())) => {
+                let mut random = [0u8; 16];
+                match getrandom::fill(&mut random) {
+                    Ok(()) => {
+                        let bucket = format!("belmont-{}", data_encoding::HEXLOWER.encode(&random));
+                        let staged = self.upload(&packed, &bucket, image, region).await;
+                        if let Err(failure) = self.delete_bucket(&bucket).await {
+                            left.push(format!("the bucket {bucket}: {}", failure.message()));
+                        }
+                        staged
+                    }
+                    Err(error) => Err(Failure::Unknown(format!("a bucket's name: {error}"))),
+                }
+            }
+            Ok(Err(error)) => Err(Failure::Unknown(format!("packing the image: {error}"))),
+            Err(error) => Err(Failure::Unknown(format!("packing the image: {error}"))),
+        };
+        match tokio::fs::remove_file(&packed).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                left.push(format!("the packed image {}: {error}", packed.display()));
+            }
+            _ => {}
+        }
+        (staged, left)
     }
 
     /// Creates `bucket` in `region`, uploads `packed` to it, and makes the image `image` of it.
@@ -743,8 +768,9 @@ impl Client {
             .await
     }
 
-    /// Sets the machine type of the instance `name` in `zone`: stops it, sets the type, starts
-    /// it. Returns its id.
+    /// Sets the machine type of the instance `name` in `zone` and runs it: stops it, sets the
+    /// type, starts it. Each step holds when repeated, so an instance a failure left stopped is
+    /// finished by the next call. Returns its id.
     pub(crate) async fn set_machine_type(
         &self,
         zone: &str,
@@ -754,13 +780,14 @@ impl Client {
     ) -> Call<String> {
         let url = self.compute(&format!("zones/{zone}/instances/{name}"));
         let derived = |step: &str| request_id::derived(request_id, step);
-        self.operate(
-            Method::POST,
-            &format!("{url}/stop"),
-            Some(&derived("stop")),
-            None,
-        )
-        .await?;
+        let stopped = |failure: Failure, step: &str| {
+            Failure::Unknown(format!(
+                "the instance is stopped; {step} failed: {}",
+                failure.message()
+            ))
+        };
+        self.operate(Method::POST, &format!("{url}/stop"), Some(&derived("stop")), None)
+            .await?;
         let body = json!({ "machineType": format!("zones/{zone}/machineTypes/{machine_type}") });
         self.operate(
             Method::POST,
@@ -768,14 +795,11 @@ impl Client {
             Some(&derived("set")),
             Some(&body),
         )
-        .await?;
-        self.operate(
-            Method::POST,
-            &format!("{url}/start"),
-            Some(&derived("start")),
-            None,
-        )
         .await
+        .map_err(|failure| stopped(failure, "setting the machine type"))?;
+        self.operate(Method::POST, &format!("{url}/start"), Some(&derived("start")), None)
+            .await
+            .map_err(|failure| stopped(failure, "starting it"))
     }
 
     /// Deletes the instance `name` in `zone`, and its disk.

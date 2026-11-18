@@ -268,6 +268,17 @@ impl Client {
         Ok(record.id)
     }
 
+    /// Returns whether `zone` holds the record `record`, read by its id.
+    pub(crate) async fn get(&self, zone: &str, record: &str) -> Call<bool> {
+        let id = self.zone(zone).await?;
+        let path = format!("zones/{id}/dns_records/{record}");
+        match self.call::<Json>(Method::GET, &path, &[], None).await {
+            Ok(_) => Ok(true),
+            Err(Failure::Refused(message)) if message.starts_with("404") => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
     /// Deletes the record `record` in `zone`.
     pub(crate) async fn delete(&self, zone: &str, record: &str) -> Call<String> {
         let id = self.zone(zone).await?;

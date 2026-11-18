@@ -90,14 +90,16 @@ pub enum Event {
     Note(String),
 }
 
-/// What a pass did: the hosts whose instance it created, and the step it stopped at with the
-/// steps that did not run.
+/// What a pass did: the hosts whose instance it created, the step it stopped at with the
+/// steps that did not run, and the staging it left.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Passed {
     /// The hosts whose instance the pass created.
     pub created: BTreeSet<Name>,
     /// Where the pass stopped, and the steps that did not run.
     pub stopped: Option<String>,
+    /// Each staging resource or file the pass failed to delete, with why.
+    pub left: Vec<String>,
 }
 
 impl Declaration {
@@ -268,7 +270,9 @@ impl Accounts {
             let recorded = match (&entry.change, removal, settle) {
                 (Change::Confirm { id, .. }, ..) => Some((Action::Create, Some(id), "confirmed")),
                 (Change::Import { id }, ..) => Some((Action::Import, Some(id), "imported")),
-                (Change::Forget { id }, ..) => Some((Action::Delete, Some(id), "deleted")),
+                (Change::Forget { id }, ..) if !is_record(entry) => {
+                    Some((Action::Delete, Some(id), "deleted"))
+                }
                 (Change::Remove { id: None, .. }, ..)
                 | (Change::Remove { .. }, Removal::Orphan, _) => {
                     Some((Action::Orphan, None, "orphaned"))
@@ -335,6 +339,11 @@ impl Accounts {
     }
 }
 
+/// Returns whether `entry`'s resource is a DNS record.
+fn is_record(entry: &Entry) -> bool {
+    matches!(entry.resource.kind, Kind::Cloudflare(_))
+}
+
 /// The steps of the pass, in order.
 const STEPS: [&str; 7] = [
     "google address",
@@ -350,9 +359,11 @@ const STEPS: [&str; 7] = [
 /// and `settle` answering its questions, or `None` when it calls none.
 fn phase(entry: &Entry, removal: Removal, settle: Settle) -> Option<usize> {
     let deletes = match entry.change {
+        Change::Failed(_) if entry.declared.is_none() => true,
         Change::Create { .. } | Change::Replace(_) | Change::Update(_) | Change::Failed(_) => false,
         Change::Pending { .. } if settle == Settle::Create && entry.declared.is_some() => false,
         Change::Remove { id: Some(_), .. } if removal == Removal::Delete => true,
+        Change::Forget { .. } if is_record(entry) => true,
         _ => return None,
     };
     Some(match (step(&entry.resource.kind), deletes) {
@@ -452,7 +463,7 @@ impl Pass<'_> {
                 )
                 .await?;
                 if let Err(message) = deleted {
-                    let _ = client.delete_image(&image).await;
+                    self.delete_image(client, &image).await;
                     return Ok(Err(message));
                 }
                 report(Event::Line(
@@ -473,7 +484,13 @@ impl Pass<'_> {
                 let updated = match (client, &resource.kind) {
                     (Client::Google(client), Kind::Google(google::Kind::Instance { name })) => {
                         let zone = held_field(entry, "zone");
-                        let machine_type = value("machine-type").unwrap_or_default();
+                        let machine_type = entry
+                            .declared
+                            .as_ref()
+                            .and_then(|declared| self.declaration.google(&declared.host))
+                            .map(|instance| instance.machine_type.clone())
+                            .or_else(|| value("machine-type"))
+                            .unwrap_or_default();
                         call(
                             resource,
                             Action::Update,
@@ -514,6 +531,38 @@ impl Pass<'_> {
                         .join(", ");
                     report(Event::Line(resource.clone(), "updated", detail));
                 }))
+            }
+            (
+                Change::Forget { id },
+                Client::Cloudflare(client),
+            ) => {
+                let Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, .. }) = &resource.kind
+                else {
+                    return Ok(Err(String::from("its kind is not its account's")));
+                };
+                match client.get(zone, id).await {
+                    Ok(false) => {
+                        let provision = Provision {
+                            resource: resource.clone(),
+                            action: Action::Delete,
+                            outcome: Some(Outcome::Done(id.clone())),
+                        };
+                        append(&provision).await?;
+                        report(Event::Line(resource.clone(), "deleted", String::from("already gone")));
+                        Ok(Ok(()))
+                    }
+                    Ok(true) => {
+                        let deleted = call(resource, Action::Delete, append, async |_: String| {
+                            client.delete(zone, id).await
+                        })
+                        .await?;
+                        Ok(deleted.map(|_| report(Event::Line(resource.clone(), "deleted", String::new()))))
+                    }
+                    Err(failure) => Ok(Err(format!(
+                        "it is not listed, and reading it by its id failed: {}",
+                        failure.message()
+                    ))),
+                }
             }
             (Change::Remove { id: Some(id), .. }, client) => {
                 let id = id.clone();
@@ -647,7 +696,7 @@ impl Pass<'_> {
     /// Stages the image of `entry`'s host, reporting each part, and returns it, or `None` after
     /// reporting why it failed.
     async fn stage(
-        &self,
+        &mut self,
         entry: &Entry,
         client: &google::Client,
         report: &mut impl FnMut(Event),
@@ -673,7 +722,9 @@ impl Pass<'_> {
             "staging host `{host}`'s image as {image}: packing, uploading through a bucket, and \
              importing"
         )));
-        match client.stage(raw, &image, region).await {
+        let (staged, left) = client.stage(raw, &image, region).await;
+        self.passed.left.extend(left);
+        match staged {
             Ok(image) => {
                 report(Event::Note(format!(
                     "the image {} is ready; deleted the upload and its bucket",
@@ -718,7 +769,7 @@ impl Pass<'_> {
                 .map(|(_, address)| address.clone())
         });
         if instance.hostname.is_some() && address.is_none() {
-            let _ = client.delete_image(&image).await;
+            self.delete_image(client, &image).await;
             return Ok(Err(String::from("its address was not reserved")));
         }
         let name = instance_name(resource);
@@ -733,14 +784,26 @@ impl Pass<'_> {
             },
         )
         .await?;
-        let deleted = client.delete_image(&image).await;
+        if self.delete_image(client, &image).await {
+            report(Event::Note(format!("deleted the image {}", image.0)));
+        }
         Ok(created.map(|id| {
             self.passed.created.insert(host);
             report(Event::Line(resource.clone(), "created", id));
-            if deleted.is_ok() {
-                report(Event::Note(format!("deleted the image {}", image.0)));
-            }
         }))
+    }
+
+    /// Deletes `image`, and holds it among what the pass left when that fails. Returns whether
+    /// it was deleted.
+    async fn delete_image(&mut self, client: &google::Client, image: &google::Image) -> bool {
+        match client.delete_image(image).await {
+            Ok(_) => true,
+            Err(failure) => {
+                let left = format!("the image {}: {}", image.0, failure.message());
+                self.passed.left.push(left);
+                false
+            }
+        }
     }
 
     /// Returns the content of `entry`'s record: the declared value, or the address its address
