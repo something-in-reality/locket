@@ -217,13 +217,16 @@ users        = ["dyl"]
   neither, and holds no privilege on the Mac.
 - Rust resolves one configuration per host, `build::Configuration`, and passes it as TOML on
   standard input, which `lib.compose` reads with `builtins.fromTOML`: the host's name, platform,
-  pins and state version, its modules, packages, users and managed files, and the roles it
-  holds. Nix derives nothing. The base system is the composition of a configuration without a
-  host.
-- The host's process reads from its closure only what it acts on: the roles the host holds, the
-  users exec runs as and the secrets it opens. A change to a host's modules therefore leaves the
-  process running. Nothing in a closure names the rest of the cluster: the
-  topology reaches a host through the log, so adding a host rebuilds no other.
+  pins and state version, its modules, packages and emulated systems, the managed files that
+  link to the store, and its `process` table. Nix derives nothing. The base system is the
+  composition of a configuration without a host.
+- The `process` table is `protocol::process::Process`, what the host's process acts on: the
+  users exec runs as, the managed files that hold a secret, and the roles the host holds. Rust
+  writes it, the host's module writes the table as it is into the closure as the process's
+  `--config`, and the process reads it as the same type, so `belmont-nixos` links neither `lock`
+  nor `build`. A change to a host's modules therefore leaves the process running. Nothing in a
+  closure names the rest of the cluster: the topology reaches a host through the log, so adding
+  a host rebuilds no other.
 - Hosts boot as NixOS machines: systemd-boot with boot counting keeps the newest generations on
   the ESP, and `boot-complete.target`, which systemd starts on a boot it counts, requires a check
   that `belmont.service` serves, as systemd's own `systemd-boot-check-no-failures.service` is a
@@ -492,11 +495,11 @@ Each returns as its own designed addition, in this order of intent. Its research
 ## Code map
 
 ```
-crates/identity/     seeds and ids, sealing, the credential, the persisted Format
+crates/identity/     seeds and ids, names, sealing, the credential, the persisted Format
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       Closure; `server`: the blob store
-crates/protocol/     the records, the topology, admission, the decisions
+crates/protocol/     the records, the topology, admission, the decisions, the process's configuration
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
@@ -506,7 +509,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 ```
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`,
-  then `lock`, then `build`, then the binaries. `exec` depends on none of `lock` and `build`.
+  then `lock`, then `build`, then `belmont`. `exec` and `belmont-nixos` depend on neither `lock`
+  nor `build`.
 - A boundary to an external tool lives inside its only consumer: nix's daemon and command inside
   `nix`, sealing inside `identity`.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and

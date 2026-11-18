@@ -15,7 +15,10 @@ use crate::status::Status;
 
 /// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
 /// lowercase.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, strum::Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, strum::Display,
+)]
+#[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum Role {
     /// The log, the one totally ordered store of records.

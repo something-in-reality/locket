@@ -12,7 +12,6 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::host::Declared;
 use crate::resolution::PinName;
-use crate::role::{self, Builder};
 use crate::tree::{self, Imports};
 
 /// The file a cluster's declaration is written in.
@@ -125,21 +124,10 @@ impl Document {
         self.nixos.hosts[name].architecture.platform()
     }
 
-    /// Returns the roles `host` holds, the builder's with the platforms it builds under
-    /// emulation.
-    pub(crate) fn roles(&self, host: &Name) -> role::Roles {
-        let holds = |role| {
-            self.roles
-                .iter()
-                .any(|(held, name)| held == role && name == host)
-        };
-        role::Roles {
-            log: holds(Role::Log),
-            object: holds(Role::Object),
-            builder: holds(Role::Builder).then(|| Builder {
-                emulated_systems: self.emulated_systems(host),
-            }),
-        }
+    /// Returns the roles `host` holds.
+    pub(crate) fn roles(&self, host: &Name) -> BTreeSet<Role> {
+        let held = self.roles.iter().filter(|(_, name)| *name == host);
+        held.map(|(role, _)| role).collect()
     }
 
     /// Returns the platforms the builder `builder` builds for under emulation: those of the hosts
@@ -321,10 +309,14 @@ mod tests {
                builder = ["b"]"#,
         ))
         .expect("the declaration");
-        let roles = document.roles(&name("a"));
-        assert!(roles.log && roles.object && roles.builder.is_none());
-        let roles = document.roles(&name("b"));
-        assert!(!roles.log && roles.object && roles.builder.is_some());
+        assert_eq!(
+            document.roles(&name("a")),
+            BTreeSet::from([Role::Log, Role::Object])
+        );
+        assert_eq!(
+            document.roles(&name("b")),
+            BTreeSet::from([Role::Object, Role::Builder])
+        );
         for (roles, named) in [
             (
                 r#"log = ["a", "b"]"#,
@@ -355,7 +347,7 @@ mod tests {
     fn host_name_may_begin_with_a_digit() {
         let text = with("log = \"012\"").replacen("[nixos.hosts.a]", "[nixos.hosts.012]", 1);
         let document = parse(&text).expect("the declaration");
-        assert!(document.roles(&name("012")).log);
+        assert!(document.roles(&name("012")).contains(&Role::Log));
         assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
     }
 

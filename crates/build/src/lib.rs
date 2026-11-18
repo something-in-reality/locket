@@ -7,10 +7,10 @@
 //!
 //! nix reads the tree, the pinned belmont, and the host's [`Configuration`], which Rust resolves
 //! and passes as TOML on standard input. One constant expression applies belmont's `lib.compose`
-//! to the configuration and the tree, and the host's module renders the same configuration into
-//! the closure for the host's process. [`Cluster::system`] evaluates a host's system, whose
-//! toplevel's store path identifies it before it is built, and [`Cluster::darwin_system`] a darwin
-//! host's, a [`darwin::System`]; [`Cluster::image`] evaluates a host's disk image,
+//! to the configuration and the tree, and the host's module writes the configuration's
+//! `process` table into the closure for the host's process. [`Cluster::system`] evaluates a
+//! host's system, whose toplevel's store path identifies it before it is built, and
+//! [`Cluster::darwin_system`] a darwin host's, a [`darwin::System`]; [`Cluster::image`] evaluates a host's disk image,
 //! [`Cluster::base_image`] the image of the system that composes no host, and
 //! [`Cluster::boot_image`] the one a new machine for a host boots. Building an image reads where
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential.

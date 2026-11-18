@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use identity::{Host, Seed};
-use lock::file::{Content, File};
+use protocol::process::{Content, File};
 
 /// The mode of an opened secret: read by its owner.
 const MODE: u32 = 0o400;

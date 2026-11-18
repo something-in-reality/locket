@@ -8,10 +8,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use identity::{Name, Root, Seed};
-use lock::file::{Content, RekeyedSecret};
+use identity::{Name, Root, Seed, UserName};
 use lock::{Declaration, Error, Manifest, Pin, PinName, Secret};
 use nix::{FileSystemObject, FlakeRef};
+use protocol::Role;
+use protocol::process::{Content, RekeyedSecret};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -598,23 +599,19 @@ async fn hosts_resolve_their_roles_users_and_files() {
     let declaration = open(&fixture()).await.expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
-    let roles = |host: &lock::Host| {
-        let roles = host.roles();
-        (roles.log, roles.object, roles.builder.is_some())
-    };
-    assert_eq!(roles(server), (true, true, true));
-    assert_eq!(roles(dev), (false, true, true));
+    assert_eq!(
+        server.roles(),
+        &BTreeSet::from([Role::Log, Role::Object, Role::Builder])
+    );
+    assert_eq!(dev.roles(), &BTreeSet::from([Role::Object, Role::Builder]));
     for host in [server, dev] {
         assert_eq!(declaration.builder(host), Some(host));
-        let Some(builder) = &host.roles().builder else {
-            panic!("{} builds", host.name());
-        };
-        assert_eq!(builder.emulated_systems, BTreeSet::new());
+        assert_eq!(host.emulated_systems(), &BTreeSet::new());
     }
     assert_eq!(declaration.nixpkgs(), &pinned(NIXPKGS));
     assert_eq!(declaration.belmont(), &pinned("github:012-dev/belmont"));
     for host in [server, dev] {
-        let users: Vec<_> = host.users().iter().map(lock::UserName::as_str).collect();
+        let users: Vec<_> = host.users().iter().map(UserName::as_str).collect();
         assert_eq!(users, ["dyl"]);
     }
 
@@ -666,7 +663,7 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
         ]
     );
     assert_eq!(laptop.packages(), dev.packages());
-    let users: Vec<_> = laptop.users().iter().map(lock::UserName::as_str).collect();
+    let users: Vec<_> = laptop.users().iter().map(UserName::as_str).collect();
     assert_eq!(users, ["sam"]);
     let files: Vec<_> = laptop
         .files()

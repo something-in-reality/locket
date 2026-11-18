@@ -5,6 +5,7 @@ use std::fmt::Display;
 
 use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
+use protocol::Role;
 
 use crate::configuration::Configuration;
 use crate::darwin;
@@ -163,8 +164,8 @@ impl Cluster {
 /// first closure.
 fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
     let roles = host.roles();
-    roles.log
-        || roles.object
+    roles.contains(&Role::Log)
+        || roles.contains(&Role::Object)
         || declaration
             .builder(host)
             .is_none_or(|builder| builder.name() == host.name())

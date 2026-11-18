@@ -345,7 +345,6 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "lock",
  "log 0.53.0",
  "nix",
  "object",
@@ -356,7 +355,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "toml",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",
@@ -495,6 +493,7 @@ dependencies = [
  "identity",
  "lock",
  "nix",
+ "protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -3582,6 +3581,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

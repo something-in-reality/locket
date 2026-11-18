@@ -8,11 +8,12 @@ use std::path::Path;
 use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
+use protocol::process::{File, RekeyedSecret};
 use zeroize::Zeroizing;
 
 use crate::darwin;
 use crate::error::{Error, Result};
-use crate::file::{self, File, Rekey, RekeyedSecret};
+use crate::file::{self, Rekey};
 use crate::host::{Class, Declared, Host};
 use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
@@ -313,6 +314,7 @@ impl Manifest {
                 id: id(name),
                 platform: declared.architecture.platform(),
                 roles: self.document.roles(name),
+                emulated_systems: self.document.emulated_systems(name),
                 modules,
                 packages,
                 users: declared.users.clone(),

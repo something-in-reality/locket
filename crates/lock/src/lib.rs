@@ -8,8 +8,8 @@
 //! source. [`Manifest::lock`] resolves each pin `cluster.lock` lacks or the caller names, derives
 //! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
 //! [`Host`] resolved, with the modules and packages its imports name, the
-//! [`file::File`]s they manage, each secret rekeyed under the host's seed, its users, and the
-//! [`role::Roles`] it holds; and every [`darwin::Host`], which holds the same of its imports and
+//! [`protocol::process::File`]s they manage, each secret rekeyed under the host's seed, its users,
+//! and the roles it holds; and every [`darwin::Host`], which holds the same of its imports and
 //! neither an id nor a role. [`directory`] reads the infra directory as the store holds it.
 //!
 //! # Examples
@@ -34,17 +34,16 @@
 pub mod darwin;
 mod declaration;
 mod error;
-pub mod file;
+mod file;
 mod host;
 mod manifest;
 mod resolution;
-pub mod role;
 mod secret;
 mod tree;
 
 pub use declaration::Declaration;
 pub use error::{Error, Result};
-pub use host::{Host, UserName};
+pub use host::Host;
 pub use manifest::{CLUSTERS, Manifest};
 pub use resolution::{Pin, PinName};
 pub use secret::Secret;

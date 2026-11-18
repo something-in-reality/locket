@@ -4,7 +4,7 @@ nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash
 state-version = "26.11"
 modules = ["features/base/firewall.nix", "features/base/openssh.nix", "settings/tuning", "users/dyl"]
 packages = []
-users = ["dyl"]
+emulated-systems = []
 
 [[files]]
 destination = "/etc/issue"
@@ -12,23 +12,6 @@ owner = "root"
 group = "root"
 directories = []
 source = "settings/tuning/root/etc/issue"
-
-[[files]]
-destination = "/var/lib/secrets/token"
-owner = "root"
-group = "root"
-
-[[files.directories]]
-path = "/var/lib"
-mode = "0755"
-
-[[files.directories]]
-path = "/var/lib/secrets"
-mode = "0755"
-
-[files.secret]
-sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
-associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
 
 [[files]]
 destination = "/home/dyl/.config/git/config"
@@ -44,26 +27,40 @@ mode = "0700"
 path = "/home/dyl/.config/git"
 mode = "0700"
 
-[[files]]
+[process]
+users = ["dyl"]
+roles = ["log", "object", "builder"]
+
+[[process.files]]
+destination = "/var/lib/secrets/token"
+owner = "root"
+group = "root"
+
+[[process.files.directories]]
+path = "/var/lib"
+mode = "0755"
+
+[[process.files.directories]]
+path = "/var/lib/secrets"
+mode = "0755"
+
+[process.files.secret]
+sealed = "ACeTmZNRguEukcDn3qUk9OWK0PUv39omZuzx70M5zDNwOvX17oH52lg="
+associated-data = ["settings/tuning/root/var/lib/secrets/token.secret", "/var/lib/secrets/token"]
+
+[[process.files]]
 destination = "/home/dyl/.config/git/credentials"
 owner = "dyl"
 group = "users"
 
-[[files.directories]]
+[[process.files.directories]]
 path = "/home/dyl/.config"
 mode = "0700"
 
-[[files.directories]]
+[[process.files.directories]]
 path = "/home/dyl/.config/git"
 mode = "0700"
 
-[files.secret]
+[process.files.secret]
 sealed = "AC8STIYQ4pFNpYYtHXSNZi3Zb3PU0IFj/maPaA20d9t2/s1eqq2F3SKcpnd1ZlLAXA=="
 associated-data = ["users/dyl/home/.config/git/credentials.secret", "~/.config/git/credentials"]
-
-[roles]
-log = true
-object = true
-
-[roles.builder]
-emulated-systems = []

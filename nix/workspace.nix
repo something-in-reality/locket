@@ -100,17 +100,16 @@
         doctest = craneLib.cargoDocTest args;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        # The base system of this platform, composed over the test cluster's infra.
+        # The base system of this platform, composed over the test cluster's infra from the
+        # configuration build renders of it, with this flake's nixpkgs as its pin.
         base =
-          (self.lib.compose {
-            platform = system;
-            nixpkgs = pin "NixOS" "nixpkgs";
-            state-version = "26.11";
-            modules = [ ];
-            packages = [ ];
-            users = [ ];
-            files = [ ];
-          } ../tests/cluster/infra).config.system.build.toplevel;
+          (self.lib.compose (
+            lib.importTOML ../crates/build/tests/configuration/base.toml
+            // {
+              platform = system;
+              nixpkgs = pin "NixOS" "nixpkgs";
+            }
+          ) ../tests/cluster/infra).config.system.build.toplevel;
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
         # The darwin host of lock's fixture cluster on this platform, composed from the

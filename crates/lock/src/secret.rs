@@ -7,12 +7,11 @@ use std::fmt;
 use std::path::{Component, Path};
 use std::str::FromStr;
 
-use identity::{Root, Sealed, Seed};
+use identity::{Root, Sealed, Seed, UserName};
 use nix::FileSystemObject;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::UserName;
 use crate::tree::{self, RootName, Tree};
 
 /// The suffix that marks a sealed source, which comes off its destination.

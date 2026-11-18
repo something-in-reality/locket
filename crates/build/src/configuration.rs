@@ -1,26 +1,24 @@
 //! [`Configuration`]: everything nix and the host's process read of one host, rendered as TOML.
 //! Evaluation passes it on standard input, `lib.compose` reads it with `builtins.fromTOML`, and the
-//! host's NixOS module renders it back into the closure as the process's `--config`.
+//! host's NixOS module writes its `process` table into the closure as the process's `--config`.
 
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use identity::Name;
-use lock::file::File;
-use lock::role::Roles;
-use lock::{Declaration, Host, UserName};
+use lock::{Declaration, Host};
 use nix::{FlakeRef, Platform};
+use protocol::process::{Content, File, Process};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// What `lib.compose` and the host's process read of one host: its name, platform and nixpkgs
-/// pin, the release its state follows, its modules, packages, users and files, and the roles it
-/// holds.
+/// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its
+/// state follows, its modules and packages, the platforms it emulates, the files it links to
+/// their store copies, and [`Process`], what the host's process reads.
 ///
-/// The configuration holds what this host is and nothing of the rest of the cluster. TOML has no
-/// null, so a configuration omits what it lacks, and `lib.compose` reads each such field as
-/// `host.<field> or <default>`. The base system's configuration names no host and holds no role.
+/// The configuration holds what this host is and nothing of the rest of the cluster. The base
+/// system's configuration names no host, which TOML omits, and holds no role.
 ///
 /// # Examples
 ///
@@ -30,7 +28,7 @@ use crate::error::{Error, Result};
 /// use build::Configuration;
 ///
 /// let configuration: Configuration = fs_err::read_to_string("host.toml")?.parse()?;
-/// let log = configuration.roles.log;
+/// let roles = configuration.process.roles;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,13 +47,13 @@ pub struct Configuration {
     pub modules: Vec<String>,
     /// The packages the host's imports name.
     pub packages: BTreeSet<String>,
-    /// The users the host carries.
-    pub users: Vec<UserName>,
-    /// The files the host manages.
+    /// The platforms the host builds for under emulation.
+    pub emulated_systems: BTreeSet<Platform>,
+    /// The managed files that link to their store copies.
     pub files: Vec<File>,
-    /// The roles the host holds.
-    #[serde(default)]
-    pub roles: Roles,
+    /// What the host's process reads: its users, the managed files that hold a secret, and its
+    /// roles.
+    pub process: Process,
 }
 
 impl Configuration {
@@ -63,13 +61,22 @@ impl Configuration {
     /// configuration on the host's platform, with the host's name, what its imports compose and
     /// its roles.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
+        let (secrets, files) = host
+            .files()
+            .iter()
+            .cloned()
+            .partition(|file| matches!(file.content, Content::Secret(_)));
         Configuration {
             name: Some(host.name().clone()),
             modules: host.modules().to_vec(),
             packages: host.packages().clone(),
-            users: host.users().to_vec(),
-            files: host.files().to_vec(),
-            roles: host.roles().clone(),
+            emulated_systems: host.emulated_systems().clone(),
+            files,
+            process: Process {
+                users: host.users().to_vec(),
+                files: secrets,
+                roles: host.roles().clone(),
+            },
             ..Configuration::base(declaration, host.platform())
         }
     }
@@ -84,9 +91,9 @@ impl Configuration {
             state_version: declaration.state_version().to_owned(),
             modules: Vec::new(),
             packages: BTreeSet::new(),
-            users: Vec::new(),
+            emulated_systems: BTreeSet::new(),
             files: Vec::new(),
-            roles: Roles::default(),
+            process: Process::default(),
         }
     }
 }
@@ -94,7 +101,7 @@ impl Configuration {
 impl FromStr for Configuration {
     type Err = Error;
 
-    /// Parses the configuration as `lib.compose` and the host's module render it.
+    /// Parses the configuration as `lib.compose` reads it.
     ///
     /// # Errors
     ///
@@ -170,7 +177,7 @@ mod tests {
         assert!(server.parse::<Configuration>().is_ok());
         for edited in [
             format!("topology = {{}}\n{server}"),
-            server.replacen("[roles]\n", "[roles]\nrepositories = []\n", 1),
+            server.replacen("[process]\n", "[process]\nmodules = []\n", 1),
         ] {
             assert_ne!(edited, server);
             let refusal = edited.parse::<Configuration>().expect_err(&edited);

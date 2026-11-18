@@ -12,6 +12,8 @@
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
+//! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
+//!   which `build` writes and the process reads.
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
 //!   idempotent under redelivery. The newest `Declaration` is a fold whose state is
 //!   `Option<Record<Declaration>>`.
@@ -39,6 +41,7 @@ mod deploy;
 mod diagnostic;
 mod error;
 mod fold;
+pub mod process;
 pub mod status;
 mod topology;
 

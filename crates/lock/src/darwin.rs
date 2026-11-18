@@ -4,12 +4,12 @@
 
 use std::collections::BTreeSet;
 
-use identity::Name;
+use identity::{Name, UserName};
+use protocol::process::File;
 use serde::{Serialize, Serializer};
 use strum::Display;
 
-use crate::file::File;
-use crate::host::{Architecture, UserName};
+use crate::host::Architecture;
 use crate::resolution::Pin;
 
 /// The platform a darwin host builds for: an architecture on Darwin, as nix spells the pair and

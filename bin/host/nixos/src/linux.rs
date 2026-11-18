@@ -20,15 +20,12 @@ use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use lock::UserName;
-use lock::file::File;
-use lock::role::Roles;
 use log::server::Server;
 use log::{Log, Record};
 use object::server::Store;
 use protocol::admission::{self, Admission};
-use protocol::{Declaration, Deploys, Statuses};
-use serde::Deserialize;
+use protocol::process::Process;
+use protocol::{Declaration, Deploys, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tracing::info;
@@ -45,18 +42,6 @@ const SECRETS: &str = "/run/belmont-secrets";
 
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";
-
-/// What the process reads of its host: the users exec runs as, the managed files whose secrets it
-/// opens, and the roles the host holds. `services.belmont` renders it from the host's
-/// configuration, so a change to anything else of the host leaves the process's unit unchanged.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    users: Vec<UserName>,
-    files: Vec<File>,
-    #[serde(default)]
-    roles: Roles,
-}
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -108,7 +93,7 @@ pub(crate) async fn main() -> Result<()> {
 /// converge, on a host with a blob store the task that keeps its tags, and on a builder the
 /// builder, each a task of one set.
 async fn serve(config: &Path) -> Result<()> {
-    let config: Config = toml::from_str(&fs_err::read_to_string(config)?).with_context(|| {
+    let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "reading {} as the process's configuration",
             config.display()
@@ -130,7 +115,7 @@ async fn serve(config: &Path) -> Result<()> {
         .context("binding the host's endpoint")?;
     let mut router = Router::builder(endpoint.clone()).accept(admission::ALPN, admission.clone());
 
-    let server = if config.roles.log {
+    let server = if process.roles.contains(&Role::Log) {
         let writes = admission.clone();
         let server = Server::open(state.join("log"), move |author, topic| {
             writes.writes(author, topic)
@@ -145,7 +130,7 @@ async fn serve(config: &Path) -> Result<()> {
         |server| server.client(endpoint.id()),
     );
 
-    let store = if config.roles.object || config.roles.builder.is_some() {
+    let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
         let store = Store::open(state.join("blobs")).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
@@ -154,7 +139,7 @@ async fn serve(config: &Path) -> Result<()> {
     };
 
     let signed = admission.clone();
-    let users = config.users.iter().map(|user| user.as_str().to_owned());
+    let users = process.users.iter().map(|user| user.as_str().to_owned());
     router = router.accept(
         exec::ALPN,
         exec::server::Server::new(
@@ -165,8 +150,8 @@ async fn serve(config: &Path) -> Result<()> {
     );
 
     let router = router.spawn();
-    info!(id = %endpoint.id(), roles = ?config.roles, "serving");
-    secrets::open(&config.files, credential.seed(), SECRETS.as_ref())?;
+    info!(id = %endpoint.id(), roles = ?process.roles, "serving");
+    secrets::open(&process.files, credential.seed(), SECRETS.as_ref())?;
     let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
@@ -203,7 +188,9 @@ async fn serve(config: &Path) -> Result<()> {
         };
         tasks.spawn(keep.run(declarations.clone(), deploys.clone()));
     }
-    if let (Some(_), Some(store)) = (&config.roles.builder, &store) {
+    if let Some(store) = &store
+        && process.roles.contains(&Role::Builder)
+    {
         let builder = builder::Builder::new(host, &state, store.clone(), &log, forwarded)?;
         tasks.spawn(builder.run(installer.clone(), declarations.clone(), deploys.clone()));
     }

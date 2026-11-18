@@ -1,5 +1,5 @@
-//! A host's managed files: each file of its imports' `home/` and `root/` trees, resolved onto the
-//! host. A `~` expands onto every user that carries it, ownership and the directories on the way
+//! A host's managed files: each [`File`] of its imports' `home/` and `root/` trees, resolved onto
+//! the host. A `~` expands onto every user that carries it, ownership and the directories on the way
 //! follow from tree position and the host's class, a secret is rekeyed for the host, sealed again
 //! under its seed with the associated data that opens it, and a plain file is a link to its store
 //! copy. A host without a seed, a darwin host, manages plain files alone, and a secret among its
@@ -7,12 +7,11 @@
 
 use std::collections::BTreeMap;
 
-use identity::{Host, Name, Sealed, Seed};
-use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use identity::{Name, UserName};
+use protocol::process::{Content, Directory, File, RekeyedSecret};
 
 use crate::error::{Error, Result};
-use crate::host::{Class, Declared, ROOT, UserName};
+use crate::host::{Class, Declared, ROOT};
 use crate::tree::{self, Destination, Imports};
 
 /// The mode a directory below a user's home is created with.
@@ -20,70 +19,6 @@ const OWNED: &str = "0700";
 
 /// The mode a directory on the way to an absolute path is created with.
 const SYSTEM: &str = "0755";
-
-/// A file a host manages: where it lands, its owner and group, the directories created on the way,
-/// and what it holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct File {
-    /// Where the file lands, absolute.
-    pub destination: String,
-    /// The user that owns the file and the directories on the way.
-    pub owner: String,
-    /// The group the file and the directories on the way belong to.
-    pub group: String,
-    /// The directories created on the way, shallowest first.
-    pub directories: Vec<Directory>,
-    /// What the file holds.
-    #[serde(flatten)]
-    pub content: Content,
-}
-
-/// A directory created on the way to a file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Directory {
-    /// The directory, absolute.
-    pub path: String,
-    /// The mode it is created with, in octal.
-    pub mode: String,
-}
-
-/// What a managed file holds.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Content {
-    /// A file of the infra directory, by its infra-relative path, linked to its store copy.
-    Source(String),
-    /// A secret rekeyed for the host, which the host opens.
-    Secret(RekeyedSecret),
-}
-
-/// A secret rekeyed for one host: sealed under the host's seed, with the associated data that
-/// opens it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct RekeyedSecret {
-    /// The sealed bytes.
-    pub sealed: Sealed,
-    /// The associated data: the source, then the destination.
-    pub associated_data: [String; 2],
-}
-
-impl RekeyedSecret {
-    /// Opens the secret with `seed`, the seed of the host it was sealed for, under its associated
-    /// data.
-    ///
-    /// # Errors
-    ///
-    /// [`identity::Error::Open`] when the secret was sealed for another host or changed after
-    /// sealing.
-    pub fn open(&self, seed: &Seed<Host>) -> identity::Result<Zeroizing<Vec<u8>>> {
-        seed.open(
-            &self.associated_data.each_ref().map(String::as_bytes),
-            &self.sealed,
-        )
-    }
-}
 
 /// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
 /// source, then the destination as the tree states it.

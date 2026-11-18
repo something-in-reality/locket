@@ -1,5 +1,5 @@
 //! [`Name`]: the DNS label a seed derives its children under. A cluster's name is its directory's,
-//! and a host's name is its `networking.hostName`.
+//! and a host's name is its `networking.hostName`. [`UserName`]: a user a host declares.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -11,6 +11,12 @@ use crate::error::{Error, Result};
 
 /// The longest label: RFC 1035's limit.
 pub(crate) const MAX_LEN: usize = 63;
+
+/// The longest user name, the limit of Linux's shadow utilities.
+pub(crate) const USER_NAME_MAX: usize = 32;
+
+/// The superuser, the name [`UserName`] refuses.
+const ROOT: &str = "root";
 
 /// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
 /// at most 63 characters.
@@ -121,6 +127,68 @@ impl Borrow<str> for Name {
     }
 }
 
+/// A user a host declares: an import from `users/`, the user that carries its files, and a user
+/// exec runs as.
+///
+/// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
+/// superuser's files are managed by absolute path, so `root` is refused.
+///
+/// # Examples
+///
+/// ```
+/// use identity::UserName;
+///
+/// let user = UserName::try_from("dyl".to_owned())?;
+/// assert_eq!(user.as_str(), "dyl");
+/// assert!(UserName::try_from("root".to_owned()).is_err());
+/// # Ok::<(), identity::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct UserName(String);
+
+impl UserName {
+    /// Returns the name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for UserName {
+    type Error = Error;
+
+    /// Parses a user name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UserName`] when the text breaks the grammar or names the superuser.
+    fn try_from(text: String) -> Result<Self> {
+        let portable = text.len() <= USER_NAME_MAX
+            && text.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if portable && text != ROOT {
+            Ok(UserName(text))
+        } else {
+            Err(Error::UserName { found: text })
+        }
+    }
+}
+
+impl From<UserName> for String {
+    fn from(user: UserName) -> Self {
+        user.0
+    }
+}
+
+impl fmt::Display for UserName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -157,6 +225,28 @@ mod tests {
         for text in ["-12", "12-", "0.1", "0A", "0_1", ""] {
             let parsed = text.parse::<Name>();
             assert!(matches!(parsed, Err(Error::Name { .. })), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn user_name_is_portable_and_other_than_root() {
+        for name in ["dyl", "_build", "a-b_c9"] {
+            assert!(UserName::try_from(name.to_owned()).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "root",
+            "9dyl",
+            "-dyl",
+            "Dyl",
+            "dyl.bak",
+            &"a".repeat(33),
+        ] {
+            let refusal = UserName::try_from(name.to_owned()).expect_err(name);
+            assert!(
+                matches!(refusal, Error::UserName { .. }),
+                "{name}: {refusal}"
+            );
         }
     }
 
