@@ -12,7 +12,8 @@
 //! So does a derivation's closure that fails to install from the providers that were reached,
 //! and a built system the blob store fails to take, and an out-link that fails to write. Any
 //! other failure, of the daemon's connection, of reaching a provider or of the log, fails the
-//! reconcile and appends nothing, so it runs again after a backoff.
+//! reconcile, so it runs again after a backoff. A `Deploy` the log fails to take is kept and
+//! appended by the next reconcile, before anything is built: a build runs once for its record.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -23,7 +24,7 @@ use anyhow::{Context as _, Result};
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::api::TempTag;
 use jiff::Timestamp;
-use log::{Log, Writer};
+use log::{Log, Record, Writer};
 use nix::{Daemon, System};
 use object::Closure;
 use object::server::Store;
@@ -47,8 +48,8 @@ const ADD: Duration = Duration::from_hours(2);
 const FORWARDED: Duration = Duration::from_secs(30);
 
 /// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
-/// the temporary tag holding each host's newest closure until the store tags it, and the
-/// journal time of the newest entry the forwarder has forwarded.
+/// the temporary tag holding each host's newest closure until the store tags it, each `Deploy`
+/// the log is yet to take, and the journal time of the newest entry the forwarder has forwarded.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
@@ -56,6 +57,7 @@ pub(crate) struct Builder {
     store: Store,
     writer: Writer<Deploy>,
     tags: BTreeMap<Id<Host>, TempTag>,
+    pending: BTreeMap<Id<Host>, Deploy>,
     forwarded: watch::Receiver<Timestamp>,
 }
 
@@ -81,6 +83,7 @@ impl Builder {
             store,
             writer: log.writer(),
             tags: BTreeMap::new(),
+            pending: BTreeMap::new(),
             forwarded,
         })
     }
@@ -135,11 +138,14 @@ impl Builder {
             return Ok(());
         };
         self.unlink(&declaration.payload)?;
+        let mut deploys = deploys.clone();
+        self.pending
+            .retain(|_, deploy| deploy.declaration == declaration.offset);
+        self.deliver(&declaration, &mut deploys).await?;
         let unbuilt = deploys.borrow().unbuilt(&declaration, self.host);
         let providers: Vec<EndpointId> = install::providers(&declaration)
             .chain([declaration.author])
             .collect();
-        let mut deploys = deploys.clone();
         for (host, build) in unbuilt {
             let built = self.build(host, build, installer, &providers, daemon);
             let mut newest = declarations.clone();
@@ -184,13 +190,32 @@ impl Builder {
                 declaration: declaration.offset,
                 result,
             };
-            let offset = self.writer.append(&deploy).await?;
+            self.pending.insert(host, deploy);
+            self.deliver(&declaration, &mut deploys).await?;
+        }
+        Ok(())
+    }
+
+    /// Appends each `Deploy` the log is yet to take, and returns from each once the deploy fold
+    /// holds it. A `Deploy` whose append fails stays for the next reconcile.
+    ///
+    /// # Errors
+    ///
+    /// The log refusing or failing to answer an append, and the fold failing to hold one.
+    async fn deliver(
+        &mut self,
+        declaration: &Record<Declaration>,
+        deploys: &mut watch::Receiver<Deploys>,
+    ) -> Result<()> {
+        while let Some((&host, deploy)) = self.pending.first_key_value() {
+            let offset = self.writer.append(deploy).await?;
             info!(%host, %offset, result = ?deploy.result, "deployed");
             let holds = |deploys: &Deploys| {
-                let held = deploys.get(&declaration, host);
+                let held = deploys.get(declaration, host);
                 held.is_some_and(|held| held.offset >= offset)
             };
-            folded(&mut deploys, holds).await?;
+            folded(deploys, holds).await?;
+            self.pending.remove(&host);
         }
         Ok(())
     }
@@ -476,6 +501,89 @@ mod tests {
 
         task.unlink(&declaration).expect("the out-links kept");
         assert_eq!(linked(), BTreeSet::from([kept.to_string()]));
+    }
+
+    // A `Deploy` the log fails to take, as when it refuses the builder or answers nothing, is
+    // kept: the reconcile fails, and the next one appends the `Deploy` before it builds, once.
+    // The fold then holds it, so the builder has nothing left to build for its host.
+    #[tokio::test]
+    async fn deploy_the_log_fails_to_take_is_kept_and_appended_once() {
+        let (builder, built) = (id(1), id(2));
+        let topology = Topology::new(
+            [("builder", builder), ("built", built)]
+                .into_iter()
+                .map(|(text, id)| (name(text), id))
+                .collect(),
+            Roles {
+                log: name("builder"),
+                object: BTreeSet::new(),
+                builder: vec![name("builder")],
+            },
+        )
+        .expect("a topology");
+        let path = |suffix: &str| -> StorePath {
+            let path = format!("/nix/store/{}-built{suffix}", "a".repeat(32));
+            path.parse().expect("a store path")
+        };
+        let build = Build {
+            derivation: Derivation::new(path(".drv"), path("")),
+            closure: Closure::from(iroh_blobs::Hash::new(b"built")),
+            builder: Some(name("builder")),
+        };
+        let payload = Declaration {
+            topology,
+            builds: BTreeMap::from([(name("built"), build)]),
+        };
+
+        let state = tempfile::tempdir().expect("a directory");
+        let taken = Arc::new(AtomicBool::new(false));
+        let writes = {
+            let taken = Arc::clone(&taken);
+            move |_: &EndpointId, topic: &str| {
+                topic == Declaration::TOPIC || taken.load(Ordering::SeqCst)
+            }
+        };
+        let server = Server::open(state.path().join("log"), writes).expect("a log");
+        let log = server.client(builder.into());
+        let appended = log.writer().append(&payload).await;
+        let declaration = Record {
+            offset: appended.expect("the declaration"),
+            time: "2026-11-01T09:00:00Z".parse().expect("a time"),
+            author: builder.into(),
+            payload,
+        };
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task = Builder::new(builder, state.path(), Store::memory(), &log, forwarded)
+            .expect("a builder");
+        let mut deploys = log.fold(Deploys::insert).await.expect("the fold");
+        assert_eq!(deploys.borrow().unbuilt(&declaration, builder).len(), 1);
+
+        let deploy = Deploy {
+            host: built,
+            declaration: declaration.offset,
+            result: Err("exit 1".to_owned()),
+        };
+        task.pending.insert(built, deploy.clone());
+        let refused = task.deliver(&declaration, &mut deploys).await;
+        assert!(refused.is_err(), "the log takes no deploy yet");
+        assert_eq!(task.pending.get(&built), Some(&deploy));
+
+        taken.store(true, Ordering::SeqCst);
+        let delivered = task.deliver(&declaration, &mut deploys).await;
+        delivered.expect("the log takes the deploy");
+        assert!(task.pending.is_empty());
+        task.deliver(&declaration, &mut deploys)
+            .await
+            .expect("nothing is left to append");
+        let records = log.fold(Vec::<Record<Deploy>>::push).await;
+        let records = records.expect("the deploys");
+        let appended: Vec<Deploy> = records
+            .borrow()
+            .iter()
+            .map(|record| record.payload.clone())
+            .collect();
+        assert_eq!(appended, [deploy]);
+        assert!(deploys.borrow().unbuilt(&declaration, builder).is_empty());
     }
 
     // A build that outlasts the test is under way when a newer `Declaration` arrives that names

@@ -502,8 +502,10 @@ pub struct Record<T> {
   logs. A derivation's closure that fails to install from the providers that were reached, a built
   system the blob store fails to take, and an out-link that fails to write append a failed
   `Deploy` too. A reconcile that fails for another reason, as when no provider is reached or the
-  log does not answer, retries on a doubling backoff, logs each failure, and records nothing. An installation or
-  a build ends once the newest `Declaration` names its system for no host.
+  log does not answer, retries on a doubling backoff, logs each failure, and records nothing. A
+  `Deploy` the log fails to take is kept and appended by the next reconcile before anything is
+  built, so a build runs once for its record. An installation or a build ends once the newest
+  `Declaration` names its system for no host.
 - State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
