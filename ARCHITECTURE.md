@@ -507,7 +507,11 @@ pub struct Record<T> {
   ordinary end of its connection: `belmont` closes its endpoint as each verb ends, and the log's
   and exec's handlers end as on a closed connection when a peer left without closing, as a killed
   process or a sleeping machine does. A request that fails to read on an open connection is the
-  handler's warning.
+  handler's warning. The warnings and errors belmont itself adds are the ones a person acts on:
+  a host whose log has gone unanswered for the log's bound, once for each fold; a record a fold
+  skips; a reconcile that failed; a switch going back; and a forwarder that a cursor failing to
+  save has stopped. The cluster test holds the topic, at its end, to the ones its checkpoints
+  cause: a host's that tried a bad system, and a host's whose log's host restarted.
 
 ## The host process
 
