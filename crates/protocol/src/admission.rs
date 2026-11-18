@@ -121,7 +121,7 @@ impl Admission {
     }
 
     /// Sets the fold of the `declaration` topic to its newest record, whose topology then decides
-    /// which hosts are admitted and who writes each host's topic.
+    /// which hosts are admitted and who writes each topic.
     ///
     /// # Panics
     ///

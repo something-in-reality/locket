@@ -8,7 +8,7 @@
 //!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`, in
 //!   a module of its own that keeps the format's version before beside it once it has one.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
-//!   the cluster, the providers of blobs, and the writers of each host's topic.
+//!   the cluster, the providers of blobs, and the writers of each topic.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.

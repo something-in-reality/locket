@@ -2,12 +2,12 @@
 #
 # Each user the host's process runs exec as, and root, gets `shpool@<user>.socket`, listening at
 # <user>/shpool.socket below `services.belmont.sessions`, which starts `shpool@<user>.service` as
-# that user on the first request. Every shpool command names that socket with `--socket`. The daemon's environment is
-# systemd's for a service of `User=<user>`, and its settings are /etc/shpool/config.toml; the
-# shells it starts get the environment shpool derives from the user's passwd entry and settings.
-# The daemon's unit keeps running across a switch, so a deploy and a restart of belmont leave
-# sessions running. belmont.service, which serves exec, gets `shpool` and util-linux's `runuser`
-# on its PATH.
+# that user on the first request. Every shpool command names that socket with `--socket`. The
+# daemon's environment is systemd's for a service of `User=<user>`, and its settings are
+# /etc/shpool/config.toml; the shells it starts get the environment shpool derives from the
+# user's passwd entry and settings. The daemon's unit keeps running across a switch and a restart
+# of belmont, so sessions outlive both. belmont.service, which serves exec, gets `shpool` and
+# util-linux's `runuser` on its PATH.
 {
   config,
   lib,

@@ -1,6 +1,6 @@
 //! [`Topology`]: the cluster's hosts and the [`Roles`] they hold, as a `Declaration` carries them,
 //! and what the roles decide: the hosts of the cluster, the providers of blobs, and the writers
-//! of each host's topic.
+//! of each topic.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -771,7 +771,7 @@ mod tests {
       in { x86_64 = host "x86_64-linux"; aarch64 = host "aarch64-linux"; }
     "#;
 
-    // The closure lock publishes for a host, installed into an empty store, is exactly the
+    // The closure `apply` publishes for a host, installed into an empty store, is exactly the
     // requisites of the host's derivation, and holds no path of the other host's platform.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
