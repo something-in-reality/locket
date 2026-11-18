@@ -5,7 +5,7 @@
 //! directory the declaration was read with to the store, a [`nix::Tree`], and names belmont by the
 //! declaration's pin.
 //!
-//! nix reads the tree, the pinned belmont, and the host's [`Configuration`], which Rust resolves
+//! nix reads the tree, the pinned belmont, and the host's configuration, which Rust resolves
 //! and passes as TOML on standard input. One constant expression applies belmont's `lib.compose`
 //! to the configuration and the tree, and the host's module writes the configuration's
 //! `process` table into the closure for the host's process. [`Cluster::system`] evaluates a
@@ -52,6 +52,5 @@ mod error;
 mod image;
 
 pub use cluster::Cluster;
-pub use configuration::Configuration;
 pub use error::{Error, Result};
 pub use image::Image;

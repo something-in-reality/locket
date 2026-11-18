@@ -73,7 +73,7 @@ async fn image(
         .boot_image(declared)
         .await
         .with_context(|| format!("evaluating the image of host `{host}`"))?;
-    let kind = if cluster.boots_own_image(declared) {
+    let kind = if cluster.declaration().boots_own_image(declared) {
         format!("host `{host}`'s own image")
     } else {
         format!("the base {} image", declared.platform())

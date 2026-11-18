@@ -3,15 +3,12 @@
 //! host's NixOS module writes its `process` table into the closure as the process's `--config`.
 
 use std::collections::BTreeSet;
-use std::str::FromStr;
 
 use identity::Name;
 use lock::{Declaration, Host};
 use nix::{FlakeRef, Platform};
 use protocol::process::{Content, File, Process};
-use serde::{Deserialize, Serialize};
-
-use crate::error::{Error, Result};
+use serde::Serialize;
 
 /// What `lib.compose` reads of one host: its name, platform and nixpkgs pin, the release its
 /// state follows, its modules and packages, the platforms it emulates, the files it links to
@@ -19,41 +16,29 @@ use crate::error::{Error, Result};
 ///
 /// The configuration holds what this host is and nothing of the rest of the cluster. The base
 /// system's configuration names no host, which TOML omits, and holds no role.
-///
-/// # Examples
-///
-/// Reading a host's configuration back from its rendering:
-///
-/// ```no_run
-/// use build::Configuration;
-///
-/// let configuration: Configuration = fs_err::read_to_string("host.toml")?.parse()?;
-/// let roles = configuration.process.roles;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Configuration {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) struct Configuration {
     /// The host's name, its `networking.hostName`; absent on the base system.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<Name>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<Name>,
     /// The platform the system builds for.
-    pub platform: Platform,
+    platform: Platform,
     /// The nixpkgs the system builds from, locked.
-    pub nixpkgs: FlakeRef,
+    nixpkgs: FlakeRef,
     /// The NixOS release the host's state follows.
-    pub state_version: String,
+    state_version: String,
     /// The infra modules the host's imports hold.
-    pub modules: Vec<String>,
+    modules: Vec<String>,
     /// The packages the host's imports name.
-    pub packages: BTreeSet<String>,
+    packages: BTreeSet<String>,
     /// The platforms the host builds for under emulation.
-    pub emulated_systems: BTreeSet<Platform>,
+    emulated_systems: BTreeSet<Platform>,
     /// The managed files that link to their store copies.
-    pub files: Vec<File>,
+    files: Vec<File>,
     /// What the host's process reads: its users, the managed files that hold a secret, and its
     /// roles.
-    pub process: Process,
+    process: Process,
 }
 
 impl Configuration {
@@ -98,19 +83,6 @@ impl Configuration {
     }
 }
 
-impl FromStr for Configuration {
-    type Err = Error;
-
-    /// Parses the configuration as `lib.compose` reads it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Configuration`] when the text breaks the configuration's grammar.
-    fn from_str(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(Error::Configuration)
-    }
-}
-
 impl std::fmt::Display for Configuration {
     /// Writes the configuration as TOML.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -132,8 +104,7 @@ mod tests {
             .collect()
     }
 
-    /// Holds `configuration` to the committed rendering `name`, and reads the rendering back to
-    /// `configuration`; `BLESS=1` rewrites it.
+    /// Holds `configuration` to the committed rendering `name`; `BLESS=1` rewrites it.
     fn known(name: &str, configuration: &Configuration) {
         let path = here().join(format!("{name}.toml"));
         let rendered = configuration.to_string();
@@ -148,12 +119,10 @@ mod tests {
             "{} is not the configuration; BLESS=1 rewrites it",
             path.display()
         );
-        let read: Configuration = committed.parse().expect("the configuration reads back");
-        assert_eq!(&read, configuration);
     }
 
     // Each host of lock's fixture cluster renders its committed configuration, and so does the
-    // base system; each reads back as itself.
+    // base system.
     #[tokio::test]
     async fn configuration_is_the_known_answer() {
         let declaration = crate::cluster::tests::fixture_declaration().await;
@@ -167,21 +136,5 @@ mod tests {
             "base",
             &Configuration::base(&declaration, Platform::Aarch64Linux),
         );
-    }
-
-    // A configuration refuses a field its grammar does not name.
-    #[test]
-    fn configuration_refuses_an_unknown_field() {
-        let server =
-            fs::read_to_string(here().join("local-server.toml")).expect("the configuration");
-        assert!(server.parse::<Configuration>().is_ok());
-        for edited in [
-            format!("topology = {{}}\n{server}"),
-            server.replacen("[process]\n", "[process]\nmodules = []\n", 1),
-        ] {
-            assert_ne!(edited, server);
-            let refusal = edited.parse::<Configuration>().expect_err(&edited);
-            assert!(matches!(refusal, Error::Configuration(_)), "{refusal}");
-        }
     }
 }

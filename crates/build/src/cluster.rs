@@ -5,7 +5,6 @@ use std::fmt::Display;
 
 use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
-use protocol::Role;
 
 use crate::configuration::Configuration;
 use crate::darwin;
@@ -121,29 +120,19 @@ impl<'a> Cluster<'a> {
             .await
     }
 
-    /// Evaluates the image a new machine for `host` boots: its own image when no running host
-    /// could build or serve its first closure, and otherwise the base image of its platform,
+    /// Evaluates the image a new machine for `host` boots: its own image when
+    /// [`Declaration::boots_own_image`] says so, and otherwise the base image of its platform,
     /// which [`Cluster::base_image`] evaluates.
-    ///
-    /// A host boots its own image when it holds the log, is an object host, or builds its own
-    /// system, or when the cluster declares no builder.
     ///
     /// # Errors
     ///
     /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
     pub async fn boot_image(&self, host: &Host) -> Result<Derivation<Image>> {
-        if self.boots_own_image(host) {
+        if self.declaration.boots_own_image(host) {
             self.image(host).await
         } else {
             self.base_image(host.platform()).await
         }
-    }
-
-    /// Returns whether a new machine for `host` boots its own image: whether no running host
-    /// could build or serve its first closure.
-    #[must_use]
-    pub fn boots_own_image(&self, host: &Host) -> bool {
-        boots_own_image(self.declaration, host)
     }
 
     /// Evaluates `attribute` of the system `configuration` composes.
@@ -160,16 +149,6 @@ impl<'a> Cluster<'a> {
     }
 }
 
-/// Returns whether `host` boots its own image: whether no running host could build or serve its
-/// first closure.
-fn boots_own_image(declaration: &Declaration, host: &Host) -> bool {
-    let mut held = declaration.topology().roles().held(host.name());
-    held.any(|role| matches!(role, Role::Log | Role::Object))
-        || declaration
-            .builder(host)
-            .is_none_or(|builder| builder.name() == host.name())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeSet;
@@ -184,34 +163,6 @@ pub(crate) mod tests {
     /// lock's fixture directory.
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../lock/tests/fixture")
-    }
-
-    /// Opens a copy of the fixture whose `cluster.toml` has `from` replaced by `to`, resolved
-    /// afresh with each pin locked to its own reference, and returns whether its host `name`
-    /// boots its own image.
-    async fn own_image(name: &str, from: &str, to: &str) -> bool {
-        let dir = tempfile::tempdir().expect("a directory");
-        let cluster = dir.path().join("clusters/dev");
-        copy(&fixture(), dir.path());
-        fs::remove_file(cluster.join("cluster.lock")).expect("cluster.lock");
-        let manifest = cluster.join("cluster.toml");
-        let text = fs::read_to_string(&manifest).expect("cluster.toml");
-        assert!(text.contains(from), "cluster.toml states `{from}`");
-        fs::write(&manifest, text.replacen(from, to, 1)).expect("the edit");
-        let declaration = Manifest::open(&cluster)
-            .expect("the edited fixture")
-            .lock(&known_root(), &BTreeSet::new(), async |_, reference| {
-                Ok::<_, lock::Error>(Pin {
-                    reference: reference.clone(),
-                    locked: reference.clone(),
-                })
-            })
-            .await
-            .expect("the edited fixture");
-        let host = declaration
-            .host(&name.parse().expect("a name"))
-            .expect("the host");
-        boots_own_image(&declaration, host)
     }
 
     /// The root lock's fixture is authored under: the bytes 0 to 31.
@@ -232,60 +183,5 @@ pub(crate) mod tests {
             })
             .await
             .expect("the fixture")
-    }
-
-    /// Copies the directory `from` into `to`.
-    fn copy(from: &Path, to: &Path) {
-        for entry in fs::read_dir(from).expect("a directory") {
-            let entry = entry.expect("an entry");
-            let target = to.join(entry.file_name());
-            if entry.file_type().expect("a type").is_dir() {
-                fs::create_dir_all(&target).expect("a directory");
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), &target).expect("a copy");
-            }
-        }
-    }
-
-    const OBJECT: &str = r#"object  = ["local-server", "dev-3"]"#;
-    const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
-
-    // The log's host, an object host and a builder of its own system boot their own images; a
-    // host built by another builder boots the base image.
-    #[tokio::test]
-    async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
-        for (name, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
-            assert_eq!(own_image(name, OBJECT, OBJECT).await, own, "{name}");
-        }
-    }
-
-    // Each condition alone gives the plain host its own image.
-    #[tokio::test]
-    async fn each_condition_alone_boots_the_host_its_own_image() {
-        assert!(
-            own_image(
-                "dev-5",
-                r#"log     = "local-server""#,
-                r#"log     = "dev-5""#
-            )
-            .await
-        );
-        assert!(
-            own_image(
-                "dev-5",
-                OBJECT,
-                r#"object  = ["local-server", "dev-3", "dev-5"]"#
-            )
-            .await
-        );
-        assert!(
-            own_image(
-                "dev-5",
-                BUILDER,
-                r#"builder = ["local-server", "dev-5", "dev-3"]"#
-            )
-            .await
-        );
     }
 }

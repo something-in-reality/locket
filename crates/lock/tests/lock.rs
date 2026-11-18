@@ -844,3 +844,41 @@ async fn credential_is_minted_under_the_lock_root() {
         .expect_err("an undeclared host");
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }
+
+/// Returns whether `host` boots its own image in a copy of the fixture whose `cluster.toml` has
+/// `from` replaced by `to`, locked afresh.
+async fn own_image(host: &str, from: &str, to: &str) -> bool {
+    let dir = fixture_copy();
+    fs::remove_file(dir.path().join(LOCKFILE)).expect("cluster.lock");
+    rewrite(dir.path(), MANIFEST, |text| {
+        assert!(text.contains(from), "cluster.toml states `{from}`");
+        text.replacen(from, to, 1)
+    });
+    let declaration = update(dir.path(), &[], &RefCell::default())
+        .await
+        .expect("the edited fixture");
+    declaration.boots_own_image(declaration.host(&name(host)).expect("the host"))
+}
+
+const OBJECT: &str = r#"object  = ["local-server", "dev-3"]"#;
+const BUILDER: &str = r#"builder = ["local-server", "dev-3"]"#;
+
+// The log's host, an object host and a builder of its own system boot their own images; a host
+// built by another builder boots the base image.
+#[tokio::test]
+async fn new_machine_boots_its_own_image_when_no_host_could_build_or_serve_it() {
+    for (host, own) in [("local-server", true), ("dev-3", true), ("dev-5", false)] {
+        assert_eq!(own_image(host, OBJECT, OBJECT).await, own, "{host}");
+    }
+}
+
+// Each condition alone gives the plain host its own image.
+#[tokio::test]
+async fn each_condition_alone_boots_the_host_its_own_image() {
+    let log = (r#"log     = "local-server""#, r#"log     = "dev-5""#);
+    let object = (OBJECT, r#"object  = ["local-server", "dev-3", "dev-5"]"#);
+    let builder = (BUILDER, r#"builder = ["local-server", "dev-5", "dev-3"]"#);
+    for (from, to) in [log, object, builder] {
+        assert!(own_image("dev-5", from, to).await, "{to}");
+    }
+}

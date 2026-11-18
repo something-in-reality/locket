@@ -7,8 +7,8 @@ use std::path::Path;
 
 use identity::{Credential, Id, Name, Names, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
-use protocol::Topology;
 use protocol::process::{File, RekeyedSecret};
+use protocol::{Role, Topology};
 use zeroize::Zeroizing;
 
 use crate::darwin;
@@ -169,6 +169,19 @@ impl Declaration {
             self.hosts[name].platform
         })
         .map(|name| &self.hosts[name])
+    }
+
+    /// Returns whether a new machine for `host` boots its own image, which carries its closure:
+    /// whether no running host could build or serve its first closure. That is so when it holds
+    /// the log, is an object host, or builds its own system, or when the cluster declares no
+    /// builder.
+    #[must_use]
+    pub fn boots_own_image(&self, host: &Host) -> bool {
+        let mut held = self.topology.roles().held(host.name());
+        held.any(|role| matches!(role, Role::Log | Role::Object))
+            || self
+                .builder(host)
+                .is_none_or(|builder| builder.name() == host.name())
     }
 
     /// Returns the cluster's topology: each host's name and id, and the hosts of each role.
