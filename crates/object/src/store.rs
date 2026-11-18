@@ -52,8 +52,9 @@ const EVENTS: EventMask = EventMask {
 /// [`Store::await_completion`], which returns once a peer holds content. An on-disk store
 /// collects every blob that no tag holds, hourly.
 ///
-/// Content is a blob or a hash sequence, named as iroh-blobs names it: a [`Hash`] is a blob, and a
-/// [`HashAndFormat`] of [`BlobFormat::HashSeq`] is the sequence and every blob it lists.
+/// Content is a blob or a hash sequence, named as iroh-blobs names it: a [`struct@Hash`] is a
+/// blob, and a [`HashAndFormat`] of [`BlobFormat::HashSeq`] is the sequence and every blob it
+/// lists.
 ///
 /// As a protocol handler the store serves what it holds to every endpoint its endpoint admits and
 /// refuses every push, iroh-blobs' default, so blobs enter it by its own additions and

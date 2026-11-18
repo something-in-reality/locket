@@ -159,8 +159,8 @@ impl Closure {
         let providers: Vec<EndpointId> = providers.collect();
         if let Some(store) = store {
             let installed = async {
-                let _held = store.tags().temp_tag(*self).await;
-                let _held = _held.map_err(object::Error::from)?;
+                let held = store.tags().temp_tag(*self).await;
+                let _held = held.map_err(object::Error::from)?;
                 store.fetch(*self, providers.iter().copied()).await?;
                 self.install_from(store, daemon).await
             };
