@@ -90,7 +90,7 @@ every host that changes runs its system
 ```toml
 # clusters/home/cluster.toml
 [cluster]
-nixpkgs       = "nixos-unstable"
+nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 belmont       = "github:012-dev/belmont"
 state-version = "26.11"
 

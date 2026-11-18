@@ -83,7 +83,7 @@ once, where it is written.
 
 ```toml
 [cluster]
-nixpkgs       = "nixos-unstable"
+nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin    = "github:nix-darwin/nix-darwin"
 belmont       = "github:012-dev/belmont"
 state-version = "26.11"
@@ -116,9 +116,10 @@ users        = ["dyl"]
 - A role held by one host is a string, and a role held by several is a list, so the file states
   each role's cardinality and the types hold it: `log` names one host, `object` names a set, and
   `builder` names an ordered list.
-- `[cluster] nix-darwin` is the flake reference of the nix-darwin that composes the darwin hosts,
-  pinned as nixpkgs is. A declaration with a darwin host names it, and its release follows
-  nixpkgs', which nix-darwin checks.
+- `[cluster] nixpkgs` is the flake reference of the nixpkgs every host builds from, and
+  `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
+  declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which
+  nix-darwin checks.
 - A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
   declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
   and keeps every pin the file holds. `belmont apply --update` resolves them all again, and

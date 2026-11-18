@@ -95,7 +95,7 @@ impl Declaration {
             .map(|(name, host)| (name.clone(), host.id))
             .collect();
         Ok(Declaration {
-            nixpkgs: lock.pins[&document.nixpkgs().to_string()].clone(),
+            nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
             topology: Topology::new(ids, document.roles.clone())?,

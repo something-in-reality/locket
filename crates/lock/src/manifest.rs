@@ -64,8 +64,8 @@ pub(crate) struct Document {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct Cluster {
-    /// The nixpkgs branch the hosts build from.
-    pub(crate) nixpkgs: String,
+    /// The flake reference of the nixpkgs the hosts build from.
+    pub(crate) nixpkgs: FlakeRef,
     /// The flake reference of the nix-darwin the darwin hosts compose with.
     pub(crate) nix_darwin: Option<FlakeRef>,
     /// The flake reference belmont's commits are fetched from, without a revision.
@@ -97,15 +97,10 @@ pub(crate) struct Hosts {
 }
 
 impl Document {
-    /// Returns the nixpkgs flake reference of the declared branch.
-    pub(crate) fn nixpkgs(&self) -> FlakeRef {
-        FlakeRef::from(format!("github:NixOS/nixpkgs/{}", self.cluster.nixpkgs))
-    }
-
     /// Returns every pin the declaration names, with its flake reference.
     pub(crate) fn pins(&self) -> impl Iterator<Item = (PinName, FlakeRef)> {
         let nix_darwin = self.cluster.nix_darwin.clone();
-        std::iter::once((PinName::Nixpkgs, self.nixpkgs()))
+        std::iter::once((PinName::Nixpkgs, self.cluster.nixpkgs.clone()))
             .chain(nix_darwin.map(|reference| (PinName::NixDarwin, reference)))
             .chain([(PinName::Belmont, self.cluster.belmont.clone())])
     }
@@ -142,17 +137,6 @@ impl Document {
 
     /// Holds the relations the types cannot state alone.
     fn validate(&self) -> Result<()> {
-        let branch = self.cluster.nixpkgs.as_str();
-        let plain = !branch.is_empty()
-            && branch
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
-        if !plain {
-            return Err(Error::declared(format!(
-                "expected a nixpkgs branch name in [cluster], of letters, digits, `.`, `_`, `-` \
-                 and `/`, found `{branch}`"
-            )));
-        }
         if self.nixos.hosts.is_empty() {
             return Err(Error::declared(
                 "expected at least one host in [nixos.hosts], found none",
@@ -278,7 +262,7 @@ mod tests {
         format!(
             r#"
             [cluster]
-            nixpkgs = "nixos-unstable"
+            nixpkgs = "github:NixOS/nixpkgs/nixos-unstable"
             belmont = "github:012-dev/belmont"
             state-version = "26.11"
             [roles]
@@ -402,7 +386,6 @@ mod tests {
                 "architecture = \"aarch64\"\nfeatures = [\"shell\", \"shell\"]",
                 "expected each name once in features, found `shell` twice",
             ),
-            ("nixos-unstable", "nixos unstable", "nixpkgs branch name"),
             ("[roles]", "[apps.status]\n[roles]", "unknown field `apps`"),
         ] {
             let text = base.replacen(from, to, 1);
