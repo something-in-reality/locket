@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow};
 use identity::{EndpointId, Name, Root, Seed};
 use iroh::Endpoint;
-use iroh::endpoint::presets;
 use log::Log;
+use protocol::Relay;
 use protocol::admission::Client;
 
 use crate::settings::Settings;
@@ -35,13 +35,13 @@ impl Cluster {
         Cluster::new(declaration, &root).await
     }
 
-    /// Binds an endpoint under a fresh key, with n0's relays and lookup, which
+    /// Binds an endpoint under a fresh key, on the relay the declaration states or n0's, which
     /// presents the signature of the cluster's key `root` derives to each host before connecting
     /// to it, and admits the hosts the declaration names.
     pub(crate) async fn new(declaration: lock::Declaration, root: &Seed<Root>) -> Result<Cluster> {
         let cluster = root.child(declaration.name());
         let hosts = declaration.topology().hosts().values().copied();
-        let builder = Endpoint::builder(presets::N0);
+        let builder = Endpoint::builder(Relay::from(declaration.relay().cloned()));
         let client = Client::bind(builder, &cluster, hosts.map(EndpointId::from))
             .await
             .context("binding this process's endpoint")?;

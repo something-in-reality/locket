@@ -19,14 +19,13 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use identity::Credential;
 use iroh::Endpoint;
-use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
 use object::server::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
-use protocol::{Declaration, Deploys, Role, Statuses};
+use protocol::{Declaration, Deploys, Relay, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -143,7 +142,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
-    let endpoint = Endpoint::builder(presets::N0)
+    let endpoint = Endpoint::builder(Relay::from(credential.relay().cloned()))
         .secret_key(credential.seed().endpoint_key())
         .hooks(admission.clone())
         .bind()

@@ -845,6 +845,38 @@ async fn credential_is_minted_under_the_lock_root() {
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }
 
+// A cluster that declares a relay mints credentials that carry it, and one that declares none
+// mints credentials without; cluster.lock holds nothing of it.
+#[tokio::test]
+async fn credential_carries_the_declared_relay() {
+    let declaration = open(&fixture()).await.expect("the fixture");
+    let host = declaration.host(&name("dev-3")).expect("the host");
+    let credential = declaration
+        .credential(&known_root(), host)
+        .expect("a credential");
+    assert_eq!((declaration.relay(), credential.relay()), (None, None));
+
+    let dir = fixture_copy();
+    let lock = fs::read(dir.path().join("clusters/dev/cluster.lock")).expect("cluster.lock");
+    rewrite(dir.path(), "clusters/dev/cluster.toml", |text| {
+        text.replacen(
+            "state-version = \"26.11\"",
+            "state-version = \"26.11\"\nrelay = \"https://relay.example.org\"",
+            1,
+        )
+    });
+    let declaration = open(dir.path()).await.expect("the fixture with a relay");
+    let host = declaration.host(&name("dev-3")).expect("the host");
+    let credential = declaration
+        .credential(&known_root(), host)
+        .expect("a credential");
+    let relay = credential.relay().map(|relay| relay.as_str());
+    assert_eq!(relay, Some("https://relay.example.org/"));
+    assert_eq!(declaration.relay(), credential.relay());
+    let after = fs::read(dir.path().join("clusters/dev/cluster.lock")).expect("cluster.lock");
+    assert_eq!(after, lock);
+}
+
 /// Returns whether `host` boots its own image in a copy of the fixture whose `cluster.toml` has
 /// `from` replaced by `to`, locked afresh.
 async fn own_image(host: &str, from: &str, to: &str) -> bool {

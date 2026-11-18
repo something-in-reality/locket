@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use identity::{Credential, Id, Name, Names, Root, Seed};
+use identity::{Credential, Id, Name, Names, RelayUrl, Root, Seed};
 use nix::{FileSystemObject, FlakeRef};
 use protocol::process::{File, RekeyedSecret};
 use protocol::{Role, Topology};
@@ -56,6 +56,7 @@ pub struct Declaration {
     nixpkgs: Pin,
     belmont: Pin,
     state_version: String,
+    relay: Option<RelayUrl>,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
     darwin: BTreeMap<Name, darwin::Host>,
@@ -98,6 +99,7 @@ impl Declaration {
             nixpkgs: lock.pins[&document.cluster.nixpkgs.to_string()].clone(),
             belmont: lock.pins[&document.cluster.belmont.to_string()].clone(),
             state_version: document.cluster.state_version.clone(),
+            relay: document.cluster.relay.clone(),
             topology: Topology::new(ids, document.roles.clone())?,
             name: manifest.name,
             id: lock.cluster,
@@ -136,6 +138,12 @@ impl Declaration {
     #[must_use]
     pub fn state_version(&self) -> &str {
         &self.state_version
+    }
+
+    /// Returns the relay the cluster's endpoints use, or `None` for n0's relays and lookup.
+    #[must_use]
+    pub fn relay(&self) -> Option<&RelayUrl> {
+        self.relay.as_ref()
     }
 
     /// Returns every NixOS host, the hosts the topology names, in the order of their names.
@@ -198,7 +206,7 @@ impl Declaration {
     }
 
     /// Mints the credential `host` boots with, under `root`, naming the log's host
-    /// `cluster.lock` pins.
+    /// `cluster.lock` pins and the relay the declaration states.
     ///
     /// # Errors
     ///
@@ -215,7 +223,7 @@ impl Declaration {
             cluster: self.name.clone(),
             host: host.name.clone(),
         };
-        Ok(Credential::new(root, names, self.log))
+        Ok(Credential::new(root, names, self.log, self.relay.clone()))
     }
 }
 
