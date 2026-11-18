@@ -454,6 +454,7 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
+    let mut heard = 0;
     loop {
         let changed = report.update(
             declarations.borrow_and_update().as_ref(),
@@ -499,7 +500,11 @@ async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outc
             changed = declarations.changed() => changed.map_err(|_| ended())?,
             changed = diagnostics.changed() => {
                 changed.map_err(|_| ended())?;
-                deadline = Instant::now() + QUIET;
+                let held = diagnostics.borrow().values().map(Vec::len).sum::<usize>();
+                if held > heard {
+                    heard = held;
+                    deadline = Instant::now() + QUIET;
+                }
             }
             () = sleep_until(deadline) => {
                 let mut stdout = io::stdout().lock();
@@ -1038,6 +1043,52 @@ mod tests {
         recorded.fold(vec![], vec![status(14, B, 2, Ok(()))]);
         assert_eq!(recorded.report.outcome(), Outcome::Converged);
         assert_eq!(ExitCode::from(Outcome::Interrupted), ExitCode::from(130));
+    }
+
+    // The diagnostic fold notifies on every record of the topic, and holds only those of the
+    // hosts the report waits for and their builders: a cluster that keeps logging elsewhere
+    // leaves the report pending once the bound passes, and a diagnostic the fold holds is heard.
+    #[tokio::test(start_paused = true)]
+    async fn a_diagnostic_from_another_host_is_not_heard() {
+        let recorded = Recorded::new();
+        let (_declarations, declarations) = watch::channel(Some(recorded.declaration.clone()));
+        let (_deploys, deploys) = watch::channel(Deploys::default());
+        let (_statuses, statuses) = watch::channel(recorded.statuses.clone());
+        let (logged, diagnostics) = watch::channel(Diagnostics::new());
+        let folds = Folds {
+            declarations,
+            deploys,
+            statuses,
+            diagnostics,
+        };
+        let started = Instant::now();
+        let logging = tokio::spawn(async move {
+            tokio::time::sleep(QUIET / 2).await;
+            let diagnostic = Diagnostic {
+                unit: "belmont.service".into(),
+                priority: protocol::Priority::Informational,
+                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+                message: "building".into(),
+            };
+            logged.send_modify(|held| {
+                held.entry(A.parse().expect("an endpoint id"))
+                    .or_default()
+                    .push(record(11, A, diagnostic));
+            });
+            loop {
+                tokio::time::sleep(QUIET / 2).await;
+                logged.send_modify(|_| {});
+            }
+        });
+        let mut report = recorded.report;
+        let followed = follow(&mut report, &recorded.lines, folds);
+        let outcome = tokio::time::timeout(QUIET * 4, followed).await;
+        logging.abort();
+        assert_eq!(
+            outcome.expect("the bound ends it").expect("an outcome"),
+            Outcome::Pending
+        );
+        assert_eq!(started.elapsed(), QUIET / 2 + QUIET);
     }
 
     // A belmont built outside the flake has no pin, and a declaration whose cluster.lock lacks the
