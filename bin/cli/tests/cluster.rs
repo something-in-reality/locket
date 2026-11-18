@@ -178,9 +178,10 @@ fn second_host(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 5: `exec`: a command with its streams and exit status, as the user and as root; two
-/// `belmont` processes holding sessions on `b` at once, each under its own endpoint; a session in
-/// a terminal, detached by killing the client, listed, and attached again with its state.
+/// Checkpoint 5: `exec`: a command with its streams and exit status, as the user and as root; a
+/// session in a terminal, detached by killing the client, listed, and attached again with its
+/// state; then two `belmont` processes holding root's sessions on `b` at once, each under its own
+/// endpoint.
 fn exec(cluster: &mut Cluster) -> Result<()> {
     let script = "read line; echo \"out:$line\"; echo err >&2; exit 7";
     let ran = cluster.belmont_with(
@@ -200,7 +201,12 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
             "expected {expected}, found {whoami}"
         );
     }
-    let target = format!("{USER}@b");
+    for user in [USER, "root"] {
+        let target = format!("{user}@b");
+        cluster.session(&target, &["export E2E_STATE=kept-$((6 * 7))"])?;
+        cluster.attached(&target)?;
+    }
+    let target = String::from("root@b");
     let (one, two) = (cluster.terminal(&target)?, cluster.terminal(&target)?);
     sleep(Duration::from_secs(10));
     let (one, two) = (
@@ -211,11 +217,6 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
         one.contains("one-2") && two.contains("two-4"),
         "expected each of two sessions held at once to answer, found {one:?} and {two:?}"
     );
-    for user in [USER, "root"] {
-        let target = format!("{user}@b");
-        cluster.session(&target, &["export E2E_STATE=kept-$((6 * 7))"])?;
-        cluster.attached(&target)?;
-    }
     Ok(())
 }
 
