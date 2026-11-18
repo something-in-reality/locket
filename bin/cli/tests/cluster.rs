@@ -546,11 +546,16 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 10: `b`'s state directory is emptied while its process is stopped, and the process
-/// starts over it. What a host keeps there is derived, so the cluster loses nothing: `b` serves
-/// and runs its declared system, the log holds every record it held, `b` appends no `Status`,
-/// `reader` reads the secret it read, and the forwarder, whose cursor went with the directory,
-/// saves a new one and appends after the diagnostics the log held.
+/// Checkpoint 10: each host's state directory is emptied, while its process is stopped, of all
+/// but what the cluster holds nowhere else, and the process starts over it. `b`'s holds its
+/// journal's cursor, which goes. `a`'s holds the log and the cluster's only blob store, which
+/// stay, and the builder's out-links and a cursor, which go.
+///
+/// Each host serves again and runs its declared system; `b` appends no `Status`; `reader` reads
+/// the secret it read; and each forwarder, its cursor gone, saves a new one and appends its
+/// journal again, so the log holds each host's diagnostics twice. The out-links stay gone until
+/// the next `apply`, whose `Declaration` the builder builds each system for again, linking it.
+/// The log holds every record it held.
 fn wipe(cluster: &mut Cluster) -> Result<()> {
     let topics = ["declaration", "deploy", "status", "diagnostic"];
     let mut records = BTreeMap::new();
@@ -559,41 +564,69 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
     }
     let statuses = cluster.records("status", "b")?;
     let read = cluster.read_secret()?;
-    let process = |cluster: &mut Cluster| -> Result<String> {
-        let show = ["systemctl", "show", "--property=MainPID", "--value"];
-        let id = cluster.exec("root@b", &[&show[..], &["belmont.service"]].concat())?;
-        Ok(id.success()?.trim().to_owned())
-    };
-    let before = process(cluster)?;
-    let wipe = "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service \
-                && find /var/lib/belmont -mindepth 1 -delete \
-                && systemctl start belmont.service";
-    cluster.exec(
-        "root@b",
-        &["systemd-run", "--on-active=1", "/bin/sh", "-c", wipe],
-    )?;
-    cluster.eventually(
-        "b serving over its emptied state directory",
-        BOOT,
-        |cluster| Ok(process(cluster).ok().filter(|id| *id != before)),
-    )?;
-    cluster.eventually("b's forwarder saving a new cursor", COMMAND, |cluster| {
-        let cursor = ["test", "-s", "/var/lib/belmont/journal-cursor"];
-        Ok(cluster
-            .exec("root@b", &cursor)?
-            .status
-            .success()
-            .then_some(()))
-    })?;
-    cluster.converged("b")?;
-    for topic in topics {
-        let after = cluster.belmont(&["read", topic])?.success()?;
+    let held = cluster
+        .exec("root@a", &["ls", "/var/lib/belmont"])?
+        .success()?;
+    for path in ["blobs", "builder", "journal-cursor", "log"] {
         ensure!(
-            after.starts_with(&records[topic]),
-            "expected the log to hold every `{topic}` record it held before b's state directory \
-             was emptied"
+            held.lines().any(|line| line == path),
+            "expected a's state directory to hold `{path}`, found {held}"
         );
     }
+    let links = |cluster: &mut Cluster| -> Result<usize> {
+        let links = cluster.exec("root@a", &["ls", "/var/lib/belmont/builder/systems"])?;
+        Ok(links.success()?.lines().count())
+    };
+    ensure!(links(cluster)? == 2, "expected an out-link for each host");
+
+    // Empties `guest`'s state directory of all but the log and the blob store, and waits for
+    // its new process.
+    let empty = |cluster: &mut Cluster, guest: &str| -> Result<()> {
+        let target = format!("root@{guest}");
+        let process = |cluster: &mut Cluster| -> Result<String> {
+            let show = ["systemctl", "show", "--property=MainPID", "--value"];
+            let id = cluster.exec(&target, &[&show[..], &["belmont.service"]].concat())?;
+            Ok(id.success()?.trim().to_owned())
+        };
+        let before = process(cluster)?;
+        let wipe = "export PATH=/run/current-system/sw/bin; systemctl stop belmont.service \
+                    && find /var/lib/belmont -mindepth 1 -maxdepth 1 ! -name log ! -name blobs \
+                       -exec rm -rf {} + \
+                    && systemctl start belmont.service";
+        cluster.exec(
+            &target,
+            &["systemd-run", "--on-active=1", "/bin/sh", "-c", wipe],
+        )?;
+        let serving = format!("{guest} serving over its emptied state directory");
+        cluster.eventually(&serving, BOOT, |cluster| {
+            Ok(process(cluster).ok().filter(|id| *id != before))
+        })?;
+        Ok(())
+    };
+    // Waits for `guest`'s forwarder to save a new cursor and append its journal again, after
+    // the `forwarded` diagnostics the log held of it.
+    let forwards = |cluster: &mut Cluster, guest: &str, forwarded: usize| -> Result<()> {
+        let target = format!("root@{guest}");
+        let saved = format!("{guest}'s forwarder saving a new cursor");
+        cluster.eventually(&saved, COMMAND, |cluster| {
+            let cursor = ["test", "-s", "/var/lib/belmont/journal-cursor"];
+            Ok(cluster
+                .exec(&target, &cursor)?
+                .status
+                .success()
+                .then_some(()))
+        })?;
+        let twice = format!("{guest}'s {forwarded} diagnostics appended again");
+        cluster.eventually(&twice, COMMAND, |cluster| {
+            let again = cluster.records("diagnostic", guest)?.len();
+            Ok((again >= 2 * forwarded).then_some(()))
+        })?;
+        cluster.converged(guest)
+    };
+
+    let forwarded = cluster.records("diagnostic", "b")?.len();
+    empty(cluster, "b")?;
+    forwards(cluster, "b", forwarded)?;
     ensure!(
         cluster.records("status", "b")? == statuses,
         "expected b to append no `Status` over its emptied state directory"
@@ -603,6 +636,40 @@ fn wipe(cluster: &mut Cluster) -> Result<()> {
         after == read,
         "expected reader to read the secret throughout, found {after:?} after {read:?}"
     );
+
+    let forwarded = cluster.records("diagnostic", "a")?.len();
+    empty(cluster, "a")?;
+    ensure!(
+        links(cluster)? == 0,
+        "expected a's out-links to stay gone until the next apply"
+    );
+    let applied = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    ensure!(
+        applied.lines().all(|line| line.contains("  unchanged  ")),
+        "expected an unchanged apply, found {applied}"
+    );
+    forwards(cluster, "a", forwarded)?;
+    let declarations = cluster.belmont(&["read", "declaration"])?.success()?;
+    let declared = declarations.lines().last().context("a declaration")?;
+    let declared = declared.split(' ').next().context("its offset")?.to_owned();
+    cluster.eventually(
+        "a building and linking each system again",
+        CONVERGE,
+        |cluster| {
+            let deploys = cluster.belmont(&["read", "deploy"])?.success()?;
+            let built = format!(" from declaration {declared}: ");
+            let built = deploys.lines().filter(|line| line.contains(&built)).count();
+            Ok((built == 2 && links(cluster)? == 2).then_some(()))
+        },
+    )?;
+    for topic in topics {
+        let after = cluster.belmont(&["read", topic])?.success()?;
+        ensure!(
+            after.starts_with(&records[topic]),
+            "expected the log to hold every `{topic}` record it held before the state \
+             directories were emptied"
+        );
+    }
     Ok(())
 }
 

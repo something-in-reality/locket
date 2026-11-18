@@ -679,19 +679,35 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   breaks it fails:
   - *Failures are records.* `log`'s `fold_skips_a_record_that_fails_to_decode`; its client's
     `append_to_a_log_that_does_not_answer_times_out`,
-    `fold_of_a_log_that_does_not_answer_times_out` and
-    `live_fold_outlasts_its_log_and_says_so_once`; and the host's
+    `fold_of_a_log_that_does_not_answer_times_out`,
+    `live_fold_outlasts_its_log_and_says_so_once` and
+    `subscription_the_log_opens_and_ends_backs_off`; the host's
     `fold_outlasts_a_log_that_does_not_answer_and_says_so_once`,
     `forwarding_stops_while_the_cursor_fails_to_save`,
-    `trial_that_fails_to_record_is_a_failed_status` and
-    `confirmed_trial_the_switch_never_commits_is_a_failed_status`, all in `nix flake check`.
+    `trial_that_fails_to_record_is_a_failed_status`,
+    `trial_that_fails_to_decode_is_a_failed_status`,
+    `confirmed_trial_whose_switch_ended_uncommitted_is_switched_to_again`,
+    `committed_trial_is_removed_and_its_system_reported` and
+    `deploy_the_log_fails_to_take_is_kept_and_appended_once`; and `belmont`'s
+    `a_record_that_fails_to_read_is_shown_as_skipped` and
+    `newest_declaration_that_fails_to_read_is_the_skipped_one`, all in `nix flake check`.
     Against this machine's nix daemon, the switch's `removed_trial_commits_nothing`,
     `switch_killed_before_its_commit_leaves_the_confirmed_trial` and
     `switch_without_its_trial_activates_nothing`.
+  - *A belmont reads its version and the one before.* The golden test of each format's two
+    versions, the trial's among them (`trial_is_the_known_answer`,
+    `trial_of_the_version_before_is_the_known_answer`); the host's
+    `trial_of_the_version_before_is_confirmed_by_its_removal`, the unit of the belmont before
+    against this process; and against this machine's nix daemon, this unit against a trial of
+    the version before, `trial_of_the_version_before_commits_on_its_removal` and
+    `failed_trial_of_the_version_before_is_recorded_at_its_version`.
   - *Derived, not stored.* The builder's
     `out_links_are_those_of_the_hosts_the_newest_declaration_assigns`, and the end-to-end test's
-    checkpoint "a wiped state directory": a host's state directory emptied, its process started,
-    and the log holding what it held.
+    checkpoint "a wiped state directory", which empties each host's state directory of its
+    journal's cursor and the builder's of its out-links, keeps the log and the cluster's only
+    blob store, and holds the log to every record it held, the diagnostics appended again and
+    the out-links back with the next `apply`. A blob store emptied and fetched again is held by
+    `object`'s own tests, and by no test of a cluster.
   - *Decisions are pure.* `protocol`'s replay of the recorded log; its `clippy.toml`, which
     refuses a clock read in the crate; and the host's
     `observation_settles_each_boot_and_trial`, the one decision it makes from the disk.
