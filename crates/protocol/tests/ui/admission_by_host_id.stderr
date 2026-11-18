@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/ui/admission_by_host_id.rs:7:49
+  |
+7 |     let _ = protocol::admission::Admission::new(host.id());
+  |             ----------------------------------- ^^^^^^^^^ expected `Id<Cluster>`, found `Id<Host>`
+  |             |
+  |             arguments to this function are incorrect
+  |
+  = note: expected struct `Id<Cluster>`
+             found struct `Id<identity::Host>`
+note: associated function defined here
+ --> src/admission.rs
+  |
+  |     pub fn new(cluster: Id<Cluster>) -> Self {
+  |            ^^^

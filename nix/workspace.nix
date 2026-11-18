@@ -17,11 +17,13 @@
         pkgs: (inputs.rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ../rust-toolchain.toml;
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
 
-      # The workspace's Cargo sources and the fixtures its tests read.
+      # The workspace's Cargo sources, the fixtures its tests read, and the compiler messages its
+      # compile-fail tests expect.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
+          (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/lock/tests
