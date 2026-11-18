@@ -1,9 +1,9 @@
 //! build: a declaration in the store becomes each host's system, and a system becomes a disk.
 //!
 //! The chain runs [`lock::Declaration`] → [`Cluster`] → [`nix::Derivation`] → [`nix::System`] or
-//! [`Image`] → [`Disk`], each value made only by the step before it. [`Cluster::open`] adds the
-//! infra directory to the store, a [`nix::Tree`], opens the declaration of a cluster in it, and
-//! names belmont by the declaration's pin.
+//! [`Image`], each value made only by the step before it. [`Cluster::new`] adds the infra
+//! directory the declaration was read with to the store, a [`nix::Tree`], and names belmont by the
+//! declaration's pin.
 //!
 //! nix reads the tree, the pinned belmont, and the host's [`Input`], which Rust resolves and
 //! passes as TOML on standard input. One constant expression applies belmont's `lib.compose` to
@@ -12,10 +12,9 @@
 //! identifies it before it is built; [`Cluster::image`] evaluates its disk image,
 //! [`Cluster::generic_image`] the image of the system that composes no host, and
 //! [`Cluster::boot_image`] the one a new machine for a host boots. Building an image reads where
-//! its ESP sits, [`Image::stamp`] copies it with a host's credential into a [`Disk`], and
-//! [`Disk::pack`] writes the disk as GCE imports one.
+//! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
 //!
-//! `belmont lock` and `belmont build` evaluate through one [`Cluster`], so a system's derivation
+//! `belmont apply` and `belmont build` evaluate through one [`Cluster`], so a system's derivation
 //! is the same whichever of them evaluates it.
 //!
 //! # Examples
@@ -52,5 +51,5 @@ mod input;
 
 pub use cluster::Cluster;
 pub use error::{Error, Result};
-pub use image::{Disk, Image};
+pub use image::Image;
 pub use input::Input;

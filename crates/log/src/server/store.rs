@@ -1,8 +1,10 @@
 //! [`Store`]: the log's records in fjall. One keyspace per topic holds its records, keyed by the
 //! big-endian offset; a meta keyspace holds the log's id. One writer thread assigns offsets from
-//! one counter, stamps each record's time, and writes each group of queued appends in one batch,
-//! synced once. A failed commit stops the writer thread: fjall refuses every write after one.
+//! one counter, stamps each record's time, holds each conditional append to its topic's newest
+//! record, and writes each group of queued appends in one batch, synced once. A failed commit
+//! stops the writer thread: fjall refuses every write after one.
 
+use std::collections::HashMap;
 use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use tracing::error;
 
 use crate::error::{Error, Result};
 use crate::offset::Offset;
+use crate::protocol::Answer;
 use crate::record::Record;
 
 /// The keyspace that holds the log's id.
@@ -54,13 +57,19 @@ impl Format for Entry {
     const NAME: &'static str = "a stored record";
 }
 
-/// An append waiting for the writer thread, and where its offset is answered.
+/// An append waiting for the writer thread: its topic's keyspace, its author and payload, the
+/// offset at or after which its topic must hold no record when it is conditional, and where it is
+/// answered.
 struct Append {
     keyspace: Keyspace,
     author: EndpointId,
     payload: Vec<u8>,
-    stored: oneshot::Sender<Result<Offset>>,
+    end: Option<Offset>,
+    stored: oneshot::Sender<Result<Answer>>,
 }
+
+/// A topic's newest record, as the writer thread holds it: its offset, author and payload.
+type Newest = Option<(Offset, EndpointId, Vec<u8>)>;
 
 /// The log's records: the database of every topic's keyspace, the log's id, the log's end, and
 /// the queue to the writer thread.
@@ -127,28 +136,36 @@ impl Store {
         self.appends.closed().await;
     }
 
-    /// Stores `payload` in `keyspace` as `author`'s, and returns its offset once it is synced.
+    /// Stores `payload` in `keyspace` as `author`'s, and answers its offset once it is synced.
+    ///
+    /// With `end`, the append is conditional: when the topic holds a record at or after `end`,
+    /// nothing is stored and the answer is [`Answer::Conflict`] with the newest record's offset,
+    /// unless that record is this author's with this payload, an append delivered again, which is
+    /// answered with its offset.
     ///
     /// # Errors
     ///
-    /// [`Error::Store`] when its batch fails to commit, or as fjall's `Poisoned` once the writer
-    /// thread has stopped after an earlier failure.
+    /// [`Error::Store`] when its batch fails to commit or the topic's newest record fails to
+    /// read, or as fjall's `Poisoned` once the writer thread has stopped after an earlier
+    /// failure.
     pub(crate) async fn append(
         &self,
         keyspace: &Keyspace,
         author: EndpointId,
         payload: Vec<u8>,
-    ) -> Result<Offset> {
+        end: Option<Offset>,
+    ) -> Result<Answer> {
         let poisoned = || Error::from(fjall::Error::Poisoned);
-        let (stored, offset) = oneshot::channel();
+        let (stored, answer) = oneshot::channel();
         let append = Append {
             keyspace: keyspace.clone(),
             author,
             payload,
+            end,
             stored,
         };
         self.appends.send(append).await.map_err(|_| poisoned())?;
-        offset.await.unwrap_or_else(|_| Err(poisoned()))
+        answer.await.unwrap_or_else(|_| Err(poisoned()))
     }
 
     /// Returns up to [`READ`] of `topic`'s records from `from`, in order, below `end` when one is
@@ -257,8 +274,41 @@ fn record(key: &[u8], value: &[u8]) -> Result<Record<Vec<u8>>> {
     })
 }
 
+/// Returns the newest record of `keyspace`: the one `held` holds by its name, else the newest it
+/// stores, which then joins `held`.
+fn newest_in<'a>(held: &'a mut HashMap<String, Newest>, keyspace: &Keyspace) -> Result<&'a Newest> {
+    let name: &str = keyspace.name();
+    if !held.contains_key(name) {
+        let stored = match keyspace.last_key_value() {
+            Some(guard) => {
+                let (key, value) = guard.into_inner()?;
+                let record = record(&key, &value)?;
+                Some((record.offset, record.author, record.payload))
+            }
+            None => None,
+        };
+        held.insert(name.to_owned(), stored);
+    }
+    Ok(&held[name])
+}
+
+/// Returns what a conditional append whose topic holds `newest` is answered without a write: a
+/// conflict when the topic holds a record at or after `end`, or the offset of that record when it
+/// is `author`'s `payload`, delivered again. `None` when the append is stored.
+fn conditional(newest: &Newest, end: Offset, author: EndpointId, payload: &[u8]) -> Option<Answer> {
+    let (offset, newest_author, newest_payload) = newest.as_ref()?;
+    (*offset >= end).then(|| {
+        if *newest_author == author && newest_payload == payload {
+            Answer::Appended(*offset)
+        } else {
+            Answer::Conflict(*offset)
+        }
+    })
+}
+
 /// Writes each group of queued appends in one batch, synced once, from the offset `next` and the
-/// time `clock`, moves the log's `end` past the batch, and answers each append with its offset.
+/// time `clock`, moves the log's `end` past the batch, and answers each append: with its offset,
+/// or, for a conditional append its topic has moved past, as [`conditional`] answers it.
 ///
 /// A failed commit answers its appends with the failure and ends the thread: fjall poisons its
 /// database when a commit fails, and refuses every write after. The thread also ends when every
@@ -270,6 +320,7 @@ fn write(
     mut next: Offset,
     mut clock: Timestamp,
 ) {
+    let mut topics: HashMap<String, Newest> = HashMap::new();
     while let Some(first) = queued.blocking_recv() {
         let mut group = vec![first];
         while group.len() < GROUP
@@ -280,6 +331,16 @@ fn write(
         let mut batch = db.batch().durability(Some(PersistMode::SyncAll));
         let mut answers = Vec::with_capacity(group.len());
         for append in group {
+            if let Some(end) = append.end {
+                let answer = match newest_in(&mut topics, &append.keyspace) {
+                    Ok(newest) => conditional(newest, end, append.author, &append.payload).map(Ok),
+                    Err(error) => Some(Err(error)),
+                };
+                if let Some(answer) = answer {
+                    append.stored.send(answer).ok();
+                    continue;
+                }
+            }
             clock = clock.max(Timestamp::now());
             let entry = Entry {
                 time: clock,
@@ -287,6 +348,8 @@ fn write(
                 payload: append.payload,
             };
             batch.insert(&append.keyspace, next.to_key(), entry.encode());
+            let name: &str = append.keyspace.name();
+            topics.insert(name.to_owned(), Some((next, entry.author, entry.payload)));
             answers.push((append.stored, next));
             next = next.next();
         }
@@ -300,7 +363,7 @@ fn write(
         }
         end.send_replace(next);
         for (stored, offset) in answers {
-            stored.send(Ok(offset)).ok();
+            stored.send(Ok(Answer::Appended(offset))).ok();
         }
     }
 }
@@ -308,6 +371,31 @@ fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A conditional append is stored while its topic holds no record at or after its end; past it,
+    // it is a conflict naming the newest record, unless that record is its own, delivered again.
+    #[test]
+    fn conditional_append_is_held_to_the_topics_newest_record() {
+        let (author, other) = (
+            identity::SecretKey::from_bytes(&[2; 32]).public(),
+            identity::SecretKey::from_bytes(&[3; 32]).public(),
+        );
+        let newest: Newest = Some((Offset::from(7), author, b"mine".to_vec()));
+        assert_eq!(conditional(&None, Offset::from(0), author, b"mine"), None);
+        assert_eq!(conditional(&newest, Offset::from(8), author, b"mine"), None);
+        assert_eq!(
+            conditional(&newest, Offset::from(7), other, b"mine"),
+            Some(Answer::Conflict(Offset::from(7)))
+        );
+        assert_eq!(
+            conditional(&newest, Offset::from(3), author, b"other"),
+            Some(Answer::Conflict(Offset::from(7)))
+        );
+        assert_eq!(
+            conditional(&newest, Offset::from(7), author, b"mine"),
+            Some(Answer::Appended(Offset::from(7)))
+        );
+    }
 
     // A reopened store keeps its id, and resumes after the newest record of any topic, at its time.
     #[test]

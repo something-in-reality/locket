@@ -1,17 +1,15 @@
-//! [`Image`]: a composed system's raw GPT disk, built into the store, and [`Disk`], a host's copy
-//! of one holding its credential, which packs as GCE imports a disk.
+//! [`Image`]: a composed system's raw GPT disk, built into the store, which [`Image::stamp`] copies
+//! with a host's credential.
 //!
-//! Stamping and packing copy a whole disk, so both block, as `std::fs` does: an async caller runs
-//! them with `tokio::task::spawn_blocking`. Each writes a temporary file beside its destination
-//! and persists it there once complete, refusing a file already there.
+//! Stamping copies a whole disk, so it blocks, as `std::fs` does: an async caller runs it with
+//! `tokio::task::spawn_blocking`. It writes a temporary file beside its destination and persists
+//! it there once complete, refusing a file already there.
 
 use std::fs::File;
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use identity::Credential;
 use nix::{Output, StorePath};
 use serde::Deserialize;
@@ -24,12 +22,6 @@ const DISK: &str = "disk.raw";
 
 /// The file beside it in which systemd-repart describes the disk's partitions.
 const PARTITIONS: &str = "repart-output.json";
-
-/// The name GCE reads the disk under, inside the tarball.
-const GCE_DISK: &str = "disk.raw";
-
-/// The size GCE requires a disk to be a multiple of.
-const GIB: u64 = 1 << 30;
 
 /// A partition, as systemd-repart's `--json` describes it: its type and its bytes on the disk.
 #[derive(Deserialize)]
@@ -50,7 +42,7 @@ struct Partition {
 ///
 /// # Examples
 ///
-/// A cloud host's disk: the generic image, stamped and packed.
+/// A new machine's disk: the generic image, stamped with the host's credential.
 ///
 /// ```no_run
 /// use std::path::Path;
@@ -69,8 +61,8 @@ struct Partition {
 ///     .await?
 ///     .build(daemon, &dir.join("generic"))
 ///     .await?;
-/// let (raw, tarball) = (dir.join("disk.raw"), dir.join("disk.tar.gz"));
-/// tokio::task::spawn_blocking(move || image.stamp(&credential, raw)?.pack(tarball)).await??;
+/// let disk = dir.join("disk.raw");
+/// tokio::task::spawn_blocking(move || image.stamp(&credential, disk)).await??;
 /// # Ok(())
 /// # }
 /// ```
@@ -81,6 +73,12 @@ pub struct Image {
 }
 
 impl Image {
+    /// Returns the image's store path.
+    #[must_use]
+    pub fn store_path(&self) -> &StorePath {
+        &self.store_path
+    }
+
     /// Copies the image's disk to a new file at `path`, readable and writable by its owner
     /// alone, with `credential` at the root of its ESP, named [`Credential::NAME`].
     ///
@@ -92,7 +90,7 @@ impl Image {
     /// [`Error::Io`] when the image fails to read or the copy fails to write, [`Error::Fat`] when
     /// the ESP fails to read or write as FAT, and [`Error::Persist`] when the copy fails to take
     /// its place, which includes a file already at `path`.
-    pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<Disk> {
+    pub fn stamp(&self, credential: &Credential, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let mut disk = NamedTempFile::new_in(directory(path))?;
         let mut image = fs_err::File::open(PathBuf::from(&self.store_path).join(DISK))?;
@@ -103,10 +101,7 @@ impl Image {
                 source,
             }
         })?;
-        persist(disk, path)?;
-        Ok(Disk {
-            path: path.to_owned(),
-        })
+        persist(disk, path)
     }
 }
 
@@ -126,47 +121,6 @@ impl Output for Image {
             store_path: out_path,
             esp,
         })
-    }
-}
-
-/// A host's disk: a copy of an [`Image`] whose ESP holds the host's credential, outside the store
-/// and readable by its owner alone.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Disk {
-    path: PathBuf,
-}
-
-impl Disk {
-    /// Writes the disk as GCE imports one to a new file at `path`, readable and writable by its
-    /// owner alone: a gzip tar of one file, `disk.raw`, the disk zero-padded to a whole GiB.
-    ///
-    /// The tarball is written beside `path` and persists there once complete. This blocks.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Io`] when the disk fails to read or the tarball fails to write, and
-    /// [`Error::Persist`] when the tarball fails to take its place, which includes a file already
-    /// at `path`.
-    pub fn pack(&self, path: impl AsRef<Path>) -> Result<()> {
-        let path = path.as_ref();
-        let disk = fs_err::File::open(&self.path)?;
-        let len = disk.metadata()?.len();
-        let size = len.next_multiple_of(GIB);
-        let mut tarball = NamedTempFile::new_in(directory(path))?;
-        let mut tar = tar::Builder::new(GzEncoder::new(
-            tarball.as_file_mut(),
-            Compression::default(),
-        ));
-        let mut header = tar::Header::new_gnu();
-        header.set_size(size);
-        header.set_mode(0o600);
-        tar.append_data(
-            &mut header,
-            GCE_DISK,
-            disk.chain(io::repeat(0).take(size - len)),
-        )?;
-        tar.into_inner()?.finish()?;
-        persist(tarball, path)
     }
 }
 

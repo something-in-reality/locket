@@ -1,16 +1,18 @@
 //! belmont: the command that declares, publishes and reaches a cluster.
 //!
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
-//! verbs share what they reach the cluster with, each built once: the [`Settings`] the
-//! environment names, and `operator::Operator`: the declaration, and this process's endpoint,
-//! which the cluster's key admits to each host, and through it the cluster's log.
+//! verbs share what they reach the cluster with, each built once: the [`Settings`] the command
+//! line or the environment names, through which every verb opens its declaration, and
+//! `operator::Operator`: the declaration, and this process's endpoint, which the cluster's key
+//! admits to each host, and through it the cluster's log.
 
+mod apply;
 mod build;
 mod exec;
-mod lock;
 mod operator;
 mod overview;
 mod pin;
+mod progress;
 mod read;
 mod secret;
 mod seed;
@@ -19,8 +21,11 @@ mod settings;
 use std::io;
 use std::process::ExitCode;
 
+use std::collections::BTreeSet;
+
 use clap::{Parser, Subcommand};
 use identity::Name;
+use lock::PinName;
 
 use crate::exec::Target;
 use crate::settings::Settings;
@@ -31,20 +36,19 @@ use crate::settings::Settings;
     name = "belmont",
     version,
     about = "Declared clusters of NixOS hosts",
-    override_usage = "belmont                    each host: deployed, running
-       belmont lock               check, resolve, seal, publish
+    override_usage = "belmont                    each host: declared, progress, running
+       belmont apply [--update [<name>...]] [--dry-run]
+                                  plan, publish, and report each build and switch
        belmont build <host>       the image for a new machine
        belmont exec [[<user>@]<host> [-- <command>]]
        belmont read <topic> [--follow]
        belmont secret <path>      seal a secret from standard input
        belmont seed new           create the root seed",
-    help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}{after-help}",
-    after_help = "Settings:\n  \
-        BELMONT_INFRA    the infra directory [default: the current directory]\n  \
-        BELMONT_SEED     the root seed [default: $XDG_CONFIG_HOME/belmont/seed]\n  \
-        BELMONT_CLUSTER  the cluster, when the infra directory declares several"
+    help_template = "{about}\n\n{usage-heading} {usage}\n\nOptions:\n{options}"
 )]
 struct Arguments {
+    #[command(flatten)]
+    settings: Settings,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -52,8 +56,16 @@ struct Arguments {
 /// The verbs.
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// check, resolve, seal, publish
-    Lock,
+    /// plan, publish, and report each build and switch
+    #[command(override_usage = "belmont apply [--update [<name>...]] [--dry-run]")]
+    Apply {
+        /// Resolve the named pins of [cluster] again, `nixpkgs` or `belmont`; alone, every pin
+        #[arg(long, value_name = "name", num_args = 0..)]
+        update: Option<Vec<PinName>>,
+        /// Print the plan, and append nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// the image for a new machine
     Build {
         /// The host the machine becomes
@@ -122,17 +134,24 @@ async fn main() -> ExitCode {
 
 /// Runs the verb `arguments` names, and returns the process's exit code.
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
-    let settings = Settings::from_env()?;
+    let settings = &arguments.settings;
     match arguments.command {
-        None => overview::run(&settings).await?,
-        Some(Command::Lock) => lock::run(&settings).await?,
-        Some(Command::Build { host }) => build::run(&settings, &host).await?,
-        Some(Command::Exec { target, command }) => {
-            return exec::run(&settings, target, command).await;
+        None => overview::run(settings).await?,
+        Some(Command::Apply { update, dry_run }) => {
+            let update = match update {
+                Some(names) if names.is_empty() => PinName::ALL.into_iter().collect(),
+                Some(names) => names.into_iter().collect(),
+                None => BTreeSet::new(),
+            };
+            return apply::run(settings, update, dry_run).await;
         }
-        Some(Command::Read { topic, follow }) => read::run(&settings, topic, follow).await?,
-        Some(Command::Secret { path }) => secret::run(&settings, &path)?,
-        Some(Command::Seed { command: Seed::New }) => seed::run(&settings)?,
+        Some(Command::Build { host }) => build::run(settings, &host).await?,
+        Some(Command::Exec { target, command }) => {
+            return exec::run(settings, target, command).await;
+        }
+        Some(Command::Read { topic, follow }) => read::run(settings, topic, follow).await?,
+        Some(Command::Secret { path }) => secret::run(settings, &path)?,
+        Some(Command::Seed { command: Seed::New }) => seed::run(settings)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -169,9 +188,39 @@ mod tests {
     }
 
     #[test]
-    fn lock_takes_nothing() {
-        assert!(matches!(command(&["lock"]), Some(Command::Lock)));
-        assert!(parse(&["lock", "dev"]).is_err());
+    fn apply_takes_update_and_dry_run() {
+        let apply = |line: &[&str]| match command(line) {
+            Some(Command::Apply { update, dry_run }) => (update, dry_run),
+            other => panic!("expected apply, found {other:?}"),
+        };
+        assert_eq!(apply(&["apply"]), (None, false));
+        assert_eq!(apply(&["apply", "--dry-run"]), (None, true));
+        assert_eq!(apply(&["apply", "--update"]), (Some(Vec::new()), false));
+        assert_eq!(
+            apply(&["apply", "--update", "nixpkgs", "--dry-run"]),
+            (Some(vec![PinName::Nixpkgs]), true)
+        );
+        assert_eq!(
+            apply(&["apply", "--update", "nixpkgs", "belmont"]),
+            (Some(vec![PinName::Nixpkgs, PinName::Belmont]), false)
+        );
+        let refused = parse(&["apply", "--update", "state-version"]).expect_err("no pin");
+        assert!(
+            refused.to_string().contains("`nixpkgs` or `belmont`"),
+            "{refused}"
+        );
+        assert!(parse(&["apply", "dev"]).is_err());
+        assert!(parse(&["lock"]).is_err());
+    }
+
+    #[test]
+    fn settings_precede_or_follow_the_verb() {
+        let arguments = parse(&["--seed", "/seed", "apply", "--infra", "/infra"]).expect("a line");
+        assert_eq!(
+            arguments.settings.seed.as_deref(),
+            Some(std::path::Path::new("/seed"))
+        );
+        assert_eq!(arguments.settings.infra, std::path::Path::new("/infra"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The image a new machine boots, and the systems `lock` evaluates.
+# The image a new machine boots, and the systems `apply` evaluates.
 build.workspace = true
 clap.workspace = true
 # Commands and sessions on a host.
@@ -19,14 +19,14 @@ futures-util.workspace = true
 hex.workspace = true
 identity.workspace = true
 iroh.workspace = true
-# The temporary tag that holds each closure `lock` adds while it publishes.
+# The temporary tag that holds each closure `apply` adds while it publishes.
 iroh-blobs.workspace = true
 iroh-mdns-address-lookup.workspace = true
 jiff.workspace = true
 lock.workspace = true
 log.workspace = true
 nix.workspace = true
-# The store `lock` serves each host's derivation closure from, in memory.
+# The store `apply` serves each host's derivation closure from, in memory.
 object = { workspace = true, features = ["server"] }
 protocol.workspace = true
 # The out-link that roots an image while `build` stamps it.

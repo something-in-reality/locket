@@ -176,6 +176,80 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
     router.shutdown().await.expect("the router stops");
 }
 
+// Two writers plan against the same newest record: the first conditional append is stored, the
+// second is refused naming the record that moved the topic, and stores nothing; a writer that
+// names the new newest record is stored, and so is its next append, which expects its own. A
+// conditional append to an empty topic expects none, and an unconditional writer appends past
+// every condition.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_conditional_append_is_refused() {
+    let lookup = MemoryLookup::new();
+    let store = tempfile::tempdir().expect("a directory");
+    let host_id = key(1).public();
+    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
+    let (one, two) = (
+        Log::new(endpoint(key(2), &lookup).await, host_id),
+        Log::new(endpoint(key(3), &lookup).await, host_id),
+    );
+
+    let first = one
+        .writer::<Note>()
+        .after(None)
+        .append(&Note("first".into()))
+        .await
+        .expect("an append to an empty topic");
+    let refused = two
+        .writer::<Note>()
+        .after(None)
+        .append(&Note("also first".into()))
+        .await
+        .expect_err("a stale append");
+    assert!(
+        matches!(refused, Error::Conflict { expected: None, found } if found == first),
+        "{refused}"
+    );
+
+    let mut planned = one.writer::<Note>().after(Some(first));
+    let mut stale = two.writer::<Note>().after(Some(first));
+    let second = planned
+        .append(&Note("second".into()))
+        .await
+        .expect("a fresh append");
+    let refused = stale
+        .append(&Note("from a stale plan".into()))
+        .await
+        .expect_err("a stale append");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "expected the topic's newest record at offset {first}, found one at offset {second}"
+        )
+    );
+    let third = planned
+        .append(&Note("third".into()))
+        .await
+        .expect("the writer expects its own append");
+    let fourth = two
+        .writer::<Note>()
+        .append(&Note("unconditional".into()))
+        .await
+        .expect("an unconditional append");
+    let fifth = two
+        .writer::<Note>()
+        .after(Some(fourth))
+        .append(&Note("fresh again".into()))
+        .await
+        .expect("a fresh append");
+    assert!(first < second && second < third && third < fourth && fourth < fifth);
+
+    let notes = two.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    assert_eq!(
+        texts(&notes.borrow()),
+        ["first", "second", "third", "unconditional", "fresh again"]
+    );
+    router.shutdown().await.expect("the router stops");
+}
+
 // An append is refused while the log's function says no, and accepted on the same writer the
 // moment it says yes; neither a read nor a refused append creates storage, and the first stored
 // append creates the topic's keyspace, which a waiting fold then holds.

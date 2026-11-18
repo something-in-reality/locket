@@ -39,13 +39,15 @@ async fn endpoint(seed: u8, lookup: &MemoryLookup) -> Endpoint {
         .expect("an endpoint")
 }
 
-/// A server on loopback: its router, its endpoint id, the endpoints it answers, and the address
-/// lookup its clients use.
+/// A server on loopback: its router, its endpoint id, the endpoints it answers, the address
+/// lookup its clients use, and the user and sockets it serves.
 struct Host {
-    _router: Router,
+    router: Router,
     id: EndpointId,
     answered: Arc<Mutex<BTreeSet<EndpointId>>>,
     lookup: MemoryLookup,
+    user: String,
+    sockets: std::path::PathBuf,
 }
 
 impl Host {
@@ -53,23 +55,42 @@ impl Host {
     /// `sockets`.
     async fn serve(user: &str, sockets: &Path) -> Host {
         let lookup = MemoryLookup::new();
-        let endpoint = endpoint(1, &lookup).await;
-        lookup.add_endpoint_info(endpoint.addr());
-        let id = endpoint.id();
         let client = SecretKey::from_bytes(&[2; 32]).public();
         let answered = Arc::new(Mutex::new(BTreeSet::from([client])));
+        let router = Host::router(&lookup, &answered, user, sockets).await;
+        Host {
+            id: router.endpoint().id(),
+            router,
+            answered,
+            lookup,
+            user: user.to_owned(),
+            sockets: sockets.to_owned(),
+        }
+    }
+
+    /// Binds the host's endpoint, which `lookup` finds, and serves exec there for `user` to the
+    /// endpoints `answered` holds.
+    async fn router(
+        lookup: &MemoryLookup,
+        answered: &Arc<Mutex<BTreeSet<EndpointId>>>,
+        user: &str,
+        sockets: &Path,
+    ) -> Router {
+        let endpoint = endpoint(1, lookup).await;
+        lookup.add_endpoint_info(endpoint.addr());
         let answers = {
-            let answered = Arc::clone(&answered);
+            let answered = Arc::clone(answered);
             move |endpoint: &EndpointId| answered.lock().expect("unpoisoned").contains(endpoint)
         };
         let server = Server::new(answers, BTreeSet::from([user.to_owned()]), sockets);
-        let router = Router::builder(endpoint).accept(exec::ALPN, server).spawn();
-        Host {
-            _router: router,
-            id,
-            answered,
-            lookup,
-        }
+        Router::builder(endpoint).accept(exec::ALPN, server).spawn()
+    }
+
+    /// Stops the host's process and starts it again under the same key, on a new address, as a
+    /// switch restarts it.
+    async fn restart(&mut self) {
+        self.router.shutdown().await.expect("the router stops");
+        self.router = Host::router(&self.lookup, &self.answered, &self.user, &self.sockets).await;
     }
 
     /// Returns a client of the host on a new endpoint under `seed`'s key.
@@ -428,4 +449,34 @@ async fn sessions_outlive_their_clients() {
         "the client's terminal leaves raw mode"
     );
     sessions(&lister, &user, &[("2", false)]).await;
+}
+
+// A session's host restarts: the client says so in one line, attaches the same session again by
+// itself, and the shell keeps its state; its exit is the client's status.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the user's login shell and home directory"]
+async fn a_session_is_attached_again_when_its_host_restarts() {
+    let user = own_user();
+    let sockets = tempfile::tempdir().expect("a directory");
+    let mut host = Host::serve(&user, sockets.path()).await;
+    let _daemon = shpool(&user, sockets.path()).await;
+    let lister = host.client(2).await;
+
+    let mut terminal = Terminal::open(host.client(2).await, &user);
+    terminal.type_line("MARK=kept; echo ready-$((2 + 3))").await;
+    terminal.expect("ready-5").await;
+    host.restart().await;
+    terminal
+        .expect("the connection to the host ended; attaching session `1` again")
+        .await;
+    terminal.type_line("echo again-$MARK").await;
+    terminal.expect("again-kept").await;
+    sessions(&lister, &user, &[("1", true)]).await;
+    terminal.type_line("exit 3").await;
+    let status = timeout(WAIT, terminal.session)
+        .await
+        .expect("the session ends")
+        .expect("the client's task")
+        .expect("the session");
+    assert_eq!(status, Status::Code(3));
 }

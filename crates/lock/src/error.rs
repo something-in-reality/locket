@@ -1,5 +1,5 @@
 //! The crate's error: a declaration that breaks its grammar or its relations, resolutions that
-//! leave it uncovered, and the failures of the tools underneath.
+//! refuse it, and the failures of the tools underneath.
 
 use std::path::PathBuf;
 
@@ -46,33 +46,16 @@ pub enum Error {
         /// The host asked for.
         host: Name,
     },
-    /// The cluster has no `cluster.lock`.
-    #[error("expected the resolutions at {}, found none; run `belmont lock`", path.display())]
-    NoLock {
-        /// Where the lock belongs.
-        path: PathBuf,
-    },
     /// `cluster.lock` declares a version other than the one this crate reads.
     #[error(
-        "expected cluster.lock of version {expected}, found version {found}; run `belmont lock`"
+        "expected cluster.lock of version {expected}, found version {found}; remove it to resolve \
+         every pin again"
     )]
     Version {
         /// The version the lock declares.
         found: u32,
         /// The version this crate reads.
         expected: u32,
-    },
-    /// `cluster.lock` resolves no id for a host the declaration holds.
-    #[error("expected cluster.lock to resolve an id for host `{host}`; run `belmont lock`")]
-    MissingId {
-        /// The host.
-        host: Name,
-    },
-    /// A sealed copy the declaration places is absent.
-    #[error("expected a sealed copy at {}, found none; run `belmont lock`", path.display())]
-    MissingCopy {
-        /// Where the copy belongs.
-        path: PathBuf,
     },
     /// A sealed file fails to decode.
     #[error("reading the sealed file {}", path.display())]
@@ -82,9 +65,17 @@ pub enum Error {
         /// What the decoding refused.
         source: identity::Error,
     },
-    /// The resolutions fail to cover the declaration: an id or a pin is absent.
-    #[error("{0}; run `belmont lock`")]
-    Coverage(String),
+    /// `[roles] log` names another host than the one `cluster.lock` pins for the log.
+    #[error(
+        "expected [roles] log to name {pinned}, the log's host cluster.lock pins, found \
+         `{declared}`; moving the log to another host is not built"
+    )]
+    LogMoved {
+        /// The host `cluster.lock` pins, by name, or by id when the declaration names it no more.
+        pinned: String,
+        /// The host `[roles] log` names.
+        declared: Name,
+    },
     /// The root given derives another cluster id than `cluster.lock` records: the cluster was
     /// locked under another root.
     #[error(
@@ -111,11 +102,6 @@ impl Error {
     /// Returns the refusal `statement` is, in [`Error::Declared`].
     pub(crate) fn declared(statement: impl Into<String>) -> Self {
         Error::Declared(statement.into())
-    }
-
-    /// Returns the refusal `statement` is, in [`Error::Coverage`].
-    pub(crate) fn coverage(statement: impl Into<String>) -> Self {
-        Error::Coverage(statement.into())
     }
 
     /// Returns the refusal `found` is, in [`Error::Value`].

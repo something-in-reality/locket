@@ -1,7 +1,6 @@
 //! This belmont's own pin, from the values belmont's flake passes at build time: the revision when
 //! the tree was clean, the source's store path and its NAR hash.
 
-use anyhow::{Result, bail};
 use lock::Pin;
 use nix::FlakeRef;
 
@@ -16,15 +15,10 @@ const NAR_HASH: Option<&str> = option_env!("BELMONT_NAR_HASH");
 
 /// Returns this belmont's pin of `reference`, the `[cluster] belmont` a declaration names: the
 /// reference at this belmont's revision, or this belmont's source in the store when it has none,
-/// each held to the source's NAR hash.
-pub(crate) fn belmont(reference: &FlakeRef) -> Result<Pin> {
-    let (Some(source), Some(nar_hash)) = (SOURCE, NAR_HASH) else {
-        bail!(
-            "this belmont was built outside belmont's flake, so it has no pin to lock with; build it \
-             with `nix build {reference}#belmont`"
-        );
-    };
-    Ok(Pin {
+/// each held to the source's NAR hash. `None` when belmont was built outside its flake.
+pub(crate) fn belmont(reference: &FlakeRef) -> Option<Pin> {
+    let (source, nar_hash) = SOURCE.zip(NAR_HASH)?;
+    Some(Pin {
         reference: reference.clone(),
         locked: locked(reference, REVISION, source, nar_hash),
     })

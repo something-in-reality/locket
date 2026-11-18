@@ -1,59 +1,46 @@
-//! [`Settings`]: the three settings the environment names: the infra directory, the root seed and
-//! the cluster.
+//! [`Settings`]: what every verb reads its cluster from: the infra directory, the root seed and the
+//! cluster, each an option or its environment variable. Every verb opens its declaration through
+//! [`Settings::declaration`].
 
-use std::env;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use identity::{Name, Root, Seed};
-use lock::CLUSTERS;
+use lock::{CLUSTERS, Manifest, Pin, PinName};
+
+use crate::pin;
 
 /// Where `belmont` finds the declaration and the root seed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub(crate) struct Settings {
-    /// The infra directory: `BELMONT_INFRA`, else the current directory.
+    /// The infra directory
+    #[arg(
+        long,
+        global = true,
+        env = "BELMONT_INFRA",
+        value_name = "path",
+        default_value = "."
+    )]
     pub(crate) infra: PathBuf,
-    /// The root seed's file: `BELMONT_SEED`, else `seed` in belmont's configuration directory.
-    pub(crate) seed: PathBuf,
-    /// The cluster `BELMONT_CLUSTER` names.
+    /// The root seed's file
+    #[arg(long, global = true, env = "BELMONT_SEED", value_name = "path")]
+    pub(crate) seed: Option<PathBuf>,
+    /// The cluster, when the infra directory declares several
+    #[arg(long, global = true, env = "BELMONT_CLUSTER", value_name = "name")]
     pub(crate) cluster: Option<Name>,
 }
 
 impl Settings {
-    /// Reads the settings from the environment.
-    pub(crate) fn from_env() -> Result<Settings> {
-        let infra = match env::var_os("BELMONT_INFRA") {
-            Some(infra) => PathBuf::from(infra),
-            None => env::current_dir().context("reading the current directory")?,
-        };
-        let seed = match env::var_os("BELMONT_SEED") {
-            Some(seed) => PathBuf::from(seed),
-            None => configuration()?.join("seed"),
-        };
-        let cluster = env::var("BELMONT_CLUSTER")
-            .ok()
-            .map(|cluster| {
-                cluster
-                    .parse()
-                    .with_context(|| format!("reading BELMONT_CLUSTER, `{cluster}`"))
-            })
-            .transpose()?;
-        Ok(Settings {
-            infra,
-            seed,
-            cluster,
-        })
-    }
-
     /// Returns the cluster's name and directory, `<infra>/clusters/<name>`: the one the infra
-    /// directory declares, or the one `BELMONT_CLUSTER` names.
+    /// directory declares, or the one `--cluster` names.
     pub(crate) fn cluster(&self) -> Result<(Name, PathBuf)> {
         let clusters = self.infra.join(CLUSTERS);
         if let Some(cluster) = &self.cluster {
             let dir = clusters.join(cluster.as_str());
             if !dir.is_dir() {
                 bail!(
-                    "BELMONT_CLUSTER names `{cluster}`, and {} is no directory",
+                    "--cluster names `{cluster}`, and {} is no directory",
                     dir.display()
                 );
             }
@@ -63,7 +50,7 @@ impl Settings {
         for entry in fs_err::read_dir(&clusters).with_context(|| {
             format!(
                 "reading the clusters of {}; run belmont in an infra directory, or name one with \
-                 BELMONT_INFRA",
+                 --infra or BELMONT_INFRA",
                 self.infra.display()
             )
         })? {
@@ -82,46 +69,83 @@ impl Settings {
             }
             [] => bail!("{} declares no cluster", clusters.display()),
             several => bail!(
-                "{} declares the clusters {}; name one with BELMONT_CLUSTER",
+                "{} declares the clusters {}; name one with --cluster or BELMONT_CLUSTER",
                 clusters.display(),
                 several.join(", ")
             ),
         }
     }
 
-    /// Reads the root seed.
-    pub(crate) fn root(&self) -> Result<Seed<Root>> {
-        Seed::<Root>::load(&self.seed).with_context(|| {
-            format!(
-                "reading the root seed at {}; create one with `belmont seed new`, or name it with \
-                 BELMONT_SEED",
-                self.seed.display()
+    /// Returns the root seed's path.
+    pub(crate) fn seed(&self) -> Result<&PathBuf> {
+        self.seed.as_ref().ok_or_else(|| {
+            anyhow!(
+                "expected the root seed's path, found none; name it with --seed or BELMONT_SEED"
             )
         })
     }
-}
 
-/// Returns belmont's configuration directory: `$XDG_CONFIG_HOME/belmont`, else
-/// `$HOME/.config/belmont`.
-fn configuration() -> Result<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .filter(|base| Path::new(base).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(".config")))
-        .context("expected $XDG_CONFIG_HOME or $HOME to locate the root seed, found neither")?;
-    Ok(base.join("belmont"))
+    /// Reads the root seed.
+    pub(crate) fn root(&self) -> Result<Seed<Root>> {
+        let path = self.seed()?;
+        Seed::<Root>::load(path).with_context(|| {
+            format!(
+                "reading the root seed at {}; create one there with `belmont seed new`",
+                path.display()
+            )
+        })
+    }
+
+    /// Opens the cluster's declaration under `root`, resolving each pin `cluster.lock` lacks or
+    /// `update` names and writing `cluster.lock` when it changed. The belmont pin resolves to
+    /// this belmont's own; nixpkgs resolves with nix.
+    pub(crate) async fn declaration(
+        &self,
+        root: &Seed<Root>,
+        update: &BTreeSet<PinName>,
+    ) -> Result<lock::Declaration> {
+        let (_, dir) = self.cluster()?;
+        let manifest =
+            Manifest::open(&dir).with_context(|| format!("reading {}", dir.display()))?;
+        let resolve = async |name, reference: &nix::FlakeRef| match name {
+            PinName::Belmont => pin::belmont(reference).ok_or_else(|| {
+                anyhow!(
+                    "this belmont was built outside belmont's flake, so it has no pin of \
+                     `{reference}` to resolve; build it with `nix build {reference}#belmont`"
+                )
+            }),
+            PinName::Nixpkgs => Pin::resolve(reference)
+                .await
+                .with_context(|| format!("resolving {name}, `{reference}`")),
+        };
+        manifest
+            .lock(root, update, resolve)
+            .await
+            .with_context(|| format!("resolving {}", dir.display()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use clap::Parser;
+
     use super::*;
 
     fn settings(infra: &Path, cluster: Option<&str>) -> Settings {
         Settings {
             infra: infra.to_owned(),
-            seed: infra.join("seed"),
+            seed: None,
             cluster: cluster.map(|cluster| cluster.parse().expect("a name")),
         }
+    }
+
+    /// The settings alone, as a command line.
+    #[derive(Debug, Parser)]
+    struct Line {
+        #[command(flatten)]
+        settings: Settings,
     }
 
     #[test]
@@ -142,5 +166,32 @@ mod tests {
             .expect("a named cluster");
         assert_eq!((name.as_str(), dir), ("prod", clusters.join("prod")));
         assert!(settings(infra.path(), Some("test")).cluster().is_err());
+    }
+
+    // The seed is named by `--seed` or by its variable, the option first; without either, a verb
+    // that reads it names both. The test reads the variable from `HOME`, which the process holds.
+    #[test]
+    fn seed_is_named_by_its_option_or_its_variable() {
+        let parse = |line: &[&str], variable: &'static str| {
+            let command = <Line as clap::CommandFactory>::command()
+                .mut_arg("seed", |seed| seed.env(variable));
+            let matches = command
+                .try_get_matches_from(std::iter::once("belmont").chain(line.iter().copied()))
+                .expect("the line parses");
+            <Line as clap::FromArgMatches>::from_arg_matches(&matches)
+                .expect("the settings")
+                .settings
+        };
+        let home = std::env::home_dir().expect("HOME");
+        let named = parse(&["--seed", "/from/option"], "HOME");
+        assert_eq!(named.seed, Some(PathBuf::from("/from/option")));
+        assert_eq!(parse(&[], "HOME").seed, Some(home));
+        let unnamed = parse(&[], "BELMONT_SEED_IN_NO_ENVIRONMENT");
+        assert_eq!(unnamed.seed, None);
+        let refused = unnamed.root().expect_err("no seed");
+        assert_eq!(
+            refused.to_string(),
+            "expected the root seed's path, found none; name it with --seed or BELMONT_SEED"
+        );
     }
 }
