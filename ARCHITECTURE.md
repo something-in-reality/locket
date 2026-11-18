@@ -458,6 +458,30 @@ pub struct Record<T> {
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
+- A host stores what it derives. Each path its process writes, or has written for it, is a
+  function of the log, of the host's closure or of what the host runs, but for two:
+
+| Path | Written by | A function of |
+|---|---|---|
+| `log/` in the state directory | the log's service, on the log's host | nothing: it is the source |
+| `blobs/` | the blob store | the closures the folds name for the host, fetched from its peers; on an object host, the cluster's durable copy of them |
+| `builder/systems/<host>` | the builder | the hosts the newest `Declaration` assigns it: each link roots the system built for one, and a link of any other host is removed |
+| `journal-cursor` | the forwarder | the journal alone: the last entry the log answered for |
+| `trial` | converge and the switch | a switch under way alone |
+| the opened secrets, below the directory `/run/belmont-secrets` links to | the process, at its start | the closure's rekeyed secrets and the host's seed |
+| store paths and their temporary roots | the nix daemon | the closures the records name |
+| the system profile and the boot entries | the switch | the systems that were confirmed and committed |
+| `/run/current-system` and the units | the switch, through `switch-to-configuration` | the system |
+
+- The journal's cursor is the forwarder's place in the journal, which no record states: a
+  `Diagnostic` holds its entry's time, and the journal holds entries of one time. A host that
+  loses its cursor forwards again every entry its journal retains, after the ones the log holds.
+- The trial is the record of a switch under way. It rests beside the log because the system on
+  trial may be one that cannot reach the log, and the boot after it must still find it was tried.
+- Emptying the state directory of a host other than the log's and the object hosts therefore
+  loses nothing: its process fetches what the folds name, reports nothing the log holds, and
+  forwards its journal again. A log's host that loses its store serves a new log, which every
+  fold finds empty and folds again from the first record the next `apply` appends.
 - Every wait of the process has a bound, and each bound ends as a record, as a `warn` the
   forwarder appends as a `Diagnostic` once the log takes it, or as the process's exit, which
   systemd restarts. A host that cannot reach the log when its process starts serves admission and

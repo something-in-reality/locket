@@ -1,7 +1,9 @@
 //! [`Builder`]: a builder's reconciles, each a function of the newest `Declaration` and the
 //! `Deploy` fold.
 //!
-//! A reconcile builds what `Deploys::unbuilt` names for this builder. For each host it installs the
+//! A reconcile keeps the out-link of each host the newest `Declaration` assigns this builder and
+//! removes every other, so the out-links are a function of that record, and then builds what
+//! `Deploys::unbuilt` names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
@@ -12,7 +14,7 @@
 //! other failure, of the daemon's connection, of reaching a provider or of the log, fails the
 //! reconcile and appends nothing, so it runs again after a backoff.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,7 +27,7 @@ use log::{Log, Writer};
 use nix::{Daemon, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declarations, Deploy, Deploys};
+use protocol::{Build, Declaration, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -130,6 +132,7 @@ impl Builder {
         let Some(declaration) = declarations.borrow().clone() else {
             return Ok(());
         };
+        self.unlink(&declaration.payload)?;
         let unbuilt = deploys.borrow().unbuilt(&declaration, self.host);
         let providers: Vec<EndpointId> = install::providers(&declaration)
             .chain([declaration.author])
@@ -188,6 +191,31 @@ impl Builder {
                 held.is_some_and(|held| held.offset >= offset)
             };
             folded(&mut deploys, holds).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes each out-link whose host `declaration`, the newest, assigns to another builder or
+    /// to none: the collector then takes a system this builder no longer builds, as the blob
+    /// store's takes a closure it no longer tags.
+    ///
+    /// # Errors
+    ///
+    /// The directory failing to read, and a link failing to be removed.
+    fn unlink(&self, declaration: &Declaration) -> Result<()> {
+        let assigned: BTreeSet<String> = declaration
+            .assigned(self.host)
+            .map(|(host, _)| host.to_string())
+            .collect();
+        for entry in fs_err::read_dir(self.dir.join("systems"))? {
+            let entry = entry?;
+            let kept = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| assigned.contains(name));
+            if !kept {
+                fs_err::remove_file(entry.path())?;
+            }
         }
         Ok(())
     }
@@ -277,7 +305,6 @@ fn retries(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::process::Stdio;
 
     use std::sync::Arc;
@@ -291,7 +318,7 @@ mod tests {
     use log::server::Server;
     use log::{Offset, Payload as _, Record};
     use nix::{Derivation, StorePath};
-    use protocol::{Declaration, Roles, Topology};
+    use protocol::{Roles, Topology};
     use tokio::process::Command;
 
     use super::*;
@@ -383,6 +410,72 @@ mod tests {
             .expect("an endpoint");
         lookup.add_endpoint_info(endpoint.addr());
         endpoint
+    }
+
+    // A builder keeps the out-link of each host the newest `Declaration` assigns it, and removes
+    // the link of a host the declaration assigns to another builder and of a host it no longer
+    // names, with whatever else its directory holds.
+    #[tokio::test]
+    async fn out_links_are_those_of_the_hosts_the_newest_declaration_assigns() {
+        let (builder, other, kept, moved, removed) = (id(1), id(2), id(3), id(4), id(5));
+        let hosts = [
+            ("builder", builder),
+            ("other", other),
+            ("kept", kept),
+            ("moved", moved),
+        ];
+        let topology = Topology::new(
+            hosts
+                .into_iter()
+                .map(|(text, id)| (name(text), id))
+                .collect(),
+            Roles {
+                log: name("builder"),
+                object: BTreeSet::new(),
+                builder: vec![name("builder"), name("other")],
+            },
+        )
+        .expect("a topology");
+        let build = |host: &str, builder: &str| {
+            let path = |suffix: &str| -> StorePath {
+                let path = format!("/nix/store/{}-{host}{suffix}", "a".repeat(32));
+                path.parse().expect("a store path")
+            };
+            let build = Build {
+                derivation: Derivation::new(path(".drv"), path("")),
+                closure: Closure::from(iroh_blobs::Hash::new(host)),
+                builder: Some(name(builder)),
+            };
+            (name(host), build)
+        };
+        let declaration = Declaration {
+            topology,
+            builds: BTreeMap::from([build("kept", "builder"), build("moved", "other")]),
+        };
+
+        let state = tempfile::tempdir().expect("a directory");
+        let server =
+            Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
+        let log = server.client(builder.into());
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let task = Builder::new(builder, state.path(), Store::memory(), &log, forwarded)
+            .expect("a builder");
+        let systems = state.path().join("builder/systems");
+        let linked = || -> BTreeSet<String> {
+            let entries = fs_err::read_dir(&systems).expect("the out-links");
+            let names = entries.map(|entry| entry.expect("an entry").file_name());
+            names
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        for link in [kept.to_string(), moved.to_string(), removed.to_string()] {
+            std::os::unix::fs::symlink("/nix/store", systems.join(link)).expect("a link");
+        }
+        fs_err::write(systems.join(".tmp-left"), "").expect("a file");
+        assert_eq!(linked().len(), 4);
+
+        task.unlink(&declaration).expect("the out-links kept");
+        assert_eq!(linked(), BTreeSet::from([kept.to_string()]));
     }
 
     // A build that outlasts the test is under way when a newer `Declaration` arrives that names

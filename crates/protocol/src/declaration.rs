@@ -78,7 +78,7 @@ impl Declaration {
     /// Returns each host whose build this declaration assigns to `builder`, with its build, in the
     /// order of the hosts' names. A build naming a host or a builder the topology lacks is
     /// assigned to none.
-    pub(crate) fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
+    pub fn assigned(&self, builder: Id<Host>) -> impl Iterator<Item = (Id<Host>, &Build)> {
         let hosts = self.topology.hosts();
         self.builds
             .iter()
