@@ -19,6 +19,6 @@ pub(crate) fn run(settings: &Settings, intake: &Intake) -> Result<()> {
     intake
         .write(&root, &settings.infra, &plaintext)
         .with_context(|| format!("sealing {intake}"))?;
-    println!("sealed {intake}; `belmont lock` seals a copy to each host that reads it");
+    println!("sealed {intake}; each host that reads it holds a copy sealed to it as it evaluates");
     Ok(())
 }

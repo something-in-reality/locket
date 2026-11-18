@@ -18,12 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -327,7 +321,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belmont"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "anyhow",
  "build",
@@ -342,7 +336,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "jiff 1.0.1",
  "lock",
- "log 0.48.0",
+ "log 0.49.0",
  "nix",
  "object",
  "protocol",
@@ -354,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "anyhow",
  "backon",
@@ -367,7 +361,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "jiff 1.0.1",
  "lock",
- "log 0.48.0",
+ "log 0.49.0",
  "nix",
  "object",
  "protocol",
@@ -506,10 +500,9 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "fatfs",
- "flate2",
  "fs-err",
  "fscommon",
  "identity",
@@ -517,7 +510,6 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -804,15 +796,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "crc32fast"
-version = "1.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
-dependencies = [
- "cfg-if",
 ]
 
 [[package]]
@@ -1211,8 +1194,9 @@ dependencies = [
 
 [[package]]
 name = "exec"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
+ "backon",
  "bytes",
  "exec",
  "futures-util",
@@ -1270,16 +1254,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1306,17 +1280,6 @@ dependencies = [
  "lz4_flex",
  "tempfile",
  "xxhash-rust",
-]
-
-[[package]]
-name = "flate2"
-version = "1.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
-dependencies = [
- "crc32fast",
- "miniz_oxide",
- "zlib-rs",
 ]
 
 [[package]]
@@ -1929,7 +1892,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "aes 0.9.4",
  "aes-siv",
@@ -2626,7 +2589,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -2660,7 +2623,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "log"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "backon",
  "fjall",
@@ -2670,7 +2633,7 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.48.0",
+ "log 0.49.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -2763,16 +2726,6 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
-
-[[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
 
 [[package]]
 name = "mio"
@@ -3052,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "anstream",
  "base64 0.23.1",
@@ -3306,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "bao-tree",
  "bytes",
@@ -3674,14 +3627,14 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "hex",
  "identity",
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.48.0",
+ "log 0.49.0",
  "nix",
  "object",
  "serde",
@@ -4349,12 +4302,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
 name = "simd_cesu8"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4614,16 +4561,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
  "libc",
 ]
 
@@ -5840,12 +5777,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zmij"

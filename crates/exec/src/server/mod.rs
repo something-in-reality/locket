@@ -142,7 +142,10 @@ impl Server {
             info!(user, ?command, "exec");
             match command {
                 Command::Run(argv) => run(&user, &argv, &tx, rx).await,
-                Command::Session { size, term } => self.session(&user, size, &term, &tx, rx).await,
+                Command::Session { size, term, name } => {
+                    self.session(&user, size, &term, name.as_deref(), &tx, rx)
+                        .await
+                }
             }
         };
         let output = match status.await {
@@ -156,22 +159,27 @@ impl Server {
         tx.send(output).await.ok();
     }
 
-    /// Attaches a pseudo-terminal to one of `user`'s sessions and relays it: input and window
-    /// sizes to the terminal, its output to the client. Returns the shell's exit status, or
-    /// `None` when the client leaves first, which closes the terminal and detaches the session.
+    /// Attaches a pseudo-terminal to one of `user`'s sessions, `name` or by the session rule,
+    /// sends the session's name, and relays it: input and window sizes to the terminal, its
+    /// output to the client. Returns the shell's exit status, or `None` when the client leaves
+    /// first, which closes the terminal and detaches the session.
     async fn session(
         &self,
         user: &str,
         size: Size,
         term: &str,
+        name: Option<&str>,
         tx: &mpsc::Sender<Output>,
         mut rx: mpsc::Receiver<Input>,
     ) -> Result<Option<Status>> {
         let shpool = Shpool::new(&self.sockets, user)?;
-        let (mut child, pty) = {
+        let (name, mut child, pty) = {
             let _attaching = self.attaching.lock().await;
-            shpool.attach(size, term).await?
+            shpool.attach(size, term, name).await?
         };
+        if tx.send(Output::Session(name)).await.is_err() {
+            return Ok(None);
+        }
         let (mut reader, mut writer) = pty.into_split();
         let output = async {
             relay(&mut reader, tx, Output::Stdout).await?;

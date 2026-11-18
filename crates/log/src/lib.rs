@@ -7,7 +7,9 @@
 //!
 //! [`Log`] is the client, and a topic is written one way and read one way. [`Log::writer`]
 //! returns a [`Writer`], whose [`Writer::append`] stores a payload at least once and returns its
-//! offset; the log authorizes each append as it arrives. [`Log::fold`] folds a topic's records
+//! offset; the log authorizes each append as it arrives. [`Writer::after`] makes a writer's
+//! appends conditional on the topic's newest record, which the log holds them to as it stores
+//! them. [`Log::fold`] folds a topic's records
 //! into a value with a function, from the topic's first record, and keeps the value current. A
 //! fold skips a record whose payload is a version of its format other than the one this build
 //! reads, so a reader keeps following a log that other builds append to.
@@ -31,4 +33,4 @@ pub use offset::Offset;
 pub use record::{Payload, Record};
 
 /// The ALPN the log's protocol runs on.
-pub const ALPN: &[u8] = b"belmont/log/2";
+pub const ALPN: &[u8] = b"belmont/log/3";

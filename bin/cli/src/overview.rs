@@ -1,20 +1,21 @@
 //! `belmont`: each host the newest declaration names, with the system it declares for the host,
-//! its build, and the system the host runs, as a table.
+//! the host's progress toward it, and the system the host runs, as a table.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 
 use anyhow::Result;
 use identity::{Host, Id, Name};
-use jiff::Timestamp;
-use log::Record;
-use protocol::{Declaration, Deploys, Statuses};
+use log::{Offset, Record};
+use nix::System;
+use protocol::{Declaration, Deploy, Deploys, Statuses};
 
 use crate::operator::{Operator, answer};
+use crate::progress::Progress;
 use crate::settings::Settings;
 
 /// The table's columns.
-const HEADER: [&str; 6] = ["HOST", "DEPLOYED", "AT", "RUNNING", "AT", "AGREE"];
+const HEADER: [&str; 5] = ["HOST", "DECLARED", "PROGRESS", "RUNNING", "AT"];
 
 /// Folds the `declaration`, `deploy` and `status` topics to their ends, and prints the table: a
 /// header, and a row for each host the newest declaration names.
@@ -30,19 +31,21 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let statuses = answer(&host, log.fold(Statuses::insert)).await??;
     let declaration = declarations.borrow();
     let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
-    let rows = declaration.iter().flat_map(|declaration| {
-        let hosts = declaration.payload.topology.hosts();
-        hosts
-            .iter()
-            .map(|(name, &host)| row(name, host, declaration, &deploys, &statuses))
+    let rows = declaration.iter().flat_map(|newest| {
+        let builds = &newest.payload.builds;
+        newest.payload.topology.hosts().iter().map(|(name, &host)| {
+            let system = builds.get(name).map(protocol::Build::system);
+            let deploy = deploys.get(newest, host);
+            row(name, host, system, newest.offset, deploy, &statuses)
+        })
     });
     std::io::stdout().lock().write_all(table(rows).as_bytes())?;
     Ok(())
 }
 
 /// Returns the rows as a table: a header, then one line per row, its columns aligned.
-fn table(rows: impl Iterator<Item = [String; 6]>) -> String {
-    let rows: Vec<[String; 6]> = rows.collect();
+fn table(rows: impl Iterator<Item = [String; 5]>) -> String {
+    let rows: Vec<[String; 5]> = rows.collect();
     let mut widths = HEADER.map(str::len);
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
@@ -61,82 +64,44 @@ fn table(rows: impl Iterator<Item = [String; 6]>) -> String {
     table
 }
 
-/// Returns `host`'s row, named `name`: the system `declaration` names for it with its
-/// `Deploy`'s time, or that build's error, the system its newest successful `Status` runs with
-/// its time, and whether the two systems agree, or the failed switch to the declared system since
-/// that `Deploy` when there is one.
+/// Returns `host`'s row, named `name`: the system the declaration at `declaration` names for it,
+/// the host's progress toward it with the first line of a failure's error, and the system its
+/// newest successful `Status` runs with that record's time.
 fn row(
     name: &Name,
     host: Id<Host>,
-    declaration: &Record<Declaration>,
-    deploys: &Deploys,
+    system: Option<System>,
+    declaration: Offset,
+    deploy: Option<&Record<Deploy>>,
     statuses: &Statuses,
-) -> [String; 6] {
-    let deployed = deploys.get(declaration, host);
-    let running = statuses.running(host);
-    let target = declaration
-        .payload
-        .build(host)
-        .map(|(build, _)| build.system());
-    let built = deployed
-        .filter(|deploy| deploy.payload.result.is_ok())
-        .zip(target);
-    let failure = built
-        .as_ref()
-        .and_then(|(deploy, system)| statuses.failure(host, system, deploy.offset));
-    let agree = match (failure, &built, running) {
-        (Some(failure), ..) => match &failure.payload.result {
-            Err(error) => format!("no: switch failed: {}", first_line(error)),
-            Ok(()) => String::from("no"),
-        },
-        (None, Some((_, system)), Some(running)) if *system == running.payload.system => {
-            String::from("yes")
+) -> [String; 5] {
+    let progress = system.as_ref().map(|system| {
+        match Progress::new(host, system, declaration, deploy, statuses) {
+            Progress::Failed(failure) => {
+                let failure = failure.to_string();
+                format!("failed: {}", failure.lines().next().unwrap_or_default())
+            }
+            progress => progress.to_string(),
         }
-        _ => String::from("no"),
-    };
-    let deployed = built
-        .map(|(deploy, system)| (system.to_string(), deploy.time))
-        .or_else(|| {
-            deployed.and_then(|record| match &record.payload.result {
-                Err(error) => Some((format!("build failed: {}", first_line(error)), record.time)),
-                Ok(_) => None,
-            })
-        });
-    let running = running.map(|record| (record.payload.system.to_string(), record.time));
-    let [deployed, deployed_at] = cells(deployed);
-    let [running, running_at] = cells(running);
+    });
+    let running = statuses.running(host);
+    let dash = || String::from("-");
     [
         name.to_string(),
-        deployed,
-        deployed_at,
-        running,
-        running_at,
-        agree,
+        system.map_or_else(dash, |system| system.to_string()),
+        progress.unwrap_or_else(dash),
+        running.map_or_else(dash, |record| record.payload.system.to_string()),
+        running.map_or_else(dash, |record| format!("{:.0}", record.time)),
     ]
-}
-
-/// Returns a value and its time as two cells, or `-` twice.
-fn cells(value: Option<(String, Timestamp)>) -> [String; 2] {
-    match value {
-        Some((value, time)) => [value, format!("{time:.0}")],
-        None => [String::from("-"), String::from("-")],
-    }
-}
-
-/// Returns the first line of `error`.
-fn first_line(error: &str) -> &str {
-    error.lines().next().unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
     use identity::EndpointId;
     use log::{Offset, Record};
-    use nix::{Derivation, System};
+    use nix::System;
     use object::Closure;
-    use protocol::{Build, Deploy, Roles, Status, Topology};
+    use protocol::{Deploy, Status};
 
     use super::*;
 
@@ -145,10 +110,10 @@ mod tests {
     const SERVER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
     const ONE: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11";
     const TWO: &str = "/nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-nixos-system-dev-3-26.11";
+    const DEV_5_SYSTEM: &str =
+        "/nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-5-26.11";
     const SERVER_SYSTEM: &str =
         "/nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11";
-    const DEV_5_SYSTEM: &str =
-        "/nix/store/5zqbgs7ix9pkfa0sb0fvyix4xy5d9xph-nixos-system-dev-5-26.11";
 
     fn record<T>(offset: u64, minute: u8, author: &str, payload: T) -> Record<T> {
         Record {
@@ -183,39 +148,6 @@ mod tests {
         }
     }
 
-    /// Returns the declaration at `offset` naming dev-3's system `dev_3`, dev-5's and server's,
-    /// each built by server.
-    fn declaration(offset: u64, dev_3: &str) -> Record<Declaration> {
-        let hosts = [("dev-3", DEV_3), ("dev-5", DEV_5), ("server", SERVER)];
-        let roles = Roles {
-            log: name("server"),
-            object: BTreeSet::from([name("server")]),
-            builder: vec![name("server")],
-        };
-        let topology = Topology::new(
-            hosts
-                .iter()
-                .map(|(host, text)| (name(host), id(text)))
-                .collect(),
-            roles,
-        )
-        .expect("a topology");
-        let build = |toplevel: &str| Build {
-            derivation: Derivation::new(
-                format!("{toplevel}.drv").parse().expect("a store path"),
-                toplevel.parse().expect("a store path"),
-            ),
-            closure: Closure::from(iroh_blobs::Hash::from_bytes([0x0d; 32])),
-            builder: Some(name("server")),
-        };
-        let builds = BTreeMap::from([
-            (name("dev-3"), build(dev_3)),
-            (name("dev-5"), build(DEV_5_SYSTEM)),
-            (name("server"), build(SERVER_SYSTEM)),
-        ]);
-        record(offset, 0, SERVER, Declaration { topology, builds })
-    }
-
     fn status(toplevel: &str, result: Result<(), &str>) -> Status {
         Status {
             system: system(toplevel),
@@ -223,51 +155,57 @@ mod tests {
         }
     }
 
-    // A recorded log: dev-3 runs the system the first declaration named, and its switch to the
-    // second declaration's failed; dev-5's build failed and it runs nothing; server runs what was
-    // declared.
+    // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,
+    // and its switch to the declared one failed; dev-5's build failed and it runs nothing;
+    // server runs what is declared; a host the declaration names no system for shows dashes.
+    // Each host's `Deploy` is its builder's for declaration 4.
     #[test]
-    fn table_shows_each_host_deployed_and_running() {
-        let newest = declaration(4, TWO);
-        let mut deploys = Deploys::default();
-        for record in [
-            record(1, 1, SERVER, deploy(DEV_3, 0, Ok(()))),
-            record(2, 2, SERVER, deploy(SERVER, 0, Ok(()))),
+    fn table_shows_each_host_declared_progress_and_running() {
+        let deploys = [
+            record(5, 5, SERVER, deploy(SERVER, 4, Ok(()))),
             record(
-                3,
-                3,
-                SERVER,
-                deploy(DEV_5, 0, Err("error: builder failed\n  exit 1")),
-            ),
-            record(5, 5, SERVER, deploy(DEV_3, 4, Ok(()))),
-            record(8, 8, SERVER, deploy(SERVER, 4, Ok(()))),
-            record(
-                9,
-                9,
+                6,
+                5,
                 SERVER,
                 deploy(DEV_5, 4, Err("error: builder failed\n  exit 1")),
             ),
-        ] {
-            deploys.insert(record);
-        }
+            record(7, 5, SERVER, deploy(DEV_3, 4, Ok(()))),
+        ];
         let mut statuses = Statuses::default();
         for record in [
-            record(10, 4, DEV_3, status(ONE, Ok(()))),
-            record(6, 6, SERVER, status(SERVER_SYSTEM, Ok(()))),
-            record(7, 7, DEV_3, status(TWO, Err("activation failed\n  exit 4"))),
+            record(2, 2, DEV_3, status(ONE, Ok(()))),
+            record(8, 6, SERVER, status(SERVER_SYSTEM, Ok(()))),
+            record(9, 7, DEV_3, status(TWO, Err("activation failed\n  exit 4"))),
         ] {
             statuses.insert(record);
         }
 
-        let hosts = [("dev-3", DEV_3), ("dev-5", DEV_5), ("server", SERVER)];
-        let rows = hosts
-            .iter()
-            .map(|(host, text)| row(&name(host), id(text), &newest, &deploys, &statuses));
+        let declared = [
+            ("dev-3", DEV_3, Some(TWO)),
+            ("dev-5", DEV_5, Some(DEV_5_SYSTEM)),
+            ("server", SERVER, Some(SERVER_SYSTEM)),
+            ("spare", SERVER, None),
+        ];
+        let rows = declared.iter().map(|(host, text, declared)| {
+            let deploy = deploys
+                .iter()
+                .find(|deploy| deploy.payload.host == id(text) && declared.is_some());
+            let declared = declared.map(system);
+            row(
+                &name(host),
+                id(text),
+                declared,
+                Offset::from(4),
+                deploy,
+                &statuses,
+            )
+        });
         let expected = [
-            "HOST    DEPLOYED                                                               AT                    RUNNING                                                                AT                    AGREE",
-            "dev-3   /nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-nixos-system-dev-3-26.11   2026-11-18T09:05:00Z  /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11   2026-11-18T09:04:00Z  no: switch failed: activation failed",
-            "dev-5   build failed: error: builder failed                                    2026-11-18T09:09:00Z  -                                                                      -                     no",
-            "server  /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:08:00Z  /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:06:00Z  yes",
+            "HOST    DECLARED                                                               PROGRESS                              RUNNING                                                                AT",
+            "dev-3   /nix/store/4r28akpkqkj54s6zh5vpbpz57z09h2ii-nixos-system-dev-3-26.11   failed: switch: activation failed     /nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11   2026-11-18T09:02:00Z",
+            "dev-5   /nix/store/7dcp118s2w5k5h55n3a8w8vyxyj1yyli-nixos-system-dev-5-26.11   failed: build: error: builder failed  -                                                                      -",
+            "server  /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  running                               /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:06:00Z",
+            "spare   -                                                                      -                                     /nix/store/4sd8k75h8ycwaj8ly4pyvq5alakrf405-nixos-system-server-26.11  2026-11-18T09:06:00Z",
         ];
         assert_eq!(table(rows).lines().collect::<Vec<_>>(), expected);
     }

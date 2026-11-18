@@ -1,19 +1,21 @@
 # belmont
 
 belmont runs a cluster of NixOS hosts from one directory. You declare the hosts and run
-`belmont lock`; a builder in the cluster builds each changed system, each host pulls its own and
-switches to it, and you reach any host by name over [iroh](https://iroh.computer). The design is
+`belmont apply`, which prints which hosts change, publishes, and reports as a builder in the
+cluster builds each changed system and each host pulls its own and switches to it. You reach any
+host by name over [iroh](https://iroh.computer). The design is
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What it does
 
 - **Declare** each host in one directory: its roles, NixOS modules, packages, users and files.
 - **One root seed** derives every key; a new machine boots an image carrying its own credential.
-- **Secrets** are sealed in the directory to each host that reads them, and open into a tmpfs.
+- **Secrets** are sealed in the directory under the root seed, sealed again to each host that
+  reads them as it is evaluated, and open into a tmpfs.
 - **Deploy by pull**: a builder builds what changed; a host switches, or switches back and
   records why.
-- **Observe** each host's declared and running system with `belmont`, and the log with
-  `belmont read`.
+- **Observe** a change as `belmont apply` reports it, each host's declared and running system
+  with `belmont`, and the log with `belmont read`.
 - **Reach any host** by name with `belmont exec`, over iroh, as a user or as root. A terminal
   session survives a dropped connection and a switch.
 
@@ -24,27 +26,61 @@ directory holding the declaration below and the directories it selects (`tests/c
 a complete one):
 
 ```sh
-nix shell path:<belmont checkout>   # belmont, carrying the pin `lock` records
+nix shell path:<belmont checkout>   # belmont, carrying the pin cluster.lock records
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont seed new                    # the root seed
-belmont lock                        # check, resolve, seal; no host runs yet, so it stops with an error
-belmont build server                # server.raw: the image, with server's credential
+belmont build server                # resolves cluster.lock; server.raw: the image, with server's credential
 dd if=server.raw of=/dev/sdX bs=4M conv=fsync   # then boot the machine from that disk
-belmont lock                        # publish: server builds each host's system and converges
-belmont                             # each host: declared, deployed, running
+belmont apply                       # the plan, then each host's build and switch as they happen
+belmont                             # each host: declared, progress, running
 ```
 
-The first `lock` writes `cluster.lock` and the sealed secrets, finds no log to publish to, and
-exits non-zero having published nothing; the `lock` after the log's host boots publishes. Every
-further host starts the same way: `belmont build <host>`, then boot the image, and it fetches its
-system from the cluster. Every later change is an edit and `belmont lock`.
+Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
+records the pins and ids. Every further host starts the same way: `belmont build <host>`, then
+boot the image, and it fetches its system from the cluster. Every later change is an edit and
+`belmont apply`, or `belmont apply --dry-run` to see the plan alone.
 
 ```sh
 belmont exec server                              # a shell, or the session left detached
 belmont exec root@server -- journalctl -u belmont
 belmont read status --follow
-belmont secret users/alice/home/.netrc.secret < netrc   # the next lock delivers it
-belmont lock --update nixpkgs                    # resolve the nixpkgs pin again
+belmont secret users/alice/home/.netrc.secret < netrc   # the next apply delivers it
+belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
+```
+
+## The verbs
+
+```
+belmont                    each host: declared, progress, running
+belmont apply [--update [<name>...]] [--dry-run]
+                           plan, publish, and report each build and switch
+belmont build <host>       the image for a new machine
+belmont exec [[<user>@]<host> [-- <command>]]
+belmont read <topic> [--follow]
+belmont secret <path>      seal a secret from standard input
+belmont seed new           create the root seed
+```
+
+`--infra <path>` (`BELMONT_INFRA`, else the current directory) names the infra directory,
+`--seed <path>` (`BELMONT_SEED`) the root seed, which has no default, and `--cluster <name>`
+(`BELMONT_CLUSTER`) the cluster when the directory declares several.
+
+`belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
+it does between them on standard error. The plan's words are `unchanged`, `changes`, `new` and
+`removed`, each with the host's system; then, for each host whose system changes, `built`,
+`running`, or `failed` with the build's or the switch's error, and `pending` for a host not heard
+from within five minutes. It exits non-zero when a build or a switch failed. An interrupt leaves
+the cluster converging.
+
+```
+cluster `home`, 2 hosts, against declaration 41 of 2026-11-18T09:30:00Z
+laptop  changes    /nix/store/4r28…-nixos-system-laptop-26.11
+server  unchanged  /nix/store/zcc3…-nixos-system-server-26.11
+appended declaration 57
+object host `server` holds the 2 derivation closures
+laptop  built      /nix/store/4r28…-nixos-system-laptop-26.11
+laptop  running    /nix/store/4r28…-nixos-system-laptop-26.11
+every host that changes runs its system
 ```
 
 ## The declaration
@@ -76,9 +112,10 @@ users/<name>/      a user, on each host that selects it
 *.secret           a file sealed by `belmont secret`
 ```
 
-`belmont lock` reads the directory as it stands, less what its ignore files exclude, and writes
-`cluster.lock` (pins and ids) and `secrets/` (each secret sealed per host) beside `cluster.toml`.
-It keeps every pin it holds; `--update` resolves them again.
+`belmont` reads the directory as it stands, less what its ignore files exclude, and writes
+`cluster.lock` beside `cluster.toml`: the pins, the ids, and the log's host. It keeps every pin it
+holds; `belmont apply --update` resolves them again, and the belmont pin is always the belmont
+that applies. The log stays on the host the first `cluster.lock` names.
 
 ## Concepts
 
@@ -86,21 +123,24 @@ It keeps every pin it holds; `--update` resolves them again.
   `belmont`; a host holds only its own seed.
 - **Roles.** The `log` host keeps the records, `object` hosts store closures, and `builder` hosts
   build the systems of their platform.
-- **Log.** Records by topic: `declaration` (what each host should run), `deploy` (a built
-  system), `status` (what a host runs) and `diagnostic` (belmont's journal). Hosts act on records
+- **Log.** Records by topic: `declaration` (what each host should run), `deploy` (a build's
+  result), `status` (what a host runs) and `diagnostic` (belmont's journal). Hosts act on records
   alone, and admit only the hosts the newest declaration names and a `belmont` holding the
-  cluster's key.
-- **Converge.** A host switches to the system its newest `deploy` names. If the new system fails
-  to start belmont, the host switches back and records the failure; the next `lock` tries again.
+  cluster's key. Of two `apply` runs at once, the second is told the cluster moved, and appends
+  nothing.
+- **Converge.** A host switches to the system the newest declaration names once its build is
+  reported. If the new system fails to start belmont, the host switches back and records the
+  failure; the next `apply` tries again.
 
 ## Status
 
 Pre-1.0: the declaration, the records and the CLI still change. The end-to-end test boots two
-x86_64 QEMU guests from belmont's own images through: the first boot; publish and deploy; a
+x86_64 QEMU guests from belmont's own images and drives them through `belmont apply`: the first
+boot; a plan, publish and deploy, interrupted while a host is pending; a secret read on a host; a
 second host converging from the generic image; commands and sessions as a user and as root; a
-change converging while a session survives; a broken system switched back, recorded and not
-retried; reboots. Not yet exercised: secrets on a running host, boot counting's fallback,
-aarch64, several builders, physical machines, and a pin by revision.
+planned change converging while a session survives and is attached again; a broken system
+reported failed, switched back and not retried; reboots. Not yet exercised: boot counting's
+fallback, aarch64, several builders, physical machines, and a pin by revision.
 
 ## Develop
 
@@ -121,3 +161,8 @@ cargo nextest run --workspace --run-ignored only
 runs those, in `nix develop` on Linux with KVM and the network: the tests that use the machine's
 nix daemon or a login shell, and the end-to-end test, which boots the test cluster as two virtual
 machines and drives it through every verb.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.

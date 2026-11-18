@@ -114,7 +114,7 @@ impl std::fmt::Display for Input {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -146,11 +146,9 @@ mod tests {
 
     // Each host of lock's fixture cluster renders its committed input, and so does the generic
     // system; each reads back as itself.
-    #[test]
-    fn input_is_the_known_answer() {
-        let cluster =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../lock/tests/fixture/clusters/dev");
-        let declaration = Declaration::open(cluster).expect("the fixture");
+    #[tokio::test]
+    async fn input_is_the_known_answer() {
+        let declaration = crate::cluster::tests::fixture_declaration().await;
         for host in declaration.hosts() {
             known(host.name().as_str(), &Input::host(&declaration, host));
         }

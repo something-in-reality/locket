@@ -17,6 +17,18 @@ pub enum Error {
         /// The log's reason.
         reason: String,
     },
+    /// The log stored nothing: the writer is conditional, and the topic's newest record is
+    /// another than the one it expects.
+    #[error(
+        "expected the topic's newest record {}, found one at offset {found}",
+        expected.map_or_else(|| String::from("to be none"), |offset| format!("at offset {offset}"))
+    )]
+    Conflict {
+        /// The newest record the writer expected, or none for an empty topic.
+        expected: Option<Offset>,
+        /// The topic's newest record.
+        found: Offset,
+    },
     /// A record's payload fails to decode as its topic's type.
     #[error("reading the payload of the record at offset {offset}")]
     Payload {

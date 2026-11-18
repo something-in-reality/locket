@@ -1,6 +1,7 @@
-//! [`Operator`]: the cluster as `belmont` reaches it: its locked declaration, and this process's
-//! endpoint, bound under a fresh key that the cluster's key signs, which each host admits.
+//! [`Operator`]: the cluster as `belmont` reaches it: its declaration, and this process's endpoint,
+//! bound under a fresh key that the cluster's key signs, which each host admits.
 
+use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
@@ -18,8 +19,8 @@ use crate::settings::Settings;
 /// How long a host has to answer before `belmont` gives up on it.
 pub(crate) const ANSWER: Duration = Duration::from_secs(15);
 
-/// The cluster as `belmont` reaches it: its locked declaration, and this process's admission
-/// client, which holds its endpoint.
+/// The cluster as `belmont` reaches it: its declaration, and this process's admission client,
+/// which holds its endpoint.
 #[derive(Debug)]
 pub(crate) struct Operator {
     pub(crate) declaration: lock::Declaration,
@@ -27,17 +28,12 @@ pub(crate) struct Operator {
 }
 
 impl Operator {
-    /// Opens the declaration `settings` names and reads the root seed, then binds as
-    /// [`Operator::new`] binds.
+    /// Reads the root seed and opens the declaration `settings` names, resolving what
+    /// `cluster.lock` lacks, then binds as [`Operator::new`] binds.
     pub(crate) async fn open(settings: &Settings) -> Result<Operator> {
-        let (_, dir) = settings.cluster()?;
-        let declaration = lock::Declaration::open(&dir).with_context(|| {
-            format!(
-                "reading the declaration at {}; run `belmont lock` first",
-                dir.display()
-            )
-        })?;
-        Operator::new(declaration, &settings.root()?).await
+        let root = settings.root()?;
+        let declaration = settings.declaration(&root, &BTreeSet::new()).await?;
+        Operator::new(declaration, &root).await
     }
 
     /// Binds an endpoint under a fresh key, with n0's relays and discovery and mDNS, which

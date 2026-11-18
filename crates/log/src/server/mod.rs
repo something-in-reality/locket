@@ -17,7 +17,7 @@ use tracing::{debug, warn};
 use crate::client::Log;
 use crate::error::Result;
 use crate::offset::Offset;
-use crate::protocol::{Answer, Append, Item, Message, Protocol, Subscribe};
+use crate::protocol::{Answer, Append, Item, Message, Payload, Protocol, Subscribe};
 use store::{MAX_TOPIC, READ, Store};
 
 /// How many requests wait for the service from a client in process.
@@ -121,9 +121,10 @@ impl Server {
     }
 
     /// Answers each payload `author` sends on the stream: stores it when `author` writes the
-    /// topic as it arrives, and refuses it otherwise. The topic's keyspace opens at the first
-    /// stored payload. A store failure ends the stream unanswered, and the writer sends the
-    /// payload again on another.
+    /// topic as it arrives and, for a conditional append, the topic holds no record at or after
+    /// its end; refuses it otherwise. The topic's keyspace opens at the first authorized payload.
+    /// A store failure ends the stream unanswered, and the writer sends the payload again on
+    /// another.
     async fn append(&self, author: EndpointId, append: WithChannels<Append, Protocol>) {
         let WithChannels {
             inner: Append { topic },
@@ -132,7 +133,7 @@ impl Server {
             ..
         } = append;
         let mut keyspace = None;
-        while let Ok(Some(payload)) = rx.recv().await {
+        while let Ok(Some(Payload { bytes, end })) = rx.recv().await {
             let refusal = refusal(&topic).or_else(|| {
                 let writes = (self.writes)(&author, &topic);
                 (!writes).then(|| format!("expected a writer of `{topic}`, found {author}"))
@@ -146,14 +147,14 @@ impl Server {
                     };
                     let stored = match opened {
                         Ok(opened) => {
-                            let stored = self.store.append(&opened, author, payload).await;
+                            let stored = self.store.append(&opened, author, bytes, end).await;
                             keyspace = Some(opened);
                             stored
                         }
                         Err(error) => Err(error),
                     };
                     match stored {
-                        Ok(offset) => Answer::Appended(offset),
+                        Ok(answer) => answer,
                         Err(error) => {
                             warn!(%author, topic, %error, "storing an append");
                             return;
@@ -262,7 +263,16 @@ mod tests {
         let server =
             Server::open(dir.path(), move |writer, _| *writer == author).expect("the store");
         let keyspace = server.store.keyspace("note").expect("the topic's keyspace");
-        let append = || server.store.append(&keyspace, author, Vec::new());
+        let append = || async {
+            match server
+                .store
+                .append(&keyspace, author, Vec::new(), None)
+                .await?
+            {
+                Answer::Appended(offset) => Ok::<_, crate::Error>(offset),
+                Answer::Conflict(_) | Answer::Refused(_) => unreachable!("an unconditional append"),
+            }
+        };
         let mut history = future::try_join_all((0..=READ).map(|_| append()))
             .await
             .expect("the history");

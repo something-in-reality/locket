@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::error::{Error, Result};
 use crate::host::Declared;
+use crate::resolution::PinName;
 use crate::role::{self, Builder};
 use crate::tree::{self, Selections};
 
@@ -25,8 +26,7 @@ pub const CLUSTERS: &str = "clusters";
 ///
 /// It names the nixpkgs branch the hosts build from, where belmont is fetched from, the NixOS
 /// release the hosts' state follows, each role with the hosts that hold it, each NixOS host with
-/// its selections. [`Manifest::lock`] resolves it into a
-/// [`Declaration`](crate::Declaration).
+/// its selections. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 ///
 /// # Examples
 ///
@@ -34,7 +34,6 @@ pub const CLUSTERS: &str = "clusters";
 /// use lock::Manifest;
 ///
 /// let manifest = Manifest::open("infra/clusters/dev")?;
-/// println!("{} fetches belmont from {}", manifest.name(), manifest.belmont());
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,9 +98,12 @@ impl Document {
         FlakeRef::from(format!("github:NixOS/nixpkgs/{}", self.cluster.nixpkgs))
     }
 
-    /// Returns every flake reference the declaration names: nixpkgs and belmont.
-    pub(crate) fn references(&self) -> [FlakeRef; 2] {
-        [self.nixpkgs(), self.cluster.belmont.clone()]
+    /// Returns every pin the declaration names, with its flake reference.
+    pub(crate) fn pins(&self) -> [(PinName, FlakeRef); 2] {
+        [
+            (PinName::Nixpkgs, self.nixpkgs()),
+            (PinName::Belmont, self.cluster.belmont.clone()),
+        ]
     }
 
     /// Returns the platform the host `name` builds for.
@@ -237,19 +239,6 @@ impl Manifest {
         })
     }
 
-    /// Returns the cluster's name.
-    #[must_use]
-    pub fn name(&self) -> &Name {
-        &self.name
-    }
-
-    /// Returns the flake reference belmont's commits are fetched from: the reference of the
-    /// belmont pin [`Manifest::lock`] takes.
-    #[must_use]
-    pub fn belmont(&self) -> &FlakeRef {
-        &self.document.cluster.belmont
-    }
-
     /// Walks every selection the manifest's hosts name, once.
     pub(crate) fn walk(&self) -> Result<Selections> {
         let mut selections = Selections::default();
@@ -289,13 +278,10 @@ mod tests {
             [roles]
             {roles}
             [nixos.hosts.a]
-            location = "metal"
             architecture = "aarch64"
             [nixos.hosts.b]
-            location = "metal"
             architecture = "x86_64"
             [nixos.hosts.c]
-            location = "metal"
             architecture = "x86_64"
             "#
         )

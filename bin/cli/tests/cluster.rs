@@ -87,23 +87,25 @@ fn cluster() {
     }
 }
 
-/// Checkpoint 1: `belmont` and the images, built by the command in a copy of the infra directory:
-/// `seed new`, the secret `reader` reads, a `lock` that writes its files and publishes nothing,
-/// then each guest's image.
+/// The plaintext of the secret the test seals for its user.
+const TOKEN: &str = "a token for tester";
+
+/// Checkpoint 1: `belmont` and the images, built by the command in a copy of the infra directory
+/// that was never applied: `seed new`, a secret sealed for the user and the secret `b`'s unit
+/// `reader` reads, then each guest's image, whose first `build` writes cluster.lock.
 fn build(cluster: &mut Cluster) -> Result<()> {
     cluster.belmont(&["seed", "new"])?.success()?;
     cluster
         .belmont_with(&["secret", SECRET], "first\n", COMMAND, &[])?
         .success()?;
-    let locked = cluster.belmont(&["lock"])?;
-    ensure!(
-        !locked.status.success() && locked.stderr.contains("nothing was published"),
-        "expected `lock` to write its files and refuse to publish without hosts, found {locked}"
-    );
-    ensure!(
-        cluster.infra().join("cluster.lock").exists(),
-        "expected `lock` to write cluster.lock"
-    );
+    cluster
+        .belmont_with(
+            &["secret", "users/tester/home/.e2e-token.secret"],
+            TOKEN,
+            COMMAND,
+            &[],
+        )?
+        .success()?;
     for (guest, ..) in GUESTS {
         let built = cluster
             .belmont_within(&["build", guest], Duration::from_mins(60))?
@@ -112,6 +114,10 @@ fn build(cluster: &mut Cluster) -> Result<()> {
         ensure!(
             built.contains(kind),
             "expected `build {guest}` to write the {kind} image, found {built}"
+        );
+        ensure!(
+            cluster.infra().join("cluster.lock").exists(),
+            "expected `build` to write cluster.lock"
         );
         let dir = cluster.dir.join(guest);
         fs_err::create_dir_all(&dir)?;
@@ -146,32 +152,66 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 3: `lock` publishes; `a`'s builder appends a `Deploy` for each host without
-/// evaluating; the overview shows both deployed and `a` running what is deployed; an unchanged
-/// `lock` publishes again; `read` prints each topic's records, `a` named as the author of its
-/// `Status`.
+/// Checkpoint 3: `apply` plans both hosts as new against no declaration, publishes, and reports
+/// `a` running its system and `b`'s build, while `a`'s builder evaluates nothing; an
+/// interrupt then ends it, exiting 130 and saying the cluster keeps converging. `a` reads the
+/// secret sealed for it. An unchanged `apply --dry-run` plans both hosts unchanged and appends
+/// nothing. `read` prints each topic's records, `a` named as the author of its `Status`.
 fn publish(cluster: &mut Cluster) -> Result<()> {
     let sampler = cluster.sample("a")?;
-    let published = cluster.belmont(&["lock"])?.success()?;
-    ensure!(
-        published.contains("object host `a` holds them"),
-        "expected `lock` to publish to `a`, found {published}"
-    );
-    cluster.eventually("a `Deploy` for each host", CONVERGE, |cluster| {
-        let overview = cluster.overview()?;
-        Ok(
-            (overview["a"].agree && overview["b"].deployed.starts_with("/nix/store/"))
-                .then_some(()),
-        )
+    let mut applying = cluster.background(&["apply"], "apply")?;
+    cluster.eventually("apply reporting a running and b built", CONVERGE, |_| {
+        let printed = fs_err::read_to_string(&applying.output)?;
+        if let Some(status) = applying.child.try_wait()? {
+            bail!("expected apply to keep reporting, found it exiting {status} after {printed}");
+        }
+        Ok(["a  running ", "b  built "]
+            .iter()
+            .all(|line| printed.contains(line))
+            .then_some(()))
     })?;
-    sampler.evaluated_nothing()?;
-    let start = Instant::now();
-    let again = cluster.belmont(&["lock"])?.success()?;
+    let (status, printed, said) = applying.interrupt(cluster)?;
+    for line in ["a  new ", "b  new ", "a  running ", "b  built "] {
+        ensure!(
+            printed.lines().any(|printed| printed.starts_with(line)),
+            "expected apply to print `{line}`, found {printed}"
+        );
+    }
     ensure!(
-        again.contains("object host `a` holds them"),
-        "expected an unchanged `lock` to publish to `a`, found {again}"
+        said.contains("against no declaration")
+            && said.contains("object host `a` holds")
+            && said.contains("interrupted; the cluster keeps converging"),
+        "expected apply to say what it did and that the cluster keeps converging, found {said}"
     );
-    eprintln!("an unchanged `lock` publishes in {:.1?}", start.elapsed());
+    ensure!(
+        status.code() == Some(130),
+        "expected an interrupted apply to exit 130, found {status}"
+    );
+    sampler.evaluated_nothing()?;
+    let token = cluster
+        .exec(&format!("{USER}@a"), &["cat", ".e2e-token"])?
+        .success()?;
+    ensure!(
+        token == TOKEN,
+        "expected a to read its secret, found {token:?}"
+    );
+    let declared = cluster.belmont(&["read", "declaration"])?.success()?;
+    let start = Instant::now();
+    let planned = cluster.belmont(&["apply", "--dry-run"])?;
+    eprintln!(
+        "an unchanged `apply --dry-run` plans in {:.1?}",
+        start.elapsed()
+    );
+    let plan = planned.success()?;
+    ensure!(
+        plan.lines().count() == 2 && plan.lines().all(|line| line.contains("  unchanged  ")),
+        "expected an unchanged directory to plan both hosts unchanged, found {plan}"
+    );
+    ensure!(
+        cluster.belmont(&["read", "declaration"])?.success()? == declared,
+        "expected `apply --dry-run` to append nothing"
+    );
+
     for topic in ["declaration", "deploy", "status"] {
         let records = cluster.belmont(&["read", topic])?.success()?;
         ensure!(
@@ -251,23 +291,58 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 6: A package added to `b`: `b` converges while a client holds its session, `a`
-/// builds it without evaluating, the session survives the switch and is attached again, and `a`
-/// keeps its system.
+/// Checkpoint 6: A package added to `b`: `apply --dry-run` plans `b` changed and appends nothing;
+/// `apply` plans it again, reports `b` built and running, and exits 0, while a client holds `b`'s
+/// session and `a` builds without evaluating. The held session keeps its state across the switch,
+/// and when the switch restarted `b`'s process, its client attached it again by itself and said
+/// so. `a` keeps its system.
 fn change(cluster: &mut Cluster) -> Result<()> {
     let before = cluster.overview()?;
+    let pid = |cluster: &mut Cluster| -> Result<String> {
+        let shown = cluster.exec("root@b", &["systemctl", "show", "-P", "MainPID", "belmont"])?;
+        Ok(shown.success()?.trim().to_owned())
+    };
+    let process = pid(cluster)?;
     let held = cluster.terminal(&format!("{USER}@b"))?;
     fs_err::create_dir_all(cluster.infra_root().join("features/hello"))?;
     fs_err::write(cluster.infra_root().join("features/hello/default.nix"), "")?;
     cluster.declare("b", "features", "[\"vm\"]", "[\"vm\", \"hello\"]")?;
+    let declared = cluster.belmont(&["read", "declaration"])?.success()?;
+    let plan = cluster.belmont(&["apply", "--dry-run"])?.success()?;
+    ensure!(
+        plan.lines().any(|line| line.starts_with("a  unchanged  "))
+            && plan.lines().any(|line| line.starts_with("b  changes  ")),
+        "expected the plan to keep a and change b, found {plan}"
+    );
+    ensure!(
+        cluster.belmont(&["read", "declaration"])?.success()? == declared,
+        "expected `apply --dry-run` to append nothing"
+    );
     let sampler = cluster.sample("a")?;
-    cluster.belmont(&["lock"])?.success()?;
-    cluster.eventually("b's new system", CONVERGE, |cluster| {
-        let overview = cluster.overview()?;
-        let b = &overview["b"];
-        Ok((b.agree && b.running != before["b"].running).then_some(()))
-    })?;
-    held.finish(cluster, "")?;
+    let applied = cluster.belmont_within(&["apply"], CONVERGE)?;
+    let report = applied.success()?;
+    for line in [
+        "a  unchanged  ",
+        "b  changes  ",
+        "b  built  ",
+        "b  running  ",
+    ] {
+        ensure!(
+            report.lines().any(|printed| printed.starts_with(line)),
+            "expected apply to print `{line}`, found {report}"
+        );
+    }
+    let restarted = pid(cluster)? != process;
+    let shown = held.finish(cluster, "echo held-$E2E_STATE\n")?;
+    ensure!(
+        shown.contains("held-kept-42"),
+        "expected the held session to keep its state across the switch, found {shown:?}"
+    );
+    ensure!(
+        !restarted || shown.contains("attaching session `"),
+        "expected the client to attach the session again after b's process restarted, found \
+         {shown:?}"
+    );
     sampler.evaluated_nothing()?;
     let hello = cluster.exec(&format!("{USER}@b"), &["hello"])?.success()?;
     ensure!(
@@ -286,18 +361,20 @@ fn change(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 7: A change of the secret `b`'s unit `reader` reads, alone: `b` switches, and
-/// `reader` reads the secret at every moment from the first time it read it, then the new one.
+/// Checkpoint 7: A change of the secret `b`'s unit `reader` reads, alone: `apply` reports `b`
+/// running its new system, and `reader` reads the secret at every moment from the first time it
+/// read it, then the new one.
 fn secret(cluster: &mut Cluster) -> Result<()> {
-    let before = cluster.overview()?["b"].running.clone();
     cluster
         .belmont_with(&["secret", SECRET], "second\n", COMMAND, &[])?
         .success()?;
-    cluster.belmont(&["lock"])?.success()?;
-    cluster.eventually("b's system with the new secret", CONVERGE, |cluster| {
-        let b = cluster.overview()?.remove("b").context("b's row")?;
-        Ok((b.agree && b.running != before).then_some(()))
-    })?;
+    let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    for line in ["a  unchanged  ", "b  changes  ", "b  running  "] {
+        ensure!(
+            report.lines().any(|printed| printed.starts_with(line)),
+            "expected apply to print `{line}`, found {report}"
+        );
+    }
     let read = cluster.read_secret()?;
     let first = read.iter().position(|line| line == "first");
     ensure!(
@@ -310,8 +387,8 @@ fn secret(cluster: &mut Cluster) -> Result<()> {
 
 /// Checkpoint 8: Two bad changes in a row, each tried and refused: a system on which
 /// `belmont.service` cannot start, then a system that reaches no other machine, whose `Status`
-/// never reaches the log. Each time `b` returns to the system it ran, the system profile still
-/// names it, and the newest `Status` is the failed switch; no retry follows. The repaired
+/// never reaches the log. Each time `apply` reports `b`'s failed switch and exits 1, `b` returns
+/// to the system it ran, the system profile still names it, and no retry follows. The repaired
 /// declaration converges.
 fn bad_changes(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.overview()?["b"].running.clone();
@@ -322,7 +399,7 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
         let start = Instant::now();
         let failed = cluster.refused(setting, reason)?;
         eprintln!(
-            "b refused `{setting}` {:.0?} after the lock",
+            "b refused `{setting}` {:.0?} after the apply began",
             start.elapsed()
         );
         cluster.runs("b", &good)?;
@@ -342,14 +419,21 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
             "expected no retry of the failed switch to `{setting}`"
         );
     }
-    cluster.belmont(&["lock"])?.success()?;
+    let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    ensure!(
+        repaired
+            .lines()
+            .any(|line| line.starts_with("b  changes  ")),
+        "expected the repair to change b back, found {repaired}"
+    );
     cluster.converged("b")?;
     Ok(())
 }
 
 /// Checkpoint 9: Each guest reboots into the system it ran, and `a`'s log still holds every record.
 /// A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new process
-/// and prints the declaration a `lock` appends after them.
+/// and prints the declaration an `apply` appends after them, which plans and finds every host
+/// unchanged and running.
 fn reboot(cluster: &mut Cluster) -> Result<()> {
     let topics = ["declaration", "deploy", "status"];
     let mut records = BTreeMap::new();
@@ -390,7 +474,18 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
         );
     }
     let declared = records["declaration"].lines().count();
-    cluster.belmont(&["lock"])?.success()?;
+    let applied = cluster.belmont(&["apply"])?;
+    ensure!(
+        applied.status.success()
+            && applied
+                .stdout
+                .lines()
+                .all(|line| line.contains("  unchanged  "))
+            && applied
+                .stderr
+                .contains("every host that changes runs its system"),
+        "expected an unchanged apply to end at once, found {applied}"
+    );
     cluster.eventually("the follower printing the new declaration", COMMAND, |_| {
         let printed = fs_err::read_to_string(&following.output)?;
         Ok((printed.lines().count() > declared).then_some(()))
@@ -399,7 +494,7 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 10: A system whose activation resets the machine: `b` boots the system it ran,
-/// appends the failed switch, and tries the system once.
+/// appends the failed switch, which `apply` reports, and tries the system once.
 fn crash(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.overview()?["b"].running.clone();
     let failed = cluster.refused("crash", "did not complete")?;
@@ -409,24 +504,25 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
         cluster.records("status", "b")?.last() == Some(&failed),
         "expected one try of the system that resets the machine"
     );
-    cluster.belmont(&["lock"])?.success()?;
+    cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     cluster.converged("b")?;
     Ok(())
 }
 
 /// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
-/// booted: `b` confirms and commits it, and on its reboot the unit's start limit reboots it until
-/// systemd-boot boots the generation before, whose process appends the failed `Status`.
+/// booted: `apply` reports `b` running it, and on `b`'s reboot the unit's start limit reboots it
+/// until systemd-boot boots the generation before, whose process appends the failed `Status`.
+/// The repaired declaration finds `b` running.
 fn fallback(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.overview()?["b"].running.clone();
     let fragile = "[\"console\", \"reader\", \"fragile\"]";
     cluster.declare("b", "settings", SETTINGS, fragile)?;
-    cluster.belmont(&["lock"])?.success()?;
+    let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     cluster.declare("b", "settings", fragile, SETTINGS)?;
-    cluster.eventually("b running the fragile system", CONVERGE, |cluster| {
-        let b = cluster.overview()?.remove("b").context("b's row")?;
-        Ok((b.agree && b.running != good).then_some(()))
-    })?;
+    ensure!(
+        report.lines().any(|line| line.starts_with("b  running  ")),
+        "expected apply to report b running the fragile system, found {report}"
+    );
     let start = Instant::now();
     cluster.exec(
         "root@b",
@@ -435,8 +531,13 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
     cluster.failed("b", "fell back")?;
     eprintln!("b fell back {:.0?} after its reboot", start.elapsed());
     cluster.runs("b", &good)?;
-    cluster.belmont(&["lock"])?.success()?;
-    cluster.converged("b")?;
+    let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    ensure!(
+        repaired
+            .lines()
+            .any(|line| line.starts_with("b  running  ")),
+        "expected the repair to find b running, found {repaired}"
+    );
     Ok(())
 }
 
@@ -769,6 +870,7 @@ impl Cluster {
     /// directory's `<name>.out`, and returns it running.
     fn background(&self, arguments: &[&str], name: &str) -> Result<Background> {
         let output = self.dir.join(format!("{name}.out"));
+        let errors = self.dir.join(format!("{name}.err"));
         let child = Command::new(&self.belmont)
             .args(arguments)
             .current_dir(&self.dir)
@@ -777,10 +879,15 @@ impl Cluster {
             .env("USER", USER)
             .stdin(Stdio::null())
             .stdout(File::create(&output)?)
-            .stderr(File::create(self.dir.join(format!("{name}.err")))?)
+            .stderr(File::create(&errors)?)
             .spawn()
             .with_context(|| format!("running belmont {}", arguments.join(" ")))?;
-        Ok(Background { child, output })
+        Ok(Background {
+            child,
+            output,
+            errors,
+            arguments: arguments.join(" "),
+        })
     }
 
     /// Returns `topic`'s records authored by `host`, as `belmont read` prints them once a
@@ -806,13 +913,21 @@ impl Cluster {
             .collect())
     }
 
-    /// Declares `setting` for `b` beside [`SETTINGS`], locks, and declares [`SETTINGS`] again
-    /// for the next lock; returns the line of `b`'s failed switch, which holds `reason`.
+    /// Declares `setting` for `b` beside [`SETTINGS`], applies, and declares [`SETTINGS`] again
+    /// for the next `apply`; requires `apply` to report `b`'s failed switch, whose error holds
+    /// `reason`, and exit 1. Returns the line of `b`'s failed `Status`.
     fn refused(&mut self, setting: &str, reason: &str) -> Result<String> {
         let bad = format!("[\"console\", \"reader\", \"{setting}\"]");
         self.declare("b", "settings", SETTINGS, &bad)?;
-        self.belmont(&["lock"])?.success()?;
+        let applied = self.belmont_within(&["apply"], CONVERGE)?;
         self.declare("b", "settings", &bad, SETTINGS)?;
+        ensure!(
+            applied.status.code() == Some(1)
+                && applied.stdout.lines().any(|line| {
+                    line.starts_with("b  failed     switch: ") && line.contains(reason)
+                }),
+            "expected apply to report b's failed switch ({reason}) and exit 1, found {applied}"
+        );
         self.failed("b", reason)
     }
 
@@ -855,7 +970,7 @@ impl Cluster {
         table.lines().skip(1).map(Row::from_line).collect()
     }
 
-    /// Waits until `host`'s newest `Deploy` and newest `Status` agree.
+    /// Waits until the overview shows `host` running its declared system.
     fn converged(&mut self, host: &str) -> Result<()> {
         self.eventually(
             &format!("{host} running what is declared"),
@@ -864,7 +979,7 @@ impl Cluster {
                 Ok(cluster
                     .overview()?
                     .get(host)
-                    .is_some_and(|row| row.agree)
+                    .is_some_and(|row| row.progress == "running")
                     .then_some(()))
             },
         )
@@ -960,11 +1075,34 @@ impl Terminal {
     }
 }
 
-/// A `belmont` command running in the background, killed on drop, and the file its standard
-/// output reaches.
+/// A `belmont` command running in the background, killed on drop, and the files its standard
+/// output and standard error reach.
 struct Background {
     child: Child,
     output: PathBuf,
+    errors: PathBuf,
+    arguments: String,
+}
+
+impl Background {
+    /// Sends the command `SIGINT`, as a terminal's interrupt does, waits for it to exit, and
+    /// returns its status and what it printed, logged to `cluster`'s log.
+    fn interrupt(mut self, cluster: &mut Cluster) -> Result<(ExitStatus, String, String)> {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-INT", &pid]).status()?;
+        ensure!(sent.success(), "expected kill -INT {pid} to succeed");
+        let status = wait(&mut self.child, COMMAND)?;
+        let (printed, said) = (
+            fs_err::read_to_string(&self.output)?,
+            fs_err::read_to_string(&self.errors)?,
+        );
+        writeln!(
+            cluster.log,
+            "$ belmont {}  (interrupted)\n{status}\n--- stdout\n{printed}--- stderr\n{said}",
+            self.arguments
+        )?;
+        Ok((status, printed, said))
+    }
 }
 
 impl Drop for Background {
@@ -978,14 +1116,13 @@ impl Drop for Background {
 #[derive(Debug, Clone)]
 struct Row {
     host: String,
-    deployed: String,
+    progress: String,
     running: String,
     running_at: String,
-    agree: bool,
 }
 
 impl Row {
-    /// Reads a row of the overview: `HOST DEPLOYED AT RUNNING AT AGREE`, where an error's cell
+    /// Reads a row of the overview: `HOST DECLARED PROGRESS RUNNING AT`, where an error's cell
     /// holds single spaces.
     fn from_line(line: &str) -> Result<(String, Row)> {
         let cells: Vec<&str> = line
@@ -993,15 +1130,14 @@ impl Row {
             .map(str::trim)
             .filter(|cell| !cell.is_empty())
             .collect();
-        let [host, deployed, _, running, running_at, agree] = cells[..] else {
-            bail!("expected six cells in the overview's row, found `{line}`");
+        let [host, _, progress, running, running_at] = cells[..] else {
+            bail!("expected five cells in the overview's row, found `{line}`");
         };
         let row = Row {
             host: host.to_owned(),
-            deployed: deployed.to_owned(),
+            progress: progress.to_owned(),
             running: running.to_owned(),
             running_at: running_at.to_owned(),
-            agree: agree == "yes",
         };
         Ok((row.host.clone(), row))
     }

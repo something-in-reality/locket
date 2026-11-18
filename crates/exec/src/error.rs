@@ -93,6 +93,13 @@ pub enum Error {
     #[cfg(all(feature = "server", target_os = "linux"))]
     #[error("opening the session's pseudo-terminal")]
     Terminal(#[from] pty_process::Error),
+    /// The session a client asked to attach again is no longer listed: its shell exited.
+    #[cfg(all(feature = "server", target_os = "linux"))]
+    #[error("expected the session `{session}`, found it ended")]
+    Ended {
+        /// The session's name.
+        session: String,
+    },
     /// No session took the terminal: each detached session was taken first, and a new one ended
     /// before it attached.
     #[error("expected shpool to attach a session for `{user}`, found each attach ending first")]
@@ -103,6 +110,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// Returns whether the error is the connection to the host ending or failing to open: a
+    /// session it ends is attached again.
+    pub(crate) fn is_lost(&self) -> bool {
+        matches!(
+            self,
+            Error::Connect(_) | Error::Connection(_) | Error::Protocol { .. }
+        )
+    }
+
     /// Returns the error and each of its sources, joined as one line: the reason a server sends.
     #[cfg(all(feature = "server", target_os = "linux"))]
     pub(crate) fn reason(&self) -> String {

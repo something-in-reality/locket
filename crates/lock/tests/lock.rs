@@ -1,6 +1,6 @@
 //! The crate against a real tree, through its public surface. `tests/fixture/` is an infra
-//! directory whose intakes, `cluster.lock` and sealed copies are what authoring writes under the
-//! known-answer root, with the resolution stubbed. `BLESS=1` re-authors them.
+//! directory whose intakes and `cluster.lock` are what authoring writes under the known-answer
+//! root, with the resolution stubbed. `BLESS=1` re-authors them.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
 use lock::placement::{Content, SealedCopy};
-use lock::{Declaration, Error, Intake, Manifest, Pin};
+use lock::{Declaration, Error, Intake, Manifest, Pin, PinName};
 use nix::{FileSystemObject, FlakeRef};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
@@ -125,9 +125,7 @@ fn authored_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 /// Whether an infra-relative path is something authoring writes.
 fn authored(relative: &Path) -> bool {
     let text = relative.to_string_lossy();
-    text.ends_with(".secret")
-        || text == "clusters/dev/cluster.lock"
-        || text.starts_with("clusters/dev/secrets/")
+    text.ends_with(".secret") || text == LOCKFILE
 }
 
 /// A copy of the whole fixture.
@@ -137,16 +135,39 @@ fn fixture_copy() -> tempfile::TempDir {
     dir
 }
 
-/// Locks the cluster in `dir` under the known-answer root, recording each
-/// reference the stubbed resolution resolves in `calls`.
-async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
+/// Locks the cluster in `dir` under the known-answer root, resolving again the pins `update`
+/// names, recording each reference the stubbed resolution resolves in `calls`.
+async fn update(
+    dir: &Path,
+    update: &[PinName],
+    calls: &RefCell<Vec<String>>,
+) -> lock::Result<Declaration> {
     Manifest::open(dir.join("clusters/dev"))?
         .lock(
             &known_root(),
-            pinned("github:012-dev/belmont"),
-            async |reference: &FlakeRef| {
+            &update.iter().copied().collect(),
+            async |_, reference: &FlakeRef| {
                 calls.borrow_mut().push(reference.to_string());
                 Ok(pinned(&reference.to_string()))
+            },
+        )
+        .await
+}
+
+/// Locks the cluster in `dir` as [`update`] does, resolving only what `cluster.lock` lacks.
+async fn relock(dir: &Path, calls: &RefCell<Vec<String>>) -> lock::Result<Declaration> {
+    update(dir, &[], calls).await
+}
+
+/// Opens the cluster of the infra directory `dir` under the known-answer root, refusing to
+/// resolve a pin.
+async fn open(dir: &Path) -> lock::Result<Declaration> {
+    Manifest::open(dir.join("clusters/dev"))?
+        .lock(
+            &known_root(),
+            &BTreeSet::new(),
+            async |name, _: &FlakeRef| -> lock::Result<Pin> {
+                panic!("expected cluster.lock to pin {name}")
             },
         )
         .await
@@ -168,7 +189,8 @@ async fn committed_fixture_is_what_authoring_writes() {
     }
     let calls = RefCell::default();
     relock(dir.path(), &calls).await.expect("the lock");
-    assert_eq!(calls.into_inner(), [NIXPKGS]);
+    assert_eq!(calls.into_inner(), [NIXPKGS, "github:012-dev/belmont"]);
+    assert!(!dir.path().join("clusters/dev/secrets").exists());
     if std::env::var_os("BLESS").is_some() {
         for (relative, _) in authored_files(&fixture()) {
             fs::remove_file(fixture().join(relative)).expect("a stale authored file");
@@ -198,7 +220,8 @@ async fn committed_fixture_is_what_authoring_writes() {
     }
 }
 
-// A second lock of an unchanged cluster keeps every pin and writes the same bytes.
+// A second lock of an unchanged cluster keeps every pin, writes the same bytes, and resolves to
+// the same declaration: every host's input, its sealed copies included, is equal.
 #[tokio::test]
 async fn relock_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
@@ -207,11 +230,93 @@ async fn relock_keeps_pins_and_writes_nothing_new() {
     let declaration = relock(dir.path(), &calls).await.expect("the lock");
     assert_eq!(calls.into_inner(), Vec::<String>::new());
     assert_eq!(authored_files(dir.path()), before);
-    let opened = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
-    assert_eq!(declaration, opened);
+    let again = relock(dir.path(), &RefCell::default())
+        .await
+        .expect("the lock");
+    assert_eq!(declaration, again);
+    assert!(!copies(&declaration).is_empty());
+    let opened = open(&fixture()).await.expect("the fixture");
+    assert_eq!(
+        declaration.hosts().collect::<Vec<_>>(),
+        opened.hosts().collect::<Vec<_>>()
+    );
 }
 
-// Removing a pin's entry from cluster.lock resolves that pin again, and only that pin.
+// `update` resolves again the pins it names and keeps every other; `cluster.lock` changes only in
+// the pin that moved.
+#[tokio::test]
+async fn update_resolves_the_named_pins_alone() {
+    let dir = fixture_copy();
+    let calls = RefCell::default();
+    update(dir.path(), &[PinName::Nixpkgs], &calls)
+        .await
+        .expect("the lock");
+    assert_eq!(calls.take(), [NIXPKGS]);
+    update(dir.path(), &[PinName::Belmont], &calls)
+        .await
+        .expect("the lock");
+    assert_eq!(calls.take(), ["github:012-dev/belmont"]);
+    update(dir.path(), &PinName::ALL, &calls)
+        .await
+        .expect("the lock");
+    assert_eq!(calls.take(), [NIXPKGS, "github:012-dev/belmont"]);
+}
+
+// With a local flake as belmont's source and nix resolving it: a lock keeps the recorded pin when
+// the flake moves, `update` names belmont and moves that pin, and nixpkgs' pin stays.
+#[tokio::test]
+#[ignore = "needs nix to resolve a flake"]
+async fn update_moves_a_resolved_pin_and_no_other() {
+    let dir = fixture_copy();
+    let flake = tempfile::tempdir().expect("a directory");
+    let write = |text: &str| {
+        fs::write(
+            flake.path().join("flake.nix"),
+            format!("{{ outputs = _: {{ }}; }} # {text}\n"),
+        )
+        .expect("the flake");
+    };
+    write("one");
+    rewrite(dir.path(), MANIFEST, |text| {
+        text.replacen(
+            "\"github:012-dev/belmont\"",
+            &format!(
+                "\"path:{}\"",
+                flake.path().canonicalize().expect("a path").display()
+            ),
+            1,
+        )
+    });
+    let resolve = async |name, reference: &FlakeRef| match name {
+        PinName::Belmont => Pin::resolve(reference).await,
+        PinName::Nixpkgs => panic!("expected cluster.lock to keep nixpkgs' pin"),
+    };
+    let lock = |update: &'static [PinName]| {
+        let dir = dir.path().join("clusters/dev");
+        async move {
+            Manifest::open(&dir)?
+                .lock(&known_root(), &update.iter().copied().collect(), resolve)
+                .await
+        }
+    };
+    let first = lock(&[]).await.expect("the first lock");
+    assert!(
+        first.belmont().locked.to_string().contains("narHash="),
+        "{}",
+        first.belmont().locked
+    );
+    write("two");
+    let kept = lock(&[]).await.expect("a lock");
+    assert_eq!(kept.belmont(), first.belmont());
+    let moved = lock(&[PinName::Belmont]).await.expect("an update");
+    assert_ne!(moved.belmont(), first.belmont());
+    assert_eq!(moved.nixpkgs(), first.nixpkgs());
+    let again = lock(&[]).await.expect("a lock");
+    assert_eq!(again.belmont(), moved.belmont());
+}
+
+// Removing a pin's entry from cluster.lock resolves that pin again, and only that pin, as every
+// verb that opens a declaration does.
 #[tokio::test]
 async fn removed_pin_resolves_again_alone() {
     let dir = fixture_copy();
@@ -225,14 +330,15 @@ async fn removed_pin_resolves_again_alone() {
 
 // A declaration is a function of the cluster's files: one cluster read from two places is one
 // declaration, every host resolved alike.
-#[test]
-fn declaration_holds_no_path_of_the_reader() {
+#[tokio::test]
+async fn declaration_holds_no_path_of_the_reader() {
     let one = fixture_copy();
     let two = tempfile::tempdir().expect("a directory");
     copy(&fixture(), &two.path().join("elsewhere"), |_| true);
-    let one = Declaration::open(one.path().join("clusters/dev")).expect("the first copy");
-    let two =
-        Declaration::open(two.path().join("elsewhere/clusters/dev")).expect("the second copy");
+    let one = open(one.path()).await.expect("the first copy");
+    let two = open(&two.path().join("elsewhere"))
+        .await
+        .expect("the second copy");
     assert_eq!(one, two);
 }
 
@@ -262,10 +368,10 @@ fn rewrite(dir: &Path, relative: &str, change: impl FnOnce(String) -> String) {
 }
 
 /// Returns what opening a copy of the fixture refuses once `edit` changes one thing in it.
-fn refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
+async fn refused(case: &str, edit: impl FnOnce(&Path)) -> Error {
     let dir = fixture_copy();
     edit(dir.path());
-    Declaration::open(dir.path().join("clusters/dev")).expect_err(case)
+    open(dir.path()).await.expect_err(case)
 }
 
 /// One edit to a copy of the fixture: what it breaks, the edit, the refusal it meets, and what the
@@ -276,21 +382,6 @@ type Case = (
     fn(&Error) -> bool,
     &'static str,
 );
-
-/// Returns the case that removes the file at `relative`.
-fn removed(
-    case: &'static str,
-    relative: &'static str,
-    refuses: fn(&Error) -> bool,
-    named: &'static str,
-) -> Case {
-    (
-        case,
-        Box::new(move |dir| fs::remove_file(dir.join(relative)).expect("the file")),
-        refuses,
-        named,
-    )
-}
 
 /// Returns the case that replaces `from` with `to` in the file at `relative`.
 fn edited(
@@ -314,14 +405,6 @@ fn edited(
     )
 }
 
-fn coverage(error: &Error) -> bool {
-    matches!(error, Error::Coverage(_))
-}
-
-fn missing_copy(error: &Error) -> bool {
-    matches!(error, Error::MissingCopy { .. })
-}
-
 fn declared(error: &Error) -> bool {
     matches!(error, Error::Declared(_))
 }
@@ -330,65 +413,21 @@ fn toml(error: &Error) -> bool {
     matches!(error, Error::Toml { .. })
 }
 
-/// The edits that leave a resolution uncovered or break the declaration's relations.
+/// The edits that break the declaration's relations, its intakes, or its resolutions.
 fn cases() -> Vec<Case> {
     vec![
         (
-            "a host's id",
-            Box::new(|dir| {
-                rewrite(dir, LOCKFILE, |text| {
-                    text.lines()
-                        .filter(|line| !line.starts_with("dev-3 = "))
-                        .map(|line| format!("{line}\n"))
-                        .collect()
-                });
-            }),
-            |error| matches!(error, Error::MissingId { .. }),
-            "an id for host `dev-3`; run `belmont lock`",
-        ),
-        (
-            "a pin",
-            Box::new(|dir| rewrite(dir, LOCKFILE, |text| without_pin(&text, NIXPKGS))),
-            coverage,
-            "expected cluster.lock to pin `github:NixOS/nixpkgs/nixos-unstable`, as cluster.toml \
-             names it; run `belmont lock`",
-        ),
-        edited(
-            "the declared nixpkgs branch",
-            MANIFEST,
-            "nixos-unstable",
-            "nixos-26.05",
-            coverage,
-            "expected cluster.lock to pin `github:NixOS/nixpkgs/nixos-26.05`",
-        ),
-        removed(
-            "a sealed copy of an intake",
-            "clusters/dev/secrets/dev-3/users/dyl/home/.config/git/credentials.secret",
-            missing_copy,
-            "secrets/dev-3/users/dyl/home/.config/git/credentials.secret, found none; run \
-             `belmont lock`",
-        ),
-        (
-            "a sealed copy that is no sealed bytes",
+            "an intake that is no sealed bytes",
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
-                    dir.join(
-                        "clusters/dev/secrets/local-server/settings/tuning/root/var/lib/secrets/\
-                         token.secret",
-                    ),
+                    dir.join("settings/tuning/root/var/lib/secrets/token.secret"),
                     b"\x00plaintext",
                 )
-                .expect("the copy");
+                .expect("the intake");
             }),
             |error| matches!(error, Error::Sealed { .. }),
             "settings/tuning/root/var/lib/secrets/token.secret: expected sealed bytes",
-        ),
-        removed(
-            "the lock",
-            LOCKFILE,
-            |error| matches!(error, Error::NoLock { .. }),
-            "clusters/dev/cluster.lock, found none; run `belmont lock`",
         ),
         edited(
             "a role naming an undeclared host",
@@ -406,27 +445,49 @@ fn cases() -> Vec<Case> {
             toml,
             "invalid type: sequence, expected a string",
         ),
+        edited(
+            "the log on another host",
+            MANIFEST,
+            "log     = \"local-server\"",
+            "log     = \"dev-3\"",
+            |error| matches!(error, Error::LogMoved { .. }),
+            "expected [roles] log to name `local-server`, the log's host cluster.lock pins, found \
+             `dev-3`; moving the log to another host is not built",
+        ),
+        (
+            "a cluster.lock of another root",
+            Box::new(|dir| {
+                rewrite(dir, LOCKFILE, |text| {
+                    let start = text.find("id = \"").expect("the cluster's id") + 6;
+                    let other = "1".repeat(64);
+                    format!("{}{other}{}", &text[..start], &text[start + 64..])
+                });
+            }),
+            |error| matches!(error, Error::Root { .. }),
+            "expected the root that derives cluster id",
+        ),
     ]
 }
 
-// Each resolution the lock covers and each relation the declaration holds is refused by name
-// when it fails.
-#[test]
-fn declaration_refuses_each_uncovered_resolution_and_broken_relation() {
+// Each relation the declaration holds and each resolution cluster.lock pins is refused by name
+// when it fails, and the refusal leaves cluster.lock as it was.
+#[tokio::test]
+async fn declaration_refuses_each_broken_relation() {
     for (case, edit, refuses, named) in cases() {
-        let refusal = refused(case, edit);
+        let refusal = refused(case, edit).await;
         let said = chain(&refusal);
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 1", |dir| {
+    let refusal = refused("version 2", |dir| {
         rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 2", "version = 1")
+            text.replace("version = 3", "version = 2")
         });
-    });
+    })
+    .await;
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 2, found version 1; run `belmont lock`"
+        "expected cluster.lock of version 3, found version 2; remove it to resolve every pin again"
     );
 }
 
@@ -453,9 +514,9 @@ fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy, Vec<u8>)> {
 
 // A sealed copy opens for its own host, with its own associated data, to its own plaintext, and
 // for no other host.
-#[test]
-fn copy_opens_at_its_host_and_associated_data_alone() {
-    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+#[tokio::test]
+async fn copy_opens_at_its_host_and_associated_data_alone() {
+    let declaration = open(&fixture()).await.expect("the fixture");
     let cluster = known_root().child(&name("dev"));
     let copies = copies(&declaration);
     assert_eq!(copies.len(), 4, "{copies:?}");
@@ -482,9 +543,9 @@ fn copy_opens_at_its_host_and_associated_data_alone() {
 
 // Each host holds its roles, its builder and its users; a plain file is its store copy, and a
 // sealed file is its host's copy.
-#[test]
-fn hosts_resolve_their_roles_users_and_files() {
-    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+#[tokio::test]
+async fn hosts_resolve_their_roles_users_and_files() {
+    let declaration = open(&fixture()).await.expect("the fixture");
     let server = declaration.host(&name("local-server")).expect("the host");
     let dev = declaration.host(&name("dev-3")).expect("the host");
     let roles = |host: &lock::Host| {
@@ -591,9 +652,9 @@ fn directory_is_the_tree_less_what_ignore_files_exclude() {
 
 // The fixture's topology is its committed rendering, which reads back as itself, and names each
 // role's hosts. `BLESS=1` rewrites it.
-#[test]
-fn topology_is_the_known_answer() {
-    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+#[tokio::test]
+async fn topology_is_the_known_answer() {
+    let declaration = open(&fixture()).await.expect("the fixture");
     let topology = declaration.topology();
     let path = tests().join("topology.toml");
     let rendered = toml::to_string(topology).expect("the rendering");
@@ -645,19 +706,14 @@ async fn ignored_intake_is_never_sealed() {
             "{}",
             host.name()
         );
-        let copy = dir.path().join(format!(
-            "clusters/dev/secrets/{}/users/dyl/home/.config/git/credentials.secret",
-            host.name()
-        ));
-        assert!(!copy.exists(), "{}", copy.display());
     }
 }
 
 // A host's credential carries its cluster's id and the log's host's, and only the root the lock
 // was authored under mints one.
-#[test]
-fn credential_is_minted_under_the_lock_root() {
-    let declaration = Declaration::open(fixture().join("clusters/dev")).expect("the fixture");
+#[tokio::test]
+async fn credential_is_minted_under_the_lock_root() {
+    let declaration = open(&fixture()).await.expect("the fixture");
     let root = known_root();
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration.credential(&root, host).expect("a credential");

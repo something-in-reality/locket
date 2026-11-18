@@ -2,9 +2,8 @@
 # fragment, an empty fragment naming a package and a leaf subtree with a home placement; a
 # settings selection carrying a root-owned sealed file; a user with a home tree and a sealed file
 # of their own, on both hosts; both list roles, with two builders of different platforms; a third
-# host holding no role and built by another; and both locations. tests/lock.rs holds cluster.lock
-# and secrets/ to be what authoring writes from this tree under the known-answer root
-# (BLESS=1 re-authors them).
+# host holding no role and built by another. tests/lock.rs holds cluster.lock and the intakes to be
+# what authoring writes from this tree under the known-answer root (BLESS=1 re-authors them).
 
 [cluster]
 nixpkgs       = "nixos-unstable"
@@ -18,19 +17,16 @@ builder = ["local-server", "dev-3"]
 
 [nixos.hosts]
 dev-3 = {
-  location     = "metal",
   architecture = "aarch64",
   features     = ["base", "shell"],
   settings     = ["tuning"],
   users        = ["dyl"],
 }
 dev-5 = {
-  location     = "metal",
   architecture = "aarch64",
   features     = ["base"],
 }
 local-server = {
-  location     = { cloud = "gcp", machine-type = "e2-small", zone = "us-central1-a", disk-gb = 40 },
   architecture = "x86_64",
   features     = ["base"],
   settings     = ["tuning"],
