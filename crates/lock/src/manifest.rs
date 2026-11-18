@@ -175,7 +175,10 @@ impl Document {
             )));
         }
         for (host, declared) in &self.nixos.hosts {
-            let held = self.roles.held(host).find(|role| matches!(role, Role::Log | Role::Object));
+            let held = self
+                .roles
+                .held(host)
+                .find(|role| matches!(role, Role::Log | Role::Object));
             if let (Some(role), Some(_)) = (held, &declared.instance) {
                 return Err(Error::declared(format!(
                     "host `{host}`: expected no instance on a host holding role `{role}`, found \
@@ -394,8 +397,9 @@ mod tests {
             let text = format!("{}{instance}", with(roles));
             let refusal = chain(&parse(&text).expect_err(roles));
             assert!(
-                refusal.contains(&format!("expected no instance on a host holding role `{role}`"))
-                    && refusal.contains("ownership"),
+                refusal.contains(&format!(
+                    "expected no instance on a host holding role `{role}`"
+                )) && refusal.contains("ownership"),
                 "{roles}: {refusal}"
             );
         }

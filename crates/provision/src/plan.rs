@@ -341,8 +341,10 @@ pub fn plan(
         .collect();
     if !unreachable.is_empty() {
         for entry in &mut entries {
-            if matches!(entry.resource.kind, Kind::Google(google::Kind::Address { .. }))
-                && matches!(entry.change, Change::Remove { id: Some(_), .. })
+            if matches!(
+                entry.resource.kind,
+                Kind::Google(google::Kind::Address { .. })
+            ) && matches!(entry.change, Change::Remove { id: Some(_), .. })
             {
                 entry.change = Change::Failed(format!(
                     "kept: {} may point at it, and its account is no longer declared to delete it",

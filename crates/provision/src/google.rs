@@ -786,8 +786,13 @@ impl Client {
                 failure.message()
             ))
         };
-        self.operate(Method::POST, &format!("{url}/stop"), Some(&derived("stop")), None)
-            .await?;
+        self.operate(
+            Method::POST,
+            &format!("{url}/stop"),
+            Some(&derived("stop")),
+            None,
+        )
+        .await?;
         let body = json!({ "machineType": format!("zones/{zone}/machineTypes/{machine_type}") });
         self.operate(
             Method::POST,
@@ -797,9 +802,14 @@ impl Client {
         )
         .await
         .map_err(|failure| stopped(failure, "setting the machine type"))?;
-        self.operate(Method::POST, &format!("{url}/start"), Some(&derived("start")), None)
-            .await
-            .map_err(|failure| stopped(failure, "starting it"))
+        self.operate(
+            Method::POST,
+            &format!("{url}/start"),
+            Some(&derived("start")),
+            None,
+        )
+        .await
+        .map_err(|failure| stopped(failure, "starting it"))
     }
 
     /// Deletes the instance `name` in `zone`, and its disk.

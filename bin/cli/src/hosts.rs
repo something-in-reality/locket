@@ -9,7 +9,7 @@ use log::{Offset, Record};
 use nix::System;
 use protocol::{Declaration, Deploy, Deploys, Progress, Statuses};
 
-use crate::cluster::{Cluster, answer};
+use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -28,6 +28,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
             let declarations = answer(&host, declarations).await??;
             let deploys = answer(&host, log.fold(Deploys::insert)).await??;
             let statuses = answer(&host, log.fold(Statuses::insert)).await??;
+            warn_skipped(&log, &host).await?;
             let declaration = declarations.borrow();
             let (deploys, statuses) = (deploys.borrow(), statuses.borrow());
             let rows = declaration.iter().flat_map(|newest| {

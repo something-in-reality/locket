@@ -46,7 +46,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::build::secrets_left_out;
-use crate::cluster::{ANSWER, Cluster, answer};
+use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -150,6 +150,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         Ok((declarations, ..)) => declarations.borrow().clone(),
         Err(_) => None,
     };
+    if declarations.is_ok() {
+        warn_skipped(&log, &log_host).await?;
+    }
     let providers = declaration.providers();
     #[expect(clippy::disallowed_methods, reason = "apply reads the accounts")]
     let accounts = providers.open(&root);
@@ -188,7 +191,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
-            ANSWER.as_secs()
+            log::ANSWER.as_secs()
         ),
         (Ok(_), None) => String::from("against no declaration: the log holds none"),
         (Ok(_), Some(newest)) => format!(
@@ -252,9 +255,6 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     let removal = removal(&resources, delete)?;
     let settle = settle(&resources)?;
-    for note in accounts.sweep().await {
-        eprintln!("{note}");
-    }
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
@@ -327,16 +327,19 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         closures.len()
     );
 
+    for note in accounts.sweep().await {
+        eprintln!("{note}");
+    }
     let mut writer = log
         .writer::<Provision>()
         .after(provisions.borrow().newest());
     let append = async |provision: &Provision| {
-        tokio::time::timeout(ANSWER, writer.append(provision))
+        tokio::time::timeout(log::ANSWER, writer.append(provision))
             .await
             .map_err(|_| {
                 provision::Error::Append(format!(
                     "{log_host} did not answer within {} s",
-                    ANSWER.as_secs()
+                    log::ANSWER.as_secs()
                 ))
             })?
             .map_err(|error| provision::Error::Append(error.to_string()))
@@ -347,18 +350,38 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
         }
         Event::Note(note) => eprintln!("{note}"),
     };
-    let passed = accounts
-        .pass(
-            providers,
-            &resources,
-            Answers { removal, settle },
-            &images.1,
-            append,
-            report,
-        )
-        .await
-        .with_context(|| format!("declaration {appended} stands"))?;
-    drop(images);
+    let pass = accounts.pass(
+        providers,
+        &resources,
+        Answers { removal, settle },
+        &images.1,
+        append,
+        report,
+    );
+    let passed = tokio::select! {
+        passed = pass => passed.with_context(|| format!("declaration {appended} stands"))?,
+        interrupted = tokio::signal::ctrl_c() => {
+            interrupted.context("listening for an interrupt")?;
+            for note in accounts.sweep().await {
+                eprintln!("{note}");
+            }
+            let (staging, _) = images;
+            if let Err(error) = staging.close() {
+                eprintln!("left: the stamped images' directory: {error}; delete it by hand");
+            }
+            eprintln!(
+                "interrupted during the provider changes; declaration {appended} stands, the \
+                 staging this run made is deleted, and the next `belmont apply` plans what is \
+                 left"
+            );
+            return Ok(ExitCode::from(INTERRUPTED));
+        }
+    };
+    let (staging, _) = images;
+    let mut left = passed.left.clone();
+    if let Err(error) = staging.close() {
+        left.push(format!("the stamped images' directory: {error}"));
+    }
     if let Some(stopped) = &passed.stopped {
         eprintln!("{stopped}");
     }
@@ -389,9 +412,12 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     let outcome = follow(&mut report, &columns, folds).await?;
     drop(held);
     router.shutdown().await.ok();
-    let mut failed = outcome == Outcome::Failed || passed.stopped.is_some();
-    for host in &passed.created {
-        if statuses.borrow().get(hosts[host]).is_none() {
+    let mut failed = outcome == Outcome::Failed || passed.stopped.is_some() || !left.is_empty();
+    for host in passed.created.iter().chain(&passed.restarted) {
+        if answers(&cluster, hosts[host]).await {
+            let detail = String::from("its new machine answers");
+            println!("{}", line(&columns, host, Progress::Running, detail));
+        } else {
             failed = true;
             let output = accounts
                 .serial_output(providers, host, SERIAL_LINES)
@@ -402,13 +428,17 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
                 line(
                     &columns,
                     host,
-                    Progress::Failed(Failure::Switch(String::from(
-                        "its instance appended no status"
+                    Progress::Failed(Failure::Switch(format!(
+                        "its new machine did not answer within {} s",
+                        QUIET.as_secs()
                     ))),
                     output
                 )
             );
         }
+    }
+    for left in &left {
+        eprintln!("left: {left}; delete it by hand");
     }
     Ok(match outcome {
         Outcome::Interrupted => outcome.into(),
@@ -417,6 +447,21 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     })
         })
         .await
+}
+
+/// Returns whether the host `id` answers on exec's protocol within [`QUIET`], tried every
+/// [`log::ANSWER`]: after its instance was created, replaced or restarted, only its new machine can.
+async fn answers(cluster: &Cluster, id: Id<Host>) -> bool {
+    let tries = async {
+        loop {
+            let connecting = cluster.endpoint().connect(EndpointId::from(id), exec::ALPN);
+            if let Ok(Ok(_)) = tokio::time::timeout(log::ANSWER, connecting).await {
+                return;
+            }
+            tokio::time::sleep(log::ANSWER).await;
+        }
+    };
+    tokio::time::timeout(QUIET, tries).await.is_ok()
 }
 
 /// How many of an instance's last serial lines `apply` prints when its host never appeared.

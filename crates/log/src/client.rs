@@ -4,8 +4,12 @@
 //!
 //! The client reconnects on its own: a writer reopens its stream and sends its payloads again, a
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
-//! an exponential backoff. A fold reads a record whose payload is its format's version or the one
-//! before, and skips a record of any other version, logging it at `warn`.
+//! an exponential backoff. Every wait for the log has one bound, [`ANSWER`]: an append and a
+//! fold's history end with [`Error::TimedOut`] once the log has gone that long without answering,
+//! and a live fold, which holds what it read and subscribes again without end, logs at `warn`
+//! that the log is away, once, and at `info` that it answers again. A fold reads a record whose
+//! payload is its format's version or the one before, and skips every other record: one of
+//! another version, logged at `warn`, and one that fails to decode, logged at `error`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -16,7 +20,8 @@ use identity::EndpointId;
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
-use tracing::{debug, warn};
+use tokio::time::Instant;
+use tracing::{debug, error, info, warn};
 
 use crate::ALPN;
 use crate::error::{Error, Result};
@@ -26,6 +31,13 @@ use crate::record::{Payload, Record};
 
 /// How many items a stream buffers between the log and its reader.
 const BUFFER: usize = 64;
+
+/// The longest any wait for the log's answer lasts: an append and a fold's history end with
+/// [`Error::TimedOut`] once the log has answered nothing for it, a live fold whose subscription
+/// stays lost for it logs that, and `belmont` and a host's tasks bound their own waits on the log
+/// by it. It is the 30 s after which iroh gives up a path through a relay that carries no
+/// traffic: past it the transport itself counts the log's host lost.
+pub const ANSWER: Duration = Duration::from_secs(30);
 
 /// The waits before each reconnect: from 100 ms, doubling up to 30 s, without end.
 const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
@@ -111,12 +123,14 @@ impl Log {
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
     /// the log is found empty again, the topic is folded again from `S::default()` and replaces
     /// the value once complete. A task extends the value until every receiver is dropped. A
-    /// record of a version other than those `T` reads is skipped.
+    /// record that fails to read as `T`, of another version than those `T` reads or failing to
+    /// decode, is skipped and logged, so one record ends no fold.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// stored record fails to decode as `T` for a reason other than its version.
+    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when the
+    /// log sends none of the topic's history for [`ANSWER`]. The live fold subscribes again for
+    /// as long as a receiver is held.
     pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Payload,
@@ -125,6 +139,7 @@ impl Log {
     {
         let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, self.from);
         let folded = subscription.history(&mut f).await?;
+        subscription.live = true;
         let (sender, receiver) = watch::channel(folded);
         tokio::spawn(async move {
             tokio::select! {
@@ -187,7 +202,9 @@ impl<T: Payload> Writer<T> {
     ///
     /// [`Error::Refused`] when the log refuses the append: this endpoint is outside the topic's
     /// writers, or the topic's name is outside the log's bounds. [`Error::Conflict`] when the
-    /// writer is conditional and the topic's newest record is another. The writer stays usable.
+    /// writer is conditional and the topic's newest record is another. [`Error::TimedOut`] when
+    /// the log answers nothing for 30 s; the log may hold the payload all the same. The writer
+    /// stays usable.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
         let mut appended = self.append_all([payload]).await;
         appended.pop().expect("one result for each payload")
@@ -203,7 +220,8 @@ impl<T: Payload> Writer<T> {
     ///
     /// The log authorizes each append as it arrives. Appends whose answers are lost are sent
     /// again on a new stream, so a payload is stored at least once; a conditional append
-    /// delivered again is answered with the offset it was stored at. The open stream leaves the
+    /// delivered again is answered with its offset. Once the log has answered none of them for
+    /// 30 s, each payload still unanswered ends as [`Error::TimedOut`]. The open stream leaves the
     /// writer while appends await their answers, so a dropped call leaves the next to open
     /// another.
     pub async fn append_all<'a>(
@@ -221,38 +239,20 @@ impl<T: Payload> Writer<T> {
         let encoded: Vec<Vec<u8>> = payloads.into_iter().map(encode).collect();
         let mut appended = Vec::with_capacity(encoded.len());
         let mut backoff = BACKOFF.build();
+        let mut deadline = Instant::now() + ANSWER;
         while appended.len() < encoded.len() {
             let rest = &encoded[appended.len()..];
             let window = if self.end.is_some() { 1 } else { BUFFER };
             let burst = &rest[..rest.len().min(window)];
-            let Some(Opened {
-                payloads,
-                mut answers,
-            }) = self.open().await
-            else {
-                wait(&mut backoff).await;
-                continue;
+            let sent = self.send(burst, &mut backoff);
+            let Ok(answers) = tokio::time::timeout_at(deadline, sent).await else {
+                appended.extend(rest.iter().map(|_| Err(timed_out(T::TOPIC))));
+                break;
             };
-            let end = self.end;
-            let send = async {
-                for bytes in burst {
-                    let bytes = bytes.clone();
-                    payloads.send(Appended { bytes, end }).await.ok()?;
-                }
-                Some(())
-            };
-            let receive = async {
-                let mut received = Vec::with_capacity(burst.len());
-                while received.len() < burst.len()
-                    && let Ok(Some(answer)) = answers.recv().await
-                {
-                    received.push(answer);
-                }
-                received
-            };
-            let (sent, received) = tokio::join!(send, receive);
-            let answered = sent.is_some() && received.len() == burst.len();
-            for answer in received {
+            if !answers.is_empty() {
+                deadline = Instant::now() + ANSWER;
+            }
+            for answer in answers {
                 appended.push(match answer {
                     Answer::Appended(offset) => {
                         self.end = self.end.map(|_| offset.next());
@@ -265,14 +265,47 @@ impl<T: Payload> Writer<T> {
                     Answer::Refused(reason) => Err(Error::Refused { reason }),
                 });
             }
-            if answered {
-                self.opened = Some(Opened { payloads, answers });
-            } else {
-                debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
-                wait(&mut backoff).await;
-            }
         }
         appended
+    }
+
+    /// Sends `burst` on the writer's stream and returns the log's answers, in order: one for each
+    /// payload, or fewer when the stream fails to open or ends first, after `backoff`'s next
+    /// wait. A stream that answered every payload stays the writer's.
+    async fn send(&mut self, burst: &[Vec<u8>], backoff: &mut ExponentialBackoff) -> Vec<Answer> {
+        let Some(Opened {
+            payloads,
+            mut answers,
+        }) = self.open().await
+        else {
+            wait(backoff).await;
+            return Vec::new();
+        };
+        let end = self.end;
+        let send = async {
+            for bytes in burst {
+                let bytes = bytes.clone();
+                payloads.send(Appended { bytes, end }).await.ok()?;
+            }
+            Some(())
+        };
+        let receive = async {
+            let mut received = Vec::with_capacity(burst.len());
+            while received.len() < burst.len()
+                && let Ok(Some(answer)) = answers.recv().await
+            {
+                received.push(answer);
+            }
+            received
+        };
+        let (sent, received) = tokio::join!(send, receive);
+        if sent.is_some() && received.len() == burst.len() {
+            self.opened = Some(Opened { payloads, answers });
+        } else {
+            debug!(topic = T::TOPIC, "the stream of appends ended unanswered");
+            wait(backoff).await;
+        }
+        received
     }
 
     /// Returns the writer's open stream, which leaves the writer, or opens one.
@@ -306,7 +339,8 @@ enum Event {
 }
 
 /// A subscription to one topic across reconnects: the log it follows, the offset it resumes
-/// from, the stream of the log's items while one is open, and the waits before resubscribing.
+/// from, the stream of the log's items while one is open, the waits before resubscribing,
+/// whether its fold is live, and while the log is away, since when and whether that is logged.
 #[derive(Debug)]
 struct Subscription {
     client: irpc::Client<Protocol>,
@@ -315,6 +349,8 @@ struct Subscription {
     log: Option<u128>,
     items: Option<mpsc::Receiver<Item>>,
     backoff: ExponentialBackoff,
+    live: bool,
+    away: Option<(Instant, bool)>,
 }
 
 impl Subscription {
@@ -328,15 +364,54 @@ impl Subscription {
             log: None,
             items: None,
             backoff: BACKOFF.build(),
+            live: false,
+            away: None,
         }
     }
 
     /// Receives the next event, subscribing again after the last record when the stream ends.
+    /// Until the fold is live, the event arrives within [`ANSWER`].
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription.
+    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when a
+    /// fold's history waits [`ANSWER`] for its next event.
     async fn recv(&mut self) -> Result<Event> {
+        if self.live {
+            return self.next().await;
+        }
+        let topic = self.topic;
+        tokio::time::timeout(ANSWER, self.next())
+            .await
+            .map_err(|_| timed_out(topic))?
+    }
+
+    /// Notes that the log is away, and logs it once a live fold's log has been away [`ANSWER`];
+    /// then waits the backoff's next delay.
+    async fn lost(&mut self) {
+        let (since, logged) = self.away.get_or_insert((Instant::now(), false));
+        if self.live && !*logged && since.elapsed() >= ANSWER {
+            warn!(
+                topic = self.topic,
+                "the log has not answered for {ANSWER:?}; the fold holds what it read"
+            );
+            *logged = true;
+        }
+        wait(&mut self.backoff).await;
+    }
+
+    /// Notes that the log answered with a record or with the end of the topic's history, and
+    /// logs it when its absence was logged. A subscription the log opens and then ends, as one
+    /// whose store fails to read, is no answer: its waits keep doubling.
+    fn answered(&mut self) {
+        if let Some((_, true)) = self.away.take() {
+            info!(topic = self.topic, "the log answers again");
+        }
+        self.backoff = BACKOFF.build();
+    }
+
+    /// Receives the next event, subscribing again after the last record when the stream ends.
+    async fn next(&mut self) -> Result<Event> {
         loop {
             let items = if let Some(items) = &mut self.items {
                 items
@@ -350,32 +425,32 @@ impl Subscription {
                     Ok(items) => self.items.insert(items),
                     Err(error) => {
                         debug!(topic = self.topic, %error, "subscribing");
-                        wait(&mut self.backoff).await;
+                        self.lost().await;
                         continue;
                     }
                 }
             };
             match items.recv().await {
-                Ok(Some(Item::Opened(id))) => {
-                    self.log = Some(id);
-                    self.backoff = BACKOFF.build();
-                }
+                Ok(Some(Item::Opened(id))) => self.log = Some(id),
                 Ok(Some(Item::Reset(id))) => {
                     self.log = Some(id);
                     self.from = Offset::default();
-                    self.backoff = BACKOFF.build();
                     return Ok(Event::Reset);
                 }
                 Ok(Some(Item::Record(record))) => {
                     self.from = record.offset.next();
+                    self.answered();
                     return Ok(Event::Record(record));
                 }
-                Ok(Some(Item::Live)) => return Ok(Event::Live),
+                Ok(Some(Item::Live)) => {
+                    self.answered();
+                    return Ok(Event::Live);
+                }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
                     debug!(topic = self.topic, "the subscription's stream ended");
                     self.items = None;
-                    wait(&mut self.backoff).await;
+                    self.lost().await;
                 }
             }
         }
@@ -386,8 +461,8 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// record fails to decode for a reason other than its version.
+    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::TimedOut`] when the
+    /// fold's history waits [`ANSWER`] for its next event.
     async fn history<T, S>(&mut self, f: &mut impl FnMut(&mut S, Record<T>)) -> Result<S>
     where
         T: Payload,
@@ -397,7 +472,7 @@ impl Subscription {
         loop {
             match self.recv().await? {
                 Event::Record(record) => {
-                    if let Some(record) = decode::<T>(record)? {
+                    if let Some(record) = decode::<T>(record) {
                         f(&mut folded, record);
                     }
                 }
@@ -422,7 +497,7 @@ where
     loop {
         match subscription.recv().await? {
             Event::Record(record) => {
-                if let Some(record) = decode::<T>(record)? {
+                if let Some(record) = decode::<T>(record) {
                     sender.send_modify(|folded| f(folded, record));
                 }
             }
@@ -434,23 +509,29 @@ where
     }
 }
 
-/// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
-/// a version of `T`'s format other than those this build reads.
-///
-/// # Errors
-///
-/// [`Error::Payload`] when the payload fails to decode for another reason.
-fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
+/// Decodes `record`'s payload as `T`, or logs the record and returns `None`: at `warn` when it is
+/// a version of `T`'s format other than those this build reads, and at `error` when it fails to
+/// decode, as a record appended by a faulty writer does.
+fn decode<T: Payload>(record: Record<Vec<u8>>) -> Option<Record<T>> {
+    let offset = record.offset;
     match record.decode::<T>() {
-        Ok(record) => Ok(Some(record)),
-        Err(Error::Payload {
-            offset,
-            source: source @ identity::Error::Version { .. },
-        }) => {
-            warn!(topic = T::TOPIC, %offset, error = %source, "skipping a record of another version");
-            Ok(None)
+        Ok(record) => Some(record),
+        Err(error @ identity::Error::Version { .. }) => {
+            warn!(topic = T::TOPIC, %offset, %error, "skipping a record of another version");
+            None
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            error!(topic = T::TOPIC, %offset, %error, "skipping a record that fails to decode");
+            None
+        }
+    }
+}
+
+/// Returns the error of a wait for the log on `topic` that outlasted [`ANSWER`].
+fn timed_out(topic: &'static str) -> Error {
+    Error::TimedOut {
+        topic,
+        bound: ANSWER,
     }
 }
 
@@ -458,4 +539,169 @@ fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
 async fn wait(backoff: &mut ExponentialBackoff) {
     let delay = backoff.next().expect("the backoff has no limit");
     tokio::time::sleep(delay).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use irpc::WithChannels;
+    use tokio::sync::mpsc::{Receiver, channel};
+
+    use super::*;
+    use crate::protocol::Message;
+
+    /// A payload of the tests' topic.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct Note(u32);
+
+    impl identity::Format for Note {
+        const NAME: &'static str = "a note";
+    }
+
+    impl Payload for Note {
+        const TOPIC: &'static str = "note";
+    }
+
+    /// Returns a log's client and the queue of its requests, which the test answers or leaves.
+    fn log() -> (Log, Receiver<Message>) {
+        let (requests, queued) = channel(64);
+        let log = Log {
+            client: irpc::Client::local(requests),
+            from: Offset::default(),
+        };
+        (log, queued)
+    }
+
+    /// Counts the events at `warn`.
+    struct Warnings(Arc<AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    // An append to a log that takes the request and answers nothing, as one whose store has
+    // stopped writing, and to a log that is unreachable, ends at the bound with `TimedOut` for
+    // each payload, and the writer appends again afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn append_to_a_log_that_does_not_answer_times_out() {
+        for reachable in [true, false] {
+            let (log, queued) = log();
+            let _held = reachable.then_some(queued);
+            let mut writer = log.writer::<Note>();
+            let started = Instant::now();
+            let appended = writer.append_all(&[Note(1), Note(2)]).await;
+            assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
+            assert_eq!(appended.len(), 2);
+            for appended in appended {
+                assert!(
+                    matches!(appended, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
+                    "{appended:?}"
+                );
+            }
+            let again = writer.append(&Note(3)).await;
+            assert!(matches!(again, Err(Error::TimedOut { .. })), "{again:?}");
+        }
+    }
+
+    // A fold of a log that takes the subscription and sends nothing, and of a log that is
+    // unreachable, ends at the bound with `TimedOut` and returns no receiver.
+    #[tokio::test(start_paused = true)]
+    async fn fold_of_a_log_that_does_not_answer_times_out() {
+        for reachable in [true, false] {
+            let (log, queued) = log();
+            let _held = reachable.then_some(queued);
+            let started = Instant::now();
+            let folded = log.fold(Vec::<Record<Note>>::push).await;
+            assert_eq!(started.elapsed(), ANSWER, "reachable: {reachable}");
+            assert!(
+                matches!(folded, Err(Error::TimedOut { topic: "note", bound }) if bound == ANSWER),
+                "{folded:?}"
+            );
+        }
+    }
+
+    // A log that opens each subscription and ends it with no record, as one whose store fails
+    // to read the topic, is subscribed to on the doubling backoff, and a live fold logs once
+    // that it has not answered.
+    #[tokio::test(start_paused = true)]
+    async fn subscription_the_log_opens_and_ends_backs_off() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let layer = Warnings(Arc::clone(&warnings));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        let (log, mut queued) = log();
+        let subscriptions = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&subscriptions);
+        tokio::spawn(async move {
+            while let Some(Message::Subscribe(subscribe)) = queued.recv().await {
+                let WithChannels { tx, .. } = subscribe;
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                tx.send(Item::Opened(1)).await.ok();
+                if first {
+                    tx.send(Item::Live).await.ok();
+                }
+            }
+        });
+        let folded = log.fold(Vec::<Record<Note>>::push).await.expect("a fold");
+        tokio::time::sleep(Duration::from_mins(10)).await;
+        let subscriptions = subscriptions.load(Ordering::SeqCst);
+        assert!(
+            subscriptions < 40,
+            "{subscriptions} subscriptions in 10 min"
+        );
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+        assert!(folded.borrow().is_empty());
+    }
+
+    // A live fold whose log goes away keeps its value and its task, subscribes again without
+    // end, and logs once that the log has not answered.
+    #[tokio::test(start_paused = true)]
+    async fn live_fold_outlasts_its_log_and_says_so_once() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let layer = Warnings(Arc::clone(&warnings));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        let (log, mut queued) = log();
+        let served = tokio::spawn(async move {
+            let Some(Message::Subscribe(subscribe)) = queued.recv().await else {
+                panic!("expected a subscription");
+            };
+            let WithChannels { tx, .. } = subscribe;
+            let record = Record {
+                offset: Offset::default(),
+                time: jiff::Timestamp::UNIX_EPOCH,
+                author: identity::SecretKey::from_bytes(&[1; 32]).public(),
+                payload: identity::Format::encode(&Note(7)),
+            };
+            for item in [Item::Opened(1), Item::Record(record), Item::Live] {
+                tx.send(item).await.expect("the subscriber reads");
+            }
+        });
+        let mut folded = log.fold(Vec::<Record<Note>>::push).await.expect("a fold");
+        served
+            .await
+            .expect("the log served its history and went away");
+        assert_eq!(folded.borrow_and_update().len(), 1);
+
+        tokio::time::sleep(ANSWER * 20).await;
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+        assert!(!folded.has_changed().expect("the fold's task runs"));
+        assert_eq!(folded.borrow().len(), 1);
+    }
 }

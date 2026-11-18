@@ -329,6 +329,7 @@ fn owned() -> (Provisions, Held) {
                 ("machine-type", "e2-micro"),
                 ("zone", "us-west1-b"),
                 ("boot-disk-size", "30"),
+                ("status", "RUNNING"),
             ],
         ),
         listed(
@@ -751,7 +752,7 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
             "items": {
                 "zones/us-west1-a": { "warning": { "code": "NO_RESULTS_ON_PAGE" } },
                 "zones/us-west1-b": { "instances": [{
-                    "id": "12", "name": "belmont-012-cloud",
+                    "id": "12", "name": "belmont-012-cloud", "status": "RUNNING",
                     "zone": "https://compute.googleapis.com/compute/v1/projects/belmont-012/zones/us-west1-b",
                     "machineType": "https://compute.googleapis.com/compute/v1/projects/belmont-012/zones/us-west1-b/machineTypes/e2-micro",
                     "labels": { "belmont-cluster": mark },
@@ -940,4 +941,213 @@ async fn a_failed_wait_leaves_the_create_pending() {
         recorded.fold().get(&address),
         Some(State::Pending { .. })
     ));
+}
+
+/// Returns [`owned`] with the instance's held `field` set to `value`.
+fn owned_with(field: &'static str, value: &str) -> (Provisions, Held) {
+    let (provisions, mut held) = owned();
+    let google = held
+        .get_mut(&(Provider::Google, name("012")))
+        .expect("google")
+        .as_mut()
+        .expect("read");
+    google[1].fields.insert(field, value.to_owned());
+    (provisions, held)
+}
+
+/// Mounts the instance's stop, machine type and start, each answered by `answer`; stop and start
+/// carry no body and state its length, as Google requires.
+async fn restart(server: &MockServer, set: ResponseTemplate) {
+    let url = format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud");
+    for (step, response) in [
+        ("stop", done("12")),
+        ("setMachineType", set),
+        ("start", done("12")),
+    ] {
+        let mut mock = Mock::given(method("POST")).and(path(format!("{url}/{step}")));
+        if step != "setMachineType" {
+            mock = mock.and(header("content-length", "0"));
+        }
+        mock.respond_with(response).mount(server).await;
+    }
+}
+
+// A machine type is set by stopping the instance, setting it and starting it, each call stating
+// its length; the host is then one the pass restarted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_type_is_set_by_a_stop_and_a_start() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    restart(&server, done("12")).await;
+    let (provisions, held) = owned_with("machine-type", "e2-small");
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    assert_eq!(passed.restarted, BTreeSet::from([name("cloud")]));
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/instance/belmont-012-cloud update",
+            "google/012/instance/belmont-012-cloud update 12",
+        ]
+    );
+}
+
+// A machine type that fails to set leaves the instance stopped, and says so; the next plan
+// sees the stopped instance and starts it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_type_that_fails_partway_says_the_instance_is_stopped() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    restart(&server, ResponseTemplate::new(500)).await;
+    let (provisions, held) = owned_with("machine-type", "e2-small");
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert!(passed.stopped.is_some());
+    assert_eq!(
+        recorded.lines()[1],
+        "google/012/instance/belmont-012-cloud update unknown: the instance is stopped; setting \
+         the machine type failed: 500: no message"
+    );
+    let (provisions, held) = owned_with("status", "TERMINATED");
+    let declared = declaration
+        .declared(&provisions, &held, &BTreeSet::new())
+        .expect("declared");
+    let entries = plan(&declared, &provisions, &held);
+    let instance = entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry.resource.kind,
+                Kind::Google(google::Kind::Instance { .. })
+            )
+        })
+        .expect("the instance");
+    assert_eq!(
+        instance.detail(),
+        "status: TERMINATED -> RUNNING; stops the instance, sets its machine type, and starts it"
+    );
+}
+
+// A removed host's record that the listing does not hold is read by its id: standing, it is
+// deleted by a call before the address is released.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unlisted_record_is_read_and_deleted_before_its_address() {
+    let server = MockServer::start().await;
+    let declaration = declaration(None);
+    for url in [
+        format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"),
+        format!("{PROJECT}/global/firewalls/belmont-012-cloud"),
+        format!("{PROJECT}/regions/us-west1/addresses/belmont-012-cloud"),
+    ] {
+        Mock::given(method("DELETE"))
+            .and(path(url))
+            .respond_with(done("1"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    zone(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/14"))
+        .respond_with(answer(json!({ "id": "14" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/cloudflare/zones/zone-1/dns_records/14"))
+        .respond_with(answer(json!({ "id": "14" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (provisions, mut held) = owned();
+    held.insert((Provider::Cloudflare, name("012")), Ok(Vec::new()));
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(passed.stopped, None);
+    let lines = recorded.lines();
+    let record = lines
+        .iter()
+        .position(|line| line == "cloudflare/012/dns_record/012.dev/A/cloud.012.dev delete 14")
+        .expect("the record's deletion");
+    let address = lines
+        .iter()
+        .position(|line| line.starts_with("google/012/address/us-west1/belmont-012-cloud delete"))
+        .expect("the address's deletion");
+    assert!(record < address, "{lines:?}");
+}
+
+// A removed host's record whose account is no longer declared can only be orphaned, so its
+// address is kept: the plan says why, and the pass stops before releasing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_is_kept_while_an_undeletable_record_may_point_at_it() {
+    let server = MockServer::start().await;
+    let id = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb"
+        .parse()
+        .expect("an id");
+    let google_only = [Source {
+        provider: "google",
+        account: "012",
+        text: "project = \"belmont-012\"",
+        token: None,
+    }];
+    let declaration =
+        Declaration::new(&name("012"), id, google_only, BTreeMap::new()).expect("declared");
+    for url in [
+        format!("{PROJECT}/zones/us-west1-b/instances/belmont-012-cloud"),
+        format!("{PROJECT}/global/firewalls/belmont-012-cloud"),
+    ] {
+        Mock::given(method("DELETE"))
+            .and(path(url))
+            .respond_with(done("1"))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "{PROJECT}/regions/us-west1/addresses/belmont-012-cloud"
+        )))
+        .respond_with(done("11"))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let (provisions, mut held) = owned();
+    held.remove(&(Provider::Cloudflare, name("012")));
+    let declared = declaration
+        .declared(&provisions, &held, &BTreeSet::new())
+        .expect("declared");
+    let entries = plan(&declared, &provisions, &held);
+    let address = entries
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry.resource.kind,
+                Kind::Google(google::Kind::Address { .. })
+            )
+        })
+        .expect("the address");
+    assert_eq!(address.word(), "failed");
+    assert!(
+        address
+            .detail()
+            .starts_with("kept: cloudflare/012/dns_record"),
+        "{}",
+        address.detail()
+    );
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) =
+        pass(&accounts, &declaration, &provisions, &held, Removal::Delete).await;
+    assert_eq!(
+        passed.stopped.as_deref(),
+        Some("stopped at google address deletion")
+    );
+    assert!(
+        recorded
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("dns_record/012.dev/A/cloud.012.dev orphan"))
+    );
 }

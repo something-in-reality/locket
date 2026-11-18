@@ -90,7 +90,7 @@ pub enum Event {
     Note(String),
 }
 
-/// What a pass did: the hosts whose instance it created, the step it stopped at with the
+/// What a pass did: the hosts whose instance it created or restarted, the step it stopped at with the
 /// steps that did not run, and the staging it left.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Passed {
@@ -98,6 +98,8 @@ pub struct Passed {
     pub created: BTreeSet<Name>,
     /// Where the pass stopped, and the steps that did not run.
     pub stopped: Option<String>,
+    /// The hosts whose instance the pass restarted to set its machine type.
+    pub restarted: BTreeSet<Name>,
     /// Each staging resource or file the pass failed to delete, with why.
     pub left: Vec<String>,
 }
@@ -523,6 +525,12 @@ impl Pass<'_> {
                     }
                     _ => Err(String::from("its kind holds no field to update")),
                 };
+                if updated.is_ok()
+                    && let (Kind::Google(google::Kind::Instance { .. }), Some(declared)) =
+                        (&resource.kind, &entry.declared)
+                {
+                    self.passed.restarted.insert(declared.host.clone());
+                }
                 Ok(updated.map(|_| {
                     let detail = differences
                         .iter()
@@ -532,10 +540,7 @@ impl Pass<'_> {
                     report(Event::Line(resource.clone(), "updated", detail));
                 }))
             }
-            (
-                Change::Forget { id },
-                Client::Cloudflare(client),
-            ) => {
+            (Change::Forget { id }, Client::Cloudflare(client)) => {
                 let Kind::Cloudflare(cloudflare::Kind::DnsRecord { zone, .. }) = &resource.kind
                 else {
                     return Ok(Err(String::from("its kind is not its account's")));
@@ -548,7 +553,11 @@ impl Pass<'_> {
                             outcome: Some(Outcome::Done(id.clone())),
                         };
                         append(&provision).await?;
-                        report(Event::Line(resource.clone(), "deleted", String::from("already gone")));
+                        report(Event::Line(
+                            resource.clone(),
+                            "deleted",
+                            String::from("already gone"),
+                        ));
                         Ok(Ok(()))
                     }
                     Ok(true) => {
@@ -556,7 +565,9 @@ impl Pass<'_> {
                             client.delete(zone, id).await
                         })
                         .await?;
-                        Ok(deleted.map(|_| report(Event::Line(resource.clone(), "deleted", String::new()))))
+                        Ok(deleted.map(|_| {
+                            report(Event::Line(resource.clone(), "deleted", String::new()))
+                        }))
                     }
                     Err(failure) => Ok(Err(format!(
                         "it is not listed, and reading it by its id failed: {}",

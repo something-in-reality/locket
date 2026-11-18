@@ -48,6 +48,19 @@ impl Payload for Newer {
     const TOPIC: &'static str = Note::TOPIC;
 }
 
+/// A payload on [`Note`]'s topic at [`Note`]'s version whose bytes fail to decode as a `Note`:
+/// what a writer whose format changed without its version appends.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Undecodable(u64);
+
+impl Format for Undecodable {
+    const NAME: &'static str = "an undecodable note";
+}
+
+impl Payload for Undecodable {
+    const TOPIC: &'static str = Note::TOPIC;
+}
+
 /// A payload of a topic nobody writes until the test authorizes it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Unwritten;
@@ -492,27 +505,71 @@ async fn host_on_the_version_before_follows_a_newer_writer_through_its_upgrade()
     router.shutdown().await.expect("the router stops");
 }
 
-/// Counts the events at `info` and above, the levels a host's journal receives.
-struct Count(Arc<AtomicUsize>);
+/// Counts the events at a level and above.
+struct Count(tracing::Level, Arc<AtomicUsize>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if *event.metadata().level() <= tracing::Level::INFO {
-            self.0.fetch_add(1, Ordering::SeqCst);
+        if *event.metadata().level() <= self.0 {
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
     }
 }
 
-// Appends log nothing a host's journal receives, from a remote writer and from the log's own host
-// in process, while a fold follows them: a host that forwards its journal to the log appends
-// nothing that its appends cause.
+// A record that fails to decode, at its topic's own version, is skipped and logged at `error`: a
+// live fold keeps the records around it, and a fold started after it folds the topic's history
+// without it. One such record therefore ends no fold and fails no host's start.
+#[tokio::test]
+async fn fold_skips_a_record_that_fails_to_decode() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let errors = Arc::new(AtomicUsize::new(0));
+    let count = Count(tracing::Level::ERROR, Arc::clone(&errors));
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(count));
+
+    let store = tempfile::tempdir().expect("a directory");
+    let server = Server::open(store.path(), |_, _| true).expect("the store");
+    let log = server.client(key(1).public());
+    let mut notes = log.writer::<Note>();
+    notes
+        .append(&Note("before".into()))
+        .await
+        .expect("an append");
+    let mut live = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    assert_eq!(texts(&live.borrow()), ["before"]);
+
+    log.writer::<Undecodable>()
+        .append(&Undecodable(u64::MAX))
+        .await
+        .expect("an append");
+    notes
+        .append(&Note("after".into()))
+        .await
+        .expect("an append");
+    let followed = live.wait_for(|notes| notes.len() == 2);
+    tokio::time::timeout(std::time::Duration::from_secs(10), followed)
+        .await
+        .expect("the live fold follows the record after within 10 s")
+        .expect("the live fold outlives the record");
+    assert_eq!(texts(&live.borrow()), ["before", "after"]);
+    assert_eq!(errors.load(Ordering::SeqCst), 1, "the live fold logs it");
+
+    let started = log.fold(Vec::<Record<Note>>::push).await;
+    let started = started.expect("a fold started after the record");
+    assert_eq!(texts(&started.borrow()), ["before", "after"]);
+    assert_eq!(errors.load(Ordering::SeqCst), 2, "and so does the new one");
+}
+
+// Appends log nothing at `info` and above, the levels a host's journal receives, from a remote
+// writer and from the log's own host in process, while a fold follows them: a host that forwards
+// its journal to the log appends nothing that its appends cause.
 #[tokio::test(flavor = "multi_thread")]
 async fn appends_emit_no_event_the_journal_receives() {
     use tracing_subscriber::layer::SubscriberExt as _;
 
     let events = Arc::new(AtomicUsize::new(0));
     tracing::subscriber::set_global_default(
-        tracing_subscriber::registry().with(Count(Arc::clone(&events))),
+        tracing_subscriber::registry().with(Count(tracing::Level::INFO, Arc::clone(&events))),
     )
     .expect("the test's subscriber");
     tracing::info!("counted");

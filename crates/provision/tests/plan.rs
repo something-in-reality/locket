@@ -125,6 +125,7 @@ fn held(zone: &str, machine_type: &str) -> Vec<(Resource, Listed)> {
                     ("machine-type", machine_type),
                     ("zone", zone),
                     ("boot-disk-size", "30"),
+                    ("status", "RUNNING"),
                 ],
             ),
         ),
@@ -233,7 +234,9 @@ fn a_new_host_plans_its_four_resources_in_order() {
             (
                 instance().to_string(),
                 "new",
-                String::from("boot-disk-size: 30, machine-type: e2-micro, zone: us-west1-b")
+                String::from(
+                    "boot-disk-size: 30, machine-type: e2-micro, status: RUNNING, zone: us-west1-b"
+                )
             ),
             (
                 firewall().to_string(),
@@ -267,7 +270,7 @@ fn owned_resources_compare_their_declared_fields() {
     assert!(planned.contains(&(
         instance().to_string(),
         "changes",
-        String::from("machine-type: e2-small -> e2-micro; stops and starts the instance")
+        String::from("machine-type: e2-small -> e2-micro; stops the instance, sets its machine type, and starts it")
     )));
 
     let planned = plan(&declaration("us-west1-c"), &owned(), &held, &[]);
