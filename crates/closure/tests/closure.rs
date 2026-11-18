@@ -105,7 +105,8 @@ async fn closure_installs_from_an_object_host() {
 
     let lookup = MemoryLookup::new();
     let (_builder_dir, builder_root) = directory();
-    let builder_store = Store::open(&builder_root).await.expect("a store");
+    let builder = endpoint(1, &lookup).await;
+    let builder_store = Store::open(&builder_root, &builder).await.expect("a store");
     let held = Closure::add(&builder_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
@@ -115,14 +116,13 @@ async fn closure_installs_from_an_object_host() {
         .await
         .expect("the closure tagged");
     drop(held);
-    let builder = endpoint(1, &lookup).await;
     let builder_router = Router::builder(builder.clone())
         .accept(object::ALPN, builder_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
-    let object_store = Store::open(&object_root).await.expect("a store");
     let object = endpoint(2, &lookup).await;
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();
@@ -131,7 +131,7 @@ async fn closure_installs_from_an_object_host() {
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [object.id(), builder.id()])
+        .fetch(closure, [object.id(), builder.id()])
         .await
         .expect("the closure fetched");
 
@@ -168,25 +168,25 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let store_path = path_info.store_path.clone();
 
     let lookup = MemoryLookup::new();
-    let builder_store = Store::memory();
+    let builder = endpoint(1, &lookup).await;
+    let builder_store = Store::memory(&builder);
     let held = Closure::add(&builder_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let builder = endpoint(1, &lookup).await;
     let builder_router = Router::builder(builder.clone())
         .accept(object::ALPN, builder_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
     let object = endpoint(2, &lookup).await;
-    let object_store = Store::open(&object_root).await.expect("a store");
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     object_store
         .tag(&TAG, [closure])
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [builder.id()])
+        .fetch(closure, [builder.id()])
         .await
         .expect("the closure fetched");
     iroh::protocol::ProtocolHandler::shutdown(&object_store).await;
@@ -209,7 +209,9 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     }
     assert_eq!(removed, 1, "the NAR's data file");
 
-    let object_store = Store::open(&object_root).await.expect("the store again");
+    let object_store = Store::open(&object_root, &object)
+        .await
+        .expect("the store again");
     let (_installed, installed) = directory();
     let mut object_daemon = daemon(&installed).await;
     let install = closure.install(
@@ -249,12 +251,12 @@ async fn closure_installs_from_the_next_provider_after_one_fails_part_way() {
         .expect("the closure");
 
     let lookup = MemoryLookup::new();
-    let whole_store = Store::memory();
+    let whole = endpoint(1, &lookup).await;
+    let whole_store = Store::memory(&whole);
     let held = Closure::add(&whole_store, &store_path, &mut builder_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let whole = endpoint(1, &lookup).await;
     let whole_router = Router::builder(whole.clone())
         .accept(object::ALPN, whole_store.clone())
         .spawn();
@@ -323,28 +325,27 @@ async fn closure_moves_by_pull_from_memory() {
     assert!(path_info.references.is_empty());
 
     let lookup = MemoryLookup::new();
-    let process_store = Store::memory();
+    let process = endpoint(1, &lookup).await;
+    let process_store = Store::memory(&process);
     let held = Closure::add(&process_store, &store_path, &mut process_daemon)
         .await
         .expect("the closure");
     let closure = Closure::from(held.hash());
-    let process = endpoint(1, &lookup).await;
     let process_router = Router::builder(process.clone())
         .accept(object::ALPN, process_store.clone())
         .spawn();
 
     let (_object_dir, object_root) = directory();
-    let object_store = Store::open(&object_root).await.expect("a store");
     let object = endpoint(2, &lookup).await;
+    let object_store = Store::open(&object_root, &object).await.expect("a store");
     let object_router = Router::builder(object.clone())
         .accept(object::ALPN, object_store.clone())
         .spawn();
 
     let observed = tokio::spawn({
         let process_store = process_store.clone();
-        let process = process.clone();
         let object = object.id();
-        async move { process_store.observe(closure, &process, object).await }
+        async move { process_store.await_completion(closure, object).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
@@ -356,7 +357,7 @@ async fn closure_moves_by_pull_from_memory() {
         .await
         .expect("the closure tagged");
     object_store
-        .fetch(closure, &object, [object.id(), process.id()])
+        .fetch(closure, [object.id(), process.id()])
         .await
         .expect("the closure fetched");
     tokio::time::timeout(Duration::from_secs(30), observed)
@@ -400,10 +401,7 @@ async fn closure_moves_by_pull_from_memory() {
         .install(None, &host, [host.id()], &mut host_daemon)
         .await;
     assert!(
-        matches!(
-            installed,
-            Err(Error::Object(object::Error::NoProvider { .. }))
-        ),
+        matches!(installed, Err(Error::NoProvider { .. })),
         "{installed:?}"
     );
 

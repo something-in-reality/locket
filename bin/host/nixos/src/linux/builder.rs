@@ -246,7 +246,8 @@ fn retries(error: &anyhow::Error) -> bool {
     !matches!(
         error.downcast_ref::<closure::Error>(),
         Some(
-            closure::Error::Object(object::Error::Fetch { .. } | object::Error::Store(_))
+            closure::Error::Object(object::Error::Store(_))
+                | closure::Error::Fetch { .. }
                 | closure::Error::Metadata { .. }
                 | closure::Error::Layout { .. }
                 | closure::Error::Nix(nix::Error::Refused { .. } | nix::Error::Source(_))
@@ -412,8 +413,9 @@ mod tests {
             Server::open(state.path().join("log"), |_: &EndpointId, _: &str| true).expect("a log");
         let log = server.client(builder.into());
         let lookup = MemoryLookup::new();
-        let store = Store::memory();
-        let installer = Installer::new(endpoint(1, &lookup).await, Some(store.clone()));
+        let builder_endpoint = endpoint(1, &lookup).await;
+        let store = Store::memory(&builder_endpoint);
+        let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let mut task =
             Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
@@ -475,7 +477,7 @@ mod tests {
 
         let lookup = MemoryLookup::new();
         let process_endpoint = endpoint(9, &lookup).await;
-        let served = Store::memory();
+        let served = Store::memory(&process_endpoint);
         let succeeds_tag = Closure::add(&served, succeeds.drv_path(), &mut process.daemon)
             .await
             .expect("the closure");
@@ -560,7 +562,7 @@ mod tests {
         let (_declared, declarations) = watch::channel(Some(declaration));
         let log = server.client(builder.into());
         let builder_endpoint = endpoint(1, &lookup).await;
-        let store = Store::memory();
+        let store = Store::memory(&builder_endpoint);
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
         let (_, forwarded) = watch::channel(Timestamp::MAX);
         let mut task =
@@ -615,7 +617,7 @@ mod tests {
             appended[&unserved]
                 .result
                 .as_ref()
-                .is_err_and(|error| error.contains("to serve ")),
+                .is_err_and(|error| error.contains("to serve closure")),
             "{:?}",
             appended[&unserved]
         );

@@ -67,8 +67,11 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     drop(bytes);
 
     let lookup = MemoryLookup::new();
+    let publisher = endpoint(1, &lookup).await;
     let (publisher_dir, publisher_root) = directory();
-    let publisher_store = Store::open(&publisher_root).await.expect("a store");
+    let publisher_store = Store::open(&publisher_root, &publisher)
+        .await
+        .expect("a store");
     let held = publisher_store
         .add_path(&published)
         .temp_tag()
@@ -76,20 +79,19 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
         .expect("the file added");
     let model = held.hash();
     assert_eq!(model.as_bytes(), expected.as_bytes());
-    let publisher = endpoint(1, &lookup).await;
     let publisher_router = Router::builder(publisher.clone())
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
     let (_keeper_dir, keeper_root) = directory();
-    let keeper_store = Store::open(&keeper_root).await.expect("a store");
     let keeper = endpoint(2, &lookup).await;
+    let keeper_store = Store::open(&keeper_root, &keeper).await.expect("a store");
     let keeper_router = Router::builder(keeper.clone())
         .accept(object::ALPN, keeper_store.clone())
         .spawn();
     let observed = tokio::spawn({
-        let (store, endpoint, keeper) = (publisher_store.clone(), publisher.clone(), keeper.id());
-        async move { store.observe(model, &endpoint, keeper).await }
+        let (store, keeper) = (publisher_store.clone(), keeper.id());
+        async move { store.await_completion(model, keeper).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!observed.is_finished(), "observed before the fetch");
@@ -98,7 +100,7 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
         .await
         .expect("the file tagged");
     keeper_store
-        .fetch(model, &keeper, [keeper.id(), publisher.id()])
+        .fetch(model, [keeper.id(), publisher.id()])
         .await
         .expect("the file fetched");
     tokio::time::timeout(Duration::from_secs(60), observed)
@@ -114,9 +116,11 @@ async fn file_moves_between_stores_and_outlives_its_publisher() {
     keeper_router.shutdown().await.expect("the router stops");
     drop(keeper_store);
 
-    let keeper_store = Store::open(&keeper_root).await.expect("the store again");
+    let keeper_store = Store::open(&keeper_root, &keeper)
+        .await
+        .expect("the store again");
     keeper_store
-        .fetch(model, &keeper, [])
+        .fetch(model, [])
         .await
         .expect("the store holds the file whole");
     let exported = files.join("exported.bin");
@@ -136,7 +140,7 @@ async fn fetch_without_another_provider_is_refused() {
     let lookup = MemoryLookup::new();
     let host = endpoint(1, &lookup).await;
     let content = HashAndFormat::hash_seq(Hash::new(b"lacking"));
-    let fetched = Store::memory().fetch(content, &host, [host.id()]).await;
+    let fetched = Store::memory(&host).fetch(content, [host.id()]).await;
     assert!(
         matches!(fetched, Err(Error::NoProvider { content: lacking }) if lacking == content),
         "{fetched:?}"
@@ -191,7 +195,8 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .expect("the test's subscriber");
 
     let lookup = MemoryLookup::new();
-    let publisher_store = Store::memory();
+    let publisher = endpoint(1, &lookup).await;
+    let publisher_store = Store::memory(&publisher);
     let mut held = Vec::new();
     for seed in [1, 2] {
         let blob = publisher_store.add_bytes(generate(seed, 64 << 10));
@@ -204,24 +209,23 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         .await
         .expect("a hash sequence");
     let content = HashAndFormat::hash_seq(root.hash());
-    let publisher = endpoint(1, &lookup).await;
     let publisher_router = Router::builder(publisher.clone())
         .accept(object::ALPN, publisher_store.clone())
         .spawn();
 
     let (_keeper_dir, keeper_root) = directory();
     let keeper = endpoint(2, &lookup).await;
-    let running = Store::open(keeper_root.join("running"))
+    let running = Store::open(keeper_root.join("running"), &keeper)
         .await
         .expect("a store");
     running.tag(&MODELS, [content]).await.expect("tagged");
     running
-        .fetch(content, &keeper, [publisher.id()])
+        .fetch(content, [publisher.id()])
         .await
         .expect("the sequence fetched");
     copy(&keeper_root.join("running"), &keeper_root.join("killed"));
 
-    let store = Store::open(keeper_root.join("killed"))
+    let store = Store::open(keeper_root.join("killed"), &keeper)
         .await
         .expect("the store again");
     let said = messages.0.lock().expect("the messages").clone();
@@ -231,7 +235,7 @@ async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
         "{said:?}"
     );
     store
-        .fetch(content, &keeper, [publisher.id()])
+        .fetch(content, [publisher.id()])
         .await
         .expect("the sequence fetched again");
     let keeper_router = Router::builder(keeper.clone())

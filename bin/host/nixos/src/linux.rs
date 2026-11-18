@@ -171,7 +171,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     );
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
-        let store = Store::open(state.join("blobs")).await?;
+        let store = Store::open(state.join("blobs"), &endpoint).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {
@@ -221,7 +221,6 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     if let Some(store) = &store {
         let tags = blobs::Tags {
             store: store.clone(),
-            endpoint: endpoint.clone(),
             host,
         };
         tasks.spawn(tags.run(declarations.clone(), deploys.clone()));

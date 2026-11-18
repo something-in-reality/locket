@@ -1,6 +1,6 @@
 //! [`Store`]: an iroh-blobs store, on disk or in memory, with what a host adds to one: a
-//! collector, a fetch from providers that the disk bounds, the tags of one consumer held exactly,
-//! and the wait for a peer to hold content. It is served on [`ALPN`](crate::ALPN).
+//! collector, a download from providers that the disk bounds, the tags of one consumer held
+//! exactly, and the wait for a peer to hold content. It is served on [`ALPN`](crate::ALPN).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -16,10 +16,11 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_blobs::api::Tag;
 use iroh_blobs::api::blobs::Bitfield;
+use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::api::remote::{LocalInfo, Remote};
-use iroh_blobs::get::request::{get_hash_seq_and_sizes, get_verified_size};
 use iroh_blobs::hashseq::HashSeq;
 use iroh_blobs::protocol::ObserveRequest;
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt as _, ChunkRangesSeq, GetRequest};
 use iroh_blobs::provider::events::{EventMask, EventSender, ObserveMode};
 use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::FsStore;
@@ -34,24 +35,22 @@ use crate::prefix::Prefix;
 const COLLECT: Duration = Duration::from_hours(1);
 
 /// The requests the store serves: iroh-blobs' defaults, which refuse a push, and observe requests,
-/// which [`Store::observe`] makes of a peer. Every mode sends no event.
+/// which [`Store::await_completion`] makes of a peer. Every mode sends no event.
 const EVENTS: EventMask = EventMask {
     observe: ObserveMode::None,
     ..EventMask::DEFAULT
 };
 
-/// The longest hash sequence the store reads the sizes of: 32 bytes for each of a million blobs.
-const SEQUENCE: u64 = 32 << 20;
-
-/// A blob store, and the iroh-blobs protocol that serves it.
+/// A blob store on a host's endpoint, and the iroh-blobs protocol that serves it there.
 ///
 /// [`Store::open`] opens one on disk and [`Store::memory`] makes one in memory. The store
 /// dereferences to [`iroh_blobs::api::Store`], as iroh-blobs' own stores do, so blobs are added,
 /// read, exported and tagged through iroh-blobs' API: `add_bytes`, `add_stream`, `add_path`,
-/// `reader`, `export`, `tags`. To that API the store adds [`Store::fetch`], which fetches content
-/// the store lacks from its providers, [`Store::tag`], which holds exactly the content it is given
-/// under one consumer's prefix, and [`Store::observe`], which returns once a peer holds content.
-/// An on-disk store collects every blob that no tag holds, hourly.
+/// `reader`, `export`, `tags`. To that API the store adds [`Store::fetch`], which downloads
+/// content the store lacks from its providers once the disk holds room for it, [`Store::tag`],
+/// which holds exactly the content it is given under one consumer's [`Prefix`], and
+/// [`Store::await_completion`], which returns once a peer holds content. An on-disk store
+/// collects every blob that no tag holds, hourly.
 ///
 /// Content is a blob or a hash sequence, named as iroh-blobs names it: a [`Hash`] is a blob, and a
 /// [`HashAndFormat`] of [`BlobFormat::HashSeq`] is the sequence and every blob it lists.
@@ -73,7 +72,7 @@ const SEQUENCE: u64 = 32 << 20;
 /// const MODELS: Prefix = Prefix::from_static("model");
 ///
 /// # async fn publish(endpoint: Endpoint) -> object::Result<()> {
-/// let store = Store::open("/var/lib/models/blobs").await?;
+/// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
 /// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
 /// let held = store.add_path("/srv/model.bin").temp_tag().await?;
 /// store.tag(&MODELS, [held.hash()]).await?;
@@ -81,9 +80,9 @@ const SEQUENCE: u64 = 32 << 20;
 /// # }
 ///
 /// # async fn keep(endpoint: Endpoint, model: iroh_blobs::Hash, publisher: EndpointId) -> object::Result<()> {
-/// let store = Store::open("/var/lib/models/blobs").await?;
+/// let store = Store::open("/var/lib/models/blobs", &endpoint).await?;
 /// store.tag(&MODELS, [model]).await?;
-/// store.fetch(model, &endpoint, [publisher]).await?;
+/// store.fetch(model, [publisher]).await?;
 /// store.export(model, "/srv/model.bin").await?;
 /// # Ok(())
 /// # }
@@ -91,52 +90,60 @@ const SEQUENCE: u64 = 32 << 20;
 #[derive(Debug, Clone)]
 pub struct Store {
     protocol: BlobsProtocol,
+    /// The endpoint the store is served on, which dials providers and peers.
+    endpoint: Endpoint,
+    /// iroh-blobs' downloader over the store and the endpoint, with its pool of connections.
+    downloader: Downloader,
     /// The directory of an on-disk store, whose disk bounds what a fetch writes.
     dir: Option<PathBuf>,
 }
 
 impl Store {
     /// Opens the store in `dir`, creating it when absent, with its collector, which takes every
-    /// blob that no tag and no temporary tag holds.
+    /// blob that no tag and no temporary tag holds. The store dials providers and peers with
+    /// `endpoint`, the one it is served on.
     ///
     /// # Errors
     ///
     /// [`Error::Store`] when the store fails to open.
-    pub async fn open(dir: impl AsRef<Path>) -> Result<Store> {
+    pub async fn open(dir: impl AsRef<Path>, endpoint: &Endpoint) -> Result<Store> {
         let gc = GcConfig {
             interval: COLLECT,
             add_protected: None,
         };
-        Store::open_with(dir.as_ref(), gc).await
+        Store::open_with(dir.as_ref(), gc, endpoint).await
     }
 
     /// Opens the store in `dir`, collecting as `gc` configures.
-    async fn open_with(dir: &Path, gc: GcConfig) -> Result<Store> {
+    async fn open_with(dir: &Path, gc: GcConfig, endpoint: &Endpoint) -> Result<Store> {
         let mut options = Options::new(dir);
         options.gc = Some(gc);
         let blobs = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .map_err(iroh_blobs::api::Error::other)?;
-        Ok(Store::new(&blobs, Some(dir.to_owned())))
+        Ok(Store::new(&blobs, endpoint, Some(dir.to_owned())))
     }
 
     /// Returns a store that holds its blobs in memory, without a collector: content it adds stays
-    /// while the temporary tag that holds it lives, or while a tag names it.
+    /// while the temporary tag that holds it lives, or while a tag names it. The store dials
+    /// providers and peers with `endpoint`, the one it is served on.
     ///
     /// # Panics
     ///
     /// Outside a tokio runtime, whose tasks the store runs on.
     #[must_use]
-    pub fn memory() -> Store {
-        Store::new(&MemStore::new(), None)
+    pub fn memory(endpoint: &Endpoint) -> Store {
+        Store::new(&MemStore::new(), endpoint, None)
     }
 
-    /// Returns the store over `blobs`.
-    fn new(blobs: &iroh_blobs::api::Store, dir: Option<PathBuf>) -> Store {
+    /// Returns the store over `blobs`, on `endpoint`.
+    fn new(blobs: &iroh_blobs::api::Store, endpoint: &Endpoint, dir: Option<PathBuf>) -> Store {
         // EVENTS sends no event, so the handler's receiver is dropped.
         let (events, _) = EventSender::channel(1, EVENTS);
         Store {
             protocol: BlobsProtocol::new(blobs, Some(events)),
+            endpoint: endpoint.clone(),
+            downloader: blobs.downloader(endpoint),
             dir,
         }
     }
@@ -183,22 +190,23 @@ impl Store {
         Ok(())
     }
 
-    /// Fetches `content` whole when the store lacks any of it, from the first of `providers` that
-    /// serves it, each dialled with `endpoint`. `endpoint`'s own id is left out of `providers`.
+    /// Fetches `content` whole when the store lacks any of it, with iroh-blobs' [`Downloader`]:
+    /// from each of `providers` in order, each asked only for what the store still lacks. The
+    /// endpoint's own id is left out of `providers`.
     ///
-    /// A fetch reads the content's size first, and a disk without room for the bytes it lacks
-    /// refuses it before anything is written. The content is held while the fetch runs, and
-    /// after it by the tags that name it.
+    /// A fetch downloads the content's sizes first, the last chunk of each blob and the hash
+    /// sequence that lists them, and a disk without room for the bytes the store lacks refuses
+    /// the rest before it is written. The content is held while the fetch runs, and after it by
+    /// the tags that name it.
     ///
     /// # Errors
     ///
     /// [`Error::Full`] when the disk lacks room, [`Error::NoProvider`] when `providers` holds no
-    /// id but `endpoint`'s, [`Error::Connect`] and [`Error::Fetch`] when no provider serves the
-    /// content, the last provider's refusal, and [`Error::Store`] when the store fails.
+    /// id but the endpoint's, [`Error::Fetch`] when no provider serves the content, and
+    /// [`Error::Store`] when the store fails.
     pub async fn fetch(
         &self,
         content: impl Into<HashAndFormat>,
-        endpoint: &Endpoint,
         providers: impl IntoIterator<Item = EndpointId>,
     ) -> Result<()> {
         let content = content.into();
@@ -206,51 +214,15 @@ impl Store {
         if self.local(content).await?.is_complete() {
             return Ok(());
         }
-        let own = endpoint.id();
-        let mut refusal = None;
-        for provider in providers.into_iter().filter(|provider| *provider != own) {
-            match self.fetch_from(content, endpoint, provider).await {
-                Ok(()) => return Ok(()),
-                Err(error @ Error::Full { .. }) => return Err(error),
-                Err(error) => refusal = Some(error),
-            }
+        let own = self.endpoint.id();
+        let providers = providers.into_iter().filter(|provider| *provider != own);
+        let providers: Vec<EndpointId> = providers.collect();
+        if providers.is_empty() {
+            return Err(Error::NoProvider { content });
         }
-        Err(refusal.unwrap_or(Error::NoProvider { content }))
-    }
-
-    /// Fetches `content` from `provider`, once the disk holds room for the bytes the store lacks.
-    async fn fetch_from(
-        &self,
-        content: HashAndFormat,
-        endpoint: &Endpoint,
-        provider: EndpointId,
-    ) -> Result<()> {
-        let connection = endpoint
-            .connect(provider, ALPN)
-            .await
-            .map_err(|source| Error::Connect { provider, source })?;
-        let fetch = |source| Error::Fetch {
-            content,
-            provider,
-            source: Box::new(source),
-        };
-        let total = match content.format {
-            BlobFormat::Raw => {
-                let (size, _) = get_verified_size(&connection, &content.hash)
-                    .await
-                    .map_err(fetch)?;
-                size
-            }
-            BlobFormat::HashSeq => {
-                let (sequence, sizes) =
-                    get_hash_seq_and_sizes(&connection, &content.hash, SEQUENCE, None)
-                        .await
-                        .map_err(fetch)?;
-                sizes.iter().sum::<u64>() + 32 * sequence.len() as u64
-            }
-        };
+        self.download(content, sizes(content), &providers).await?;
         let local = self.local(content).await?.local_bytes();
-        let needed = total.saturating_sub(local);
+        let needed = self.size(content).await?.saturating_sub(local);
         let available = self.available()?;
         if needed > available {
             return Err(Error::Full {
@@ -259,17 +231,47 @@ impl Store {
                 available,
             });
         }
-        self.remote()
-            .fetch(connection, content)
-            .complete()
+        self.download(content, GetRequest::from(content), &providers)
             .await
-            .map_err(fetch)?;
-        Ok(())
     }
 
-    /// Returns once `peer`, dialled with `endpoint`, holds `content` whole, as iroh-blobs' observe
-    /// request reports each blob. A hash sequence's hashes are read from this store. The
-    /// observation of this store's own blob is iroh-blobs', `blobs().observe`.
+    /// Downloads what the store lacks of `request`, a request for `content` or a part of it, from
+    /// each of `providers` in order.
+    async fn download(
+        &self,
+        content: HashAndFormat,
+        request: GetRequest,
+        providers: &[EndpointId],
+    ) -> Result<()> {
+        let downloaded = self.downloader.download(request, providers.to_vec()).await;
+        downloaded.map_err(|source| Error::Fetch {
+            content,
+            source: source.into_boxed_dyn_error(),
+        })
+    }
+
+    /// Returns the size of `content` in bytes, as the store's blobs record their sizes: of a
+    /// blob, and of a hash sequence with every blob it lists.
+    async fn size(&self, content: HashAndFormat) -> Result<u64> {
+        let mut size = self.blobs().observe(content.hash).await?.size();
+        if content.format.is_hash_seq() {
+            for blob in self.sequence(content.hash).await? {
+                size += self.blobs().observe(blob).await?.size();
+            }
+        }
+        Ok(size)
+    }
+
+    /// Returns the hash sequence the store holds at `hash`.
+    async fn sequence(&self, hash: Hash) -> Result<HashSeq> {
+        let sequence = HashSeq::try_from(self.get_bytes(hash).await?);
+        Ok(sequence.map_err(iroh_blobs::api::Error::other)?)
+    }
+
+    /// Returns once `peer`, dialled with the store's endpoint, holds `content` whole, as
+    /// iroh-blobs' observe request reports each blob: its
+    /// [`await_completion`](iroh_blobs::api::blobs::ObserveProgress::await_completion), of a
+    /// peer's blobs. A hash sequence's hashes are read from this store.
     ///
     /// The future stays pending while `peer` lacks a blob; the caller bounds it.
     ///
@@ -278,26 +280,24 @@ impl Store {
     /// [`Error::Store`] when this store lacks the hash sequence `content` names or holds other
     /// than whole hashes there, [`Error::Connect`] when `peer` is unreachable, and
     /// [`Error::Observe`] when an observation fails.
-    pub async fn observe(
+    pub async fn await_completion(
         &self,
         content: impl Into<HashAndFormat>,
-        endpoint: &Endpoint,
         peer: EndpointId,
     ) -> Result<()> {
         let content = content.into();
         let mut blobs = BTreeSet::from([content.hash]);
         if content.format.is_hash_seq() {
-            let sequence = HashSeq::try_from(self.get_bytes(content.hash).await?)
-                .map_err(iroh_blobs::api::Error::other)?;
-            blobs.extend(sequence);
+            blobs.extend(self.sequence(content.hash).await?);
         }
-        let connection = endpoint
-            .connect(peer, ALPN)
-            .await
-            .map_err(|source| Error::Connect {
-                provider: peer,
-                source,
-            })?;
+        let connection =
+            self.endpoint
+                .connect(peer, ALPN)
+                .await
+                .map_err(|source| Error::Connect {
+                    provider: peer,
+                    source,
+                })?;
         let remote = self.remote();
         try_join_all(
             blobs
@@ -342,6 +342,19 @@ impl Deref for Store {
     fn deref(&self) -> &Self::Target {
         &self.protocol
     }
+}
+
+/// Returns the request for the sizes of `content`: the last chunk of a blob, which carries its
+/// verified size, and of a hash sequence the sequence whole and the last chunk of each blob it
+/// lists.
+fn sizes(content: HashAndFormat) -> GetRequest {
+    let ranges = match content.format {
+        BlobFormat::Raw => ChunkRangesSeq::from_ranges([ChunkRanges::last_chunk()]),
+        BlobFormat::HashSeq => {
+            ChunkRangesSeq::from_ranges_infinite([ChunkRanges::all(), ChunkRanges::last_chunk()])
+        }
+    };
+    GetRequest::new(content.hash, ranges)
 }
 
 /// Returns once the peer of `connection` holds the whole blob `hash`, as `remote`'s observation of
@@ -396,6 +409,7 @@ mod tests {
     /// Opens the store in `dir`, collecting every [`INTERVAL`] and reporting each collection's
     /// start on the receiver it returns, through the collector's protection callback.
     async fn open(dir: &Path) -> (Store, UnboundedReceiver<()>) {
+        let endpoint = endpoint(1, &MemoryLookup::new()).await;
         let (runs, started) = unbounded_channel::<()>();
         let gc = GcConfig {
             interval: INTERVAL,
@@ -404,7 +418,7 @@ mod tests {
                 Box::pin(future::ready(ProtectOutcome::Continue))
             })),
         };
-        let store = Store::open_with(dir, gc).await.expect("a store");
+        let store = Store::open_with(dir, gc, &endpoint).await.expect("a store");
         (store, started)
     }
 
@@ -509,7 +523,7 @@ mod tests {
             Prefix::from_static("model"),
             Prefix::from_static("models"),
         );
-        let store = Store::memory();
+        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
         let (closure, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
         let blob = store.add_slice(b"model").temp_tag().await.expect("a blob");
         let other = Tag::from("other");
@@ -552,7 +566,7 @@ mod tests {
     // A tag under the prefix that names other content than its hash's is set again.
     #[tokio::test(flavor = "multi_thread")]
     async fn tagging_sets_a_tag_that_names_other_content() {
-        let store = Store::memory();
+        let store = Store::memory(&endpoint(1, &MemoryLookup::new()).await);
         let (sequence, _, _held) = sequence(&store, [b"metadata", b"nar"]).await;
         let name = PREFIX.tag(sequence.hash);
         store
@@ -565,13 +579,54 @@ mod tests {
         assert_eq!(held.map(HashAndFormat::from), Some(sequence));
     }
 
+    // The sizes of content arrive before the content. After the request for them the store
+    // records the size of a hash sequence and of every blob it lists, and holds of each blob no
+    // more than its last chunk group, which is what a fetch measures the disk against. The fetch
+    // then holds every blob whole.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sizes_arrive_before_content() {
+        const LARGE: usize = 300 << 10;
+        const SMALL: usize = 70 << 10;
+        let lookup = MemoryLookup::new();
+        let publisher = endpoint(1, &lookup).await;
+        let published = Store::memory(&publisher);
+        let (large, small) = (vec![1; LARGE], vec![2; SMALL]);
+        let (content, blobs, _held) = sequence(&published, [&large, &small]).await;
+        let router = Router::builder(publisher.clone())
+            .accept(ALPN, published)
+            .spawn();
+
+        let store = Store::memory(&endpoint(2, &lookup).await);
+        store
+            .download(content, sizes(content), &[publisher.id()])
+            .await
+            .expect("the sizes");
+        let size = store.size(content).await.expect("the size");
+        assert_eq!(size, (LARGE + SMALL + 2 * 32) as u64);
+        let local = store.local(content).await.expect("the local state");
+        assert!(!local.is_complete());
+        let groups = 2 * (16 << 10);
+        assert!(
+            local.local_bytes() <= 2 * 32 + groups,
+            "{} bytes held before the content",
+            local.local_bytes()
+        );
+
+        store
+            .fetch(content, [publisher.id()])
+            .await
+            .expect("the content");
+        assert_eq!(holds(&store, &blobs).await, [true; 3]);
+        router.shutdown().await.expect("the router stops");
+    }
+
     // A push into the store is refused before a byte of it is written: the pusher's stream is
     // stopped past its first window, and the store lacks the blob.
     #[tokio::test(flavor = "multi_thread")]
     async fn store_refuses_a_push() {
         let lookup = MemoryLookup::new();
-        let store = Store::memory();
         let host = endpoint(1, &lookup).await;
+        let store = Store::memory(&host);
         let router = Router::builder(host.clone())
             .accept(ALPN, store.clone())
             .spawn();

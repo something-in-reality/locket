@@ -58,12 +58,12 @@ impl Format for Metadata {
 /// use object::Store;
 ///
 /// # async fn publish(endpoint: Endpoint, drv_path: StorePath, object: EndpointId) -> closure::Result<Closure> {
-/// let store = Store::memory();
-/// let router = Router::builder(endpoint.clone()).accept(object::ALPN, store.clone()).spawn();
+/// let store = Store::memory(&endpoint);
+/// let router = Router::builder(endpoint).accept(object::ALPN, store.clone()).spawn();
 /// let held = Closure::add(&store, &drv_path, &mut Daemon::connect().await?).await?;
 /// let closure = Closure::from(held.hash());
 /// // Append the record that names `closure`, then:
-/// store.observe(closure, &endpoint, object).await?;
+/// store.await_completion(closure, object).await?;
 /// # Ok(closure)
 /// # }
 /// ```
@@ -128,10 +128,10 @@ impl Closure {
     /// from its NAR, in the metadata's order. `endpoint`'s own id is left out of `providers`.
     ///
     /// With `store`, the host's blob store, the closure is fetched into it from `providers` when
-    /// it lacks any of it ([`Store::fetch`]), and installed from its blobs, in process. Without
-    /// one, or when `store` fails to fetch the closure or to read a blob of it, the paths still
-    /// lacking are streamed from the first of `providers` that serves them, each dialled with
-    /// `endpoint`.
+    /// it lacks any of it ([`Store::fetch`]), and installed from its blobs, in process. Without a
+    /// blob store, or when `store` fails to fetch the closure or to read a blob of it, the paths
+    /// still lacking are streamed from the first of `providers` that serves them, each dialled
+    /// with `endpoint`.
     ///
     /// Each path is a temporary root of `daemon`'s connection from before the store is asked for
     /// it, so the garbage collector keeps every path a later path refers to. BLAKE3 verifies
@@ -142,11 +142,10 @@ impl Closure {
     ///
     /// # Errors
     ///
-    /// The last provider's refusal: within [`Error::Object`], [`object::Error::Connect`] when it
-    /// is unreachable and [`object::Error::Fetch`] when it fails to serve a blob;
-    /// [`Error::Metadata`] and [`Error::Layout`] when the closure departs from its layout; and
-    /// [`Error::Nix`] when the daemon refuses a path. [`object::Error::NoProvider`] when
-    /// `providers` holds no id but `endpoint`'s.
+    /// The last provider's refusal: [`Error::Connect`] when it is unreachable, [`Error::Fetch`]
+    /// when it fails to serve a blob, [`Error::Metadata`] and [`Error::Layout`] when the closure
+    /// departs from its layout, and [`Error::Nix`] when the daemon refuses a path.
+    /// [`Error::NoProvider`] when `providers` holds no id but `endpoint`'s.
     pub async fn install(
         &self,
         store: Option<&Store>,
@@ -158,27 +157,24 @@ impl Closure {
         let providers = providers.into_iter().filter(|provider| *provider != own);
         let providers: Vec<EndpointId> = providers.collect();
         if let Some(store) = store {
-            let held = async {
-                store
-                    .fetch(*self, endpoint, providers.iter().copied())
-                    .await?;
+            let installed = async {
+                store.fetch(*self, providers.iter().copied()).await?;
                 self.install_from(store, daemon).await
             };
-            let Err(error) = held.await else {
+            let Err(error) = installed.await else {
                 return Ok(());
             };
             warn!(closure = %self, %error, "installing from the blob store; streaming from the providers");
         }
-        let content = HashAndFormat::from(*self);
         let mut refusal = None;
         for provider in providers {
             let installed = async {
                 let connection = endpoint
                     .connect(provider, object::ALPN)
                     .await
-                    .map_err(|source| object::Error::Connect { provider, source })?;
+                    .map_err(|source| Error::Connect { provider, source })?;
                 let blobs = Provider {
-                    content,
+                    closure: *self,
                     provider,
                     connection,
                 };
@@ -189,7 +185,7 @@ impl Closure {
                 Err(error) => refusal = Some(error),
             }
         }
-        Err(refusal.unwrap_or(object::Error::NoProvider { content }.into()))
+        Err(refusal.unwrap_or(Error::NoProvider { closure: *self }))
     }
 
     /// Adds the closure to the store `daemon` holds from `blobs`: its metadata, then the NAR of
@@ -263,9 +259,9 @@ impl Source for Store {
     }
 }
 
-/// A provider's blobs of `content` over a connection to it, each chunk verified as it arrives.
+/// A provider's blobs of `closure` over a connection to it, each chunk verified as it arrives.
 struct Provider {
-    content: HashAndFormat,
+    closure: Closure,
     provider: EndpointId,
     connection: Connection,
 }
@@ -273,11 +269,11 @@ struct Provider {
 impl Source for Provider {
     async fn bytes(&self, hash: Hash) -> Result<Bytes> {
         let fetched = get_blob(self.connection.clone(), hash).await;
-        Ok(fetched.map_err(|source| object::Error::Fetch {
-            content: self.content,
+        fetched.map_err(|source| Error::Fetch {
+            closure: self.closure,
             provider: self.provider,
             source: Box::new(source),
-        })?)
+        })
     }
 
     fn reader(&self, hash: Hash) -> impl AsyncRead + Unpin {

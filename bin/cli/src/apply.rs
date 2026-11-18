@@ -88,7 +88,7 @@ pub(crate) async fn run(
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
-    let store = Store::memory();
+    let store = Store::memory(cluster.endpoint());
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
     for host in declaration.hosts() {
@@ -244,7 +244,7 @@ pub(crate) async fn run(
             })?;
     eprintln!("appended declaration {appended}");
 
-    let object_host = hold(&store, &cluster, &object_hosts, &closures)
+    let object_host = hold(&store, &object_hosts, &closures)
         .await
         .with_context(|| format!("declaration {appended} stands"))?;
     eprintln!(
@@ -616,16 +616,14 @@ async fn add(
 /// provides on this process's endpoint, within [`HOLD`].
 async fn hold(
     store: &Store,
-    cluster: &Cluster,
     object_hosts: &[(Name, EndpointId)],
     closures: &BTreeSet<Closure>,
 ) -> Result<Name> {
-    let endpoint = cluster.endpoint();
     let observed = object_hosts.iter().map(|(name, id)| {
         Box::pin(async move {
             let held = closures
                 .iter()
-                .map(|closure| store.observe(*closure, endpoint, *id));
+                .map(|closure| store.await_completion(*closure, *id));
             try_join_all(held)
                 .await
                 .with_context(|| format!("object host `{name}`"))?;
@@ -776,7 +774,12 @@ mod tests {
             .await
             .pop_first()
             .expect("an output");
-        let store = Store::memory();
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
+        let store = Store::memory(&endpoint);
         let (build, _tag) = add(
             &store,
             Derivation::new(drv_path.clone(), out_path),
@@ -787,11 +790,6 @@ mod tests {
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
-        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .bind()
-            .await
-            .expect("an endpoint");
         build
             .closure
             .install(Some(&store), &endpoint, [], &mut installed.daemon)

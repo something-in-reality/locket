@@ -1,4 +1,4 @@
-//! The crate's error: the blob store failing, a provider failing to serve or report content, a
+//! The crate's error: the blob store failing, no provider serving content, a peer failing to report it, a
 //! tag prefix of other than one segment, a list of providers without one to dial, and a disk
 //! without room for content.
 
@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use iroh::EndpointId;
 use iroh::endpoint::ConnectError;
 use iroh_blobs::HashAndFormat;
-use iroh_blobs::get::GetError;
 
 /// The result of an `object` operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -19,23 +18,22 @@ pub enum Error {
     /// The blob store failed.
     #[error(transparent)]
     Store(#[from] iroh_blobs::api::Error),
-    /// A provider was unreachable.
+    /// A peer was unreachable.
     #[error("connecting to {provider}")]
     Connect {
-        /// The provider.
+        /// The peer.
         provider: EndpointId,
         /// What the connection refused.
         source: ConnectError,
     },
-    /// A provider failed to serve content.
-    #[error("expected {provider} to serve {}", content.hash)]
+    /// No provider served content: each was unreachable or failed to serve what the store
+    /// lacks.
+    #[error("expected a provider to serve {}", content.hash)]
     Fetch {
         /// The content.
         content: HashAndFormat,
-        /// The provider.
-        provider: EndpointId,
-        /// What the transfer refused.
-        source: Box<GetError>,
+        /// What iroh-blobs' downloader refused.
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// A peer's observation of a blob failed before the peer held it whole.
     #[error("observing {} on {provider}", content.hash)]
