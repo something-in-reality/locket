@@ -119,7 +119,7 @@
         # configuration build renders of it, with this flake's nixpkgs as its pin.
         base =
           (self.lib.compose (
-            lib.importTOML ../crates/build/tests/configuration/base.toml
+            lib.importTOML ../tests/cluster/configuration/base.toml
             // {
               platform = system;
               nixpkgs = pin "NixOS" "nixpkgs";
