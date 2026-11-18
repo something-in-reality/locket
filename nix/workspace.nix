@@ -24,6 +24,8 @@
         fileset = lib.fileset.unions [
           (craneLib.fileset.commonCargoSources ../.)
           (lib.fileset.fileFilter (file: file.hasExt "stderr") ../crates)
+          ./exports.py
+          ./exports.allowed
           ../crates/nix/tests
           ../crates/build/tests
           ../crates/lock/tests
@@ -134,6 +136,23 @@
           }
         );
         doctest = craneLib.cargoDocTest args;
+        # Every export another crate names, or one nix/exports.allowed lists with the reason its
+        # rustdoc states: rustdoc's JSON of each library crate, walked by nix/exports.py.
+        exports = craneLib.mkCargoDerivation (
+          args
+          // {
+            pnameSuffix = "-exports";
+            nativeBuildInputs = [ pkgs.python3 ];
+            buildPhaseCargoCommand = ''
+              for manifest in crates/*/Cargo.toml; do
+                RUSTC_BOOTSTRAP=1 cargo rustdoc --manifest-path "$manifest" --lib --all-features \
+                  -- -Zunstable-options --output-format json
+              done
+              python3 -I nix/exports.py . target/doc nix/exports.allowed
+            '';
+            installPhaseCommand = "mkdir -p $out";
+          }
+        );
         # The code map's order: deny.toml names, for each crate of the workspace, the crates that
         # may depend on it.
         deny = craneLib.cargoDeny (commonArgs // { cargoDenyChecks = "bans"; });

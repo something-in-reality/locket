@@ -1,0 +1,12 @@
+# Exports no other crate's live code names, each public for the reason its rustdoc states.
+# nix/exports.py fails on an export of no other crate's that this file lacks.
+build::Image
+exec::Session
+identity::Format::decode_previous
+identity::Parent::Child
+identity::Parent::CONTEXT
+nix::NarHash
+nix::Output::from_out_path
+nix::PathInfo.nar_size
+nix::PathInfo.references
+nix::Tree::nar_hash
