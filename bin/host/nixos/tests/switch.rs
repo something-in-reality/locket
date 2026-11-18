@@ -4,11 +4,6 @@
 //! link to a fake system.
 
 #![cfg(target_os = "linux")]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the test runs belmont-nixos, and prepares its profile and systems with nix's tools"
-)]
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -55,6 +50,10 @@ impl Host {
             ),
         );
         let old = host.system("old", 0);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test prepares its fixture with nix's own tools"
+        )]
         let set = Command::new("nix-env")
             .arg("--profile")
             .arg(host.profile())
@@ -96,6 +95,10 @@ impl Host {
                 self.path("calls").display()
             ),
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test prepares its fixture with nix's own tools"
+        )]
         let added = Command::new("nix-store")
             .arg("--add")
             .arg(&system)
@@ -110,7 +113,12 @@ impl Host {
         let path = std::env::var_os("PATH").expect("a PATH");
         let mut paths = vec![self.path("bin")];
         paths.extend(std::env::split_paths(&path));
-        Command::new(env!("CARGO_BIN_EXE_belmont-nixos"))
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test runs belmont-nixos, the program it tests"
+        )]
+        let mut switch = Command::new(env!("CARGO_BIN_EXE_belmont-nixos"));
+        switch
             .arg("switch")
             .arg(system)
             .arg("--profile")

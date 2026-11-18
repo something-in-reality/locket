@@ -29,11 +29,11 @@ impl Profile {
     ///
     /// [`Error::Io`](crate::Error::Io) when `nix-env` fails to run, and
     /// [`Error::Exit`](crate::Error::Exit) when it fails.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "nix-env is nix's own tool, and this crate is where nix is spawned"
-    )]
     pub async fn set(&self, store_path: &StorePath) -> Result<()> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this crate is where every program of nix's is spawned"
+        )]
         let mut command = Command::new("nix-env");
         command
             .arg("--profile")

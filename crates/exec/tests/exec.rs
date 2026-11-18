@@ -376,10 +376,6 @@ async fn sessions(client: &Client, user: &str, expected: &[(&str, bool)]) {
 
 /// The user's shpool daemon on `<sockets>/<user>/shpool.socket`, killed on drop, in the test's
 /// environment, with a shell that reads no rc files and starts with the test's PATH.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs the user's shpool daemon"
-)]
 async fn shpool(user: &str, sockets: &Path) -> tokio::process::Child {
     let bash = which::which("bash").expect("bash on PATH");
     let config = sockets.join("config.toml");
@@ -396,6 +392,10 @@ async fn shpool(user: &str, sockets: &Path) -> tokio::process::Child {
     let directory = sockets.join(user);
     std::fs::create_dir(&directory).expect("the socket's directory");
     let socket = directory.join("shpool.socket");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs the user's shpool daemon"
+    )]
     let daemon = tokio::process::Command::new("shpool")
         .arg("--socket")
         .arg(&socket)

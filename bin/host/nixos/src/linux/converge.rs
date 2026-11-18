@@ -295,12 +295,12 @@ fn system(path: impl AsRef<Path>) -> Result<System> {
 
 /// Starts `belmont-nixos switch <system>` as the transient unit, as `nixos-rebuild` starts
 /// `switch-to-configuration`, with this unit's `PATH` and state directory.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
-)]
 async fn start(system: &System) -> Result<()> {
     let program = std::env::current_exe().context("locating this program")?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the switch is a transient unit"
+    )]
     let mut command = Command::new("systemd-run");
     command
         .arg(format!("--unit={SWITCH_UNIT}"))

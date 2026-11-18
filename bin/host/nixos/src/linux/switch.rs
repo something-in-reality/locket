@@ -71,10 +71,6 @@ impl Switch {
     ///
     /// The switch failing or going unconfirmed, the commit failing, and `$STATE_DIRECTORY`
     /// missing.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the switch syncs every filesystem with sync"
-    )]
     pub(crate) async fn run(self) -> Result<()> {
         let state = std::env::var_os("STATE_DIRECTORY")
             .map(PathBuf::from)
@@ -84,7 +80,12 @@ impl Switch {
         let system = System::from(self.system.clone());
         info!(%system, running = %running.display(), "trying");
         record(&trial, &failed(&system, INCOMPLETE))?;
-        run(&mut Command::new("sync"), PROFILE).await?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the switch syncs every filesystem with sync"
+        )]
+        let mut sync = Command::new("sync");
+        run(&mut sync, PROFILE).await?;
         let tried = match self.try_system(&trial).await {
             Ok(()) => {
                 info!(%system, "confirmed");
@@ -181,11 +182,11 @@ fn record(path: &Path, status: &Status) -> Result<()> {
 }
 
 /// Runs `<system>/bin/switch-to-configuration <action>`, as `nixos-rebuild` runs it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the switch runs the system's own switch-to-configuration"
-)]
 async fn activate(system: &Path, action: &str) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the switch runs the system's own switch-to-configuration"
+    )]
     let mut activate = Command::new(system.join("bin/switch-to-configuration"));
     activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
     run(&mut activate, ACTIVATE).await
@@ -193,16 +194,14 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 
 /// Reloads the host process, which observes the host again, or starts it when it is stopped, and
 /// waits for it to serve.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the host binary alone speaks to systemd, and the switch reloads the host's unit"
-)]
 async fn reload() -> Result<()> {
-    run(
-        Command::new("systemctl").args(["reload-or-restart", UNIT]),
-        RESTART,
-    )
-    .await
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the switch reloads the host's unit"
+    )]
+    let mut reload = Command::new("systemctl");
+    reload.args(["reload-or-restart", UNIT]);
+    run(&mut reload, RESTART).await
 }
 
 /// Runs `command` to its exit within `deadline`, its output the unit's.

@@ -296,15 +296,15 @@ mod tests {
         }
 
         /// Instantiates a derivation named `name` whose builder runs `script`.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test instantiates a derivation in its own store with nix's tools"
-        )]
         async fn derivation(&self, name: &str, script: &str) -> Derivation<System> {
             let expression = format!(
                 r#"derivation {{ name = "{name}"; system = "{}-linux"; builder = "/bin/sh"; args = [ "-c" "{script}" ]; }}"#,
                 std::env::consts::ARCH
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
             let drv_path = output(
                 Command::new("nix-instantiate")
                     .arg("--store")
@@ -312,6 +312,10 @@ mod tests {
                     .args(["--expr", &expression]),
             )
             .await;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test prepares its fixture with nix's own tools"
+            )]
             let out_path = output(
                 Command::new("nix-store")
                     .arg("--store")
