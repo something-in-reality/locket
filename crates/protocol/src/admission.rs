@@ -102,7 +102,7 @@ impl Admission {
     /// # Panics
     ///
     /// Panics when the fold is already set.
-    pub fn set_declarations(&self, declarations: Declarations) {
+    pub fn set_declarations(&self, declarations: watch::Receiver<Option<Record<Declaration>>>) {
         assert!(
             self.0.declarations.set(declarations).is_ok(),
             "the declaration fold is set once"
