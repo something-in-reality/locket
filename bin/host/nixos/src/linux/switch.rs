@@ -7,8 +7,8 @@
 //! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
 //! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
 //! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
-//! process, restarted or not, removes it once the log holds its `Status` of the system it runs,
-//! which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
+//! process, restarted or not, removes it once a new fold of the log resolves while it runs the
+//! system, which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
 //! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
 //! Failed or unconfirmed, it records the failure in place of the trial, activates the system that
 //! was running by its store path, and reloads `belmont.service`, whose process appends the

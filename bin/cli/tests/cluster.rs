@@ -397,7 +397,7 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
         ("offline", "did not reach the log"),
     ] {
         let start = Instant::now();
-        let failed = cluster.refused(setting, reason)?;
+        cluster.refused(setting, reason)?;
         eprintln!(
             "b refused `{setting}` {:.0?} after the apply began",
             start.elapsed()
@@ -413,9 +413,10 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
             profile.trim() == good,
             "expected b's profile to name {good}, found {profile}"
         );
+        let statuses = cluster.records("status", "b")?;
         sleep(Duration::from_mins(1));
         ensure!(
-            cluster.records("status", "b")?.last() == Some(&failed),
+            cluster.records("status", "b")? == statuses,
             "expected no retry of the failed switch to `{setting}`"
         );
     }
@@ -497,11 +498,12 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 /// appends the failed switch, which `apply` reports, and tries the system once.
 fn crash(cluster: &mut Cluster) -> Result<()> {
     let good = cluster.overview()?["b"].running.clone();
-    let failed = cluster.refused("crash", "did not complete")?;
+    cluster.refused("crash", "did not complete")?;
     cluster.runs("b", &good)?;
+    let statuses = cluster.records("status", "b")?;
     sleep(Duration::from_mins(2));
     ensure!(
-        cluster.records("status", "b")?.last() == Some(&failed),
+        cluster.records("status", "b")? == statuses,
         "expected one try of the system that resets the machine"
     );
     cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
@@ -510,7 +512,7 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
-/// booted: `apply` reports `b` running it, and on `b`'s reboot the unit's start limit reboots it
+/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's start limit reboots it
 /// until systemd-boot boots the generation before, whose process appends the failed `Status`.
 /// The repaired declaration finds `b` running.
 fn fallback(cluster: &mut Cluster) -> Result<()> {
@@ -523,6 +525,20 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
         report.lines().any(|line| line.starts_with("b  running  ")),
         "expected apply to report b running the fragile system, found {report}"
     );
+    let committed = cluster.overview()?["b"].running.clone();
+    cluster.eventually(
+        "b's profile naming the fragile system",
+        COMMAND,
+        |cluster| {
+            let profile = cluster
+                .exec(
+                    "root@b",
+                    &["readlink", "-f", "/nix/var/nix/profiles/system"],
+                )?
+                .success()?;
+            Ok((profile.trim() == committed).then_some(()))
+        },
+    )?;
     let start = Instant::now();
     cluster.exec(
         "root@b",
@@ -931,20 +947,24 @@ impl Cluster {
         self.failed("b", reason)
     }
 
-    /// Waits until `host`'s newest `Status` is a failed switch whose line holds `reason`, and
-    /// returns that line.
+    /// Waits until `host`'s `Status`es end in a failed switch whose line holds `reason`, and any
+    /// `Status` of the system it runs after it, and returns that failed switch's line.
     fn failed(&mut self, host: &str, reason: &str) -> Result<String> {
         self.eventually(
             &format!("{host}'s failed switch: {reason}"),
             CONVERGE,
             |cluster| {
                 let statuses = cluster.records("status", host)?;
-                Ok(statuses
-                    .last()
-                    .filter(|status| {
-                        status.contains(" failed to switch to ") && status.contains(reason)
+                let failed = statuses.iter().rposition(|status| {
+                    status.contains(" failed to switch to ") && status.contains(reason)
+                });
+                Ok(failed
+                    .filter(|failed| {
+                        statuses[failed + 1..]
+                            .iter()
+                            .all(|status| status.contains(" running "))
                     })
-                    .cloned())
+                    .map(|failed| statuses[failed].clone()))
             },
         )
     }

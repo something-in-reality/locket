@@ -318,8 +318,8 @@ pub struct Record<T> {
   systemd unit.
 - A switch tries, then commits. The unit activates the target without recording it, as
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
-  confirmation: the host's process, restarted or reloaded, observes the system it runs, and the
-  log holds its `Status` of that system. Confirmed, the unit sets the system profile and the boot
+  confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
+  new fold of the log resolves while it runs that system. Confirmed, the unit sets the system profile and the boot
   entry. Unconfirmed or failed, it activates the system that was running,
   by its store path. The profile and the boot menu therefore hold only systems that were
   confirmed, and a reboot during a trial boots the system from before it.

@@ -4,12 +4,12 @@
 //! The process observes at its start, and on each reload of its unit, what the host's boot and its
 //! last switch left: a trial of another system than the one it runs is that switch's failure, and
 //! a boot of another system than the system profile names is the boot loader falling back from
-//! the profile's system. Each reconcile
-//! runs once the newest `Declaration` names this host, whose log then takes its `Status`. It
-//! appends each failure the log is missing and the `Status` of the system the host runs, and once
-//! the log holds that `Status` it removes the trial of that system, which confirms the switch. It
-//! then reads `Deploys::switch`: when that names a system, it installs the system's closure and
-//! starts `belmont-nixos switch` as the transient unit `belmont-switch.service`.
+//! the profile's system. Each reconcile runs once the newest `Declaration` names this host, whose
+//! log then takes its `Status`. It appends each failure the log is missing, confirms a trial of
+//! the system it runs once a new fold of the log resolves, by removing the trial, and appends the
+//! `Status` of the system the host runs. It then reads `Deploys::switch`: when that names a
+//! system, it installs the system's closure and starts `belmont-nixos switch` as the transient
+//! unit `belmont-switch.service`.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,7 @@ pub(crate) struct Converge {
     state: PathBuf,
     failures: Vec<Status>,
     trial: Option<Status>,
+    log: Log,
 }
 
 impl Converge {
@@ -85,6 +86,7 @@ impl Converge {
             state,
             failures,
             trial,
+            log: log.clone(),
         })
     }
 
@@ -158,62 +160,85 @@ impl Converge {
         start(&system).await
     }
 
-    /// Appends each failure the log is missing, then the `Status` of the running system when the
-    /// log is missing it, each once the status fold holds the one before. It then removes the
-    /// trial it observed, while the state directory still records that trial: a failure's, and
-    /// the running system's while the host still runs it, which confirms it.
+    /// Appends each failure the log is missing; confirms a trial of the running system; then
+    /// appends the `Status` of the running system when the log is missing it; each append once
+    /// the status fold holds the one before.
+    ///
+    /// The confirmation is a new fold of the `status` topic, which resolves once this process has
+    /// read the log's history: the system reached the log. It then removes the trial, while the
+    /// state directory still records that trial and the host still runs its system. The running
+    /// system's `Status` is appended while the host still runs it, so a switch that returned to
+    /// the system before while this process waited on the log leaves no `Status` of its trial.
     async fn report(
         &mut self,
         declaration: &Record<Declaration>,
         deploys: &watch::Receiver<Deploys>,
         statuses: &mut watch::Receiver<Statuses>,
     ) -> Result<()> {
-        let runs = Status {
-            system: self.running.clone(),
-            result: Ok(()),
-        };
         let failed = self
             .trial
             .iter()
             .filter(|trial| trial.system != self.running);
-        let reports: Vec<Status> = self.failures.iter().chain(failed).cloned().collect();
-        for status in reports.iter().chain([&runs]) {
-            let since = deploys
-                .borrow()
-                .get(declaration, self.host)
-                .filter(|_| {
-                    declaration
-                        .payload
-                        .build(self.host)
-                        .is_some_and(|(build, _)| build.system() == status.system)
-                })
-                .map_or(Offset::default(), |deploy| deploy.offset);
-            if !statuses.borrow().missing(self.host, status, since) {
-                continue;
-            }
-            let offset = self.writer.append(status).await?;
-            info!(system = %status.system, result = ?status.result, %offset, "reported");
-            let folded = statuses.wait_for(|statuses| {
-                statuses
-                    .get(self.host)
-                    .is_some_and(|newest| newest.offset >= offset)
-            });
-            tokio::time::timeout(FOLDED, folded)
-                .await
-                .context("the status fold holding the reported status")?
-                .context("the status fold ended")?;
+        let failures: Vec<Status> = self.failures.iter().chain(failed).cloned().collect();
+        for status in &failures {
+            self.append(declaration, deploys, statuses, status).await?;
         }
         self.failures.clear();
         if let Some(trial) = self.trial.take() {
             let confirms = trial.system == self.running;
-            let moved = confirms && system(CURRENT_SYSTEM)? != self.running;
-            if !moved && switch::trial(&self.state)?.as_ref() == Some(&trial) {
+            if confirms {
+                self.log.fold(|(): &mut (), _: Record<Status>| {}).await?;
+            }
+            let runs = !confirms || system(CURRENT_SYSTEM)? == self.running;
+            if runs && switch::trial(&self.state)?.as_ref() == Some(&trial) {
                 switch::remove(&self.state)?;
                 if confirms {
                     info!(system = %self.running, "confirmed");
                 }
             }
         }
+        if system(CURRENT_SYSTEM)? != self.running {
+            return Ok(());
+        }
+        let runs = Status {
+            system: self.running.clone(),
+            result: Ok(()),
+        };
+        self.append(declaration, deploys, statuses, &runs).await
+    }
+
+    /// Appends `status` when the log is missing it, and returns once the status fold holds it.
+    async fn append(
+        &mut self,
+        declaration: &Record<Declaration>,
+        deploys: &watch::Receiver<Deploys>,
+        statuses: &mut watch::Receiver<Statuses>,
+        status: &Status,
+    ) -> Result<()> {
+        let since = deploys
+            .borrow()
+            .get(declaration, self.host)
+            .filter(|_| {
+                declaration
+                    .payload
+                    .build(self.host)
+                    .is_some_and(|(build, _)| build.system() == status.system)
+            })
+            .map_or(Offset::default(), |deploy| deploy.offset);
+        if !statuses.borrow().missing(self.host, status, since) {
+            return Ok(());
+        }
+        let offset = self.writer.append(status).await?;
+        info!(system = %status.system, result = ?status.result, %offset, "reported");
+        let folded = statuses.wait_for(|statuses| {
+            statuses
+                .get(self.host)
+                .is_some_and(|newest| newest.offset >= offset)
+        });
+        tokio::time::timeout(FOLDED, folded)
+            .await
+            .context("the status fold holding the reported status")?
+            .context("the status fold ended")?;
         Ok(())
     }
 }
