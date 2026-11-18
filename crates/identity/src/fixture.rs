@@ -9,7 +9,7 @@ use crate::{Id, Level, Name, Root, Seed};
 pub(crate) const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The DNS label grammar as a proptest regex.
-pub(crate) const LABEL: &str = "[a-z]([a-z0-9-]{0,61}[a-z0-9])?";
+pub(crate) const LABEL: &str = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 
 /// Returns the known-answer root seed, read from a file through [`Seed::load`].
 pub(crate) fn known_root() -> Seed<Root> {

@@ -269,7 +269,7 @@ mod tests {
     }
 
     fn name() -> impl Strategy<Value = Name> {
-        "[a-z]([a-z0-9-]{0,14}[a-z0-9])?".prop_map(|text| text.parse().expect("a DNS label"))
+        "[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?".prop_map(|text| text.parse().expect("a DNS label"))
     }
 
     fn pin() -> impl Strategy<Value = Pin> {

@@ -350,6 +350,15 @@ mod tests {
         }
     }
 
+    // A host's name may begin with a digit, as a table's key and as a role's host.
+    #[test]
+    fn host_name_may_begin_with_a_digit() {
+        let text = with("log = \"012\"").replacen("[nixos.hosts.a]", "[nixos.hosts.012]", 1);
+        let document = parse(&text).expect("the declaration");
+        assert!(document.roles(&name("012")).log);
+        assert_eq!(document.platform(&name("012")), Platform::Aarch64Linux);
+    }
+
     // A host is built by the first builder of its own platform, else by the first builder, which
     // then builds its platform under emulation.
     #[test]

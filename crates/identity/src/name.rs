@@ -1,6 +1,5 @@
-//! [`Name`]: the DNS label a seed derives its children under. A host's name is its
-//! `networking.hostName`, and cluster and host names appear in cloud resource names, which take
-//! the same grammar.
+//! [`Name`]: the DNS label a seed derives its children under. A cluster's name is its directory's,
+//! and a host's name is its `networking.hostName`.
 
 use std::borrow::Borrow;
 use std::fmt;
@@ -10,11 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// The longest label: RFC 1035's limit, which cloud resource names share.
+/// The longest label: RFC 1035's limit.
 pub(crate) const MAX_LEN: usize = 63;
 
-/// A DNS label: a lowercase letter, then lowercase letters, digits and dashes, ending on a letter
-/// or a digit, at most 63 characters.
+/// A DNS label: lowercase letters, digits and dashes, beginning and ending on a letter or a digit,
+/// at most 63 characters.
+///
+/// The grammar is one label of a host name as RFC 1123 section 2.1 states it: RFC 952's letters,
+/// digits and hyphens, with the first character a letter or a digit, so `012` is a name. The
+/// length is RFC 1035's limit on a label. Host names compare without case and a name's bytes are
+/// key material, so a `Name` is the lowercase spelling alone. systemd's `hostname_is_valid`
+/// (`src/basic/hostname-util.c`) and NixOS's `networking.hostName` accept every `Name`.
 ///
 /// A `Name` holds the text it parsed from, byte for byte, and the derivation uses those bytes as
 /// key material. Deserializing parses, so a serialized value that breaks the grammar fails to decode.
@@ -26,6 +31,7 @@ pub(crate) const MAX_LEN: usize = 63;
 ///
 /// let name: Name = "dev-3".parse()?;
 /// assert_eq!(name.to_string(), "dev-3");
+/// assert!("012".parse::<Name>().is_ok());
 /// assert!("Dev_3".parse::<Name>().is_err());
 /// # Ok::<(), identity::Error>(())
 /// ```
@@ -73,9 +79,10 @@ impl TryFrom<String> for Name {
     ///
     /// [`Error::Name`] when the text breaks the grammar.
     fn try_from(text: String) -> Result<Self> {
+        let alphanumeric = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
         let label = text.len() <= MAX_LEN
-            && text.starts_with(|c: char| c.is_ascii_lowercase())
-            && text.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && text.starts_with(alphanumeric)
+            && text.ends_with(alphanumeric)
             && text
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
@@ -122,15 +129,14 @@ mod tests {
     use super::*;
     use crate::fixture::LABEL;
 
-    // Labels that break the grammar in one place: empty, a leading digit or dash, a trailing
-    // dash, a character outside the alphabet, or a length past `MAX_LEN`.
+    // Labels that break the grammar in one place: empty, a leading dash, a trailing dash, a
+    // character outside the alphabet, or a length past `MAX_LEN`.
     fn invalid() -> impl Strategy<Value = String> {
         let outside = any::<char>().prop_filter("a character outside the alphabet", |c| {
             !(c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
         });
         prop_oneof![
             Just(String::new()),
-            (0..10u8, LABEL).prop_map(|(digit, label)| format!("{digit}{label}")),
             LABEL.prop_map(|label| format!("-{label}")),
             LABEL.prop_map(|label| format!("{label}-")),
             (LABEL, any::<Index>(), outside).prop_map(|(mut label, at, c)| {
@@ -139,6 +145,19 @@ mod tests {
             }),
             (MAX_LEN + 1..=2 * MAX_LEN).prop_map(|len| "a".repeat(len)),
         ]
+    }
+
+    // A label begins on a letter or a digit, as RFC 1123 revises RFC 952, and a dash at either
+    // end, a dot, an uppercase letter and an underscore stay outside the grammar.
+    #[test]
+    fn label_may_begin_with_a_digit() {
+        for text in ["012", "0", "3-dev", "9a", "dev-3"] {
+            assert_eq!(text.parse::<Name>().expect(text).as_str(), text);
+        }
+        for text in ["-12", "12-", "0.1", "0A", "0_1", ""] {
+            let parsed = text.parse::<Name>();
+            assert!(matches!(parsed, Err(Error::Name { .. })), "{text:?}");
+        }
     }
 
     proptest! {
