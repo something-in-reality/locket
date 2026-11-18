@@ -1,6 +1,6 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, by its [`PinName`], the ids of the cluster and its hosts, and the id
-//! of the log's host.
+//! flake reference it names, by its [`PinName`], the id of the cluster, and the id of the log's
+//! host.
 //! TOML, with a `version` read first and any other than this crate's refused by number.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id, Name};
+use identity::{Cluster, Host, Id};
 use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 pub(crate) const LOCK: &str = "cluster.lock";
 
 /// The version of `cluster.lock` this crate writes and reads.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// The line `cluster.lock` opens with.
 const HEADER: &str = "# Written by `belmont`: the resolutions of cluster.toml.\n";
@@ -36,7 +36,6 @@ pub(crate) struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) log: Id<Host>,
     pub(crate) pins: Pins,
-    pub(crate) hosts: BTreeMap<Name, Id<Host>>,
 }
 
 /// A flake reference the declaration names, resolved once to the reference nix locks it to.
@@ -60,8 +59,6 @@ struct Persisted {
     cluster: ClusterTable,
     #[serde(default)]
     pins: BTreeMap<String, Resolution>,
-    #[serde(default)]
-    hosts: BTreeMap<Name, Id<Host>>,
 }
 
 /// The cluster's table: its id, and the id of the log's host.
@@ -134,7 +131,6 @@ impl FromStr for Lock {
             version: _,
             cluster,
             pins,
-            hosts,
         } = toml::from_str(text).map_err(refused)?;
         let pins = pins
             .into_iter()
@@ -150,7 +146,6 @@ impl FromStr for Lock {
             cluster: cluster.id,
             log: cluster.log,
             pins,
-            hosts,
         })
     }
 }
@@ -174,7 +169,6 @@ impl fmt::Display for Lock {
                     (reference.clone(), resolution)
                 })
                 .collect(),
-            hosts: self.hosts.clone(),
         };
         let document = toml::to_string(&persisted).map_err(|_| fmt::Error)?;
         f.write_str(HEADER)?;
@@ -254,7 +248,6 @@ impl From<&Pin> for FlakeRef {
 
 #[cfg(test)]
 mod tests {
-    use proptest::collection::btree_map;
     use proptest::prelude::*;
 
     use super::*;
@@ -266,10 +259,6 @@ mod tests {
     // The id of the ed25519 key whose seed is `bytes`, through iroh's own text form.
     fn hex_id(bytes: [u8; 32]) -> String {
         identity::SecretKey::from_bytes(&bytes).public().to_string()
-    }
-
-    fn name() -> impl Strategy<Value = Name> {
-        "[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?".prop_map(|text| text.parse().expect("a DNS label"))
     }
 
     fn pin() -> impl Strategy<Value = Pin> {
@@ -284,16 +273,14 @@ mod tests {
             id::<Cluster>(),
             id::<Host>(),
             proptest::collection::vec(pin(), 0..4),
-            btree_map(name(), id::<Host>(), 0..4),
         )
-            .prop_map(|(cluster, log, pins, hosts)| Lock {
+            .prop_map(|(cluster, log, pins)| Lock {
                 cluster,
                 log,
                 pins: pins
                     .into_iter()
                     .map(|pin| (pin.reference.to_string(), pin))
                     .collect(),
-                hosts,
             })
     }
 
@@ -309,12 +296,12 @@ mod tests {
 
     #[test]
     fn other_version_is_refused_by_number() {
-        for found in [0, 1, 2, 4] {
+        for found in [0, 1, 2, 3, 5] {
             let refusal = format!("version = {found}\n[cluster]\n")
                 .parse::<Lock>()
                 .expect_err("another version");
             assert!(
-                matches!(refusal, Error::Version { found: f, expected: 3 } if f == found),
+                matches!(refusal, Error::Version { found: f, expected: 4 } if f == found),
                 "{refusal}"
             );
         }
@@ -337,11 +324,10 @@ mod tests {
             cluster: hex_id([1; 32]).parse().expect("an id"),
             log: hex_id([2; 32]).parse().expect("an id"),
             pins: Pins::new(),
-            hosts: BTreeMap::new(),
         };
         let text = lock.to_string();
         for edited in [
-            text.replacen("version = 3", "version = 3\ndigest = \"x\"", 1),
+            text.replacen("version = 4", "version = 4\ndigest = \"x\"", 1),
             text.replacen("[cluster]", "[cluster]\nname = \"dev\"", 1),
             format!("{text}[pins.\"github:a/b\"]\nrevision = \"x\"\n"),
             format!("{text}[pins.\"github:a/b\"]\nlocked = \"github:a/b/c\"\nhash = \"x\"\n"),

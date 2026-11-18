@@ -530,15 +530,15 @@ async fn declaration_refuses_each_broken_relation() {
         assert!(refuses(&refusal), "{case}: {said}");
         assert!(said.contains(named), "{case}: {said}");
     }
-    let refusal = refused("version 2", |dir| {
+    let refusal = refused("version 3", |dir| {
         rewrite(dir, LOCKFILE, |text| {
-            text.replace("version = 3", "version = 2")
+            text.replace("version = 4", "version = 3")
         });
     })
     .await;
     assert_eq!(
         refusal.to_string(),
-        "expected cluster.lock of version 3, found version 2; remove it to resolve every pin again"
+        "expected cluster.lock of version 4, found version 3; remove it to resolve every pin again"
     );
 }
 

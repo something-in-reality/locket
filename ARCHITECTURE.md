@@ -74,8 +74,9 @@ once, where it is written.
 
 ## The declaration
 
-- `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, each id,
-  and the id of the log's host, which the first resolution pins.
+- `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, the
+  cluster's id, which holds the file to its root seed, and the id of the log's host, which the
+  first resolution pins. A host's id is derived from the seed wherever it is read.
   `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
   returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
   `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks

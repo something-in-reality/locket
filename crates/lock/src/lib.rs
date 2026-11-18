@@ -2,7 +2,7 @@
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] its owner writes, and
 //! `clusters/<name>/cluster.lock`, its resolutions: a [`Pin`] for each flake
-//! reference it names, the ids of the cluster and its hosts, and the id of the log's host.
+//! reference it names, the id of the cluster, and the id of the log's host.
 //!
 //! Everything runs under the root seed. [`Secret::write`] seals a plaintext under the root at its
 //! source. [`Manifest::lock`] resolves each pin `cluster.lock` lacks or the caller names, derives

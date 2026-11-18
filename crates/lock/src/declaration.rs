@@ -71,7 +71,7 @@ impl Declaration {
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
             &imports,
-            |name| lock.hosts[name],
+            |name| cluster.child(name).id(),
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
                     let opened = source.parse::<Secret>()?.open(root, &manifest.directory)?;
@@ -255,35 +255,25 @@ impl Manifest {
             };
             pins.insert(key, pin);
         }
-        let hosts: BTreeMap<Name, Id<identity::Host>> = self
-            .document
-            .nixos
-            .hosts
-            .keys()
-            .map(|host| (host.clone(), cluster.child(host).id()))
-            .collect();
         let declared = &self.document.roles.log;
-        let log = match &locked {
-            Some(locked) if locked.log != hosts[declared] => {
-                let pinned = locked
-                    .hosts
-                    .iter()
-                    .find(|(_, id)| **id == locked.log)
-                    .map_or_else(|| locked.log.to_string(), |(name, _)| format!("`{name}`"));
-                return Err(Error::LogMoved {
-                    pinned,
-                    declared: declared.clone(),
-                }
-                .into());
+        let log = cluster.child(declared).id();
+        if let Some(locked) = &locked
+            && locked.log != log
+        {
+            let mut hosts = self.document.nixos.hosts.keys();
+            let pinned = hosts
+                .find(|host| cluster.child(host).id() == locked.log)
+                .map_or_else(|| locked.log.to_string(), |name| format!("`{name}`"));
+            return Err(Error::LogMoved {
+                pinned,
+                declared: declared.clone(),
             }
-            Some(locked) => locked.log,
-            None => hosts[declared],
-        };
+            .into());
+        }
         let lock = Lock {
             cluster: cluster.id(),
             log,
             pins,
-            hosts,
         };
         let mut manifest = self;
         if locked.as_ref() != Some(&lock) {
