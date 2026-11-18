@@ -365,6 +365,8 @@ pub struct Record<T> {
   a `belmont` process the cluster's key signed, and no other endpoint.
 - A session runs as a unix user the host declares, or root: the client's own user name unless it
   names another, as `user@host`.
+- exec logs each request as its user and whether it is a command or a session. A command's
+  arguments reach no journal and no record.
 - shpool holds the sessions, as each user's own systemd service, so a terminal keeps its own
   scrollback and keys, and a session survives a restart of the host process. When a session's
   connection ends and the session has not, as when its host's process restarts, a laptop

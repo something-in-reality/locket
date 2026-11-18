@@ -139,7 +139,7 @@ impl Server {
         } = exec;
         let status = async {
             let user = self.user(user)?;
-            info!(user, ?command, "exec");
+            info!(user, %command, "exec");
             match command {
                 Command::Run(argv) => run(&user, &argv, &tx, rx).await,
                 Command::Session { size, term, name } => {

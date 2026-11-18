@@ -1,6 +1,7 @@
 //! The wire protocol, irpc over one iroh connection: a command or a session started as a user, its
 //! input streaming up and its output streaming down, and a listing of a user's sessions.
 
+use std::fmt;
 use std::num::NonZeroU16;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::{ExitCode, ExitStatus};
@@ -50,6 +51,17 @@ pub(crate) enum Command {
         /// The session to attach again, as [`Output::Session`] named it.
         name: Option<String>,
     },
+}
+
+impl fmt::Display for Command {
+    /// Writes `command` or `session`: what runs, without its arguments, which may hold a
+    /// secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Command::Run(_) => "command",
+            Command::Session { .. } => "session",
+        })
+    }
 }
 
 /// A terminal's window size, of at least one row and one column.
@@ -165,6 +177,22 @@ mod tests {
     /// Returns the hex of `value` as irpc writes it: postcard.
     fn golden<T: Serialize>(value: &T) -> String {
         hex::encode(postcard::to_allocvec(value).expect("an encoding"))
+    }
+
+    // What the service logs of a command names none of its arguments.
+    #[test]
+    fn command_displays_without_its_arguments() {
+        let run = Command::Run(vec!["curl".into(), "--header".into(), "token".into()]);
+        assert_eq!(run.to_string(), "command");
+        let session = Command::Session {
+            size: Size {
+                rows: NonZeroU16::new(40).expect("nonzero"),
+                columns: NonZeroU16::new(120).expect("nonzero"),
+            },
+            term: "xterm".into(),
+            name: Some("main".into()),
+        };
+        assert_eq!(session.to_string(), "session");
     }
 
     // The bytes of every request, input and output on the wire.
