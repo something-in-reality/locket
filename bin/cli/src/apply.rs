@@ -44,6 +44,7 @@ use protocol::{
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
+use crate::build::secrets_left_out;
 use crate::cluster::{ANSWER, Cluster, answer};
 use crate::columns::Columns;
 use crate::settings::Settings;
@@ -164,6 +165,11 @@ pub(crate) async fn run(
             "`{host}` is a darwin host, outside the plan on this machine: build it with \
              `belmont build {host}` on `{host}`"
         );
+    }
+    for host in declaration.darwin_hosts() {
+        if let Some(left_out) = secrets_left_out(host.name(), host.secrets().len()) {
+            eprintln!("{left_out}");
+        }
     }
     let mut stdout = io::stdout().lock();
     for (host, change, system) in &planned {

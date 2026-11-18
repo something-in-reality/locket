@@ -145,9 +145,10 @@ users        = ["dyl"]
   readable across a switch. Each destination is a link to its opened secret.
 - A managed file that is not a secret is a link to its copy in the nix store.
 - On a darwin host a user's home is `/Users/<name>`, and a managed file is a link to its copy in
-  the nix store, placed when nix-darwin activates the system. The host holds no seed to open a
-  secret, so a declaration whose imports place one on a darwin host is refused, naming the
-  secret and the host.
+  the nix store, placed when nix-darwin activates the system. Secrets are for NixOS hosts: a
+  darwin host holds no seed to open one, so a secret its imports hold is left out of its system,
+  and on every run `belmont apply` and `belmont build` name the host on standard error with how
+  many secrets are not placed there.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -510,6 +511,10 @@ Each returns as its own designed addition, in this order of intent. Its research
 - A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
   deploy; `belmont new` writes one from a template.
+- A topic whose writers the declaration states. Today who writes a topic is a function in
+  `protocol` over the four records, so a consumer outside `protocol` writes and folds a topic of
+  its own through `log`, and a host's log refuses it. With apps, the topology carries each
+  topic's writers and admission reads them there.
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
 - Secrets on a darwin host.
 - A darwin host on the log: a process that appends the system it runs.

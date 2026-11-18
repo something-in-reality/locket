@@ -1,7 +1,7 @@
 //! A darwin host: a Mac `[darwin.hosts]` declares, with the keys a NixOS host declares, composed
 //! through nix-darwin. It holds no role, no id and no seed, runs no belmont process, and is named
 //! by no topology, so it is its own type, [`Host`], which no operation on the cluster's hosts
-//! takes.
+//! takes. Secrets are for NixOS hosts: a secret its imports hold is left out of its files.
 
 use std::collections::BTreeSet;
 
@@ -54,6 +54,7 @@ pub struct Host {
     pub(crate) packages: BTreeSet<String>,
     pub(crate) users: Vec<UserName>,
     pub(crate) files: Vec<File>,
+    pub(crate) secrets: Vec<String>,
 }
 
 impl Host {
@@ -94,10 +95,17 @@ impl Host {
     }
 
     /// Returns the managed files its imports hold, in import order, each a link to its store
-    /// copy. None is a secret: the host holds no seed to open one, and a declaration that places
-    /// one on it is refused.
+    /// copy. None is a secret: the host holds no seed to open one, so [`Host::secrets`] are left
+    /// out.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
+    }
+
+    /// Returns the secrets its imports hold, each by its source, infra-relative, in import
+    /// order. None is placed on the host: secrets are for NixOS hosts.
+    #[must_use]
+    pub fn secrets(&self) -> &[String] {
+        &self.secrets
     }
 }

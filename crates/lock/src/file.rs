@@ -3,7 +3,7 @@
 //! way follow from tree position and the host's class, a secret is rekeyed for the host, sealed
 //! again under its seed with the associated data that opens it, and a plain file is a link to its
 //! store copy. A host without a seed, a darwin host, manages plain files alone, and a secret among
-//! its imports' files is refused.
+//! its imports' files is left out for it.
 
 use std::collections::BTreeMap;
 
@@ -15,26 +15,26 @@ use crate::host::{Class, Declared, ROOT};
 use crate::tree::{self, Destination, Imports};
 
 /// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
-/// source, then the destination as the tree states it.
-pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
+/// source, then the destination as the tree states it. Returns `None` for a host that holds no
+/// seed, a darwin host, which leaves the secret out.
+pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Option<RekeyedSecret>>;
 
 /// Returns every file `declared` manages on `host`, a host of `class`, from its imports, in import
 /// order: a `home/` file once per carrying user, an absolute one once, and one source per
 /// destination.
 ///
-/// A secret holds what `rekey` returns for it. A host without `rekey` is a darwin host, which
-/// holds no seed.
+/// A secret holds what `rekey` returns for it, and is left out when `rekey` returns none.
 ///
 /// # Errors
 ///
-/// [`Error::Declared`] when two sources claim one destination, or a host without `rekey` manages
-/// a secret; and whatever `rekey` and [`resolve`] refuse.
+/// [`Error::Declared`] when two sources claim one destination, and whatever `rekey` and
+/// [`resolve`] refuse.
 pub(crate) fn files(
     host: &Name,
     class: Class,
     declared: &Declared,
     imports: &Imports,
-    mut rekey: Option<Rekey<'_>>,
+    rekey: Rekey<'_>,
 ) -> Result<Vec<File>> {
     let mut files = Vec::new();
     let mut sources = BTreeMap::new();
@@ -45,19 +45,14 @@ pub(crate) fn files(
             if !tree::lands(import.root, managed.destination.tree(), carried) {
                 continue;
             }
-            let content = match (managed.sealed, &mut rekey) {
-                (false, _) => Content::Source(managed.source.clone()),
-                (true, None) => {
-                    return Err(Error::declared(format!(
-                        "host `{host}`: expected plain files on a darwin host, found the secret \
-                         `{}`; darwin hosts take no secrets yet",
-                        managed.source
-                    )));
+            let content = if managed.sealed {
+                let destination = managed.destination.to_string();
+                match rekey(&managed.source, [&managed.source, &destination])? {
+                    Some(rekeyed) => Content::Secret(rekeyed),
+                    None => continue,
                 }
-                (true, Some(rekey)) => {
-                    let destination = managed.destination.to_string();
-                    Content::Secret(rekey(&managed.source, [&managed.source, &destination])?)
-                }
+            } else {
+                Content::Source(managed.source.clone())
             };
             for file in resolve(class, &managed.destination, import.carriers, content)? {
                 let source = managed.source.as_str();

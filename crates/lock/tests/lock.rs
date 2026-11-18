@@ -475,15 +475,6 @@ fn cases() -> Vec<Case> {
              `laptop`, found none",
         ),
         edited(
-            "a secret on a darwin host",
-            MANIFEST,
-            "users        = [\"sam\"],",
-            "users        = [\"dyl\"],",
-            declared,
-            "host `laptop`: expected plain files on a darwin host, found the secret \
-             `users/dyl/home/.config/git/credentials.secret`; darwin hosts take no secrets yet",
-        ),
-        edited(
             "two hosts for the log",
             MANIFEST,
             "log     = \"local-server\"",
@@ -698,8 +689,61 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
             ),
         ]
     );
+    assert!(laptop.secrets().is_empty());
     assert!(declaration.host(laptop.name()).is_err());
     assert!(!declaration.topology().hosts().contains_key(laptop.name()));
+}
+
+// Secrets are for NixOS hosts. A darwin host whose imports hold a secret composes without it:
+// its files are the plain files beside the secret, it names the secret it leaves out, and a
+// NixOS host that reads the same secret holds it rekeyed.
+#[tokio::test]
+async fn darwin_host_leaves_out_the_secrets_its_imports_hold() {
+    let dir = fixture_copy();
+    rewrite(dir.path(), MANIFEST, |text| {
+        let users = "users        = [\"sam\"],";
+        assert!(text.contains(users), "{MANIFEST} holds {users}");
+        text.replacen(users, "users        = [\"dyl\"],", 1)
+    });
+    let declaration = open(dir.path()).await.expect("the declaration");
+    let [laptop] = declaration.darwin_hosts().collect::<Vec<_>>()[..] else {
+        panic!("expected one darwin host");
+    };
+    assert_eq!(
+        laptop.secrets(),
+        ["users/dyl/home/.config/git/credentials.secret"]
+    );
+    let files: Vec<_> = laptop
+        .files()
+        .iter()
+        .map(|file| (file.destination.as_str(), &file.content))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (
+                "/Users/dyl/.zshrc",
+                &Content::Source("features/shell/zsh/home/.zshrc".into())
+            ),
+            (
+                "/etc/motd",
+                &Content::Source("settings/macbook-pro/root/etc/motd".into())
+            ),
+            (
+                "/Users/dyl/.config/git/config",
+                &Content::Source("users/dyl/home/.config/git/config".into())
+            ),
+        ]
+    );
+    let dev = declaration.host(&name("dev-3")).expect("the host");
+    let rekeyed = dev
+        .files()
+        .iter()
+        .find(|file| file.destination.as_str() == "/home/dyl/.config/git/credentials");
+    assert!(
+        matches!(rekeyed.map(|file| &file.content), Some(Content::Secret(_))),
+        "{rekeyed:?}"
+    );
 }
 
 // The directory value keeps hidden files, executable bits and links, and leaves out `.git` and
