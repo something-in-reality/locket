@@ -736,8 +736,8 @@ async fn a_replacement_deletes_the_instance_before_it_creates_its_successor() {
     );
 }
 
-// The read: each kind's aggregated list, read to the cluster's resources with their fields and
-// marks, and the staging a run left, deleted.
+// The sweep deletes the staging a run left; the read lists each kind, read to the cluster's
+// resources with their fields and marks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
     let server = MockServer::start().await;
@@ -847,7 +847,8 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         .mount(&server)
         .await;
     let accounts = accounts(&declaration, &server);
-    let (held, notes) = accounts.read().await;
+    let notes = accounts.sweep().await;
+    let held = accounts.read().await;
     assert_eq!(
         notes,
         [

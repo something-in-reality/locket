@@ -160,49 +160,50 @@ impl Declaration {
 }
 
 impl Accounts {
-    /// Lists what each account holds, the accounts at once, each within its bound, and deletes
-    /// the staging a run left in each Google project. Returns what was held, and a note of each
-    /// staging deleted.
-    pub async fn read(&self) -> (Held, Vec<String>) {
+    /// Lists what each account holds, the accounts at once, each within its bound.
+    pub async fn read(&self) -> Held {
         let reads = self.clients.iter().map(|(key, client)| async move {
             let read = async {
-                match client {
-                    Err(message) => Err(message.clone()),
-                    Ok(Client::Google(client)) => {
-                        let swept = client
-                            .sweep()
-                            .await
-                            .map_err(|failure| failure.message().to_owned())?;
-                        let listed = client
-                            .read()
-                            .await
-                            .map_err(|failure| failure.message().to_owned())?;
-                        Ok((listed, swept))
-                    }
-                    Ok(Client::Cloudflare(client)) => client
-                        .read()
-                        .await
-                        .map(|listed| (listed, Vec::new()))
-                        .map_err(|failure| failure.message().to_owned()),
-                }
+                let listed = match client {
+                    Err(message) => return Err(message.clone()),
+                    Ok(Client::Google(client)) => client.read().await,
+                    Ok(Client::Cloudflare(client)) => client.read().await,
+                };
+                listed.map_err(|failure| failure.message().to_owned())
             };
             let read = tokio::time::timeout(READ, read)
                 .await
                 .unwrap_or_else(|_| Err(format!("did not answer within {} s", READ.as_secs())));
             (key.clone(), read)
         });
-        let mut held = Held::new();
+        join_all(reads).await.into_iter().collect()
+    }
+
+    /// Deletes the staging a run left in each Google project: every image and bucket that bears
+    /// the cluster's label. Returns a note of each deletion, and of each project that could not
+    /// be swept.
+    pub async fn sweep(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        for ((provider, account), read) in join_all(reads).await {
-            let read = read.map(|(listed, swept)| {
-                notes.extend(swept.into_iter().map(|deleted| {
+        for ((provider, account), client) in &self.clients {
+            let Ok(Client::Google(client)) = client else {
+                continue;
+            };
+            match tokio::time::timeout(READ, client.sweep()).await {
+                Ok(Ok(deleted)) => notes.extend(deleted.into_iter().map(|deleted| {
                     format!("deleted {deleted} that a run left in {provider}/{account}")
-                }));
-                listed
-            });
-            held.insert((provider, account), read);
+                })),
+                Ok(Err(failure)) => notes.push(format!(
+                    "the staging a run left in {provider}/{account} was not deleted: {}",
+                    failure.message()
+                )),
+                Err(_) => notes.push(format!(
+                    "the staging a run left in {provider}/{account} was not deleted: no answer \
+                     within {} s",
+                    READ.as_secs()
+                )),
+            }
         }
-        (held, notes)
+        notes
     }
 
     /// Returns the client of `resource`'s account, or why it has none.

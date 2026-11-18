@@ -243,6 +243,9 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
     }
     let removal = removal(&resources, delete)?;
     let settle = settle(&resources)?;
+    for note in accounts.sweep().await {
+        eprintln!("{note}");
+    }
     let images = images(&resources, &cluster, &composition, &root, &mut daemon).await?;
     let hosts = declaration.topology().hosts();
     let waiting: Vec<_> = plan
@@ -408,7 +411,7 @@ pub(crate) async fn run(settings: &Settings, options: Options) -> Result<ExitCod
 /// How many of an instance's last serial lines `apply` prints when its host never appeared.
 const SERIAL_LINES: usize = 40;
 
-/// Reads each account `accounts` opens, printing the staging it deleted, and returns the plan of
+/// Reads each account `accounts` opens, and returns the plan of
 /// `providers` against what `provisions` owns, with each host `replace` names replaced. Reads
 /// nothing when the declaration holds no account and the cluster owns nothing.
 async fn resources(
@@ -420,10 +423,7 @@ async fn resources(
     if providers.is_empty() && provisions.iter().next().is_none() {
         return Ok(Vec::new());
     }
-    let (held, swept) = accounts.read().await;
-    for note in swept {
-        eprintln!("{note}");
-    }
+    let held = accounts.read().await;
     let declared = providers.declared(provisions, &held, replace)?;
     Ok(provision::plan(&declared, provisions, &held))
 }

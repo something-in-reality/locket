@@ -166,6 +166,15 @@ impl Declaration {
                 ))
             })?;
             if let Some(hostname) = &instance.hostname {
+                let labels = hostname
+                    .split('.')
+                    .all(|label| label.parse::<Name>().is_ok());
+                if !labels {
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected `hostname` as lower-case DNS labels joined by \
+                         dots, found `{hostname}`"
+                    )));
+                }
                 self.zone(host, hostname)?;
             }
         }
