@@ -161,3 +161,8 @@ cargo nextest run --workspace --run-ignored only
 runs those, in `nix develop` on Linux with KVM and the network: the tests that use the machine's
 nix daemon or a login shell, and the end-to-end test, which boots the test cluster as two virtual
 machines and drives it through every verb.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
