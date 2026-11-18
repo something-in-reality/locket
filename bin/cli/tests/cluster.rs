@@ -31,15 +31,18 @@ use anyhow::{Context as _, Result, bail, ensure};
 type Checkpoint = fn(&mut Cluster) -> Result<()>;
 
 /// The checkpoints, in order.
-const CHECKPOINTS: [(&str, Checkpoint); 8] = [
+const CHECKPOINTS: [(&str, Checkpoint); 11] = [
     ("1. build", build),
     ("2. the first host", first_host),
     ("3. publish", publish),
     ("4. the second host", second_host),
     ("5. exec", exec),
     ("6. a change", change),
-    ("7. a bad change", bad_change),
-    ("8. a reboot", reboot),
+    ("7. a secret's change", secret),
+    ("8. two bad changes", bad_changes),
+    ("9. a reboot", reboot),
+    ("10. a crash", crash),
+    ("11. a fallback", fallback),
 ];
 
 /// The cluster's guests: name, the last byte of the mesh interface's MAC address, memory in MiB,
@@ -48,6 +51,12 @@ const GUESTS: [(&str, &str, u32, u32); 2] = [("a", "0a", 8192, 8), ("b", "0b", 4
 
 /// The cluster's declared user.
 const USER: &str = "tester";
+
+/// The secret `b`'s unit `reader` reads, in the infra directory.
+const SECRET: &str = "settings/reader/root/etc/reader/greeting.secret";
+
+/// `b`'s settings, to which each bad change adds one.
+const SETTINGS: &str = "[\"console\", \"reader\"]";
 
 /// How long a guest takes to boot and serve.
 const BOOT: Duration = Duration::from_mins(5);
@@ -82,10 +91,13 @@ fn cluster() {
 const TOKEN: &str = "a token for tester";
 
 /// Checkpoint 1: `belmont` and the images, built by the command in a copy of the infra directory
-/// that was never applied: `seed new`, a secret sealed for the user, then each guest's image,
-/// whose first `build` writes cluster.lock.
+/// that was never applied: `seed new`, a secret sealed for the user and the secret `b`'s unit
+/// `reader` reads, then each guest's image, whose first `build` writes cluster.lock.
 fn build(cluster: &mut Cluster) -> Result<()> {
     cluster.belmont(&["seed", "new"])?.success()?;
+    cluster
+        .belmont_with(&["secret", SECRET], "first\n", COMMAND, &[])?
+        .success()?;
     cluster
         .belmont_with(
             &["secret", "users/tester/home/.e2e-token.secret"],
@@ -216,10 +228,17 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 4: `b` boots the generic image, installs its closure from `a`, switches, agrees,
-/// and runs under its declared name.
+/// runs under its declared name, and its unit `reader` reads the secret.
 fn second_host(cluster: &mut Cluster) -> Result<()> {
+    let start = Instant::now();
     cluster.boot("b")?;
     cluster.converged("b")?;
+    eprintln!("b converged {:.0?} after it booted", start.elapsed());
+    let read = cluster.read_secret()?;
+    ensure!(
+        read.last().is_some_and(|line| line == "first"),
+        "expected reader to read `first`, found {read:?}"
+    );
     let name = cluster
         .exec("root@b", &["cat", "/proc/sys/kernel/hostname"])?
         .success()?;
@@ -342,69 +361,65 @@ fn change(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 7: A system on which `belmont.service` cannot start: `b` switches back and appends a
-/// failed `Status`, exec still answers, and no retry follows; the repaired declaration converges.
-fn bad_change(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
-    let broken = cluster.infra_root().join("settings/broken");
-    fs_err::create_dir_all(&broken)?;
-    fs_err::write(
-        broken.join("default.nix"),
-        "# A belmont.service that cannot start.\n{ nixos.systemd.services.belmont.serviceConfig.\
-         ExecStartPre = \"/run/current-system/sw/bin/false\"; }\n",
-    )?;
-    cluster.declare(
-        "b",
-        "settings",
-        "[\"console\"]",
-        "[\"console\", \"broken\"]",
-    )?;
-    let applied = cluster.belmont_within(&["apply"], CONVERGE)?;
-    ensure!(
-        applied.status.code() == Some(1)
-            && applied
-                .stdout
-                .lines()
-                .any(|line| line.starts_with("b  changes  "))
-            && applied
-                .stdout
-                .lines()
-                .any(|line| line.starts_with("b  failed     switch: "))
-            && applied.stderr.contains("stands"),
-        "expected apply to report b's failed switch and exit 1, found {applied}"
-    );
-    let failed = cluster.overview()?.remove("b").context("b's row")?;
-    ensure!(
-        failed.progress.starts_with("failed: switch: "),
-        "expected the overview to show b's failed switch, found {failed:?}"
-    );
-    let running = cluster
-        .exec("root@b", &["readlink", "/run/current-system"])?
+/// Checkpoint 7: A change of the secret `b`'s unit `reader` reads, alone: `apply` reports `b`
+/// running its new system, and `reader` reads the secret at every moment from the first time it
+/// read it, then the new one.
+fn secret(cluster: &mut Cluster) -> Result<()> {
+    cluster
+        .belmont_with(&["secret", SECRET], "second\n", COMMAND, &[])?
         .success()?;
+    let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    for line in ["a  unchanged  ", "b  changes  ", "b  running  "] {
+        ensure!(
+            report.lines().any(|printed| printed.starts_with(line)),
+            "expected apply to print `{line}`, found {report}"
+        );
+    }
+    let read = cluster.read_secret()?;
+    let first = read.iter().position(|line| line == "first");
     ensure!(
-        running.trim() == good,
-        "expected b back on {good}, found {running}"
+        first.is_some_and(|first| read[first..] == ["first", "second"]),
+        "expected reader to read `first` and then `second`, and never miss the secret between, \
+         found {read:?}"
     );
-    let statuses = cluster.records("status", "b")?;
-    ensure!(
-        statuses
-            .last()
-            .is_some_and(|status| status.contains(" failed to switch to ")),
-        "expected b's newest `Status` to be the failed switch, found {statuses:?}"
-    );
-    sleep(Duration::from_mins(3));
-    ensure!(
-        cluster.records("status", "b")? == statuses,
-        "expected no retry of the failed switch ({})",
-        failed.progress
-    );
+    Ok(())
+}
 
-    cluster.declare(
-        "b",
-        "settings",
-        "[\"console\", \"broken\"]",
-        "[\"console\"]",
-    )?;
+/// Checkpoint 8: Two bad changes in a row, each tried and refused: a system on which
+/// `belmont.service` cannot start, then a system that reaches no other machine, whose `Status`
+/// never reaches the log. Each time `apply` reports `b`'s failed switch and exits 1, `b` returns
+/// to the system it ran, the system profile still names it, and no retry follows. The repaired
+/// declaration converges.
+fn bad_changes(cluster: &mut Cluster) -> Result<()> {
+    let good = cluster.overview()?["b"].running.clone();
+    for (setting, reason) in [
+        ("broken", "switch-to-configuration"),
+        ("offline", "did not reach the log"),
+    ] {
+        let start = Instant::now();
+        cluster.refused(setting, reason)?;
+        eprintln!(
+            "b refused `{setting}` {:.0?} after the apply began",
+            start.elapsed()
+        );
+        cluster.runs("b", &good)?;
+        let profile = cluster
+            .exec(
+                "root@b",
+                &["readlink", "-f", "/nix/var/nix/profiles/system"],
+            )?
+            .success()?;
+        ensure!(
+            profile.trim() == good,
+            "expected b's profile to name {good}, found {profile}"
+        );
+        let statuses = cluster.records("status", "b")?;
+        sleep(Duration::from_mins(1));
+        ensure!(
+            cluster.records("status", "b")? == statuses,
+            "expected no retry of the failed switch to `{setting}`"
+        );
+    }
     let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     ensure!(
         repaired
@@ -416,7 +431,7 @@ fn bad_change(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 8: Each guest reboots into the system it ran, and `a`'s log still holds every record.
+/// Checkpoint 9: Each guest reboots into the system it ran, and `a`'s log still holds every record.
 /// A `belmont read --follow` that runs across the reboots is admitted again by `a`'s new process
 /// and prints the declaration an `apply` appends after them, which plans and finds every host
 /// unchanged and running.
@@ -476,6 +491,69 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
         let printed = fs_err::read_to_string(&following.output)?;
         Ok((printed.lines().count() > declared).then_some(()))
     })?;
+    Ok(())
+}
+
+/// Checkpoint 10: A system whose activation resets the machine: `b` boots the system it ran,
+/// appends the failed switch, which `apply` reports, and tries the system once.
+fn crash(cluster: &mut Cluster) -> Result<()> {
+    let good = cluster.overview()?["b"].running.clone();
+    cluster.refused("crash", "did not complete")?;
+    cluster.runs("b", &good)?;
+    let statuses = cluster.records("status", "b")?;
+    sleep(Duration::from_mins(2));
+    ensure!(
+        cluster.records("status", "b")? == statuses,
+        "expected one try of the system that resets the machine"
+    );
+    cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    cluster.converged("b")?;
+    Ok(())
+}
+
+/// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
+/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's start limit reboots it
+/// until systemd-boot boots the generation before, whose process appends the failed `Status`.
+/// The repaired declaration finds `b` running.
+fn fallback(cluster: &mut Cluster) -> Result<()> {
+    let good = cluster.overview()?["b"].running.clone();
+    let fragile = "[\"console\", \"reader\", \"fragile\"]";
+    cluster.declare("b", "settings", SETTINGS, fragile)?;
+    let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    cluster.declare("b", "settings", fragile, SETTINGS)?;
+    ensure!(
+        report.lines().any(|line| line.starts_with("b  running  ")),
+        "expected apply to report b running the fragile system, found {report}"
+    );
+    let committed = cluster.overview()?["b"].running.clone();
+    cluster.eventually(
+        "b's profile naming the fragile system",
+        COMMAND,
+        |cluster| {
+            let profile = cluster
+                .exec(
+                    "root@b",
+                    &["readlink", "-f", "/nix/var/nix/profiles/system"],
+                )?
+                .success()?;
+            Ok((profile.trim() == committed).then_some(()))
+        },
+    )?;
+    let start = Instant::now();
+    cluster.exec(
+        "root@b",
+        &["systemd-run", "--on-active=1", "systemctl", "reboot"],
+    )?;
+    cluster.failed("b", "fell back")?;
+    eprintln!("b fell back {:.0?} after its reboot", start.elapsed());
+    cluster.runs("b", &good)?;
+    let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
+    ensure!(
+        repaired
+            .lines()
+            .any(|line| line.starts_with("b  running  ")),
+        "expected the repair to find b running, found {repaired}"
+    );
     Ok(())
 }
 
@@ -623,7 +701,7 @@ impl Cluster {
                 "-netdev",
                 "user,id=internet",
                 "-device",
-                "virtio-net-pci,netdev=internet",
+                "virtio-net-pci,netdev=internet,romfile=",
             ])
             .args([
                 "-netdev",
@@ -635,7 +713,7 @@ impl Cluster {
             ])
             .args([
                 "-device",
-                &format!("virtio-net-pci,netdev=mesh,mac=52:54:00:be:00:{mac}"),
+                &format!("virtio-net-pci,netdev=mesh,mac=52:54:00:be:00:{mac},romfile="),
             ])
             .stdin(Stdio::null())
             .stdout(File::create(dir.join("qemu.log"))?)
@@ -837,6 +915,73 @@ impl Cluster {
             .filter(|line| line.split(' ').nth(2) == Some(host))
             .map(str::to_owned)
             .collect())
+    }
+
+    /// Returns each line `b`'s unit `reader` logged, without its time: the secret it read, or
+    /// `absent`, each time that changed.
+    fn read_secret(&mut self) -> Result<Vec<String>> {
+        let log = self
+            .exec("root@b", &["cat", "/var/lib/reader/log"])?
+            .success()?;
+        Ok(log
+            .lines()
+            .filter_map(|line| line.split_once(' ').map(|(_, read)| read.to_owned()))
+            .collect())
+    }
+
+    /// Declares `setting` for `b` beside [`SETTINGS`], applies, and declares [`SETTINGS`] again
+    /// for the next `apply`; requires `apply` to report `b`'s failed switch, whose error holds
+    /// `reason`, and exit 1. Returns the line of `b`'s failed `Status`.
+    fn refused(&mut self, setting: &str, reason: &str) -> Result<String> {
+        let bad = format!("[\"console\", \"reader\", \"{setting}\"]");
+        self.declare("b", "settings", SETTINGS, &bad)?;
+        let applied = self.belmont_within(&["apply"], CONVERGE)?;
+        self.declare("b", "settings", &bad, SETTINGS)?;
+        ensure!(
+            applied.status.code() == Some(1)
+                && applied.stdout.lines().any(|line| {
+                    line.starts_with("b  failed     switch: ") && line.contains(reason)
+                }),
+            "expected apply to report b's failed switch ({reason}) and exit 1, found {applied}"
+        );
+        self.failed("b", reason)
+    }
+
+    /// Waits until `host`'s `Status`es end in a failed switch whose line holds `reason`, and any
+    /// `Status` of the system it runs after it, and returns that failed switch's line.
+    fn failed(&mut self, host: &str, reason: &str) -> Result<String> {
+        self.eventually(
+            &format!("{host}'s failed switch: {reason}"),
+            CONVERGE,
+            |cluster| {
+                let statuses = cluster.records("status", host)?;
+                let failed = statuses.iter().rposition(|status| {
+                    status.contains(" failed to switch to ") && status.contains(reason)
+                });
+                Ok(failed
+                    .filter(|failed| {
+                        statuses[failed + 1..]
+                            .iter()
+                            .all(|status| status.contains(" running "))
+                    })
+                    .map(|failed| statuses[failed].clone()))
+            },
+        )
+    }
+
+    /// Requires `host` to run `system`.
+    fn runs(&mut self, host: &str, system: &str) -> Result<()> {
+        let running = self
+            .exec(
+                &format!("root@{host}"),
+                &["readlink", "/run/current-system"],
+            )?
+            .success()?;
+        ensure!(
+            running.trim() == system,
+            "expected {host} on {system}, found {running}"
+        );
+        Ok(())
     }
 
     /// Returns the overview's rows by host.

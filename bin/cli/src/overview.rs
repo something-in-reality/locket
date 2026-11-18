@@ -8,7 +8,7 @@ use anyhow::Result;
 use identity::{Host, Id, Name};
 use log::{Offset, Record};
 use nix::System;
-use protocol::{Declaration, Deploys, Statuses};
+use protocol::{Declaration, Deploy, Deploys, Statuses};
 
 use crate::operator::{Operator, answer};
 use crate::progress::Progress;
@@ -35,7 +35,8 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
         let builds = &newest.payload.builds;
         newest.payload.topology.hosts().iter().map(|(name, &host)| {
             let system = builds.get(name).map(protocol::Build::system);
-            row(name, host, system, newest.offset, &deploys, &statuses)
+            let deploy = deploys.get(newest, host);
+            row(name, host, system, newest.offset, deploy, &statuses)
         })
     });
     std::io::stdout().lock().write_all(table(rows).as_bytes())?;
@@ -71,11 +72,11 @@ fn row(
     host: Id<Host>,
     system: Option<System>,
     declaration: Offset,
-    deploys: &Deploys,
+    deploy: Option<&Record<Deploy>>,
     statuses: &Statuses,
 ) -> [String; 5] {
     let progress = system.as_ref().map(|system| {
-        match Progress::new(host, system, declaration, deploys, statuses) {
+        match Progress::new(host, system, declaration, deploy, statuses) {
             Progress::Failed(failure) => {
                 let failure = failure.to_string();
                 format!("failed: {}", failure.lines().next().unwrap_or_default())
@@ -137,15 +138,12 @@ mod tests {
         text.parse().expect("a name")
     }
 
-    fn deploy(host: &str, declaration: u64, result: Result<&str, &str>) -> Deploy {
+    fn deploy(host: &str, declaration: u64, result: Result<(), &str>) -> Deploy {
         Deploy {
             host: id(host),
             declaration: Offset::from(declaration),
             result: result
-                .map(|toplevel| {
-                    let closure = Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32]));
-                    (system(toplevel), closure)
-                })
+                .map(|()| Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32])))
                 .map_err(str::to_owned),
         }
     }
@@ -160,22 +158,19 @@ mod tests {
     // A recorded log, against declaration 4: dev-3 runs the system an older declaration named,
     // and its switch to the declared one failed; dev-5's build failed and it runs nothing;
     // server runs what is declared; a host the declaration names no system for shows dashes.
+    // Each host's `Deploy` is its builder's for declaration 4.
     #[test]
     fn table_shows_each_host_declared_progress_and_running() {
-        let mut deploys = Deploys::default();
-        for record in [
-            record(1, 1, SERVER, deploy(DEV_3, 0, Ok(ONE))),
-            record(5, 5, SERVER, deploy(SERVER, 4, Ok(SERVER_SYSTEM))),
+        let deploys = [
+            record(5, 5, SERVER, deploy(SERVER, 4, Ok(()))),
             record(
                 6,
                 5,
                 SERVER,
                 deploy(DEV_5, 4, Err("error: builder failed\n  exit 1")),
             ),
-            record(7, 5, SERVER, deploy(DEV_3, 4, Ok(TWO))),
-        ] {
-            deploys.insert(record);
-        }
+            record(7, 5, SERVER, deploy(DEV_3, 4, Ok(()))),
+        ];
         let mut statuses = Statuses::default();
         for record in [
             record(2, 2, DEV_3, status(ONE, Ok(()))),
@@ -192,13 +187,16 @@ mod tests {
             ("spare", SERVER, None),
         ];
         let rows = declared.iter().map(|(host, text, declared)| {
+            let deploy = deploys
+                .iter()
+                .find(|deploy| deploy.payload.host == id(text) && declared.is_some());
             let declared = declared.map(system);
             row(
                 &name(host),
                 id(text),
                 declared,
                 Offset::from(4),
-                &deploys,
+                deploy,
                 &statuses,
             )
         });

@@ -14,4 +14,4 @@ builder = ["a"]
 
 [nixos.hosts]
 a = { architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }
-b = { architecture = "x86_64", features = ["vm"], settings = ["console"], users = ["tester"] }
+b = { architecture = "x86_64", features = ["vm"], settings = ["console", "reader"], users = ["tester"] }

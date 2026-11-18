@@ -5,9 +5,9 @@
 use std::fmt;
 
 use identity::{Host, Id};
-use log::Offset;
+use log::{Offset, Record};
 use nix::System;
-use protocol::{Deploys, Statuses};
+use protocol::{Deploy, Statuses};
 
 /// How far a host has come toward the system the `Declaration` at an offset names for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,13 +34,13 @@ pub(crate) enum Failure {
 impl Progress {
     /// Returns how far `host` has come toward `system`, which the `Declaration` at `declaration`
     /// names for it: running it, as its newest successful `Status` reports; failed to switch to
-    /// it, as a `Status` newer than the declaration reports; or built or failed to build, as its
-    /// `Deploy` for the declaration or a newer one reports.
+    /// it, as a `Status` newer than the declaration reports; or built or failed to build, as
+    /// `deploy`, its `Deploy` for the declaration ([`protocol::Deploys::get`]), reports.
     pub(crate) fn new(
         host: Id<Host>,
         system: &System,
         declaration: Offset,
-        deploys: &Deploys,
+        deploy: Option<&Record<Deploy>>,
         statuses: &Statuses,
     ) -> Progress {
         if statuses
@@ -55,10 +55,7 @@ impl Progress {
         if let Some(Err(error)) = switched.map(|status| &status.payload.result) {
             return Progress::Failed(Failure::Switch(error.clone()));
         }
-        let built = deploys
-            .get(host)
-            .filter(|deploy| deploy.payload.declaration >= declaration);
-        match built.map(|deploy| deploy.payload.result.as_ref().err()) {
+        match deploy.map(|deploy| deploy.payload.result.as_ref().err()) {
             Some(None) => Progress::Built,
             Some(Some(error)) => Progress::Failed(Failure::Build(error.clone())),
             None => Progress::Pending,

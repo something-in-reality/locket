@@ -352,7 +352,6 @@ version = "0.49.0"
 dependencies = [
  "anyhow",
  "backon",
- "build",
  "clap",
  "exec",
  "fs-err",
@@ -367,8 +366,10 @@ dependencies = [
  "object",
  "protocol",
  "sd-notify",
+ "serde",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",

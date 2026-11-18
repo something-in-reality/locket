@@ -311,15 +311,23 @@ impl Report {
         }
     }
 
-    /// Reads each host's progress from the folds, and returns each host whose progress changed,
-    /// with its line's detail.
-    fn update(&mut self, deploys: &Deploys, statuses: &Statuses) -> Vec<(Name, Progress, String)> {
+    /// Reads each host's progress from the folds and `declaration`, the newest `Declaration`,
+    /// and returns each host whose progress changed, with its line's detail. A host's `Deploy`
+    /// counts once the declaration fold holds the report's declaration.
+    fn update(
+        &mut self,
+        declaration: Option<&Record<Declaration>>,
+        deploys: &Deploys,
+        statuses: &Statuses,
+    ) -> Vec<(Name, Progress, String)> {
+        let declaration = declaration.filter(|newest| newest.offset == self.declaration);
         let mut changed = Vec::new();
         for (host, (id, system, printed)) in &mut self.hosts {
             if printed.is_final() {
                 continue;
             }
-            let progress = Progress::new(*id, system, self.declaration, deploys, statuses);
+            let deploy = declaration.and_then(|declaration| deploys.get(declaration, *id));
+            let progress = Progress::new(*id, system, self.declaration, deploy, statuses);
             if progress != *printed {
                 let detail = match &progress {
                     Progress::Failed(failure) => failure.to_string(),
@@ -375,7 +383,11 @@ async fn follow(
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
     loop {
-        let changed = report.update(&deploys.borrow_and_update(), &statuses.borrow_and_update());
+        let changed = report.update(
+            declarations.borrow_and_update().as_ref(),
+            &deploys.borrow_and_update(),
+            &statuses.borrow_and_update(),
+        );
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
         }
@@ -667,7 +679,7 @@ mod tests {
 
     const A: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
     const B: &str = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942";
-    const BUILDER: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const OPERATOR: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -761,17 +773,19 @@ mod tests {
         }
     }
 
+    /// Returns the `Deploy` of `host`'s build for the declaration at `declared` by `a`, the
+    /// builder `declaration` assigns every host: the closure of the build of `version`, or the
+    /// error.
     fn deploy(offset: u64, host: &str, declared: u64, result: Result<u8, &str>) -> Record<Deploy> {
-        let closure = Closure::from(iroh_blobs::Hash::from_bytes([0x0c; 32]));
         let result = result
-            .map(|version| (system(if host == A { "a" } else { "b" }, version), closure))
+            .map(|version| Closure::from(iroh_blobs::Hash::from_bytes([version; 32])))
             .map_err(str::to_owned);
         let deploy = Deploy {
             host: id(host),
             declaration: Offset::from(declared),
             result,
         };
-        record(offset, BUILDER, deploy)
+        record(offset, A, deploy)
     }
 
     fn status(offset: u64, host: &str, version: u8, result: Result<(), &str>) -> Record<Status> {
@@ -785,6 +799,7 @@ mod tests {
     /// A report of declaration 10, waiting for `a` and `b` at version 2, its lines printed as
     /// `apply` prints them, and the folds of a recorded log.
     struct Recorded {
+        declaration: Record<Declaration>,
         report: Report,
         lines: Lines,
         deploys: Deploys,
@@ -800,6 +815,7 @@ mod tests {
             let hosts =
                 [("a", A), ("b", B)].map(|(host, text)| (name(host), id(text), system(host, 2)));
             Recorded {
+                declaration: record(10, OPERATOR, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
                 lines: Lines::new([name("a"), name("b")].iter()),
                 deploys: Deploys::default(),
@@ -816,7 +832,11 @@ mod tests {
             for status in statuses {
                 self.statuses.insert(status);
             }
-            for (host, progress, detail) in self.report.update(&self.deploys, &self.statuses) {
+            let declaration = Some(&self.declaration);
+            for (host, progress, detail) in
+                self.report
+                    .update(declaration, &self.deploys, &self.statuses)
+            {
                 self.printed.push(self.lines.line(&host, progress, detail));
             }
         }

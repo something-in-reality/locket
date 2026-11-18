@@ -113,9 +113,12 @@ impl Builder {
         if let Some((host, offset)) = self.appended.take() {
             let mut deploys = deploys.clone();
             let folded = deploys.wait_for(|deploys| {
-                deploys
-                    .get(host)
-                    .is_some_and(|newest| newest.offset >= offset)
+                let declaration = declarations.borrow();
+                declaration.as_ref().is_none_or(|declaration| {
+                    deploys
+                        .get(declaration, host)
+                        .is_some_and(|deploy| deploy.offset >= offset)
+                })
             });
             tokio::time::timeout(FOLDED, folded)
                 .await
@@ -145,7 +148,8 @@ impl Builder {
                     let tag = self.store.add(system.store_path(), daemon).await?;
                     let closure = Closure::from(tag.hash());
                     self.tags.insert(host, tag);
-                    Ok((system, closure))
+                    info!(%host, %system, "built");
+                    Ok(closure)
                 }
                 Err(error) => {
                     warn!(%host, %error, "building");
@@ -337,8 +341,8 @@ mod tests {
 
     // The operator evaluates three hosts' systems into its own store and serves two derivation
     // closures; the third host's system is in the builder's store already, and its closure is
-    // held nowhere. A reconcile installs and builds the first, appends a `Deploy` naming the system the
-    // `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
+    // held nowhere. A reconcile installs and builds the first, appends a `Deploy` holding the closure
+    // of the system the `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
     // and deploys the third without fetching. A second reconcile appends nothing.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
@@ -462,8 +466,7 @@ mod tests {
             .iter()
             .map(|record| (record.payload.host, record.payload.clone()))
             .collect();
-        let (system, closure) = appended[&built].result.as_ref().expect("a built system");
-        assert_eq!(system.store_path(), succeeds.out_path());
+        let closure = appended[&built].result.as_ref().expect("a built system");
         assert_eq!(pass.tags[&built].hash(), (*closure).into());
         assert_eq!(appended[&built].declaration, Offset::from(7));
         let built_contents = builder_store
@@ -483,8 +486,8 @@ mod tests {
             "{:?}",
             appended[&failing]
         );
-        let (system, _) = appended[&held].result.as_ref().expect("the held system");
-        assert_eq!(system.store_path(), in_store.out_path());
+        let closure = appended[&held].result.as_ref().expect("the held system");
+        assert_eq!(pass.tags[&held].hash(), (*closure).into());
 
         // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to build.
         pass.reconcile(

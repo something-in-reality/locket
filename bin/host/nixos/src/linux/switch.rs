@@ -1,14 +1,21 @@
 //! [`Switch`]: `belmont-nixos switch <system>`, the switch converge starts as a transient systemd
-//! unit, so it outlives the restart of the process it causes.
+//! unit, so it outlives the restart of the process the activation may cause.
 //!
-//! It takes the steps `nixos-rebuild switch --store-path` takes for a built system: it sets the
-//! system profile with `nix-env --set`, and runs the system's `switch-to-configuration switch`.
-//! It then restarts `belmont.service` and waits a bound for the restart to complete: the unit is
-//! of `Type=notify`, so the restart completes once the new process serves, which is its
-//! confirmation. A switch that fails or goes unconfirmed leaves its failure as a `Status` in the
-//! state directory, switches back to the generation before with `nix-env --rollback`, and
-//! restarts `belmont.service`, whose new process appends that `Status`.
+//! A switch tries, then commits. It records the trial in the state directory, as a failed
+//! `Status` of the system, and syncs every filesystem, so a reboot keeps the trial and the
+//! system's closure. It activates the system with
+//! `switch-to-configuration test`, which leaves the system profile and the boot entries alone and
+//! restarts `belmont.service` when the system changes its unit. It then reloads the unit, or
+//! starts it when it is stopped, and waits a bound for the trial's record to be removed: the host
+//! process, restarted or not, removes it once a new fold of the log resolves while it runs the
+//! system, which is the confirmation. Confirmed, it sets the system profile with `nix-env --set` and
+//! installs the boot entry with `switch-to-configuration boot`, as `nixos-rebuild switch` does.
+//! Failed or unconfirmed, it records the failure in place of the trial, activates the system that
+//! was running by its store path, and reloads `belmont.service`, whose process appends the
+//! failure. A reboot during a trial boots the system profile, which still names the system that
+//! was running, and that process appends the failure as well.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -20,8 +27,11 @@ use protocol::Status;
 use tokio::process::Command;
 use tracing::{info, warn};
 
-/// The file in the state directory a failed switch leaves its `Status` in.
-pub(crate) const FAILURE: &str = "switch-failure";
+/// The file in the state directory that records a trial, and then its failure.
+pub(crate) const TRIAL: &str = "trial";
+
+/// The failure a trial records before it activates: the one a reboot during the trial leaves.
+const INCOMPLETE: &str = "the switch did not complete";
 
 /// The longest setting the profile takes.
 const PROFILE: Duration = Duration::from_mins(2);
@@ -29,8 +39,11 @@ const PROFILE: Duration = Duration::from_mins(2);
 /// The longest `switch-to-configuration` takes.
 const ACTIVATE: Duration = Duration::from_mins(10);
 
-/// The longest the new process takes to confirm.
-const CONFIRM: Duration = Duration::from_secs(90);
+/// The longest the reload or start of the host process takes.
+const RESTART: Duration = Duration::from_secs(90);
+
+/// How often the switch looks for the confirmation.
+const POLL: Duration = Duration::from_millis(500);
 
 /// The host process's unit.
 const UNIT: &str = "belmont.service";
@@ -43,48 +56,66 @@ pub(crate) struct Switch {
     /// The system profile.
     #[arg(long, default_value = "/nix/var/nix/profiles/system")]
     profile: PathBuf,
+    /// The link to the system the host runs.
+    #[arg(long, default_value = "/run/current-system")]
+    current: PathBuf,
+    /// The longest the system takes to reach the log once its process has started, in seconds.
+    #[arg(long, default_value_t = 90)]
+    confirm: u64,
 }
 
 impl Switch {
-    /// Switches to the system, and on a failed or unconfirmed switch leaves the failure in
-    /// `$STATE_DIRECTORY`, switches back to the generation before, and restarts the host process.
+    /// Tries the system, and commits it once confirmed; otherwise records the failure in
+    /// `$STATE_DIRECTORY`, activates the system that was running and reloads the host process.
     ///
     /// # Errors
     ///
-    /// The switch failing or going unconfirmed, and `$STATE_DIRECTORY` missing.
+    /// The switch failing or going unconfirmed, the commit failing, and `$STATE_DIRECTORY`
+    /// missing.
     pub(crate) async fn run(self) -> Result<()> {
         let state = std::env::var_os("STATE_DIRECTORY")
             .map(PathBuf::from)
             .context("expected $STATE_DIRECTORY, which the transient unit sets, found none")?;
-        let failure = state.join(FAILURE);
-        remove(&failure)?;
-        info!(system = %self.system, "switching");
-        let Err(error) = self.switch().await else {
-            info!(system = %self.system, "switched");
-            return Ok(());
+        let trial = state.join(TRIAL);
+        let running = fs_err::read_link(&self.current)?;
+        let system = System::from(self.system.clone());
+        info!(%system, running = %running.display(), "trying");
+        record(&trial, &failed(&system, INCOMPLETE))?;
+        run(&mut Command::new("sync"), PROFILE).await?;
+        let Err(error) = self.try_system(&trial).await else {
+            info!(%system, "confirmed");
+            return self.commit().await;
         };
-        warn!(system = %self.system, error = format!("{error:#}"), "switching back");
-        let status = Status {
-            system: System::from(self.system.clone()),
-            result: Err(format!("{error:#}")),
-        };
-        fs_err::write(&failure, status.encode())?;
-        if let Err(rollback) = self.rollback().await {
-            warn!(error = format!("{rollback:#}"), "switching back");
+        warn!(%system, error = format!("{error:#}"), "switching back");
+        record(&trial, &failed(&system, &format!("{error:#}")))?;
+        if let Err(back) = activate(&running, "test").await {
+            warn!(error = format!("{back:#}"), "switching back");
         }
-        if let Err(restart) = run(Command::new("systemctl").args(["restart", UNIT]), CONFIRM).await
-        {
-            warn!(
-                error = format!("{restart:#}"),
-                "restarting the host process"
-            );
+        if let Err(reload) = reload().await {
+            warn!(error = format!("{reload:#}"), "reloading the host process");
         }
         Err(error)
     }
 
-    /// Sets the profile to the system, activates it, and restarts the host process, which
-    /// confirms once it serves.
-    async fn switch(&self) -> Result<()> {
+    /// Activates the system, reloads the host process, and waits for the trial's record to be
+    /// removed.
+    async fn try_system(&self, trial: &Path) -> Result<()> {
+        activate(&PathBuf::from(&self.system), "test").await?;
+        reload().await.context("the host process did not serve")?;
+        let confirmed = async {
+            while trial.try_exists()? {
+                tokio::time::sleep(POLL).await;
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        let bound = Duration::from_secs(self.confirm);
+        tokio::time::timeout(bound, confirmed)
+            .await
+            .with_context(|| format!("the system did not reach the log within {bound:?}"))?
+    }
+
+    /// Sets the profile to the system and installs its boot entry.
+    async fn commit(&self) -> Result<()> {
         let mut profile = Command::new("nix-env");
         profile
             .arg("--profile")
@@ -92,29 +123,50 @@ impl Switch {
             .arg("--set")
             .arg(PathBuf::from(&self.system));
         run(&mut profile, PROFILE).await?;
-        activate(&PathBuf::from(&self.system)).await?;
-        run(Command::new("systemctl").args(["restart", UNIT]), CONFIRM)
-            .await
-            .context("the new process did not confirm")
-    }
-
-    /// Sets the profile to the generation before, and activates it.
-    async fn rollback(&self) -> Result<()> {
-        let mut profile = Command::new("nix-env");
-        profile
-            .arg("--profile")
-            .arg(&self.profile)
-            .arg("--rollback");
-        run(&mut profile, PROFILE).await?;
-        activate(&self.profile).await
+        activate(&PathBuf::from(&self.system), "boot").await
     }
 }
 
-/// Runs `<system>/bin/switch-to-configuration switch`, as `nixos-rebuild` runs it.
-async fn activate(system: &Path) -> Result<()> {
+/// Returns the failed `Status` of `system` with `error`.
+fn failed(system: &System, error: &str) -> Status {
+    Status {
+        system: system.clone(),
+        result: Err(error.to_owned()),
+    }
+}
+
+/// Writes `status` to `path` and syncs it, so a reboot keeps it.
+fn record(path: &Path, status: &Status) -> Result<()> {
+    let directory = path.parent().context("a state directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&status.encode())?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    fs_err::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+/// Runs `<system>/bin/switch-to-configuration <action>`, as `nixos-rebuild` runs it.
+async fn activate(system: &Path, action: &str) -> Result<()> {
     let mut activate = Command::new(system.join("bin/switch-to-configuration"));
-    activate.arg("switch").env("NIXOS_INSTALL_BOOTLOADER", "0");
+    activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
     run(&mut activate, ACTIVATE).await
+}
+
+/// Reloads the host process, which observes the host again, or starts it when it is stopped, and
+/// waits for it to serve. The unit's start limit counts boots that fail, so this first resets the
+/// starts a trial counted.
+async fn reload() -> Result<()> {
+    run(
+        Command::new("systemctl").args(["reset-failed", UNIT]),
+        RESTART,
+    )
+    .await?;
+    run(
+        Command::new("systemctl").args(["reload-or-restart", UNIT]),
+        RESTART,
+    )
+    .await
 }
 
 /// Runs `command` to its exit within `deadline`, its output the unit's.
@@ -131,32 +183,27 @@ async fn run(command: &mut Command, deadline: Duration) -> Result<()> {
     Ok(())
 }
 
-/// Removes the file at `path`, if any.
-fn remove(path: &Path) -> Result<()> {
-    match fs_err::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
-}
-
-/// Returns the `Status` a failed switch left in `state`, if any.
+/// Returns the trial `state` records, or its failure, if any.
 ///
 /// # Errors
 ///
 /// The file failing to read or decode.
-pub(crate) fn failure(state: &Path) -> Result<Option<Status>> {
-    match fs_err::read(state.join(FAILURE)) {
+pub(crate) fn trial(state: &Path) -> Result<Option<Status>> {
+    match fs_err::read(state.join(TRIAL)) {
         Ok(bytes) => Ok(Some(Status::decode(&bytes)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Removes the `Status` a failed switch left in `state`, once the log holds it.
+/// Removes the trial `state` records: its system reached the log, or its failure did.
 ///
 /// # Errors
 ///
 /// The file failing to be removed.
-pub(crate) fn reported(state: &Path) -> Result<()> {
-    remove(&state.join(FAILURE))
+pub(crate) fn remove(state: &Path) -> Result<()> {
+    match fs_err::remove_file(state.join(TRIAL)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }

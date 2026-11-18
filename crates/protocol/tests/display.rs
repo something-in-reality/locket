@@ -62,18 +62,15 @@ fn declaration_names_each_hosts_system_and_builder() {
 }
 
 #[test]
-fn deploy_names_its_host_declaration_and_system_or_error() {
+fn deploy_names_its_host_declaration_and_closure_or_error() {
     let built = Deploy {
         host: DEV_3.parse().expect("an id"),
         declaration: Offset::from(300),
-        result: Ok((system(), closure(0x0c))),
+        result: Ok(closure(0x0c)),
     };
     assert_eq!(
         built.to_string(),
-        format!(
-            "{DEV_3} from declaration 300: {SYSTEM} as {}",
-            "0c".repeat(32)
-        )
+        format!("{DEV_3} from declaration 300: {}", "0c".repeat(32))
     );
     let failed = Deploy {
         result: Err("error: builder failed\n  exit 1".into()),
