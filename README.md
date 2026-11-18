@@ -135,11 +135,12 @@ that applies. The log stays on the host the first `cluster.lock` names.
 ## Status
 
 Pre-1.0: the declaration, the records and the CLI still change. The end-to-end test boots two
-x86_64 QEMU guests from belmont's own images through: the first boot; publish and deploy; a
+x86_64 QEMU guests from belmont's own images and drives them through `belmont apply`: the first
+boot; a plan, publish and deploy, interrupted while a host is pending; a secret read on a host; a
 second host converging from the generic image; commands and sessions as a user and as root; a
-change converging while a session survives; a broken system switched back, recorded and not
-retried; reboots. Not yet exercised: secrets on a running host, boot counting's fallback,
-aarch64, several builders, physical machines, and a pin by revision.
+planned change converging while a session survives and is attached again; a broken system
+reported failed, switched back and not retried; reboots. Not yet exercised: boot counting's
+fallback, aarch64, several builders, physical machines, and a pin by revision.
 
 ## Develop
 
