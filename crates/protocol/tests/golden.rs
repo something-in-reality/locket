@@ -134,8 +134,8 @@ fn status_is_the_known_answer() {
     );
 }
 
-// Version 1 of a status, which belmont wrote up to 0.51.0: the system, then the result. A status
-// reads from it as that belmont's, and writes to it without its belmont.
+// Version 1 of a status, which belmont wrote up to 0.52.0: the system, then the result. A status
+// reads from it as an older belmont's, and writes to it without its belmont.
 #[test]
 fn status_of_the_version_before_is_the_known_answer() {
     let bytes = format!("00{}01{}", string(SYSTEM), string("activation failed"));

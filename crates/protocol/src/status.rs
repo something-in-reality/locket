@@ -67,7 +67,7 @@ impl fmt::Display for Status {
     }
 }
 
-/// The first version of [`Status`](super::Status), which belmont wrote up to 0.51.0.
+/// The first version of [`Status`](super::Status), which belmont wrote up to 0.52.0.
 pub mod v1 {
     use identity::Format;
     use log::Payload;
@@ -75,7 +75,8 @@ pub mod v1 {
     use semver::Version;
     use serde::{Deserialize, Serialize};
 
-    /// The newest belmont that writes this version.
+    /// The belmont a status of this version is read as reporting: one older than every belmont
+    /// that writes the second.
     const BELMONT: Version = Version::new(0, 51, 0);
 
     /// A host's record of the system it runs: the system it switched to, or the reason the switch
@@ -97,8 +98,8 @@ pub mod v1 {
     }
 
     impl From<Status> for super::Status {
-        /// Returns the status as the second version holds it: reported by the newest belmont
-        /// that writes the first.
+        /// Returns the status as the second version holds it: reported by a belmont older than
+        /// every one that writes the second.
         fn from(Status { system, result }: Status) -> Self {
             super::Status {
                 system,
