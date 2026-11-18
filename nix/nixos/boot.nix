@@ -6,7 +6,8 @@
   boot.loader.efi.canTouchEfiVariables = false;
 
   # Automatic Boot Assessment: each new entry carries a boot counter, and an entry whose boots
-  # never reach boot-complete.target is skipped for the generation before.
+  # never reach boot-complete.target is skipped for the generation before. A failed boot ends in
+  # a reboot: belmont.service's start limit, or the kernel's panic timeout.
   boot.loader.systemd-boot.bootCounting.enable = true;
 
   # The 1 GiB ESP holds the newest four generations, and nix's garbage collector runs daily over
@@ -19,11 +20,12 @@
     options = "--delete-older-than 7d";
   };
 
-  # The kernel's consoles: the first serial port and the virtio console. The last one present is
-  # /dev/console.
+  # The kernel's consoles: the first serial port and the virtio console, the last one present being
+  # /dev/console; and the reboot 10 s after a panic.
   boot.kernelParams = [
     "console=ttyS0,115200"
     "console=hvc0"
+    "panic=10"
   ];
 
   # The initrd's drivers for virtio disks, virtio SCSI disks and the virtio console.

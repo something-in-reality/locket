@@ -5,10 +5,10 @@
 # under the key its credential's seed derives, from /boot/belmont, which systemd hands it as the
 # credential `belmont`. It keeps its state in the unit's state directory, /var/lib/belmont, and
 # opens the host's secrets into its runtime directory, /run/belmont, kept across a restart. The
-# unit is of `Type=notify`: the process notifies systemd once it serves, which is the confirmation
-# a switch waits for. boot-complete.target requires the unit, so a boot whose process fails to
-# serve is not blessed and systemd-boot returns to the generation before. exec.nix holds the
-# sessions of the users the input declares.
+# unit is of `Type=notify`: the process notifies systemd once it serves. boot-complete.target
+# requires the unit, so a boot whose process fails to serve is not blessed. A process that fails
+# five times in five minutes reboots the host, and after an entry's three boots systemd-boot boots
+# the generation before. exec.nix holds the sessions of the users the input declares.
 {
   config,
   lib,
@@ -49,8 +49,13 @@ in
         config.nix.package
         config.systemd.package
       ];
-      # A task that fails ends the process, which systemd restarts without a limit.
-      unitConfig.StartLimitIntervalSec = 0;
+      # A task that fails ends the process, which systemd restarts; the fifth start within five
+      # minutes reboots the host instead.
+      unitConfig = {
+        StartLimitIntervalSec = "5min";
+        StartLimitBurst = 5;
+        StartLimitAction = "reboot";
+      };
       serviceConfig = {
         Type = "notify";
         ExecStart = "${pkgs.belmont-nixos}/bin/belmont-nixos serve --config ${toml.generate "belmont.toml" cfg.input}";

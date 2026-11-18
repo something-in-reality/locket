@@ -153,8 +153,14 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
     run(&mut activate, ACTIVATE).await
 }
 
-/// Restarts the host process, and waits for it to serve.
+/// Restarts the host process, and waits for it to serve. The unit's start limit counts boots that
+/// fail, so the restart first resets the starts a trial counted.
 async fn restart() -> Result<()> {
+    run(
+        Command::new("systemctl").args(["reset-failed", UNIT]),
+        RESTART,
+    )
+    .await?;
     run(Command::new("systemctl").args(["restart", UNIT]), RESTART).await
 }
 
