@@ -8,6 +8,8 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+# The stream an address lookup resolves to.
+futures-util.workspace = true
 identity.workspace = true
 # Admission: the endpoint's hooks and the admission protocol's handler.
 iroh.workspace = true
@@ -34,6 +36,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+# `test-utils`: the relay server the relay test's endpoints share.
+iroh = { workspace = true, features = ["test-utils"] }
 # The hash a closure is, built for the known answers.
 iroh-blobs.workspace = true
 # The root seed file the admission test loads.

@@ -93,23 +93,56 @@ impl std::fmt::Display for Configuration {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    use lock::{Manifest, Pin, Secret};
 
     use super::*;
+    use crate::cluster::tests::{fixture_declaration, known_root};
 
+    /// The renderings of lock's fixture cluster.
     fn here() -> PathBuf {
         [env!("CARGO_MANIFEST_DIR"), "tests", "configuration"]
             .iter()
             .collect()
     }
 
-    /// Holds `configuration` to the committed rendering `name`; `BLESS=1` rewrites it.
-    fn known(name: &str, configuration: &Configuration) {
-        let path = here().join(format!("{name}.toml"));
+    /// The cluster test's directory: its infra directory, and the renderings of its cluster.
+    fn cluster_test() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cluster")
+    }
+
+    /// The cluster test's secrets and their plaintexts, as its first checkpoint seals them.
+    const SECRETS: [(&str, &[u8]); 2] = [
+        (
+            "settings/reader/root/etc/reader/greeting.secret",
+            b"first\n",
+        ),
+        ("users/tester/home/.token.secret", b"a token for tester"),
+    ];
+
+    /// Copies the directory `from` into `to`.
+    fn copy(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).expect("a directory") {
+            let entry = entry.expect("an entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("a type").is_dir() {
+                fs::create_dir_all(&target).expect("a directory");
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("a copy");
+            }
+        }
+    }
+
+    /// Holds `configuration` to the committed rendering `name` in `dir`; `BLESS=1` rewrites it.
+    fn known(dir: &Path, name: &str, configuration: &Configuration) {
+        let path = dir.join(format!("{name}.toml"));
         let rendered = configuration.to_string();
         if std::env::var_os("BLESS").is_some() {
-            fs::create_dir_all(here()).expect("the directory");
+            fs::create_dir_all(dir).expect("the directory");
             fs::write(&path, &rendered).expect("blessing");
         }
         let committed = fs::read_to_string(&path).expect("the committed configuration");
@@ -125,16 +158,61 @@ mod tests {
     // base system.
     #[tokio::test]
     async fn configuration_is_the_known_answer() {
-        let declaration = crate::cluster::tests::fixture_declaration().await;
+        let declaration = fixture_declaration().await;
         for host in declaration.hosts() {
             known(
+                &here(),
                 host.name().as_str(),
                 &Configuration::host(&declaration, host),
             );
         }
         known(
+            &here(),
             "base",
             &Configuration::base(&declaration, Platform::Aarch64Linux),
+        );
+    }
+
+    // Each host of the cluster test's cluster renders its committed configuration under the
+    // known-answer root, and so does the base system: nix/tests/cluster.nix composes from these
+    // the images `belmont build` stamps in the test, so the test's `belmont` finds them built.
+    // The committed secrets are what `belmont secret` seals of the test's plaintexts under that
+    // root; `BLESS=1` seals them again.
+    #[tokio::test]
+    async fn cluster_tests_configuration_is_the_known_answer() {
+        let infra = cluster_test().join("infra");
+        if std::env::var_os("BLESS").is_some() {
+            for (secret, plaintext) in SECRETS {
+                let secret: Secret = secret.parse().expect("a secret's path");
+                secret
+                    .write(&known_root(), &infra, plaintext)
+                    .expect("the sealed secret");
+            }
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        copy(&infra, dir.path());
+        let declaration = Manifest::open(dir.path().join("clusters/test"))
+            .expect("the cluster test's declaration")
+            .lock(&known_root(), &BTreeSet::new(), async |_, reference| {
+                Ok::<_, lock::Error>(Pin {
+                    reference: reference.clone(),
+                    locked: reference.clone(),
+                })
+            })
+            .await
+            .expect("the cluster test's declaration");
+        let renderings = cluster_test().join("configuration");
+        for host in declaration.hosts() {
+            known(
+                &renderings,
+                host.name().as_str(),
+                &Configuration::host(&declaration, host),
+            );
+        }
+        known(
+            &renderings,
+            "base",
+            &Configuration::base(&declaration, Platform::X86_64Linux),
         );
     }
 }

@@ -36,7 +36,7 @@ belmont                             # each host: declared, progress, running
 ```
 
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
-records the pins, the cluster's id and the log's host. The log's host, an object host and a builder
+records the pins, the cluster's id, the log's host and the relay. The log's host, an object host and a builder
 of its own system boot their own image, which carries their system; `belmont build` says which
 image it wrote. Every further host boots the base image of its platform with its credential, and
 fetches its system from the cluster once `belmont apply` declares it. Every later change is an edit
@@ -115,9 +115,17 @@ users/<name>/      a user, on each host that imports it
 ```
 
 `belmont` reads the directory as it stands, less what its ignore files exclude, and writes
-`cluster.lock` beside `cluster.toml`: the pins, the cluster's id, and the log's host. It keeps
-every pin it holds; `belmont apply --update` resolves them again, and the belmont pin is always the
-belmont that applies. The log stays on the host the first `cluster.lock` names.
+`cluster.lock` beside `cluster.toml`: the pins, the cluster's id, the log's host and the relay.
+It keeps every pin it holds; `belmont apply --update` resolves them again, and the belmont pin is
+always the belmont that applies. The log stays on the host the first `cluster.lock` names.
+
+Hosts and `belmont` find each other through iroh's relays, n0's by default, and then connect
+directly. A cluster that runs its own relay names it with `relay = "https://relay.example.org"`
+under `[cluster]`; every endpoint then uses that relay alone and no lookup service. The relay is
+a unit of your own around nixpkgs' `iroh-relay` package, on a machine with a public address and a
+certificate of a public authority. `belmont build` writes the URL into each host's credential,
+so the first `cluster.lock` pins it as it pins the log's host, and a declaration that names
+another relay afterwards is refused.
 
 ## Concepts
 
@@ -138,14 +146,17 @@ belmont that applies. The log stays on the host the first `cluster.lock` names.
 
 ## Status
 
-Pre-1.0: the declaration, the records and the CLI still change. The end-to-end test boots two
-x86_64 QEMU guests from belmont's own images and drives them through `belmont apply`: the first
-boot; a plan, publish and deploy, interrupted while a host is pending; a secret read on a host; a
-second host converging from the base image over a direct path; commands and sessions as a user
-and as root; a planned change converging while a session survives; a secret's change; two
-broken systems reported failed, switched back and not retried, each in the diagnostics; reboots;
-a crash during a switch; and the boot loader falling back from a system that fails at boot. Not
-yet exercised: aarch64, several builders, physical machines, and a pin by revision.
+Pre-1.0: the declaration, the records and the CLI still change. The cluster test boots two
+x86_64 guests from belmont's own images, on a network with no route out that holds a relay and a
+binary cache, and drives them through `belmont`: the images; the first boot; a plan, publish and
+deploy, interrupted while a host is pending; a secret read on a host; a second host found
+through the relay and converging from the base image over a direct path; commands and sessions
+as a user and as root; a planned change converging while a session survives; a secret's change;
+two broken systems reported failed, switched back and tried once, each in the diagnostics;
+reboots; a crash during a switch; and the boot loader falling back from a system that fails at
+boot. Not yet exercised: NAT between hosts and a connection that stays on the relay, TLS to the
+relay, n0's relays, the public cache, aarch64, several builders, physical machines, and a pin by
+revision.
 
 ## Develop
 
@@ -155,17 +166,25 @@ yet exercised: aarch64, several builders, physical machines, and a pin by revisi
 nix flake check
 ```
 
-is the gate: formatting, clippy with warnings denied, the tests, the doc tests, the packages and,
-on Linux, the base system. A test the build sandbox cannot run is `#[ignore]`d with what it
-needs, and
+is the gate, at every commit: formatting, clippy with warnings denied, the tests, the doc tests,
+the packages and, on Linux, the base system. A test the build sandbox cannot run is `#[ignore]`d
+with what it needs, and
 
 ```sh
 cargo nextest run --workspace --run-ignored only
 ```
 
-runs those, in `nix develop` on Linux with KVM and the network: the tests that use the machine's
-nix daemon or a login shell, and the end-to-end test, which boots the test cluster as two virtual
-machines and drives it through every verb.
+runs those, in `nix develop` on Linux: the tests that use the machine's nix daemon, systemd's
+journal or a login shell.
+
+```sh
+nix build .#belmont.tests.cluster
+```
+
+is the cluster test, at every merge: a NixOS test, held as nixpkgs holds a package's tests,
+outside the checks. It needs x86_64 Linux with KVM and no network, and its log holds each
+checkpoint's time and every guest's console. `.#belmont.tests.cluster.driverInteractive` builds
+the driver that runs it by hand.
 
 ## License
 

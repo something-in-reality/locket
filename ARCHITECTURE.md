@@ -70,9 +70,15 @@ once, where it is written.
 - Sealing is `Seed::seal` and `Seed::open`: AES-256-SIV (RFC 5297) under a key the seed derives.
   Equal inputs seal to equal bytes. Associated data is a list of parts, which binds a sealed file
   to its source and destination.
-- The credential holds the host seed, the cluster and host names, the cluster's id, and the id
-  of the log's host. It is everything a host knows before it reads the log. Minting one takes
-  the root seed.
+- The credential holds the host seed, the cluster and host names, the cluster's id, the id of
+  the log's host, and the cluster's relay when it declares one. It is everything a host knows
+  before it reads the log. Minting one takes the root seed.
+- A credential is written once, when `belmont build` stamps its host's image, and no host
+  rewrites it: it stays at the version of the belmont that imaged the host, which the next
+  version's belmont reads as the version before. A belmont two versions of the credential on
+  refuses it, so its `belmont.service` fails to start when the host tries that system, the
+  switch goes back, and the host stays on the system it ran and reports the failed switch
+  until it is imaged again. A change of the credential's format therefore strands no host.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential never
   enters the nix store.
@@ -93,13 +99,29 @@ once, where it is written.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
   topic admits only its writers. Records carry no signatures.
-- iroh runs with n0's relays and lookup.
+- Every endpoint of a cluster, a host's and a `belmont` process's, is bound with one iroh preset,
+  `protocol::Relay`. A cluster that declares no relay runs on n0's relays and lookup. A cluster
+  that declares one, `[cluster] relay`, gives every endpoint that relay alone: each endpoint's
+  home relay is then known, so an endpoint's address is its id and the relay's URL, and the preset
+  resolves every id to it with no lookup service. Two endpoints meet through the relay, exchange
+  their addresses and move to a direct path, as with n0's.
+- The relay is pinned as the log's host is. The first resolution writes it into `cluster.lock`;
+  `belmont` binds with the pinned relay and each credential holds it, since a host reaches the
+  relay before it reads the log. A declaration that names another relay, adds one or removes
+  one is refused by name, as a moved log is: every imaged host holds the pinned one, and moving
+  a cluster's relay is not built.
+- A relay's URL is `https` under a certificate of a public authority: iroh verifies a relay
+  against the roots it embeds, and the host's own trust store is not read. Running the relay is
+  the cluster owner's. nixpkgs packages `iroh-relay` and ships no NixOS module for it, so its
+  unit, its certificate, its QUIC address discovery, by which a host behind NAT learns its
+  public address, and its access control, without which it serves any endpoint, are modules of
+  the host that runs it. No role names it.
 
 ## The declaration
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, the
-  cluster's id, which holds the file to its root seed, and the id of the log's host, which the
-  first resolution pins. A host's id is derived from the seed wherever it is read.
+  cluster's id, which holds the file to its root seed, and the id of the log's host and the
+  cluster's relay, which the first resolution pins. A host's id is derived from the seed wherever it is read.
   `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
   returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
   `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks
@@ -111,6 +133,7 @@ nixpkgs       = "github:NixOS/nixpkgs/nixos-unstable"
 nix-darwin    = "github:nix-darwin/nix-darwin"
 belmont       = "github:012-dev/belmont"
 state-version = "26.11"
+relay         = "https://relay.example.org"
 
 [roles]
 log     = "server"
@@ -144,6 +167,8 @@ users        = ["dyl"]
   `[cluster] nix-darwin` that of the nix-darwin that composes the darwin hosts, pinned alike. A
   declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which
   nix-darwin checks.
+- `[cluster] relay` is optional: the URL of the relay the cluster's endpoints use, in place of
+  n0's. `cluster.lock` pins it, or its absence, with the log's host.
 - A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
   declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
   and keeps every pin the file holds. `belmont apply --update` resolves them all again, and
@@ -435,6 +460,14 @@ pub struct Record<T> {
   the cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so the
   topic never feeds itself.
+- The topic is the cluster's journal, so a warning in it is belmont's own. A host's process logs
+  at `info` and above, and of iroh's router and QUIC's state machine their errors alone: the
+  router warns of each connection no protocol took, which any endpoint that reaches the host's
+  port causes, and the state machine of each path it gives up on. A peer that leaves is an
+  ordinary end of its connection: `belmont` closes its endpoint as each verb ends, and the log's
+  and exec's handlers end as on a closed connection when a peer left without closing, as a killed
+  process or a sleeping machine does. A request that fails to read on an open connection is the
+  handler's warning.
 
 ## The host process
 
@@ -455,11 +488,13 @@ pub struct Record<T> {
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
   confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
   new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
-  profile and the boot entry. Unconfirmed, failed, or failing to commit, it activates the system
-  that was running, by its store path, and the host appends the failed `Status`, which names the
-  failure of that activation too when the way back fails. The profile and the boot menu
-  therefore hold only systems that were confirmed and committed, and a reboot during a trial
-  boots the system from before it.
+  profile and the boot entry. Unconfirmed, failed, or failing to commit, it records the failure,
+  activates the system that was running, by its store path, and the host appends the failed
+  `Status`. The failure is recorded once, before the way back, whose activation may start the
+  process that reads it, so one try yields one failed `Status`; a way back that fails too is in
+  the unit's journal, and reaches the log as diagnostics. The way back runs whatever recording
+  the failure does. The profile and the boot menu therefore hold only systems that were
+  confirmed and committed, and a reboot during a trial boots the system from before it.
 - Before a trial the host records its target where a reboot keeps it. A process that starts
   with that record and another system running appends the failed `Status`, so a target that
   takes the machine down is tried once.
@@ -547,7 +582,7 @@ Each returns as its own designed addition, in this order of intent. Its research
   outlives the consumer that set it.
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
 - A darwin host on the log: a process that appends the system it runs.
-- Moving the log to another host; replication of the log; self-hosted relays.
+- Moving the log to another host; replication of the log.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.
 
 ## Code map
@@ -558,13 +593,14 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
 crates/closure/      Closure: a nix closure in the blob store, added from and installed into nix's store
-crates/protocol/     the records, the topology, admission, the decisions, the process's configuration
+crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
 bin/cli/             belmont
 bin/host/nixos/      belmont-nixos
-nix/                 the workspace's flake module, lib.compose, the NixOS modules
+nix/                 the workspace's flake module, lib.compose, the NixOS modules, the cluster test
+tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
 - Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
@@ -615,10 +651,22 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   tagged blob outlives the collector and an untagged one does not. `exec`'s test runs between
   two bare iroh endpoints.
 - **Tests.** A unit test where logic warrants one, an integration test per crate over its real
-  behaviour, a golden test for every persisted format and every decision, and one end-to-end
-  test that boots a cluster of virtual machines from belmont's own images. `nix flake check` is
-  the gate; a test the sandbox cannot run is ignored with its reason and runs with
-  `cargo nextest run --run-ignored only` on Linux with KVM.
+  behaviour, a golden test for every persisted format and every decision, and one cluster test.
+  `nix flake check` is the gate, at every commit. A test the sandbox cannot run is ignored with
+  its reason and runs with `cargo nextest run --run-ignored only` on Linux. The cluster test is
+  a NixOS test, `nix build .#belmont.tests.cluster`, held as nixpkgs holds a package's tests,
+  outside the checks, and run at every merge: `belmont` on one node forms a cluster of two
+  guests booted from belmont's own images, on a network with no route out. What a cluster
+  reaches outside itself is a node of the test: iroh's relay server, which the declaration
+  names, so the guests find each other as hosts do, through the relay and then directly; and a
+  binary cache, which the builder substitutes from as from cache.nixos.org. The test's images
+  are composed from the configurations `build` renders of the test's cluster, which a golden
+  test holds, so `belmont build` finds them built. Its script waits on events with the test
+  driver's own waits. The test models one LAN, and states what it leaves out: NAT between
+  hosts, so no connection stays on the relay and no host needs QUIC address discovery; TLS to
+  the relay, which serves plain HTTP at an address, so neither its certificate nor its name is
+  resolved; n0's relays and lookup; the public cache; and `belmont build` building an image,
+  which it finds built.
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the

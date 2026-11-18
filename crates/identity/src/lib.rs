@@ -24,7 +24,7 @@
 //!
 //! let log = cluster.child(&"dev-1".parse()?).id();
 //! let names = Names { cluster: "dev".parse()?, host };
-//! let credential = Credential::new(&root, names, log);
+//! let credential = Credential::new(&root, names, log, None);
 //! assert_eq!(*credential.seed().open(&[b"token"], &sealed)?, b"hunter2");
 //! # Ok::<(), identity::Error>(())
 //! ```
@@ -44,7 +44,7 @@ pub use credential::{Credential, Names};
 pub use encoding::Format;
 pub use error::{Error, Result};
 pub use id::Id;
-pub use iroh_base::{EndpointId, SecretKey, Signature};
+pub use iroh_base::{EndpointId, RelayUrl, SecretKey, Signature};
 pub use level::{Cluster, Host, Level, Parent, Root};
 pub use name::{Name, UserName};
 pub use sealed::Sealed;

@@ -19,14 +19,13 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use identity::Credential;
 use iroh::Endpoint;
-use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
 use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
-use protocol::{Declaration, Deploys, Role, Statuses};
+use protocol::{Declaration, Deploys, Relay, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -67,6 +66,14 @@ async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool)
     Ok(())
 }
 
+/// The events that reach the journal under the process's unit, and from it the `diagnostic`
+/// topic, unless `RUST_LOG` names others: those at `info` and above, and of QUIC's state machine
+/// and iroh's router their errors alone. The first warns of each path it gives up on, which
+/// every client that leaves without closing its connection causes, and the second of each
+/// connection no protocol took, which any endpoint that reaches the host's port causes. A
+/// protocol's handler logs what its own connection did wrong.
+const EVENTS: &str = "info,noq_proto=error,iroh::protocol=error";
+
 /// The command line.
 #[derive(Debug, Parser)]
 #[command(version, about = "Runs a NixOS host's belmont process")]
@@ -99,11 +106,8 @@ enum Command {
 #[tokio::main]
 pub(crate) async fn main() -> Result<()> {
     let arguments = Arguments::parse();
-    // Events at `info` and above reach the journal under the process's unit, or those `RUST_LOG`
-    // names.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-        .from_env_lossy();
+    let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
+    let filter = tracing_subscriber::EnvFilter::new(filter);
     tracing_subscriber::registry()
         .with(tracing_journald::layer().context("connecting to the journal")?)
         .with(filter)
@@ -121,12 +125,13 @@ pub(crate) async fn main() -> Result<()> {
 /// Runs the host until systemd stops the process or a task fails or panics, then shuts the router
 /// down, which closes the blob store.
 ///
-/// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission, exec
-/// over the shpool sockets below `sessions`, and the log and the blob store when its roles name
-/// them, on one router, opens its secrets below the link `secrets`, and tells systemd it is ready.
-/// It then folds the `declaration`, `deploy` and `status` topics, hands the declaration fold to its
-/// admission, and runs the journal's forwarder and converge, on a host with a blob store the task
-/// that keeps its tags, and on a builder the builder, each a task of one set.
+/// The process binds the host's endpoint on the relay its credential holds, or n0's, with its
+/// [`Admission`] as the hook, serves admission, exec over the shpool sockets below `sessions`,
+/// and the log and the blob store when its roles name them, on one router, opens its secrets
+/// below the link `secrets`, and tells systemd it is ready. It then folds the `declaration`,
+/// `deploy` and `status` topics, hands the declaration fold to its admission, and runs the
+/// journal's forwarder and converge, on a host with a blob store the task that keeps its tags,
+/// and on a builder the builder, each a task of one set.
 async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
@@ -147,7 +152,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     let host = credential.seed().id();
     let admission = Admission::new(credential.cluster());
 
-    let endpoint = Endpoint::builder(presets::N0)
+    let endpoint = Endpoint::builder(Relay::from(credential.relay().cloned()))
         .secret_key(credential.seed().endpoint_key())
         .hooks(admission.clone())
         .bind()

@@ -84,6 +84,8 @@ pub(crate) async fn run(
         .await
         .context("connecting to the local nix daemon")?;
     let cluster = Cluster::new(declaration, &root).await?;
+    cluster
+        .close_after(async {
     let declaration = &cluster.declaration;
     let composition = build::Cluster::new(&mut daemon, declaration)
         .await
@@ -270,6 +272,8 @@ pub(crate) async fn run(
     drop(held);
     router.shutdown().await.ok();
     Ok(outcome.into())
+        })
+        .await
 }
 
 /// How a host's system changes between the newest `Declaration` the log holds and the one

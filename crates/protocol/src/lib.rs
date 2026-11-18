@@ -12,6 +12,8 @@
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
 //!   may do what there, from the newest `Declaration`'s topology and the processes whose
 //!   signature it holds; [`admission::Client`] is a `belmont` process's half.
+//! - The relay: [`Relay`], the preset every endpoint of a cluster is built with, from the relay
+//!   the cluster declares or n0's.
 //! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
 //!   which `build` writes and the process reads.
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
@@ -44,6 +46,7 @@ mod error;
 mod fold;
 pub mod process;
 mod progress;
+mod relay;
 pub mod status;
 mod topology;
 
@@ -53,6 +56,7 @@ pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
 pub use progress::{Failure, Progress};
+pub use relay::Relay;
 pub use semver::Version;
 pub use status::Status;
 pub use topology::{Role, Roles, Topology};
