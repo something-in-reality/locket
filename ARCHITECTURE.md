@@ -358,6 +358,9 @@ pub struct Record<T> {
   `belmont` bounds each of its waits on a host by it, and a host's task its wait for a fold to
   hold the record it appended. A fold that has resolved holds what it read and subscribes again
   for as long as it is held, and logs once that the log is away and once that it answers again.
+  Its waits between subscriptions double up to the bound, and a record or the end of the topic's
+  history resets them: a subscription the log opens and then ends, as one whose store fails to
+  read the topic, counts as no answer.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether
   the author writes the topic. Appends are at least once, so the function of a fold that
   decides is idempotent under redelivery. `belmont read` is the one fold that is not: it prints

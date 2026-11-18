@@ -400,7 +400,9 @@ impl Subscription {
         wait(&mut self.backoff).await;
     }
 
-    /// Notes that the log answered, and logs it when its absence was logged.
+    /// Notes that the log answered with a record or with the end of the topic's history, and
+    /// logs it when its absence was logged. A subscription the log opens and then ends, as one
+    /// whose store fails to read, is no answer: its waits keep doubling.
     fn answered(&mut self) {
         if let Some((_, true)) = self.away.take() {
             info!(topic = self.topic, "the log answers again");
@@ -429,21 +431,21 @@ impl Subscription {
                 }
             };
             match items.recv().await {
-                Ok(Some(Item::Opened(id))) => {
-                    self.log = Some(id);
-                    self.answered();
-                }
+                Ok(Some(Item::Opened(id))) => self.log = Some(id),
                 Ok(Some(Item::Reset(id))) => {
                     self.log = Some(id);
                     self.from = Offset::default();
-                    self.answered();
                     return Ok(Event::Reset);
                 }
                 Ok(Some(Item::Record(record))) => {
                     self.from = record.offset.next();
+                    self.answered();
                     return Ok(Event::Record(record));
                 }
-                Ok(Some(Item::Live)) => return Ok(Event::Live),
+                Ok(Some(Item::Live)) => {
+                    self.answered();
+                    return Ok(Event::Live);
+                }
                 Ok(Some(Item::Refused(reason))) => return Err(Error::Refused { reason }),
                 Ok(None) | Err(_) => {
                     debug!(topic = self.topic, "the subscription's stream ended");
@@ -626,6 +628,42 @@ mod tests {
                 "{folded:?}"
             );
         }
+    }
+
+    // A log that opens each subscription and ends it with no record, as one whose store fails
+    // to read the topic, is subscribed to on the doubling backoff, and a live fold logs once
+    // that it has not answered.
+    #[tokio::test(start_paused = true)]
+    async fn subscription_the_log_opens_and_ends_backs_off() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let layer = Warnings(Arc::clone(&warnings));
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+        let (log, mut queued) = log();
+        let subscriptions = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&subscriptions);
+        tokio::spawn(async move {
+            while let Some(Message::Subscribe(subscribe)) = queued.recv().await {
+                let WithChannels { tx, .. } = subscribe;
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                tx.send(Item::Opened(1)).await.ok();
+                if first {
+                    tx.send(Item::Live).await.ok();
+                }
+            }
+        });
+        let folded = log.fold(Vec::<Record<Note>>::push).await.expect("a fold");
+        tokio::time::sleep(Duration::from_mins(10)).await;
+        let subscriptions = subscriptions.load(Ordering::SeqCst);
+        assert!(
+            subscriptions < 40,
+            "{subscriptions} subscriptions in 10 min"
+        );
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+        assert!(folded.borrow().is_empty());
     }
 
     // A live fold whose log goes away keeps its value and its task, subscribes again without
