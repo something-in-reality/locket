@@ -23,8 +23,8 @@ const TOPLEVEL: &str = "config.system.build.toplevel";
 const IMAGE: &str = "config.system.build.image";
 
 /// A cluster ready to evaluate: the [`Declaration`] it borrows, and the infra directory it was read
-/// from as a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's belmont pin
-/// locks.
+/// from as a tree in the store, pinned by its NAR hash. belmont is the flake the declaration's
+/// belmont pin locks.
 ///
 /// Every output evaluates one constant expression: belmont's `lib.compose` over a host's
 /// configuration and infra's tree. Evaluation is pure and refuses import-from-derivation, so each

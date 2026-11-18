@@ -258,10 +258,10 @@ impl Converge {
 /// Returns what the host's boot and its last switch left: the system it runs, the failures of
 /// its boot, and the trial the state directory records.
 ///
-/// A trial of the system the host runs that records no failure of its own awaits its
-/// confirmation, and any other trial is that switch's failure: of another system, or of the
-/// running one when the switch failed and the way back failed too. A boot of the system the host runs, when the
-/// system profile names another, is the boot loader falling back from the profile's system.
+/// A trial of the system the host runs that records no failure of its own awaits its confirmation,
+/// and any other trial is that switch's failure: of another system, or of the running one when the
+/// switch failed and the way back failed too. A boot of the system the host runs, when the system
+/// profile names another, is the boot loader falling back from the profile's system.
 ///
 /// # Errors
 ///

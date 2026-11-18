@@ -1,9 +1,9 @@
 //! A host's managed files: each [`File`] of its imports' `home/` and `root/` trees, resolved onto
-//! the host. A `~` expands onto every user that carries it, ownership and the directories on the way
-//! follow from tree position and the host's class, a secret is rekeyed for the host, sealed again
-//! under its seed with the associated data that opens it, and a plain file is a link to its store
-//! copy. A host without a seed, a darwin host, manages plain files alone, and a secret among its
-//! imports' files is refused.
+//! the host. A `~` expands onto every user that carries it, ownership and the directories on the
+//! way follow from tree position and the host's class, a secret is rekeyed for the host, sealed
+//! again under its seed with the associated data that opens it, and a plain file is a link to its
+//! store copy. A host without a seed, a darwin host, manages plain files alone, and a secret among
+//! its imports' files is refused.
 
 use std::collections::BTreeMap;
 

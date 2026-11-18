@@ -1,6 +1,7 @@
 //! A darwin host: a Mac `[darwin.hosts]` declares, with the keys a NixOS host declares, composed
 //! through nix-darwin. It holds no role, no id and no seed, runs no belmont process, and is named
-//! by no topology, so it is its own type, [`Host`], which no operation on the cluster's hosts takes.
+//! by no topology, so it is its own type, [`Host`], which no operation on the cluster's hosts
+//! takes.
 
 use std::collections::BTreeSet;
 

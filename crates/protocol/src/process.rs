@@ -18,7 +18,7 @@ use crate::topology::Role;
 /// What a host's process reads of its host: the users exec runs as, the managed files whose
 /// secrets it opens, and the roles the host holds.
 ///
-/// `FromStr` and `Display` read and write it as TOML.
+/// `FromStr` reads it from TOML, and serde writes it as a table of the host's configuration.
 ///
 /// # Examples
 ///
@@ -28,7 +28,6 @@ use crate::topology::Role;
 ///
 /// let process: Process = "users = [\"dyl\"]\nfiles = []\nroles = [\"log\"]".parse()?;
 /// assert!(process.roles.contains(&Role::Log));
-/// assert_eq!(process.to_string().parse::<Process>()?, process);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,14 +47,6 @@ impl FromStr for Process {
     /// Parses the process's configuration as the host's module writes it.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         toml::from_str(text)
-    }
-}
-
-impl fmt::Display for Process {
-    /// Writes the process's configuration as TOML.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = toml::to_string(self).map_err(|_| fmt::Error)?;
-        f.write_str(&text)
     }
 }
 
@@ -249,7 +240,7 @@ mod tests {
             }],
             roles: BTreeSet::from([Role::Object, Role::Builder]),
         };
-        let rendered = process.to_string();
+        let rendered = toml::to_string(&process).expect("a table");
         assert!(
             rendered.contains("roles = [\"object\", \"builder\"]"),
             "{rendered}"
@@ -265,11 +256,9 @@ mod tests {
             assert_ne!(edited, rendered, "{from}");
             assert!(edited.parse::<Process>().is_err(), "{to}");
         }
+        let base = toml::to_string(&Process::default()).expect("a table");
         assert_eq!(
-            Process::default()
-                .to_string()
-                .parse::<Process>()
-                .expect("the base system's"),
+            base.parse::<Process>().expect("the base system's"),
             Process::default()
         );
     }

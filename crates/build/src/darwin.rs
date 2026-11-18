@@ -1,5 +1,5 @@
-//! A darwin host in the chain: the [`Configuration`] `lib.compose` reads of it, and [`System`], what
-//! its derivation builds. A darwin system is activated on its Mac by nix-darwin, and no record
+//! A darwin host in the chain: the [`Configuration`] `lib.compose` reads of it, and [`System`],
+//! what its derivation builds. A darwin system is activated on its Mac by nix-darwin, and no record
 //! names one.
 
 use std::collections::BTreeSet;
