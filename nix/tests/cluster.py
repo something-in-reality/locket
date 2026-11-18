@@ -24,6 +24,10 @@ CONVERGE = dt.timedelta(minutes=20)
 # How long one `belmont` command takes, unless its call names another bound.
 COMMAND = dt.timedelta(minutes=5)
 
+# How long a switch gives a system's process to serve, belmont's own bound: what a unit of the
+# system takes at most to see what the switch brought, once the host reports the system.
+SERVE = dt.timedelta(seconds=90)
+
 # The cluster's declared user.
 USER = "tester"
 
@@ -31,7 +35,7 @@ USER = "tester"
 TOKEN = "a token for tester"
 
 # The secret `b`'s unit `reader` reads, in the infra directory.
-SECRET = "settings/reader/home/tester/etc/reader/greeting.secret"
+SECRET = "settings/reader/root/etc/reader/greeting.secret"
 
 # The least a direct path carries when `b` installs its first closure from `a`: more than the
 # datagrams that open and keep a path, and less than a NixOS system.
@@ -39,6 +43,10 @@ CLOSURE = 16 << 20
 
 # `b`'s settings, to which each bad change adds one.
 SETTINGS = ["reader"]
+
+# The spans of the log's offsets over which `b` tried a bad system: each checkpoint that
+# declares one.
+bad: list[tuple[int, int]] = []
 
 # Each failed switch `b` appended, in order.
 tried: list[str] = []
@@ -235,11 +243,19 @@ def records(topic: str, host: str) -> list[str]:
     return [line for line in printed if line.split(" ")[2:3] == [host]]
 
 
-def read_secret() -> list[str]:
-    """Returns each line `b`'s unit `reader` logged, without its time: the secret it read, or
-    `absent`, each time that changed."""
-    log = remote("root@b", "cat /var/lib/reader/log").splitlines()
-    return [line.split(" ", 1)[1] for line in log]
+def read_secret(newest: str) -> list[str]:
+    """Waits until `b`'s unit `reader`, which reads the secret ten times a second, last read
+    `newest`, and returns each line it logged, without its time: the secret it read, or `absent`,
+    each time that changed."""
+    read: list[str] = []
+
+    def reads_the_newest() -> bool:
+        log = remote("root@b", "cat /var/lib/reader/log").splitlines()
+        read[:] = [line.split(" ", 1)[1] for line in log]
+        return read[-1:] == [newest]
+
+    eventually(f"b's reader reading `{newest}`", reads_the_newest, SERVE)
+    return read
 
 
 def failed(host: str, reason: str) -> str:
@@ -461,8 +477,7 @@ def second_host() -> None:
         return carried >= CLOSURE
 
     eventually("b's closure carried over a direct path between a and b", direct, BOOT)
-    read = read_secret()
-    assert read[-1:] == ["first"], f"expected reader to read `first`, found {read}"
+    read_secret("first")
     name = remote("root@b", "cat /proc/sys/kernel/hostname").strip()
     assert name == "b", f"expected the hostname `b`, found {name}"
 
@@ -535,13 +550,13 @@ def change() -> None:
 
 def secret() -> None:
     """Checkpoint 7: a change of the secret `b`'s unit `reader` reads, alone: `apply` reports `b`
-    running its new system, and `reader` reads the secret at every moment from the first time it
-    read it, then the new one."""
+    running its new system, and once `reader` has read the new secret, it has read the secret at
+    every moment from the first time it read it."""
     status, out, err = run(f"secret {SECRET}", stdin="second\n")
     assert status == 0, f"{out}{err}"
     report = belmont("apply", CONVERGE)
     assert lines(report, "a unchanged", "b changes", "b running"), report
-    read = read_secret()
+    read = read_secret("second")
     assert "first" in read and read[read.index("first") :] == ["first", "second"], (
         "expected reader to read `first` and then `second`, and never miss the secret between, "
         f"found {read}"
@@ -643,6 +658,23 @@ def fallback() -> None:
     assert lines(repaired, "b running"), f"expected the repair to find b running, found {repaired}"
 
 
+def quiet() -> None:
+    """The `diagnostic` topic is the cluster's journal of belmont: over the whole run it holds no
+    warning and no error but `b`'s from the checkpoints in which `b` tried a bad system."""
+    loud = []
+    for line in belmont("read diagnostic").splitlines():
+        entry = line.split(" ")
+        if not entry[0].isdigit() or len(entry) < 6:
+            continue
+        offset, host, priority = int(entry[0]), entry[2], entry[5].rstrip(":")
+        tried_a_bad_system = host == "b" and any(since < offset <= until for since, until in bad)
+        if priority in ["emerg", "alert", "crit", "err", "warning"] and not tried_a_bad_system:
+            loud.append(line)
+    assert not loud, "expected no warning or error outside the bad changes, found:\n" + "\n".join(
+        loud
+    )
+
+
 def tried_once() -> None:
     """`b`'s failed switches over the whole run are the four the checkpoints waited for, in their
     order: no bad system was tried twice before the next declaration replaced it. Each bad
@@ -664,22 +696,26 @@ cache.wait_for_open_port(5000)
 deployer.wait_for_unit("multi-user.target")
 
 try:
-    for name, checkpoint in [
-        ("1. build", build),
-        ("2. the first host", first_host),
-        ("3. publish", publish),
-        ("4. the second host", second_host),
-        ("5. exec", commands_and_sessions),
-        ("6. a change", change),
-        ("7. a secret's change", secret),
-        ("8. two bad changes", bad_changes),
-        ("9. a reboot", reboot),
-        ("10. a crash", crash),
-        ("11. a fallback", fallback),
-        ("no bad system tried twice", tried_once),
+    for name, checkpoint, tries_a_bad_system in [
+        ("1. build", build, False),
+        ("2. the first host", first_host, False),
+        ("3. publish", publish, False),
+        ("4. the second host", second_host, False),
+        ("5. exec", commands_and_sessions, False),
+        ("6. a change", change, False),
+        ("7. a secret's change", secret, False),
+        ("8. two bad changes", bad_changes, True),
+        ("9. a reboot", reboot, False),
+        ("10. a crash", crash, True),
+        ("11. a fallback", fallback, True),
+        ("no bad system tried twice", tried_once, False),
+        ("no warning outside the bad changes", quiet, False),
     ]:
         with subtest(name):
+            since = newest_diagnostic() if tries_a_bad_system else 0
             checkpoint()
+            if tries_a_bad_system:
+                bad.append((since, newest_diagnostic()))
 except Exception:
     deployer.execute(
         f"cd /home/tester && ({operator(USER)} timeout 60 belmont; "
