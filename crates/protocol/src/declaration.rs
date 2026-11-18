@@ -67,6 +67,14 @@ impl Declaration {
         self.builds.get(name)
     }
 
+    /// Returns whether this declaration names `system` for a host: the system that host's
+    /// derivation builds. An installation or a build of a system the newest `Declaration` names
+    /// for no host is work no host waits for.
+    #[must_use]
+    pub fn names(&self, system: &System) -> bool {
+        self.builds.values().any(|build| build.system() == *system)
+    }
+
     /// Returns the id of the builder this declaration assigns `host`'s build, a host of its
     /// topology.
     #[must_use]

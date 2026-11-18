@@ -1,6 +1,11 @@
 //! Admission in process: a host's endpoint with its [`Admission`] hook and protocol, and clients
 //! on other endpoints, every endpoint on loopback with relays disabled.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the test bounds its waits by the clock, which no decision reads"
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;

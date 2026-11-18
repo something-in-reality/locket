@@ -71,6 +71,7 @@ struct Decisions {
     at: u64,
     switch: Vec<Switch>,
     missing: Vec<Missing>,
+    names: Vec<Names>,
     tags: Vec<Tags>,
     host: Vec<HostAnswers>,
     topology: TopologyAnswers,
@@ -95,17 +96,22 @@ struct Switch {
     closure: Option<Closure>,
 }
 
-/// Whether the log is missing a `Status` of `system`, failed with `error` since the record at
-/// `since`, or successful.
+/// Whether the log is missing a `Status` of `system`, failed with `error` or successful.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Missing {
     host: Id<Host>,
     system: StorePath,
     error: Option<String>,
-    #[serde(default)]
-    since: u64,
     missing: bool,
+}
+
+/// Whether the newest declaration names `system` for a host.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Names {
+    system: StorePath,
+    named: bool,
 }
 
 /// The hosts `builder` has yet to build after the record at `at`, in order.
@@ -238,8 +244,8 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
             System::from(case.system.clone()),
             result(case.error.as_ref(), || ()),
         );
-        let since = Offset::from(case.since);
-        let missing = folds.statuses.missing(case.host, &status, since);
+        let statuses = &folds.statuses;
+        let missing = statuses.missing(case.host, &status, declaration, &folds.deploys);
         assert_eq!(missing, case.missing, "{case:?}");
     }
 }
@@ -281,6 +287,21 @@ fn builder_replays_to_the_known_answer() {
             .map(|(host, _)| host)
             .collect();
         assert_eq!(unbuilt, case.hosts, "{case:?}");
+    }
+}
+
+// An installation or a build goes on while the newest declaration names its system for a host,
+// and ends once it names the system for none: a removed host's, and a system of the declaration
+// before.
+#[test]
+fn named_systems_replay_to_the_known_answer() {
+    let replay = Replay::read();
+    let folds = replay.folds(replay.decisions.at);
+    let declaration = folds.declaration.as_ref().expect("a declaration");
+    assert!(!replay.decisions.names.is_empty());
+    for case in &replay.decisions.names {
+        let system = System::from(case.system.clone());
+        assert_eq!(declaration.payload.names(&system), case.named, "{case:?}");
     }
 }
 

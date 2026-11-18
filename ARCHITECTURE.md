@@ -388,6 +388,14 @@ pub struct Record<T> {
   ends no fold and fails no host's start, and the cluster stays able to apply its repair.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
+  `protocol` reads no clock, which its lint holds. What a host decides from anything else is a
+  pure function beside the read, named for its input: what a boot and a switch left, from the
+  links to the systems the host runs, booted and has committed and from the trial; whether a
+  failed installation is tried again as it is, from the error; and when a failed build's
+  `Deploy` follows its output, from the host's clock as the process and as journald read it.
+  `belmont apply` decides its plan, the hosts it waits for and hears, and its outcome from the
+  folds, over `protocol`'s progress, and a darwin host's line from the machine's host name and
+  `/run/current-system`.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
   included, and a build's output reaches the journal under the builder's unit. Each host follows the
   journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json --follow`
@@ -416,7 +424,7 @@ pub struct Record<T> {
   newest `Declaration` names for it. When the host runs another system, a successful `Deploy`
   for that host and declaration exists, and the log holds no failed `Status` for the target
   newer than that `Deploy`, it installs the closure and starts the switch as a transient
-  systemd unit. An installation ends once the newest `Declaration` names another system for the
+  systemd unit. An installation ends once the newest `Declaration` names its system for no
   host, and a switch's reload ends the reconcile, the wait or the backoff under way.
 - A switch tries, then commits, and each step rests on a record it read. The process starts the
   unit and records the trial in its state directory, where a reboot keeps it. The unit activates
@@ -453,7 +461,7 @@ pub struct Record<T> {
   system the blob store fails to take, and an out-link that fails to write append a failed
   `Deploy` too. A reconcile that fails for another reason, as when no provider is reached or the
   log does not answer, retries on a doubling backoff, logs each failure, and records nothing. An installation or
-  a build ends once the newest `Declaration` names its derivation for no host.
+  a build ends once the newest `Declaration` names its system for no host.
 - State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The
   process exits when a task fails, and systemd restarts it, without a limit and without a reboot:
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is

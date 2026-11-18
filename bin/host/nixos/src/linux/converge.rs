@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use identity::{EndpointId, Host, Id};
-use log::{Log, Offset, Record, Writer};
+use log::{Log, Record, Writer};
 use nix::{StorePath, System};
 use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
@@ -215,7 +215,7 @@ impl Converge {
 
     /// Once the newest `Declaration` names this host, reports, then installs the system
     /// `Deploys::switch` names, if any, and starts the switch to it. The installation ends once
-    /// the newest `Declaration` names another system for this host.
+    /// the newest `Declaration` names the system for no host (`Declaration::names`).
     async fn reconcile(
         &mut self,
         declarations: &Declarations,
@@ -244,15 +244,13 @@ impl Converge {
             .install(system.store_path(), closure, providers, &mut daemon);
         let mut newest = declarations.clone();
         let undeclared = newest.wait_for(|newest| {
-            let build = newest
-                .as_ref()
-                .and_then(|newest| newest.payload.build(self.host));
-            build.is_none_or(|build| build.system() != system)
+            let named = newest.as_ref().map(|newest| newest.payload.names(&system));
+            named != Some(true)
         });
         tokio::select! {
             installed = install => installed?,
             _ = undeclared => {
-                info!(%system, "the newest declaration names another system; leaving the installation");
+                info!(%system, "the newest declaration names the system for no host; leaving the installation");
                 return Ok(());
             }
         }
@@ -311,7 +309,7 @@ impl Converge {
         self.append(declaration, deploys, statuses, &runs).await
     }
 
-    /// Returns whether the log is missing `status` from this host.
+    /// Returns whether the log is missing `status` from this host ([`Statuses::missing`]).
     fn missing(
         &self,
         declaration: &Record<Declaration>,
@@ -319,17 +317,8 @@ impl Converge {
         statuses: &watch::Receiver<Statuses>,
         status: &Status,
     ) -> bool {
-        let since = deploys
-            .borrow()
-            .get(declaration, self.host)
-            .filter(|_| {
-                declaration
-                    .payload
-                    .build(self.host)
-                    .is_some_and(|build| build.system() == status.system)
-            })
-            .map_or(Offset::default(), |deploy| deploy.offset);
-        statuses.borrow().missing(self.host, status, since)
+        let statuses = statuses.borrow();
+        statuses.missing(self.host, status, declaration, &deploys.borrow())
     }
 
     /// Appends `status` when the log is missing it, and returns once the status fold holds it.
@@ -722,7 +711,6 @@ mod tests {
         assert_eq!(appended[0].system, target);
         let failure = appended[0].result.as_ref().expect_err("a failed switch");
         assert!(failure.contains("recording the trial"), "{failure}");
-        let held = statuses.borrow();
-        assert!(!held.missing(host.host, &appended[0], Offset::default()));
+        assert!(!converge.missing(&declaration, &deploys, &statuses, &appended[0]));
     }
 }

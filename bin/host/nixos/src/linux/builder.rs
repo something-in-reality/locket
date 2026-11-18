@@ -41,7 +41,9 @@ const BUILD: Duration = Duration::from_hours(6);
 /// The longest a built system's closure takes to enter the blob store.
 const ADD: Duration = Duration::from_hours(2);
 
-/// The longest a failed build's `Deploy` waits for the forwarder to forward the build's log.
+/// The longest a failed build's `Deploy` waits for the forwarder to forward the build's log. The
+/// wait compares two readings of the host's clock: this process's when the build failed, and
+/// journald's of the newest entry the forwarder has forwarded.
 const FORWARDED: Duration = Duration::from_secs(30);
 
 /// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
@@ -116,8 +118,8 @@ impl Builder {
 
     /// Builds each host `Deploys::unbuilt` names for this builder through `daemon`, appends its
     /// `Deploy`, and returns from each append once the deploy fold holds it. An installation or
-    /// a build ends, and the reconcile with it, once the newest `Declaration` names its
-    /// derivation for no host.
+    /// a build ends, and the reconcile with it, once the newest `Declaration` names its system
+    /// for no host (`Declaration::names`).
     ///
     /// # Errors
     ///
@@ -141,17 +143,15 @@ impl Builder {
         for (host, build) in unbuilt {
             let built = self.build(host, build, installer, &providers, daemon);
             let mut newest = declarations.clone();
+            let system = build.system();
             let undeclared = newest.wait_for(|newest| {
-                let builds = newest.as_ref().map(|newest| &newest.payload.builds);
-                !builds.is_some_and(|builds| {
-                    let mut declared = builds.values().map(|declared| &declared.derivation);
-                    declared.any(|declared| *declared == build.derivation)
-                })
+                let named = newest.as_ref().map(|newest| newest.payload.names(&system));
+                named != Some(true)
             });
             let built = tokio::select! {
                 built = built => built?,
                 _ = undeclared => {
-                    info!(%host, "the newest declaration names another derivation; leaving the build");
+                    info!(%host, "the newest declaration names the system for no host; leaving the build");
                     return Ok(());
                 }
             };
@@ -479,7 +479,7 @@ mod tests {
     }
 
     // A build that outlasts the test is under way when a newer `Declaration` arrives that names
-    // its derivation for no host: the reconcile ends, and appends no `Deploy`.
+    // its system for no host: the reconcile ends, and appends no `Deploy`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
     async fn reconcile_leaves_a_build_the_newest_declaration_no_longer_names() {
