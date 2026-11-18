@@ -155,6 +155,81 @@ async fn closure_installs_from_an_object_host() {
     object_router.shutdown().await.expect("the router stops");
 }
 
+// An on-disk store whose files of a closure are gone still reports the closure whole; installing
+// through it fails to read the blob, without waiting, and streams the path from a provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
+    let (_built, built) = directory();
+    let large = "x".repeat(64 * 1024);
+    let store_path = evaluate(&built, &format!(r#"builtins.toFile "large" "{large}""#)).await;
+    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let path_info = builder_daemon
+        .query_path_info(&store_path)
+        .await
+        .expect("the query")
+        .expect("the path");
+
+    let lookup = MemoryLookup::new();
+    let builder_store = Store::memory();
+    let held = builder_store
+        .add(&store_path, &mut builder_daemon)
+        .await
+        .expect("the closure");
+    let closure = Closure::from(held.hash());
+    let builder = endpoint(1, &lookup).await;
+    let builder_router = Router::builder(builder.clone())
+        .accept(object::ALPN, builder_store.clone())
+        .spawn();
+
+    let (_object_dir, object_root) = directory();
+    let object = endpoint(2, &lookup).await;
+    let object_store = Store::open(&object_root).await.expect("a store");
+    let closures = BTreeSet::from([closure]);
+    object_store
+        .tag(&closures)
+        .await
+        .expect("the closure tagged");
+    object_store
+        .fetch(closure, &object, [builder.id()])
+        .await
+        .expect("the closure fetched");
+    iroh::protocol::ProtocolHandler::shutdown(&object_store).await;
+    drop(object_store);
+    let mut removed = 0;
+    let mut directories = vec![object_root.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "data")
+            {
+                std::fs::remove_file(path).expect("a data file removed");
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1, "the NAR's data file");
+
+    let object_store = Store::open(&object_root).await.expect("the store again");
+    let (_installed, installed) = directory();
+    let (mut object_daemon, _object_process) = daemon(&installed).await;
+    let install = object_store.install(closure, &object, [builder.id()], &mut object_daemon);
+    tokio::time::timeout(Duration::from_secs(60), install)
+        .await
+        .expect("the installation ends")
+        .expect("the closure installed from the provider");
+    let copied = object_daemon
+        .query_path_info(&store_path)
+        .await
+        .expect("the query");
+    assert_eq!(copied.as_ref(), Some(&path_info));
+
+    builder_router.shutdown().await.expect("the router stops");
+}
+
 // A provider that holds a closure's metadata and its first NAR alone fails part way: the paths it
 // added stay, the next provider adds the rest over the same connection to the daemon, and the
 // store holds every path.
@@ -308,7 +383,7 @@ async fn closure_moves_by_pull_from_memory() {
     let (_object_nix, object_nix_root) = directory();
     let (mut object_daemon, _object_process) = daemon(&object_nix_root).await;
     object_store
-        .install(closure, &mut object_daemon)
+        .install(closure, &object, [process.id()], &mut object_daemon)
         .await
         .expect("the closure installed from the object host's store");
     let copied = object_daemon

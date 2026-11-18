@@ -29,13 +29,14 @@ impl Installer {
     }
 
     /// Adds `closure`, whose root is `store_path`, to the store `daemon` holds, when it lacks the
-    /// root. A host with a blob store fetches the closure into it from `providers`, a no-op when
-    /// it holds it, and installs from itself; any other host streams each NAR from `providers`.
+    /// root. A host with a blob store installs through it ([`Store::install`]): it fetches the
+    /// closure from `providers`, a no-op when it holds it, and installs from itself, and streams
+    /// from `providers` what its own store fails to give. Any other host streams each NAR from
+    /// `providers`.
     ///
     /// # Errors
     ///
-    /// The daemon or the blob store failing, every provider refusing, and the installation
-    /// outlasting its bound.
+    /// The daemon failing, every provider refusing, and the installation outlasting its bound.
     pub(crate) async fn install(
         &self,
         store_path: &StorePath,
@@ -49,8 +50,9 @@ impl Installer {
         let installed = async {
             match &self.store {
                 Some(store) => {
-                    store.fetch(closure, &self.endpoint, providers).await?;
-                    store.install(closure, daemon).await
+                    store
+                        .install(closure, &self.endpoint, providers, daemon)
+                        .await
                 }
                 None => closure.install(&self.endpoint, providers, daemon).await,
             }

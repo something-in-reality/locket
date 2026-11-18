@@ -31,6 +31,7 @@ use iroh_blobs::{ALPN, BlobFormat, BlobsProtocol, Hash};
 use nix::{Daemon, StorePath};
 use tokio::io::AsyncRead;
 use tokio_util::io::ReaderStream;
+use tracing::warn;
 
 use crate::closure::{self, Closure, Metadata, Source};
 use crate::error::{Error, Result};
@@ -60,7 +61,7 @@ const SEQUENCE: u64 = 32 << 20;
 /// adds the closure of a store path from nix's store, [`Store::tag`] holds exactly the closures
 /// it is given under tags, [`Store::fetch`] fetches a closure the store lacks from its providers,
 /// [`Store::observe`] returns once a peer holds a closure, and [`Store::install`] adds a closure
-/// the store holds to nix's store. An on-disk store collects every blob that no tag holds, hourly.
+/// to nix's store through the store. An on-disk store collects every blob that no tag holds, hourly.
 ///
 /// As a protocol handler the store serves what it holds to every endpoint the host admits and
 /// refuses every push, iroh-blobs' default, so blobs enter it by [`Store::add`] and
@@ -355,16 +356,33 @@ impl Store {
         Ok(())
     }
 
-    /// Adds `closure` to the store `daemon` holds from this store, in process, as
-    /// [`Closure::install`] adds it from a provider.
+    /// Adds `closure` to the store `daemon` holds through this store: fetches it from `providers`
+    /// when this store lacks any of it ([`Store::fetch`]), then adds each path the daemon's store
+    /// lacks from this store's blobs, in process. When this store fails to fetch the closure or
+    /// to read a blob of it, the paths still lacking are streamed from `providers`, as
+    /// [`Closure::install`] adds them.
     ///
     /// # Errors
     ///
-    /// [`Error::Store`] when this store lacks the closure's hash sequence or metadata,
-    /// [`Error::Metadata`] and [`Error::Layout`] when the closure departs from its layout, and
-    /// [`Error::Nix`] when the daemon refuses a path or this store lacks part of a NAR.
-    pub async fn install(&self, closure: Closure, daemon: &mut Daemon) -> Result<()> {
-        closure.install_from(self, daemon).await
+    /// What [`Closure::install`] returns, once this store and every provider have failed.
+    pub async fn install(
+        &self,
+        closure: Closure,
+        endpoint: &Endpoint,
+        providers: impl IntoIterator<Item = EndpointId>,
+        daemon: &mut Daemon,
+    ) -> Result<()> {
+        let providers: Vec<EndpointId> = providers.into_iter().collect();
+        let held = async {
+            self.fetch(closure, endpoint, providers.iter().copied())
+                .await?;
+            closure.install_from(self, daemon).await
+        };
+        let Err(error) = held.await else {
+            return Ok(());
+        };
+        warn!(%closure, %error, "installing from the blob store; streaming from the providers");
+        closure.install(endpoint, providers, daemon).await
     }
 
     /// Returns what the store holds of `closure`.

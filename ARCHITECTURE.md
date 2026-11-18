@@ -223,8 +223,9 @@ users        = ["dyl"]
   the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
   derivations the newest declaration assigns it, and the closures of those `Deploy`s it
   appended. iroh-blobs' collector takes every blob no tag names.
-- A host installs a closure only when its nix store lacks the closure's root. A host whose blob
-  store holds the closure installs from it; any other host streams each NAR from a provider into
+- A host installs a closure only when its nix store lacks the closure's root. A host with a blob
+  store fetches the closure into it and installs from it, and streams from a provider what its
+  own store fails to give; any other host streams each NAR from a provider into
   the daemon, each path a temporary root first. A NAR whose provider fails part way ends its
   stream, the daemon refuses it, and the installation continues on the same connection with the
   next provider at the paths the store lacks, as `nix copy` resumes. No host dials its own
@@ -356,8 +357,10 @@ pub struct Record<T> {
   derivation's closure unless its store already holds the system, builds the derivation, adds
   the system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the
   error once the host has forwarded the build's output, so on the log a failed build's output
-  precedes its `Deploy`. A reconcile that fails for another reason retries on a doubling backoff
-  and records nothing.
+  precedes its `Deploy`. A derivation's closure that fails to install from the providers that
+  were reached, and a built system the blob store fails to take, append a failed `Deploy` too.
+  A reconcile that fails for another reason, as when no provider is reached, retries on a
+  doubling backoff and records nothing.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
   restarts it; the fifth start within five minutes reboots the host. A switch resets that count
   for the starts its trial caused. The unit's open-file limit is systemd's hard limit, which a

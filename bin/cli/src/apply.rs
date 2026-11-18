@@ -736,8 +736,13 @@ mod tests {
         .expect("the closure");
 
         let mut installed = TestStore::new().await;
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("an endpoint");
         store
-            .install(build.closure, &mut installed.daemon)
+            .install(build.closure, &endpoint, [], &mut installed.daemon)
             .await
             .expect("the installation");
         let requisites = evaluated
