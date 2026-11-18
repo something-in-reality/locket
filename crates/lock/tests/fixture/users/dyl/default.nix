@@ -1,1 +1,4 @@
-{ nixos.users.users.dyl.isNormalUser = true; }
+{
+  nixos.users.users.dyl.isNormalUser = true;
+  darwin.system.primaryUser = "dyl";
+}

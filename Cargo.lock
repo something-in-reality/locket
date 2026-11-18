@@ -324,6 +324,7 @@ dependencies = [
  "nix",
  "object",
  "protocol",
+ "rustix",
  "tempfile",
  "tokio",
  "tracing-subscriber",

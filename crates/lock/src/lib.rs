@@ -9,7 +9,8 @@
 //! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
 //! [`Host`] resolved, with the modules and packages its imports name, the
 //! [`file::File`]s they manage, each secret rekeyed under the host's seed, its users, and the
-//! [`role::Roles`] it holds. [`directory`] reads the infra directory as the store holds it.
+//! [`role::Roles`] it holds; and every [`darwin::Host`], which holds the same of its imports and
+//! neither an id nor a role. [`directory`] reads the infra directory as the store holds it.
 //!
 //! # Examples
 //!
@@ -30,6 +31,7 @@
 //! # }
 //! ```
 
+pub mod darwin;
 mod declaration;
 mod error;
 pub mod file;

@@ -182,20 +182,22 @@ impl fmt::Display for Lock {
     }
 }
 
-/// A pin the declaration names, by its key in `[cluster]`: `nixpkgs` or `belmont`.
+/// A pin the declaration names, by its key in `[cluster]`: `nixpkgs`, `nix-darwin` or `belmont`.
 ///
 /// `FromStr` and `Display` read and write the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PinName {
     /// The nixpkgs the hosts build from.
     Nixpkgs,
+    /// The nix-darwin the darwin hosts compose with.
+    NixDarwin,
     /// The belmont that evaluates the declaration.
     Belmont,
 }
 
 impl PinName {
     /// Every pin, in the order `[cluster]` states them.
-    pub const ALL: [PinName; 2] = [PinName::Nixpkgs, PinName::Belmont];
+    pub const ALL: [PinName; 3] = [PinName::Nixpkgs, PinName::NixDarwin, PinName::Belmont];
 }
 
 impl FromStr for PinName {
@@ -205,12 +207,17 @@ impl FromStr for PinName {
     ///
     /// # Errors
     ///
-    /// [`Error::Value`] for a key other than `nixpkgs` and `belmont`.
+    /// [`Error::Value`] for a key other than `nixpkgs`, `nix-darwin` and `belmont`.
     fn from_str(text: &str) -> Result<Self> {
         PinName::ALL
             .into_iter()
             .find(|name| name.to_string() == text)
-            .ok_or_else(|| Error::value("a pin of [cluster]: `nixpkgs` or `belmont`", text))
+            .ok_or_else(|| {
+                Error::value(
+                    "a pin of [cluster]: `nixpkgs`, `nix-darwin` or `belmont`",
+                    text,
+                )
+            })
     }
 }
 
@@ -218,6 +225,7 @@ impl fmt::Display for PinName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
             PinName::Nixpkgs => "nixpkgs",
+            PinName::NixDarwin => "nix-darwin",
             PinName::Belmont => "belmont",
         })
     }

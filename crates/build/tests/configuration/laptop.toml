@@ -1,0 +1,35 @@
+name = "laptop"
+platform = "aarch64-darwin"
+nixpkgs = "github:NixOS/nixpkgs/3ec636362e1816bc2f0888fa0fa2c69f1bc9e504?narHash=sha256-rZLrzrC6i%2BjnTAlvPZHogKDulY7WWDEv9hJeHieO7Zw%3D"
+nix-darwin = "github:nix-darwin/nix-darwin/ff0e21a414d4547183396da1b44a66f2577b65e9?narHash=sha256-%2BRpTlcdh9KqZ%2BZiLkNSTvibQWm935EcIdBzRPCTFsrQ%3D"
+modules = ["features/shell/tmux.nix", "features/shell/zsh", "settings/tuning", "users/dyl"]
+packages = ["eza", "zsh"]
+users = ["dyl"]
+
+[[files]]
+destination = "/Users/dyl/.zshrc"
+owner = "dyl"
+group = "staff"
+directories = []
+source = "features/shell/zsh/home/.zshrc"
+
+[[files]]
+destination = "/etc/issue"
+owner = "root"
+group = "wheel"
+directories = []
+source = "settings/tuning/root/etc/issue"
+
+[[files]]
+destination = "/Users/dyl/.config/git/config"
+owner = "dyl"
+group = "staff"
+source = "users/dyl/home/.config/git/config"
+
+[[files.directories]]
+path = "/Users/dyl/.config"
+mode = "0700"
+
+[[files.directories]]
+path = "/Users/dyl/.config/git"
+mode = "0700"

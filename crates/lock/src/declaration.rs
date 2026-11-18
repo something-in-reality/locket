@@ -10,9 +10,10 @@ use nix::{FileSystemObject, FlakeRef};
 use protocol::Topology;
 use zeroize::Zeroizing;
 
+use crate::darwin;
 use crate::error::{Error, Result};
-use crate::file::{self, RekeyedSecret};
-use crate::host::Host;
+use crate::file::{self, File, Rekey, RekeyedSecret};
+use crate::host::{Class, Declared, Host};
 use crate::manifest::{self, CLUSTERS, Manifest};
 use crate::resolution::{LOCK, Lock, Pin, PinName, Pins};
 use crate::secret::Secret;
@@ -22,9 +23,10 @@ use crate::tree::Imports;
 /// and resolved onto every host, with the infra directory it sits in.
 ///
 /// A `Declaration` exists only if the declaration parses, its tree walks, every host composes, and
-/// the resolutions cover it: an id for the cluster and every host, the log's host, and a pin for
-/// every flake reference it names. Each [`Host`] holds what it composes, each secret it reads as
-/// a secret rekeyed under the host's seed. [`Manifest::lock`] returns one.
+/// the resolutions cover it: an id for the cluster and every NixOS host, the log's host, and a pin
+/// for every flake reference it names. Each [`Host`] holds what it composes, each secret it reads
+/// as a secret rekeyed under the host's seed. The topology names the NixOS hosts alone; each
+/// [`darwin::Host`] holds what it composes and its nix-darwin pin. [`Manifest::lock`] returns one.
 ///
 /// # Examples
 ///
@@ -55,6 +57,7 @@ pub struct Declaration {
     state_version: String,
     topology: Topology,
     hosts: BTreeMap<Name, Host>,
+    darwin: BTreeMap<Name, darwin::Host>,
     directory: FileSystemObject,
 }
 
@@ -63,8 +66,10 @@ impl Declaration {
     /// every host, and seals each secret a host reads under the host's seed.
     fn new(manifest: Manifest, lock: Lock, root: &Seed<Root>) -> Result<Self> {
         let cluster = root.child(&manifest.name);
+        let imports = manifest.walk()?;
         let mut plaintexts: BTreeMap<String, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let hosts = manifest.hosts(
+            &imports,
             |name| lock.hosts[name],
             |host, source, associated_data| {
                 if !plaintexts.contains_key(source) {
@@ -79,6 +84,11 @@ impl Declaration {
             },
         )?;
         let document = &manifest.document;
+        let nix_darwin = document.cluster.nix_darwin.as_ref();
+        let darwin = manifest.darwin_hosts(
+            &imports,
+            nix_darwin.map(|reference| &lock.pins[&reference.to_string()]),
+        )?;
         let ids = hosts
             .iter()
             .map(|(name, host)| (name.clone(), host.id))
@@ -92,6 +102,7 @@ impl Declaration {
             id: lock.cluster,
             log: lock.log,
             hosts,
+            darwin,
             directory: manifest.directory,
         })
     }
@@ -120,22 +131,27 @@ impl Declaration {
         &self.nixpkgs
     }
 
-    /// Returns the NixOS release the hosts' state follows, their `system.stateVersion`.
+    /// Returns the NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
     #[must_use]
     pub fn state_version(&self) -> &str {
         &self.state_version
     }
 
-    /// Returns every host, in the order of their names.
+    /// Returns every NixOS host, the hosts the topology names, in the order of their names.
     pub fn hosts(&self) -> impl Iterator<Item = &Host> {
         self.hosts.values()
     }
 
-    /// Returns the host `name`.
+    /// Returns every darwin host, in the order of their names.
+    pub fn darwin_hosts(&self) -> impl Iterator<Item = &darwin::Host> {
+        self.darwin.values()
+    }
+
+    /// Returns the NixOS host `name`.
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownHost`] when the cluster declares no such host.
+    /// [`Error::UnknownHost`] when the cluster declares no such NixOS host.
     pub fn host(&self, name: &Name) -> Result<&Host> {
         self.hosts.get(name).ok_or_else(|| Error::UnknownHost {
             cluster: self.name.clone(),
@@ -277,58 +293,87 @@ impl Manifest {
         }
         Ok(Declaration::new(manifest, lock, root)?)
     }
-    /// Resolves every host the declaration holds: its id is the one `id` returns, and each secret
-    /// it reads is the one `rekey` returns for the host, the secret's source, and the associated
-    /// data it is sealed with.
+    /// Resolves every NixOS host the declaration holds from the walked `imports`: its id is the
+    /// one `id` returns, and each secret it reads is the one `rekey` returns for the host, the
+    /// secret's source, and the associated data it is sealed with.
     fn hosts(
         &self,
+        imports: &Imports,
         id: impl Fn(&Name) -> Id<identity::Host>,
         mut rekey: impl FnMut(&Name, &str, [&str; 2]) -> Result<RekeyedSecret>,
     ) -> Result<BTreeMap<Name, Host>> {
-        let imports = self.walk()?;
-        self.document
-            .nixos
-            .hosts
-            .keys()
-            .map(|name| {
-                let mut rekey =
-                    |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
-                let host = self.host(&imports, name, id(name), &mut rekey)?;
-                Ok((name.clone(), host))
-            })
-            .collect()
+        let hosts = &self.document.nixos.hosts;
+        let resolved = hosts.iter().map(|(name, declared)| {
+            let mut rekey =
+                |source: &str, associated_data: [&str; 2]| rekey(name, source, associated_data);
+            let (modules, packages, files) =
+                composed(name, Class::Nixos, declared, imports, Some(&mut rekey))?;
+            let host = Host {
+                name: name.clone(),
+                id: id(name),
+                platform: declared.architecture.platform(),
+                roles: self.document.roles(name),
+                modules,
+                packages,
+                users: declared.users.clone(),
+                files,
+            };
+            Ok((name.clone(), host))
+        });
+        resolved.collect()
     }
 
-    /// Resolves the host `name`, with its id `id`, from the walked `imports`: its roles, what its
-    /// imports compose, and its users.
-    fn host(
+    /// Resolves every darwin host the declaration holds from the walked `imports`, each composed
+    /// with `nix_darwin`, the pin of `[cluster] nix-darwin`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the declaration holds a darwin host and `nix_darwin` is `None`, which the
+    /// manifest's relations exclude.
+    fn darwin_hosts(
         &self,
         imports: &Imports,
-        name: &Name,
-        id: Id<identity::Host>,
-        rekey: &mut impl FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>,
-    ) -> Result<Host> {
-        let document = &self.document;
-        let declared = &document.nixos.hosts[name];
-        let files = file::files(name, declared, imports, rekey)?;
-        let roles = document.roles(name);
-        let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
-        for import in declared.imports() {
-            let contents = &imports[(import.root, import.name)];
-            modules.extend(contents.modules.iter().cloned());
-            packages.extend(contents.packages.iter().cloned());
-        }
-        Ok(Host {
-            name: name.clone(),
-            id,
-            platform: declared.architecture.platform(),
-            roles,
-            modules,
-            packages,
-            users: declared.users.clone(),
-            files,
-        })
+        nix_darwin: Option<&Pin>,
+    ) -> Result<BTreeMap<Name, darwin::Host>> {
+        let hosts = &self.document.darwin.hosts;
+        let resolved = hosts.iter().map(|(name, declared)| {
+            let (modules, packages, files) =
+                composed(name, Class::Darwin, declared, imports, None)?;
+            let host = darwin::Host {
+                name: name.clone(),
+                platform: declared.architecture.into(),
+                nix_darwin: nix_darwin
+                    .expect("a manifest with a darwin host names nix-darwin")
+                    .clone(),
+                modules,
+                packages,
+                users: declared.users.clone(),
+                files,
+            };
+            Ok((name.clone(), host))
+        });
+        resolved.collect()
     }
+}
+
+/// Returns what the imports of `declared`, the host `name` of `class`, compose from the walked
+/// `imports`: the modules, the packages, and the managed files, each secret the one `rekey`
+/// returns.
+fn composed(
+    name: &Name,
+    class: Class,
+    declared: &Declared,
+    imports: &Imports,
+    rekey: Option<Rekey<'_>>,
+) -> Result<(Vec<String>, BTreeSet<String>, Vec<File>)> {
+    let files = file::files(name, class, declared, imports, rekey)?;
+    let (mut modules, mut packages) = (Vec::new(), BTreeSet::new());
+    for import in declared.imports() {
+        let contents = &imports[(import.root, import.name)];
+        modules.extend(contents.modules.iter().cloned());
+        packages.extend(contents.packages.iter().cloned());
+    }
+    Ok((modules, packages, files))
 }
 
 /// Sets the regular file `contents` at `relative`, below `directory`, whose directories exist.

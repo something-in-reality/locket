@@ -1,23 +1,24 @@
-//! `belmont build <host>`: the image a new machine for a host boots, stamped with its credential.
+//! `belmont build <host>`: the image a new machine for a NixOS host boots, stamped with its
+//! credential, or a darwin host's system.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use identity::Name;
+use identity::{Name, Root, Seed};
 use nix::Daemon;
 
 use crate::pin;
 use crate::settings::Settings;
 
-/// Builds the image the declaration gives `host` through the local nix daemon, and writes it with
-/// the host's credential to `<host>.raw` in the current directory. Refuses when this belmont is
-/// other than the one `cluster.lock` pins, which evaluates the declaration.
+/// The profile nix-darwin activates a Mac's system from.
+const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
+
+/// Builds what the declaration gives `host` through the local nix daemon and its remote builders:
+/// a NixOS host's image, as [`image`] writes it, or a darwin host's system, as [`darwin`] links
+/// it. Refuses when this belmont is other than the one `cluster.lock` pins, which evaluates the
+/// declaration.
 pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
-    let path = PathBuf::from(format!("{host}.raw"));
-    if path.exists() {
-        bail!("{} exists; move it away to build another", path.display());
-    }
     let root = settings.root()?;
     let declaration = settings.declaration(&root, &BTreeSet::new()).await?;
     let pinned = &declaration.belmont().locked;
@@ -34,26 +35,52 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
              {pinned}; build with `nix run '{pinned}#belmont' -- build {host}`"
         ),
     }
-    let declared = declaration.host(host)?.clone();
-    let credential = declaration.credential(&root, &declared)?;
+    let darwin_host = declaration
+        .darwin_hosts()
+        .find(|declared| declared.name() == host)
+        .cloned();
+    let path = PathBuf::from(match darwin_host {
+        Some(_) => host.to_string(),
+        None => format!("{host}.raw"),
+    });
+    if darwin_host.is_none() && path.exists() {
+        bail!("{} exists; move it away to build another", path.display());
+    }
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
     let cluster = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
+    match darwin_host {
+        Some(declared) => darwin(&cluster, &declared, &mut daemon, &path).await,
+        None => image(&cluster, &root, host, &mut daemon, path).await,
+    }
+}
+
+/// Builds the image `cluster` gives the NixOS host `host`, and writes it with the host's
+/// credential to `path`.
+async fn image(
+    cluster: &build::Cluster,
+    root: &Seed<Root>,
+    host: &Name,
+    daemon: &mut Daemon,
+    path: PathBuf,
+) -> Result<()> {
+    let declared = cluster.declaration().host(host)?;
+    let credential = cluster.declaration().credential(root, declared)?;
     let image = cluster
-        .boot_image(&declared)
+        .boot_image(declared)
         .await
         .with_context(|| format!("evaluating the image of host `{host}`"))?;
-    let kind = if cluster.boots_own_image(&declared) {
+    let kind = if cluster.boots_own_image(declared) {
         format!("host `{host}`'s own image")
     } else {
         format!("the base {} image", declared.platform())
     };
     let out_link = tempfile::tempdir()?;
     let image = image
-        .build(&mut daemon, &out_link.path().join("image"))
+        .build(daemon, &out_link.path().join("image"))
         .await
         .with_context(|| format!("building the image of host `{host}`"))?;
     let stamped = path.clone();
@@ -65,6 +92,34 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     println!(
         "wrote {}: {kind}, {built}, with host `{host}`'s credential",
         path.display()
+    );
+    Ok(())
+}
+
+/// Builds the system `cluster` gives the darwin host `host`, links it at `path` as a garbage
+/// collector root, and prints the command that activates it on the Mac: what nix-darwin's
+/// `darwin-rebuild switch` runs once it has built a system.
+async fn darwin(
+    cluster: &build::Cluster,
+    host: &lock::darwin::Host,
+    daemon: &mut Daemon,
+    path: &Path,
+) -> Result<()> {
+    let name = host.name();
+    let system = cluster
+        .darwin_system(host)
+        .await
+        .with_context(|| format!("evaluating the system of host `{name}`"))?
+        .build(daemon, path)
+        .await
+        .with_context(|| format!("building the system of host `{name}`"))?;
+    println!(
+        "linked {}: host `{name}`'s system, {system}",
+        path.display()
+    );
+    println!(
+        "activate it on `{name}`: sudo -H nix-env --profile {SYSTEM_PROFILE} --set {system} && \
+         sudo {system}/activate"
     );
     Ok(())
 }

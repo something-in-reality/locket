@@ -1,7 +1,8 @@
 //! A host's managed files: each file of its imports' `home/` and `root/` trees, resolved onto the
 //! host. A `~` expands onto every user that carries it, ownership and the directories on the way
-//! follow from tree position, a secret is rekeyed for the host, sealed again under its seed with
-//! the associated data that opens it, and a plain file is a link to its store copy.
+//! follow from tree position and the host's class, a secret is rekeyed for the host, sealed again
+//! under its seed with the associated data that opens it, and a plain file is a link to its store
+//! copy. A host without a seed, a darwin host, manages its plain files alone.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::host::{Declared, ROOT, UserName};
+use crate::host::{Class, Declared, ROOT, UserName};
 use crate::tree::{self, Destination, Imports};
 
 /// The mode a directory below a user's home is created with.
@@ -18,9 +19,6 @@ const OWNED: &str = "0700";
 
 /// The mode a directory on the way to an absolute path is created with.
 const SYSTEM: &str = "0755";
-
-/// The group a user's files belong to.
-const USERS: &str = "users";
 
 /// A file a host manages: where it lands, its owner and group, the directories created on the way,
 /// and what it holds.
@@ -86,16 +84,22 @@ impl RekeyedSecret {
     }
 }
 
-/// Returns every file `declared` manages on `host` from its imports, in import order: a `home/`
-/// file once per carrying user, an absolute one once, and one source per destination.
+/// Rekeys a secret for a host, given the source and the associated data it is sealed with: the
+/// source, then the destination as the tree states it.
+pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>;
+
+/// Returns every file `declared` manages on `host`, a host of `class`, from its imports, in import
+/// order: a `home/` file once per carrying user, an absolute one once, and one source per
+/// destination.
 ///
-/// A secret holds what `rekey` returns for it, given the source and the associated data it is
-/// sealed with: the source, then the destination as the tree states it.
+/// A secret holds what `rekey` returns for it. A host without `rekey` holds no seed, and manages
+/// its plain files alone.
 pub(crate) fn files(
     host: &Name,
+    class: Class,
     declared: &Declared,
     imports: &Imports,
-    rekey: &mut impl FnMut(&str, [&str; 2]) -> Result<RekeyedSecret>,
+    mut rekey: Option<Rekey<'_>>,
 ) -> Result<Vec<File>> {
     let mut files = Vec::new();
     let mut sources = BTreeMap::new();
@@ -106,13 +110,15 @@ pub(crate) fn files(
             if !tree::lands(import.root, managed.destination.tree(), carried) {
                 continue;
             }
-            let content = if managed.sealed {
-                let destination = managed.destination.to_string();
-                Content::Secret(rekey(&managed.source, [&managed.source, &destination])?)
-            } else {
-                Content::Source(managed.source.clone())
+            let content = match (managed.sealed, &mut rekey) {
+                (false, _) => Content::Source(managed.source.clone()),
+                (true, None) => continue,
+                (true, Some(rekey)) => {
+                    let destination = managed.destination.to_string();
+                    Content::Secret(rekey(&managed.source, [&managed.source, &destination])?)
+                }
             };
-            for file in resolve(&managed.destination, import.carriers, content) {
+            for file in resolve(class, &managed.destination, import.carriers, content) {
                 let source = managed.source.as_str();
                 if let Some(other) = sources.insert(file.destination.clone(), source) {
                     return Err(Error::declared(format!(
@@ -128,18 +134,23 @@ pub(crate) fn files(
     Ok(files)
 }
 
-/// Resolves one managed file onto the host, holding `content`: a home destination once per carrier,
-/// owned by that user, and an absolute destination once, owned by root.
-fn resolve(destination: &Destination, carriers: &[UserName], content: Content) -> Vec<File> {
+/// Resolves one managed file onto a host of `class`, holding `content`: a home destination once
+/// per carrier, owned by that user, and an absolute destination once, owned by root.
+fn resolve(
+    class: Class,
+    destination: &Destination,
+    carriers: &[UserName],
+    content: Content,
+) -> Vec<File> {
     match destination {
         Destination::Home(below) => carriers
             .iter()
             .map(|user| {
-                let home = home(user);
+                let home = format!("{}/{user}", class.homes());
                 File {
                     destination: format!("{home}/{below}"),
                     owner: user.as_str().to_owned(),
-                    group: USERS.to_owned(),
+                    group: class.users().to_owned(),
                     directories: directories(&home, ancestors(below), OWNED),
                     content: content.clone(),
                 }
@@ -150,16 +161,11 @@ fn resolve(destination: &Destination, carriers: &[UserName], content: Content) -
         Destination::Absolute(below) => vec![File {
             destination: format!("/{below}"),
             owner: ROOT.to_owned(),
-            group: ROOT.to_owned(),
+            group: class.root().to_owned(),
             directories: directories("", ancestors(below).skip(1), SYSTEM),
             content,
         }],
     }
-}
-
-/// Returns a user's home.
-fn home(user: &UserName) -> String {
-    format!("/home/{user}")
 }
 
 /// Returns each of `relative` below `base` as a directory created at `mode`.

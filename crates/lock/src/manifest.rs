@@ -24,9 +24,10 @@ pub const CLUSTERS: &str = "clusters";
 /// A cluster's declaration: `clusters/<name>/cluster.toml`, parsed, with the infra directory it
 /// sits in as [`directory`](crate::directory) reads it.
 ///
-/// It names the nixpkgs branch the hosts build from, where belmont is fetched from, the NixOS
-/// release the hosts' state follows, each role with the hosts that hold it, each NixOS host with
-/// its imports. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
+/// It names the nixpkgs branch the hosts build from, the nix-darwin its darwin hosts compose
+/// with, where belmont is fetched from, the NixOS release the NixOS hosts' state follows, each
+/// role with the hosts that hold it, and each NixOS host and each darwin host with its imports.
+/// [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 ///
 /// # Examples
 ///
@@ -55,7 +56,9 @@ pub(crate) struct Document {
     pub(crate) cluster: Cluster,
     pub(crate) roles: Roles,
     #[serde(default)]
-    pub(crate) nixos: Nixos,
+    pub(crate) nixos: Hosts,
+    #[serde(default)]
+    pub(crate) darwin: Hosts,
 }
 
 /// `[cluster]`: what holds for the whole cluster.
@@ -64,9 +67,11 @@ pub(crate) struct Document {
 pub(crate) struct Cluster {
     /// The nixpkgs branch the hosts build from.
     pub(crate) nixpkgs: String,
+    /// The flake reference of the nix-darwin the darwin hosts compose with.
+    pub(crate) nix_darwin: Option<FlakeRef>,
     /// The flake reference belmont's commits are fetched from, without a revision.
     pub(crate) belmont: FlakeRef,
-    /// The NixOS release the hosts' state follows, their `system.stateVersion`.
+    /// The NixOS release the NixOS hosts' state follows, their `system.stateVersion`.
     pub(crate) state_version: String,
 }
 
@@ -84,10 +89,10 @@ pub(crate) fn builder(
         .or(builders.first())
 }
 
-/// `[nixos]`: the NixOS hosts.
+/// `[nixos]` or `[darwin]`: the hosts of one class.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Nixos {
+pub(crate) struct Hosts {
     #[serde(default)]
     pub(crate) hosts: BTreeMap<Name, Declared>,
 }
@@ -99,18 +104,23 @@ impl Document {
     }
 
     /// Returns every pin the declaration names, with its flake reference.
-    pub(crate) fn pins(&self) -> [(PinName, FlakeRef); 2] {
-        [
-            (PinName::Nixpkgs, self.nixpkgs()),
-            (PinName::Belmont, self.cluster.belmont.clone()),
-        ]
+    pub(crate) fn pins(&self) -> impl Iterator<Item = (PinName, FlakeRef)> {
+        let nix_darwin = self.cluster.nix_darwin.clone();
+        std::iter::once((PinName::Nixpkgs, self.nixpkgs()))
+            .chain(nix_darwin.map(|reference| (PinName::NixDarwin, reference)))
+            .chain([(PinName::Belmont, self.cluster.belmont.clone())])
     }
 
-    /// Returns the platform the host `name` builds for.
+    /// Returns each host the declaration holds, of both classes, by name.
+    fn hosts(&self) -> impl Iterator<Item = (&Name, &Declared)> {
+        self.nixos.hosts.iter().chain(&self.darwin.hosts)
+    }
+
+    /// Returns the platform the NixOS host `name` builds for.
     ///
     /// # Panics
     ///
-    /// Panics when the declaration holds no such host.
+    /// Panics when the declaration holds no such NixOS host.
     pub(crate) fn platform(&self, name: &Name) -> Platform {
         self.nixos.hosts[name].architecture.platform()
     }
@@ -172,7 +182,19 @@ impl Document {
                 "role `{role}` names host `{host}`, which [nixos.hosts] does not declare"
             )));
         }
-        for (host, declared) in &self.nixos.hosts {
+        if let Some(host) = self.darwin.hosts.keys().find(|host| !undeclared(host)) {
+            return Err(Error::declared(format!(
+                "expected each host in one of [nixos.hosts] and [darwin.hosts], found `{host}` in \
+                 both"
+            )));
+        }
+        if let (None, Some(host)) = (&self.cluster.nix_darwin, self.darwin.hosts.keys().next()) {
+            return Err(Error::declared(format!(
+                "expected `nix-darwin` in [cluster], the nix-darwin that composes the darwin host \
+                 `{host}`, found none"
+            )));
+        }
+        for (host, declared) in self.hosts() {
             let mut seen = BTreeSet::new();
             if let Some(twice) = declared
                 .imports()
@@ -242,7 +264,7 @@ impl Manifest {
     /// Walks every directory the manifest's hosts import, once.
     pub(crate) fn walk(&self) -> Result<Imports> {
         let mut imports = Imports::default();
-        for (host, declared) in &self.document.nixos.hosts {
+        for (host, declared) in self.document.hosts() {
             imports
                 .walk(&self.directory, declared.imports())
                 .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;

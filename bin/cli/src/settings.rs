@@ -98,7 +98,7 @@ impl Settings {
 
     /// Opens the cluster's declaration under `root`, resolving each pin `cluster.lock` lacks or
     /// `update` names and writing `cluster.lock` when it changed. The belmont pin resolves to
-    /// this belmont's own; nixpkgs resolves with nix.
+    /// this belmont's own; nixpkgs and nix-darwin resolve with nix.
     pub(crate) async fn declaration(
         &self,
         root: &Seed<Root>,
@@ -114,7 +114,7 @@ impl Settings {
                      `{reference}` to resolve; build it with `nix build {reference}#belmont`"
                 )
             }),
-            PinName::Nixpkgs => Pin::resolve(reference)
+            PinName::Nixpkgs | PinName::NixDarwin => Pin::resolve(reference)
                 .await
                 .with_context(|| format!("resolving {name}, `{reference}`")),
         };

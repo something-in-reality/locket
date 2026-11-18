@@ -1,15 +1,18 @@
 //! [`Cluster`]: an opened declaration with its infra directory in the store, ready to evaluate
 //! each host's system and image with the belmont the declaration pins.
 
+use std::fmt::Display;
+
 use lock::{Declaration, Host};
 use nix::{Daemon, Derivation, Expression, FlakeRef, Output, Platform, System, Tree};
 
 use crate::configuration::Configuration;
+use crate::darwin;
 use crate::error::Result;
 use crate::image::Image;
 
 /// The expression every evaluation runs: belmont's flake composes the host's configuration over
-/// infra's tree into a NixOS system.
+/// infra's tree into a system of the host's class.
 const COMPOSE: &str = "{ belmont, infra, host }:
   (builtins.getFlake belmont).lib.compose (builtins.fromTOML host) (builtins.fetchTree infra)";
 
@@ -79,6 +82,23 @@ impl Cluster {
             .await
     }
 
+    /// Evaluates the darwin host `host`'s system, whose toplevel's store path identifies it before
+    /// it is built.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Nix`](crate::Error::Nix) when the evaluation fails.
+    pub async fn darwin_system(
+        &self,
+        host: &lock::darwin::Host,
+    ) -> Result<Derivation<darwin::System>> {
+        self.compose(
+            &darwin::Configuration::new(&self.declaration, host),
+            TOPLEVEL,
+        )
+        .await
+    }
+
     /// Evaluates `host`'s own image: its system's disk, which boots straight into it.
     ///
     /// # Errors
@@ -128,7 +148,7 @@ impl Cluster {
     /// Evaluates `attribute` of the system `configuration` composes.
     async fn compose<T: Output>(
         &self,
-        configuration: &Configuration,
+        configuration: &impl Display,
         attribute: &str,
     ) -> Result<Derivation<T>> {
         let expression = Expression::new(COMPOSE)
