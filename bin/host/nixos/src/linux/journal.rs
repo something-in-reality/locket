@@ -13,7 +13,10 @@
 //! before its first append, and a cursor that fails to save, as on a full disk, stops the
 //! forwarding, which logs that once and writes again on a backoff. The next burst is appended
 //! once the cursor of the one before is saved, so an entry is appended once however long the disk
-//! stays full and however often the process restarts meanwhile.
+//! stays full and however often the process restarts meanwhile. The line that says forwarding
+//! has stopped is also appended as a `Diagnostic` of its own, which needs no cursor, so the
+//! cluster reads why this host's journal has gone quiet; a restart while the cursor still fails
+//! to save appends it again.
 //! An entry longer than [`ENTRY`] is skipped and logged in its place. Forwarding logs nothing
 //! else per entry, and neither does the log's service per append, so the topic holds what belmont
 //! logs and nothing it causes itself.
@@ -39,6 +42,8 @@ use tokio::sync::watch;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::{info, warn};
 
+use super::UNIT;
+
 /// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
 /// below the 16 MiB one message of the log's protocol carries.
@@ -53,6 +58,9 @@ const SAVE: ExponentialBuilder = ExponentialBuilder::new()
     .with_min_delay(Duration::from_secs(1))
     .with_max_delay(Duration::from_mins(1))
     .without_max_times();
+
+/// What the forwarder says when a cursor fails to save.
+const STOPPED: &str = "the journal's cursor fails to save; forwarding stops until it saves";
 
 /// The forwarder: the journal matches it follows, the file it saves its cursor in, its writer of
 /// `Diagnostic`, and the journal time of the newest entry the log holds.
@@ -166,16 +174,22 @@ impl Journal {
 
     /// Saves `cursor`, or with none writes what a save would beside the cursor's file, and
     /// returns once that is written. While the write fails, as on a full disk, writes again on
-    /// [`SAVE`]'s waits, and logs once that forwarding has stopped and once that it resumes.
-    async fn save(&self, cursor: Option<&str>) {
+    /// [`SAVE`]'s waits, and says once that forwarding has stopped, in the journal and in a
+    /// `Diagnostic` appended as it is, and once in the journal that it resumes.
+    async fn save(&mut self, cursor: Option<&str>) {
         let mut waits = SAVE.build();
         let mut stopped = false;
         while let Err(error) = self.write(cursor) {
             if !stopped {
-                warn!(
-                    error = format!("{error:#}"),
-                    "the journal's cursor fails to save; forwarding stops until it saves"
-                );
+                let error = format!("{error:#}");
+                warn!(error, "{STOPPED}");
+                let said = Diagnostic {
+                    unit: UNIT.to_owned(),
+                    priority: Priority::Warning,
+                    time: Timestamp::now(),
+                    message: format!("{STOPPED} error={error}"),
+                };
+                self.writer.append(&said).await.ok();
                 stopped = true;
             }
             tokio::time::sleep(waits.next().expect("the backoff has no limit")).await;
@@ -358,9 +372,10 @@ mod tests {
     }
 
     // A forwarder appends only where a cursor can be saved. One that starts over a directory
-    // that takes no write, as on a full disk, appends nothing until it does. A cursor that then
+    // that takes no write, as on a full disk, appends no entry until it does. A cursor that then
     // fails to save stops the forwarding after the burst the log stored: the entries the journal
-    // yields meanwhile wait, and are appended once, in order, when the cursor saves.
+    // yields meanwhile wait, and are appended once, in order, when the cursor saves. Each time
+    // forwarding stops, the log holds one diagnostic that says so, appended as it is.
     #[tokio::test]
     async fn forwarding_stops_while_the_cursor_fails_to_save() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -389,49 +404,59 @@ mod tests {
             .fold(Vec::<Record<Diagnostic>>::push)
             .await
             .expect("the fold");
-        let messages = |records: &Vec<Record<Diagnostic>>| -> Vec<String> {
-            let messages = records.iter().map(|record| record.payload.message.clone());
-            messages.collect()
-        };
         let burst = |entries: std::ops::Range<usize>| -> String {
             entries
                 .map(|index| line(index, &index.to_string()))
                 .collect()
         };
-        let mut holds = async |count: usize| {
+        // Returns each diagnostic's message once the log holds `count`, a stop as `stopped`.
+        let mut holds = async |count: usize| -> Vec<String> {
             let held = folded.wait_for(|records| records.len() == count);
             let held = tokio::time::timeout(Duration::from_secs(30), held).await;
-            messages(&held.expect("the burst within 30 s").expect("the fold"))
+            let records = held
+                .expect("the diagnostics within 30 s")
+                .expect("the fold");
+            let message = |record: &Record<Diagnostic>| {
+                let message = &record.payload.message;
+                let stopped = message.starts_with(STOPPED) && record.payload.unit == UNIT;
+                if stopped {
+                    "stopped".to_owned()
+                } else {
+                    message.clone()
+                }
+            };
+            records.iter().map(message).collect()
         };
 
         journal
             .write_all(burst(0..3).as_bytes())
             .await
             .expect("a burst");
+        assert_eq!(holds(1).await, ["stopped"]);
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(
-            holds(0).await,
-            [""; 0],
-            "nothing is appended before a cursor can save"
+            holds(1).await.len(),
+            1,
+            "no entry is appended before a cursor can save"
         );
         writable(true);
-        assert_eq!(holds(3).await, ["0", "1", "2"]);
+        assert_eq!(holds(4).await, ["stopped", "0", "1", "2"]);
 
         writable(false);
         journal
             .write_all(burst(3..6).as_bytes())
             .await
             .expect("a burst");
-        assert_eq!(holds(6).await, ["0", "1", "2", "3", "4", "5"]);
+        assert_eq!(holds(8).await[4..], ["3", "4", "5", "stopped"]);
         journal
             .write_all(burst(6..9).as_bytes())
             .await
             .expect("a burst");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(
-            holds(6).await.len(),
-            6,
-            "nothing is appended past an unsaved cursor"
+            holds(8).await.len(),
+            8,
+            "no entry is appended past an unsaved cursor"
         );
         assert_eq!(
             fs_err::read_to_string(&cursor).expect("a cursor"),
@@ -440,20 +465,11 @@ mod tests {
         assert!(!forwarding.is_finished());
 
         writable(true);
-        assert_eq!(holds(9).await.len(), 9);
+        assert_eq!(holds(11).await[8..], ["6", "7", "8"]);
         drop(journal);
         let ended = forwarding.await.expect("the forwarder");
         ended.expect("the journal forwarded to its end");
-        let expected: Vec<String> = (0..9).map(|index| index.to_string()).collect();
-        assert_eq!(messages(&log_records(&log).await), expected);
         assert_eq!(fs_err::read_to_string(cursor).expect("a cursor"), "s=1;i=8");
-    }
-
-    /// Returns each diagnostic `log` holds.
-    async fn log_records(log: &Log) -> Vec<Record<Diagnostic>> {
-        let folded = log.fold(Vec::<Record<Diagnostic>>::push).await;
-        let records = folded.expect("the fold");
-        records.borrow().clone()
     }
 
     /// Writes `messages` to the journal under the identifier `identifier`.

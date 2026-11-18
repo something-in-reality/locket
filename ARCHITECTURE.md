@@ -441,9 +441,11 @@ pub struct Record<T> {
   last entry the log holds. The forwarder appends only where a cursor can be saved, as
   `systemd-journal-upload` checks its state file before it uploads and ends when a save fails: it
   writes beside the cursor's file before its first append, and a cursor that fails to save, as on
-  a full disk, stops the forwarding, which the host logs, until it saves. An entry is therefore
-  appended once however long the disk stays full, and a process killed between an append and its
-  cursor's save appends that one burst again. An entry longer than 1 MiB, under the 16 MiB one message of the log's
+  a full disk, stops the forwarding until it saves. The host says so in its journal and in one
+  `Diagnostic` it appends as it is, which needs no cursor, so the cluster reads why the host's
+  journal has gone quiet; everything else the host logs meanwhile waits in its journal. An entry
+  is therefore appended once however long the disk stays full, and a process killed between an
+  append and its cursor's save appends that one burst again. An entry longer than 1 MiB, under the 16 MiB one message of the log's
   protocol carries, is skipped, and the host logs that it was. `belmont read diagnostic --follow` is
   the cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so the
