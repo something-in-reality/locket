@@ -122,7 +122,6 @@ let
             # configuration changes, so a host converged from the base system runs under its name.
             boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
             system.stateVersion = host.state-version;
-            system.extraDependencies = [ self.outPath ];
             users.users = lib.genAttrs host.process.users (_: {
               isNormalUser = true;
             });
