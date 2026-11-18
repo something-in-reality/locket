@@ -223,6 +223,9 @@ users        = ["dyl"]
   the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
   derivations the newest declaration assigns it, and the closures of those `Deploy`s it
   appended. iroh-blobs' collector takes every blob no tag names.
+- The process shuts its blob store down with its router, on SIGTERM and when a task fails. A
+  store that was not shut down says so as it opens, which reaches the `diagnostic` topic, and
+  reports no more of a closure than its files hold, so the host fetches the rest again.
 - A host installs a closure only when its nix store lacks the closure's root. A host with a blob
   store fetches the closure into it and installs from it, and streams from a provider what its
   own store fails to give; any other host streams each NAR from a provider into

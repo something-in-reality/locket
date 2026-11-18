@@ -160,7 +160,7 @@ async fn closure_installs_from_an_object_host() {
 #[tokio::test(flavor = "multi_thread")]
 async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
     let (_built, built) = directory();
-    let large = "x".repeat(64 * 1024);
+    let large = "x".repeat(32 * 1024);
     let store_path = evaluate(&built, &format!(r#"builtins.toFile "large" "{large}""#)).await;
     let (mut builder_daemon, _builder_process) = daemon(&built).await;
     let path_info = builder_daemon
@@ -227,6 +227,121 @@ async fn closure_installs_from_a_provider_when_the_store_fails_to_read_it() {
         .expect("the query");
     assert_eq!(copied.as_ref(), Some(&path_info));
 
+    builder_router.shutdown().await.expect("the router stops");
+}
+
+/// Collects the message of each event at `info` and above, the levels a host's journal receives.
+#[derive(Clone, Default)]
+struct Messages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Messages {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            let mut messages = self.0.lock().expect("the messages");
+            messages.push(format!("{value:?}"));
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Messages {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() <= tracing::Level::INFO {
+            event.record(&mut self.clone());
+        }
+    }
+}
+
+/// Copies the directory `from` to `to`, file by file.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a directory");
+    for entry in std::fs::read_dir(from).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("a file copied");
+        }
+    }
+}
+
+// An on-disk store that is not shut down, as a killed process leaves it: its directory is copied
+// while the store is open, right after a fetch. The store opened on the copy says that it was
+// not shut down, at a level a host's journal receives, reports no more of the closure than it
+// holds, and after a fetch serves every blob of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn store_that_was_not_shut_down_says_so_and_fetches_again() {
+    use iroh_blobs::Hash;
+    use iroh_blobs::get::request::get_blob;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let messages = Messages::default();
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(messages.clone()))
+        .expect("the test's subscriber");
+
+    let (_built, built) = directory();
+    let large = "x".repeat(32 * 1024);
+    let expression =
+        format!(r#"builtins.toFile "referrer" "${{builtins.toFile "large" "{large}"}} {large}""#);
+    let store_path = evaluate(&built, &expression).await;
+    let (mut builder_daemon, _builder_process) = daemon(&built).await;
+    let lookup = MemoryLookup::new();
+    let builder_store = Store::memory();
+    let held = builder_store
+        .add(&store_path, &mut builder_daemon)
+        .await
+        .expect("the closure");
+    let closure = Closure::from(held.hash());
+    let builder = endpoint(1, &lookup).await;
+    let builder_router = Router::builder(builder.clone())
+        .accept(object::ALPN, builder_store.clone())
+        .spawn();
+
+    let (_object_dir, object_root) = directory();
+    let object = endpoint(2, &lookup).await;
+    let running = Store::open(object_root.join("running"))
+        .await
+        .expect("a store");
+    let closures = BTreeSet::from([closure]);
+    running.tag(&closures).await.expect("the closure tagged");
+    running
+        .fetch(closure, &object, [builder.id()])
+        .await
+        .expect("the closure fetched");
+    copy(&object_root.join("running"), &object_root.join("killed"));
+
+    let store = Store::open(object_root.join("killed"))
+        .await
+        .expect("the store again");
+    let said = messages.0.lock().expect("the messages").clone();
+    assert!(
+        said.iter()
+            .any(|message| message.contains("not shut down cleanly")),
+        "{said:?}"
+    );
+    store
+        .fetch(closure, &object, [builder.id()])
+        .await
+        .expect("the closure fetched again");
+    let object_router = Router::builder(object.clone())
+        .accept(object::ALPN, store)
+        .spawn();
+    let reader = endpoint(3, &lookup).await;
+    let connection = reader
+        .connect(object.id(), object::ALPN)
+        .await
+        .expect("a connection");
+    let sequence = get_blob(connection.clone(), Hash::from(closure))
+        .await
+        .expect("the closure's hash sequence");
+    assert_eq!(sequence.len(), 3 * 32);
+    for hash in sequence.chunks(32) {
+        let hash = Hash::from_bytes(hash.try_into().expect("a hash"));
+        let blob = get_blob(connection.clone(), hash).await.expect("a blob");
+        assert_eq!(Hash::new(&blob), hash);
+    }
+
+    object_router.shutdown().await.expect("the router stops");
     builder_router.shutdown().await.expect("the router stops");
 }
 

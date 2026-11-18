@@ -38,3 +38,5 @@ hex.workspace = true
 object = { path = ".", features = ["server"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread"] }
+# The events a store emits as it opens, collected.
+tracing-subscriber.workspace = true

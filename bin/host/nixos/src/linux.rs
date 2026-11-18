@@ -98,7 +98,8 @@ pub(crate) async fn main() -> Result<()> {
     }
 }
 
-/// Runs the host until systemd stops the process or a task fails.
+/// Runs the host until systemd stops the process or a task fails or panics, then shuts the router
+/// down, which closes the blob store.
 ///
 /// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission,
 /// exec, and the log and the blob store when its roles name them, on one router, opens its
@@ -210,9 +211,10 @@ async fn serve(config: &Path) -> Result<()> {
     let mut terminate = signal(SignalKind::terminate()).context("handling SIGTERM")?;
     let result = tokio::select! {
         _ = terminate.recv() => Ok(()),
-        Some(ended) = tasks.join_next() => match ended? {
-            Ok(never) => match never {},
-            Err(error) => Err(error),
+        Some(ended) = tasks.join_next() => match ended {
+            Ok(Ok(never)) => match never {},
+            Ok(Err(error)) => Err(error),
+            Err(panicked) => Err(panicked.into()),
         },
     };
     router.shutdown().await.context("stopping the router")?;
