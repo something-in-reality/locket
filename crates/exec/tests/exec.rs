@@ -1,5 +1,7 @@
 //! exec in process: a server on one iroh endpoint and clients on others, every endpoint on
-//! loopback with relays disabled. The server runs as the test's own user, so every command and
+//! loopback with relays disabled. The endpoints are bare: each binds under a key of the test's
+//! own, and the server answers the endpoint ids the test names, with no cluster, no seed and no
+//! other crate of the workspace. The server runs as the test's own user, so every command and
 //! shpool request runs without `runuser`; the virtual-machine test covers the switch as root.
 //! The user's shpool daemon runs from the test, on a socket of its own, in the test's environment.
 
@@ -259,11 +261,16 @@ async fn commands_run_as_the_user() {
         .err()
         .expect("a stranger refused");
     let chain = chain(&refused);
+    let id = SecretKey::from_bytes(&[3; 32]).public();
     assert!(
-        chain.contains("expected a belmont process the cluster's key signed"),
+        chain.contains(&format!("expected an endpoint exec answers, found {id}")),
         "{chain}"
     );
-    let id = SecretKey::from_bytes(&[3; 32]).public();
+    // Whom exec answers is its caller's function, so the refusal names no cluster.
+    assert!(
+        !chain.contains("cluster") && !chain.contains("belmont"),
+        "{chain}"
+    );
     host.answered.lock().expect("unpoisoned").insert(id);
     let ran = run(&stranger, &user, &["echo", "admitted"], b"")
         .await

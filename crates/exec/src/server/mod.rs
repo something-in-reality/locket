@@ -212,10 +212,7 @@ impl ProtocolHandler for Server {
         let remote = connection.remote_id();
         if !(self.answers)(&remote) {
             info!(%remote, "refused a connection from an endpoint exec does not answer");
-            let reason = format!(
-                "expected a belmont process the cluster's key signed, found {remote}; exec \
-                 answers those alone"
-            );
+            let reason = format!("expected an endpoint exec answers, found {remote}");
             connection.close(1u32.into(), reason.as_bytes());
             return Ok(());
         }
