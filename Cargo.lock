@@ -311,6 +311,7 @@ dependencies = [
  "anyhow",
  "build",
  "clap",
+ "closure",
  "exec",
  "fs-err",
  "futures-util",
@@ -338,6 +339,7 @@ dependencies = [
  "anyhow",
  "backon",
  "clap",
+ "closure",
  "exec",
  "fs-err",
  "futures-util",
@@ -649,6 +651,27 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "closure"
+version = "0.54.0"
+dependencies = [
+ "bao-tree",
+ "bytes",
+ "futures-util",
+ "hex",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "nix",
+ "object",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
 
 [[package]]
 name = "cmac"
@@ -3210,22 +3233,15 @@ dependencies = [
 name = "object"
 version = "0.54.0"
 dependencies = [
- "bao-tree",
- "bytes",
+ "blake3",
  "futures-util",
- "hex",
- "identity",
  "iroh",
  "iroh-blobs",
  "irpc",
- "nix",
- "object",
  "rustix",
- "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3565,6 +3581,7 @@ dependencies = [
 name = "protocol"
 version = "0.54.0"
 dependencies = [
+ "closure",
  "hex",
  "identity",
  "iroh",
@@ -3572,7 +3589,6 @@ dependencies = [
  "jiff 1.0.1",
  "log 0.54.0",
  "nix",
- "object",
  "semver",
  "serde",
  "strum",

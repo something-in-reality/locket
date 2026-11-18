@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use closure::Closure;
 use identity::EndpointId;
 use iroh::Endpoint;
 use log::Record;
 use nix::{Daemon, StorePath};
-use object::Closure;
-use object::server::Store;
+use object::Store;
 use protocol::Declaration;
 
 /// The longest an installation takes.
@@ -29,7 +29,7 @@ impl Installer {
     }
 
     /// Adds `closure`, whose root is `store_path`, to the store `daemon` holds, when it lacks the
-    /// root. A host with a blob store installs through it ([`Store::install`]): it fetches the
+    /// root ([`Closure::install`]). A host with a blob store installs through it: it fetches the
     /// closure from `providers`, a no-op when it holds it, and installs from itself, and streams
     /// from `providers` what its own store fails to give. Any other host streams each NAR from
     /// `providers`.
@@ -47,16 +47,7 @@ impl Installer {
         if daemon.query_path_info(store_path).await?.is_some() {
             return Ok(());
         }
-        let installed = async {
-            match &self.store {
-                Some(store) => {
-                    store
-                        .install(closure, &self.endpoint, providers, daemon)
-                        .await
-                }
-                None => closure.install(&self.endpoint, providers, daemon).await,
-            }
-        };
+        let installed = closure.install(self.store.as_ref(), &self.endpoint, providers, daemon);
         tokio::time::timeout(INSTALL, installed)
             .await
             .with_context(|| format!("installing {store_path} outlasted {INSTALL:?}"))?

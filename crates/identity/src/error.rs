@@ -1,7 +1,6 @@
 //! The crate's error, one variant per failure: a malformed name, user name, id or root seed file,
 //! sealed bytes that fail authentication, a signature that fails to verify, persisted bytes of an
-//! unknown version or that fail to decode, a missing systemd credentials directory, and a failed
-//! read or write.
+//! unknown version or that fail to decode, and a failed read or write.
 
 use std::path::PathBuf;
 
@@ -82,12 +81,6 @@ pub enum Error {
         /// What postcard refused.
         source: postcard::Error,
     },
-    /// The environment lacks `$CREDENTIALS_DIRECTORY`.
-    #[error(
-        "expected $CREDENTIALS_DIRECTORY in the environment, found none; systemd sets it for a \
-         unit that loads the `belmont` credential"
-    )]
-    CredentialsDirectory,
     /// A file failed to read or write.
     #[error(transparent)]
     Io(#[from] std::io::Error),

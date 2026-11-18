@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use closure::Closure;
 use identity::{Format, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
-use object::Closure;
 use protocol::status::v1;
 use protocol::{
     Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,

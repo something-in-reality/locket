@@ -88,7 +88,23 @@
       checks = {
         inherit (config.packages) belmont belmont-nixos;
         clippy = craneLib.cargoClippy (
-          args // { cargoClippyExtraArgs = "--all-targets -- --deny warnings"; }
+          args
+          // {
+            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+            # clippy reads only the clippy.toml nearest a crate and merges none, so a crate's own
+            # file replaces the root's for that crate: it restates every rule of the root's.
+            preBuild = ''
+              rules=$(grep -o 'path = "[^"]*"' clippy.toml | sort)
+              find . -path ./target -prune -o \( -name clippy.toml -o -name .clippy.toml \) -print |
+                while read -r file; do
+                  missing=$(comm -23 <(echo "$rules") <(grep -o 'path = "[^"]*"' "$file" | sort))
+                  if [ -n "$missing" ]; then
+                    echo "expected $file to restate every rule of the workspace's clippy.toml, which it replaces for its crate; it lacks:" $missing >&2
+                    exit 1
+                  fi
+                done || exit 1
+            '';
+          }
         );
         nextest = craneLib.cargoNextest (
           args
@@ -98,6 +114,9 @@
           }
         );
         doctest = craneLib.cargoDocTest args;
+        # The code map's order: deny.toml names, for each crate of the workspace, the crates that
+        # may depend on it.
+        deny = craneLib.cargoDeny (commonArgs // { cargoDenyChecks = "bans"; });
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         # The base system of this platform, composed over the test cluster's infra from the

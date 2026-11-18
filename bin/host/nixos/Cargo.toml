@@ -13,6 +13,8 @@ anyhow.workspace = true
 # The waits after a failed reconcile.
 backon.workspace = true
 clap.workspace = true
+# The closures a builder adds and a host installs.
+closure.workspace = true
 # exec's service, on the router.
 exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
@@ -26,7 +28,7 @@ iroh-blobs.workspace = true
 jiff.workspace = true
 log = { workspace = true, features = ["server"] }
 nix.workspace = true
-object = { workspace = true, features = ["server"] }
+object.workspace = true
 protocol.workspace = true
 sd-notify.workspace = true
 # A journal entry's fields.

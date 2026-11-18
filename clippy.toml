@@ -1,0 +1,25 @@
+# The workspace's rules. clippy reads only the clippy.toml nearest a crate and merges none, so a
+# crate's own clippy.toml replaces this one for that crate. A crate that adds rules of its own
+# restates every rule of this file beside them, and `checks.clippy` refuses a clippy.toml that
+# lacks one.
+#
+# One owner per external tool: a process is spawned only by the owner of its tool.
+#
+#   crates/nix                           `nix`, `nix daemon --stdio` and `nix-env`: every program
+#                                        of nix's
+#   crates/exec/src/server/user.rs       `runuser`, and the program a request runs as its user
+#   bin/host/nixos/src/linux/switch.rs   `sync`, `switch-to-configuration`, `systemctl`
+#   bin/host/nixos/src/linux/converge.rs `systemd-run`
+#   bin/host/nixos/src/linux/journal.rs  `journalctl`
+#
+# A test spawns the program it drives, and prepares a fixture with nix's own tools on a test
+# store.
+#
+# What clippy allows is where an `#[expect(clippy::disallowed_methods, reason = ..)]` stands, and
+# every rule of this file shares that one lint. So each expectation stands on the one statement
+# that makes the call, the narrowest scope clippy offers, and allows nothing beside it; a
+# statement that stops making the call fails as an unfulfilled expectation.
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
+  { path = "tokio::process::Command::new", reason = "a process is spawned by the one owner of its tool; see clippy.toml" },
+]
