@@ -8,6 +8,29 @@ iroh, by name.
 
 This document is the design. Crates are built to it.
 
+## Intent
+
+belmont is a platform for one person's infrastructure. One seed owns everything: the machines,
+what they run, the data that follows their owner between them, the accounts at outside services,
+and later the apps built on top. Everything is declared in one directory and made so by one
+verb, and the log shows all of it in one place.
+
+It is built for its owner, in public, and written so that someone else could understand it and
+run it. It holds no feature its owner does not use.
+
+Three measures decide a design, in this order:
+
+1. **It fits in one head.** Few concepts, each a good abstraction; a change that adds a concept
+   removes one where it can.
+2. **A part can be changed alone.** Each crate has a deep interface, serves a consumer it was
+   not written for, and is proven by its own tests.
+3. **It reads like what it stands on.** nix's, NixOS's, iroh's and Rust's names and shapes,
+   used as their maintainers intend; no vocabulary of belmont's own.
+
+State is derived, not stored: a host is a function of the log, a system is a function of the
+declaration, and a decision is a function of folds. Each component has one clear purpose, and a
+feature that cannot be given one waits.
+
 ## The system
 
 1. The infra directory declares a cluster: its hosts, the modules each imports, its managed
@@ -170,9 +193,10 @@ users        = ["dyl"]
   readable across a switch. Each destination is a link to its opened secret.
 - A managed file that is not a secret is a link to its copy in the nix store.
 - On a darwin host a user's home is `/Users/<name>`, and a managed file is a link to its copy in
-  the nix store, placed when nix-darwin activates the system. The host holds no seed to open a
-  secret, so a declaration whose imports place one on a darwin host is refused, naming the
-  secret and the host.
+  the nix store, placed when nix-darwin activates the system. Secrets are for NixOS hosts: a
+  darwin host holds no seed to open one, so a secret its imports hold is left out of its system,
+  and on every run `belmont apply` and `belmont build` name the host on standard error with how
+  many secrets are not placed there.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -278,17 +302,31 @@ users        = ["dyl"]
 - `nix` speaks to nix in two ways. `nix::Daemon` speaks nix's worker protocol to the daemon that
   holds the store, and every store operation goes through it. The `nix` command runs evaluation
   and resolves pins, in `belmont` alone. A host speaks only to its daemon, and its switch sets the
-  system profile with `nix-env`, as `nixos-rebuild` does.
+  system profile through `nix::Profile::set`, which runs `nix-env`, as `nixos-rebuild` does: of
+  nix's programs a host needs `nix-env` and no other.
 
 ## Closures and the blob store
 
-- A blob store is iroh-blobs. `object::server::Store` is the one store a host runs, on disk, and
-  the store a `belmont` process holds in memory while it publishes.
-- A closure is one hash sequence, `object::Closure`: a metadata blob holding each store path's
-  `nix::PathInfo`, references first, then one NAR blob per path. A declaration is published as
-  the closure of each host's derivation: the derivations and sources a builder builds that
-  system from. A system is published as the closure of its toplevel. Equal closures add
-  as equal hash sequences, and closures that share a path share its blob.
+- A blob store is iroh-blobs. `object::Store` is the one store a host runs, on disk, and the
+  store a `belmont` process holds in memory while it publishes, each on its process's endpoint.
+  It holds blobs and hash sequences and knows nothing of what they mean. It dereferences to
+  iroh-blobs' own API, as iroh-blobs' stores do, through which a consumer adds bytes, a stream
+  or a file, reads and exports a blob, and names content by iroh-blobs' hash. To that API
+  `object` adds three things: `fetch`, a download through iroh-blobs' downloader, each provider
+  in turn, that reads the content's sizes first and refuses what the disk lacks room for;
+  `tag`, the tags of one consumer held exactly; and `await_completion`, the wait for a peer to
+  hold content.
+- The cluster's object hosts hold closures alone: the host's tags task is the one consumer that
+  tags there. Any other consumer of `object` runs a store of its own.
+- A closure is one consumer of the blob store, the `closure` crate, which holds what `object`
+  and `nix` each leave out: the layout and the installation. A closure is one hash sequence,
+  `closure::Closure`: a metadata blob holding each store path's `nix::PathInfo`, references
+  first, then one NAR blob per path. `Closure::add` adds one to a blob store from nix's store,
+  and `Closure::install` adds one to nix's store through the daemon. A record names a closure by
+  its hash. A declaration is published as the closure of each host's derivation: the derivations
+  and sources a builder builds that system from. A system is published as the closure of its
+  toplevel. Equal closures add as equal hash sequences, and closures that share a path share its
+  blob.
 - Blobs are pulled, never pushed: the store refuses a push request. A record's author provides
   each closure the record names until an object host holds it: `belmont apply` waits until one
   does, and a builder keeps what it built. A `Declaration` whose closure no store holds is
@@ -300,13 +338,19 @@ users        = ["dyl"]
   the closure of its successful `Deploy` for that declaration. A builder tags the closures of the
   derivations the newest declaration assigns it, and the closures of those `Deploy`s it
   appended. iroh-blobs' collector takes every blob no tag names.
+- Tags are per consumer. `Store::tag` holds exactly the content it is given under its caller's
+  `object::Prefix`, and lists and removes no tag outside it. A prefix is one segment of a tag's
+  name, non-empty and without `/`, which the type ends with `/`: an empty prefix or one that
+  begins another's fails to parse, so no consumer names another's tags. The host's task that
+  keeps closures tags under `closure/`.
 - The process shuts its blob store down with its router, on SIGTERM and when a task fails. A
   store that was not shut down says so as it opens, which reaches the `diagnostic` topic, and
   reports no more of a closure than its files hold, so the host fetches the rest again.
 - A host installs a closure only when its nix store lacks the closure's root. A host with a blob
-  store fetches the closure into it and installs from it, and streams from a provider what its
-  own store fails to give; any other host streams each NAR from a provider into
-  the daemon, each path a temporary root first. A NAR whose provider fails part way ends its
+  store fetches the closure into it and installs from it, holding the closure by a temporary
+  tag from before the fetch until its last path is in the nix store, and streams from a
+  provider what its own store fails to give; any other host streams each NAR from a provider
+  into the daemon, each path a temporary root first. A NAR whose provider fails part way ends its
   stream, the daemon refuses it, and the installation continues on the same connection with the
   next provider at the paths the store lacks, as `nix copy` resumes. No host dials its own
   endpoint.
@@ -530,8 +574,13 @@ Each returns as its own designed addition, in this order of intent. Its research
 - A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
   deploy; `belmont new` writes one from a template.
+- A topic whose writers the declaration states: the topology carries each topic's writers and
+  admission reads them there, so a host's log takes a topic defined outside `protocol`. A log
+  of the consumer's own takes one already.
+- An object host that keeps another consumer's content: the declaration states the prefixes a
+  store keeps, and the tags task removes every prefix no consumer claims, so a tag never
+  outlives the consumer that set it.
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
-- Secrets on a darwin host.
 - A darwin host on the log: a process that appends the system it runs.
 - Moving the log to another host; replication of the log.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.
@@ -542,7 +591,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 crates/identity/     seeds and ids, names, sealing, the credential, the persisted Format
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
-crates/object/       Closure; `server`: the blob store
+crates/object/       the blob store: blobs and hash sequences, fetched, tagged and served
+crates/closure/      Closure: a nix closure in the blob store, added from and installed into nix's store
 crates/protocol/     the records, the topology, admission, the relay preset, the decisions, the process's configuration
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
@@ -553,11 +603,17 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
 tests/cluster/       the cluster test's infra directory and its hosts' configurations
 ```
 
-- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`,
-  then `lock`, then `build`, then `belmont`. `exec` and `belmont-nixos` depend on neither `lock`
-  nor `build`.
-- A boundary to an external tool lives inside its only consumer: nix's daemon and command inside
-  `nix`, sealing inside `identity`.
+- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `closure`,
+  then `protocol`, then `lock`, then `build`, then `belmont`. `object` and `exec` depend on no
+  crate of the workspace. `object` knows no nix and `nix` knows no iroh: `closure` is where the
+  two meet, below `protocol`, whose records name a closure, and outside `build`, which
+  `belmont-nixos` leaves out. `exec` and `belmont-nixos` depend on neither `lock` nor `build`.
+- An external tool has one owner. In what a host or `belmont` runs, only `nix` spawns a program
+  of nix's or opens its daemon's socket, only `identity` touches a seed and seals, and only
+  `belmont-nixos` speaks to systemd: its credentials directory and state directory,
+  `sd_notify`, `systemctl`, `systemd-run` and `journalctl`. `exec` spawns the programs a request
+  runs. Tests of `belmont` and `belmont-nixos` still prepare fixtures with `nix-instantiate`,
+  `nix-store`, `nix-env` and `nix`, each call expected by name.
 - The flake has one module, which builds the workspace with crane: the packages `belmont` and
   `belmont-nixos`, the checks, the dev shell and the formatter. No crate holds nix.
 
@@ -581,6 +637,19 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.
+- **Boundaries.** Two checks of `nix flake check` hold the code map. `cargo deny check bans`
+  reads `deny.toml`, which names for each crate of the workspace the crates that depend on it,
+  and fails on any other edge: dependencies point one way, `object` and `exec` depend on no
+  crate of the workspace, and a running host reads no declaration. clippy's
+  `disallowed-methods`, in `clippy.toml`, refuses `Command::new` wherever no expectation
+  stands: each allowed call carries `#[expect(clippy::disallowed_methods)]` with its reason on
+  its own statement, and `clippy.toml` names the owners. An external tool has one owner. clippy
+  reads only the `clippy.toml` nearest a crate, so a crate's own file restates the root's
+  rules, and the check refuses one that lacks any.
+  `object`'s integration test is its second consumer, a 300 MiB file published, fetched,
+  reopened and exported between two stores with no nix in its tree; its unit tests hold that a
+  tagged blob outlives the collector and an untagged one does not. `exec`'s test runs between
+  two bare iroh endpoints.
 - **Tests.** A unit test where logic warrants one, an integration test per crate over its real
   behaviour, a golden test for every persisted format and every decision, and one cluster test.
   `nix flake check` is the gate, at every commit. A test the sandbox cannot run is ignored with

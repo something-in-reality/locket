@@ -3,7 +3,6 @@
 //! [`Format`]: the host seed, then the names and ids it carries and the cluster's relay.
 
 use std::borrow::Cow;
-use std::env;
 use std::path::Path;
 
 use iroh_base::RelayUrl;
@@ -24,7 +23,7 @@ use crate::seed::Seed;
 /// [`Credential::new`] mints a credential from the root seed, deriving the cluster seed from the
 /// cluster's name and the host seed from the host's name. `build::Image::stamp` writes
 /// [`Credential::to_bytes`] into the host's disk, and the host reads it at every boot with
-/// [`Credential::from_boot`].
+/// [`Credential::read`], from where systemd hands it to the host's unit.
 ///
 /// # Examples
 ///
@@ -139,7 +138,7 @@ mod v2 {
 
 impl Credential {
     /// The credential's name: of its file at the root of a host's ESP, `/boot/belmont`, and of the
-    /// credential systemd hands a unit from it, which [`Credential::from_boot`] reads at
+    /// credential systemd hands a unit from it, which the host's process reads at
     /// `$CREDENTIALS_DIRECTORY/belmont`.
     pub const NAME: &'static str = "belmont";
 
@@ -193,33 +192,22 @@ impl Credential {
 
     /// Reads the credential in the file at `path`.
     ///
-    /// # Errors
-    ///
-    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
-    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
-        let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
-        Self::try_from(bytes.as_slice())
-    }
-
-    /// Reads the credential systemd hands this process, at `$CREDENTIALS_DIRECTORY/belmont`.
-    ///
     /// # Examples
     ///
     /// ```no_run
     /// use identity::Credential;
     ///
-    /// let credential = Credential::from_boot()?;
+    /// let credential = Credential::read("/run/credentials/belmont.service/belmont")?;
     /// let endpoint_key = credential.seed().endpoint_key();
     /// # Ok::<(), identity::Error>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`Error::CredentialsDirectory`] when the environment lacks `$CREDENTIALS_DIRECTORY`, and
-    /// whatever [`Credential::read`] refuses.
-    pub fn from_boot() -> Result<Self> {
-        let directory = env::var_os("CREDENTIALS_DIRECTORY").ok_or(Error::CredentialsDirectory)?;
-        Self::read(Path::new(&directory).join(Self::NAME))
+    /// [`Error::Io`] when the file fails to read, and whatever [`Credential::try_from`] refuses.
+    pub fn read(path: impl AsRef<Path>) -> Result<Self> {
+        let bytes = Zeroizing::new(fs_err::read(path.as_ref())?);
+        Self::try_from(bytes.as_slice())
     }
 
     /// Returns the credential's encoding, in a buffer zeroized on drop.

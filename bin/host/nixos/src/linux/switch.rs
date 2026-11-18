@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use identity::Format as _;
-use nix::{StorePath, System};
+use nix::{Profile, StorePath, System};
 use protocol::Status;
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -85,7 +85,12 @@ impl Switch {
         let system = System::from(self.system.clone());
         info!(%system, running = %running.display(), "trying");
         record(&trial, &failed(&system, INCOMPLETE))?;
-        run(&mut Command::new("sync"), PROFILE).await?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the switch syncs every filesystem with sync"
+        )]
+        let mut sync = Command::new("sync");
+        run(&mut sync, PROFILE).await?;
         let tried = match self.try_system(&trial).await {
             Ok(()) => {
                 info!(%system, "confirmed");
@@ -137,7 +142,11 @@ impl Switch {
     /// install, sets the profile back to the system it named.
     async fn commit(&self) -> Result<()> {
         let committed = fs_err::canonicalize(&self.profile)?;
-        self.set_profile(&PathBuf::from(&self.system)).await?;
+        let committed: StorePath = committed
+            .to_str()
+            .with_context(|| format!("the profile names {}", committed.display()))?
+            .parse()?;
+        self.set_profile(&self.system).await?;
         let installed = activate(&PathBuf::from(&self.system), "boot").await;
         if installed.is_err() {
             self.set_profile(&committed).await?;
@@ -145,15 +154,13 @@ impl Switch {
         installed
     }
 
-    /// Sets the profile to `system`.
-    async fn set_profile(&self, system: &Path) -> Result<()> {
-        let mut profile = Command::new("nix-env");
-        profile
-            .arg("--profile")
-            .arg(&self.profile)
-            .arg("--set")
-            .arg(system);
-        run(&mut profile, PROFILE).await
+    /// Sets the profile to `system` ([`Profile::set`]), within [`PROFILE`].
+    async fn set_profile(&self, system: &StorePath) -> Result<()> {
+        let profile = Profile::new(&self.profile);
+        tokio::time::timeout(PROFILE, profile.set(system))
+            .await
+            .with_context(|| format!("setting the profile to {system} outlasted {PROFILE:?}"))?
+            .with_context(|| format!("setting the profile to {system}"))
     }
 }
 
@@ -185,6 +192,10 @@ fn record(path: &Path, status: &Status) -> Result<()> {
 
 /// Runs `<system>/bin/switch-to-configuration <action>`, as `nixos-rebuild` runs it.
 async fn activate(system: &Path, action: &str) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the switch runs the system's own switch-to-configuration"
+    )]
     let mut activate = Command::new(system.join("bin/switch-to-configuration"));
     activate.arg(action).env("NIXOS_INSTALL_BOOTLOADER", "0");
     run(&mut activate, ACTIVATE).await
@@ -193,11 +204,13 @@ async fn activate(system: &Path, action: &str) -> Result<()> {
 /// Reloads the host process, which observes the host again, or starts it when it is stopped, and
 /// waits for it to serve.
 async fn reload() -> Result<()> {
-    run(
-        Command::new("systemctl").args(["reload-or-restart", UNIT]),
-        RESTART,
-    )
-    .await
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the host binary alone speaks to systemd, and the switch reloads the host's unit"
+    )]
+    let mut reload = Command::new("systemctl");
+    reload.args(["reload-or-restart", UNIT]);
+    run(&mut reload, RESTART).await
 }
 
 /// Runs `command` to its exit within `deadline`, its output the unit's.

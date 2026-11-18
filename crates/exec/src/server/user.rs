@@ -35,6 +35,10 @@ pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
             program: "runuser",
             source: source.into(),
         })?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "exec runs a request's program as its user through runuser"
+        )]
         let mut command = Command::new(runuser);
         command
             .env_clear()
@@ -54,6 +58,10 @@ pub(crate) fn as_user(user: &str, program: &Path) -> Result<Command> {
         });
     };
     let [home, name, logname] = PASSWD_VARIABLES;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "exec runs a request's program as its own user"
+    )]
     let mut command = Command::new(program);
     command
         .env_clear()

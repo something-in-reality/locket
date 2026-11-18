@@ -369,11 +369,12 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belmont"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "build",
  "clap",
+ "closure",
  "exec",
  "fs-err",
  "futures-util",
@@ -383,7 +384,7 @@ dependencies = [
  "iroh-blobs",
  "jiff 1.0.1",
  "lock",
- "log 0.54.0",
+ "log 0.55.0",
  "nix",
  "object",
  "protocol",
@@ -396,11 +397,12 @@ dependencies = [
 
 [[package]]
 name = "belmont-nixos"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "backon",
  "clap",
+ "closure",
  "exec",
  "fs-err",
  "futures-util",
@@ -408,7 +410,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.54.0",
+ "log 0.55.0",
  "nix",
  "object",
  "protocol",
@@ -548,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "build"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "fatfs",
  "fs-err",
@@ -712,6 +714,27 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "closure"
+version = "0.55.0"
+dependencies = [
+ "bao-tree",
+ "bytes",
+ "futures-util",
+ "hex",
+ "identity",
+ "iroh",
+ "iroh-blobs",
+ "nix",
+ "object",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
 
 [[package]]
 name = "cmac"
@@ -1243,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "exec"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "backon",
  "bytes",
@@ -1923,7 +1946,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "identity"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "aes 0.9.4",
  "aes-siv",
@@ -2623,7 +2646,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "fs-err",
  "identity",
@@ -2657,7 +2680,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "log"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "backon",
  "fjall",
@@ -2667,7 +2690,7 @@ dependencies = [
  "iroh",
  "irpc",
  "jiff 1.0.1",
- "log 0.54.0",
+ "log 0.55.0",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -3052,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anstream",
  "base64 0.23.1",
@@ -3306,24 +3329,17 @@ dependencies = [
 
 [[package]]
 name = "object"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
- "bao-tree",
- "bytes",
+ "blake3",
  "futures-util",
- "hex",
- "identity",
  "iroh",
  "iroh-blobs",
  "irpc",
- "nix",
- "object",
  "rustix",
- "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3671,17 +3687,17 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
+ "closure",
  "futures-util",
  "hex",
  "identity",
  "iroh",
  "iroh-blobs",
  "jiff 1.0.1",
- "log 0.54.0",
+ "log 0.55.0",
  "nix",
- "object",
  "semver",
  "serde",
  "strum",

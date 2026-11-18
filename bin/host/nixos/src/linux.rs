@@ -22,7 +22,7 @@ use iroh::Endpoint;
 use iroh::protocol::Router;
 use log::Log;
 use log::server::Server;
-use object::server::Store;
+use object::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Declaration, Deploys, Relay, Role, Statuses};
@@ -139,7 +139,12 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
             config.display()
         )
     })?;
-    let credential = Credential::from_boot().context("reading the host's credential")?;
+    let credentials = env::var_os("CREDENTIALS_DIRECTORY").context(
+        "expected $CREDENTIALS_DIRECTORY, which systemd sets for a unit that loads the `belmont` \
+         credential, found none",
+    )?;
+    let credential = Credential::read(Path::new(&credentials).join(Credential::NAME))
+        .context("reading the host's credential")?;
     let state = PathBuf::from(
         env::var_os("STATE_DIRECTORY")
             .context("expected $STATE_DIRECTORY, which systemd sets for the unit, found none")?,
@@ -171,7 +176,7 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     );
 
     let store = if process.roles.contains(&Role::Object) || process.roles.contains(&Role::Builder) {
-        let store = Store::open(state.join("blobs")).await?;
+        let store = Store::open(state.join("blobs"), &endpoint).await?;
         router = router.accept(object::ALPN, store.clone());
         Some(store)
     } else {
@@ -221,7 +226,6 @@ async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     if let Some(store) = &store {
         let tags = blobs::Tags {
             store: store.clone(),
-            endpoint: endpoint.clone(),
             host,
         };
         tasks.spawn(tags.run(declarations.clone(), deploys.clone()));

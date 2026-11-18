@@ -96,9 +96,23 @@ async fn image(
     Ok(())
 }
 
+/// Returns the line that says the darwin host `host` places none of the `secrets` its imports
+/// hold, when they hold one: secrets are for NixOS hosts, which hold a seed to open them.
+pub(crate) fn secrets_left_out(host: &Name, secrets: usize) -> Option<String> {
+    let secrets = match secrets {
+        0 => return None,
+        1 => String::from("1 secret is"),
+        secrets => format!("{secrets} secrets are"),
+    };
+    Some(format!(
+        "`{host}` is a darwin host: {secrets} not placed there; secrets are for NixOS hosts"
+    ))
+}
+
 /// Builds the system `cluster` gives the darwin host `host`, links it at `path` as a garbage
 /// collector root, and prints the command that activates it on the Mac: what nix-darwin's
-/// `darwin-rebuild switch` runs once it has built a system.
+/// `darwin-rebuild switch` runs once it has built a system. Standard error names the secrets the
+/// host leaves out ([`secrets_left_out`]).
 async fn darwin(
     cluster: &build::Cluster<'_>,
     host: &lock::darwin::Host,
@@ -106,6 +120,9 @@ async fn darwin(
     path: &Path,
 ) -> Result<()> {
     let name = host.name();
+    if let Some(left_out) = secrets_left_out(name, host.secrets().len()) {
+        eprintln!("{left_out}");
+    }
     let system = cluster
         .darwin_system(host)
         .await
@@ -122,4 +139,31 @@ async fn darwin(
          sudo {system}/activate"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A darwin host whose imports hold no secret says nothing; one that leaves secrets out is
+    // named with how many.
+    #[test]
+    fn secrets_left_out_names_the_host_and_how_many() {
+        let laptop: Name = "laptop".parse().expect("a name");
+        assert_eq!(secrets_left_out(&laptop, 0), None);
+        assert_eq!(
+            secrets_left_out(&laptop, 1).as_deref(),
+            Some(
+                "`laptop` is a darwin host: 1 secret is not placed there; secrets are for NixOS \
+                 hosts"
+            )
+        );
+        assert_eq!(
+            secrets_left_out(&laptop, 3).as_deref(),
+            Some(
+                "`laptop` is a darwin host: 3 secrets are not placed there; secrets are for \
+                 NixOS hosts"
+            )
+        );
+    }
 }
