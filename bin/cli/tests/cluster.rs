@@ -133,8 +133,8 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 3: `lock` publishes; `a`'s builder appends a `Deploy` for each host without
-/// evaluating; the overview shows both declared and `a` running what is declared; `read` prints
-/// each topic's records.
+/// evaluating; the overview shows both declared and `a` running what is declared; an unchanged
+/// `lock` publishes again; `read` prints each topic's records.
 fn publish(cluster: &mut Cluster) -> Result<()> {
     let sampler = cluster.sample("a")?;
     let published = cluster.belmont(&["lock"])?.success()?;
@@ -150,6 +150,13 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
         )
     })?;
     sampler.evaluated_nothing()?;
+    let start = Instant::now();
+    let again = cluster.belmont(&["lock"])?.success()?;
+    ensure!(
+        again.contains("object host `a` holds them"),
+        "expected an unchanged `lock` to publish to `a`, found {again}"
+    );
+    eprintln!("an unchanged `lock` publishes in {:.1?}", start.elapsed());
     for topic in ["declaration", "deploy", "status"] {
         let records = cluster.belmont(&["read", topic])?.success()?;
         ensure!(

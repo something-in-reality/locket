@@ -513,7 +513,6 @@ dependencies = [
  "identity",
  "lock",
  "nix",
- "proptest",
  "serde",
  "serde_json",
  "tar",
