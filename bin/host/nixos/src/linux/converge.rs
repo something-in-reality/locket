@@ -20,13 +20,12 @@ use anyhow::{Context as _, Result, bail};
 use identity::{EndpointId, Host, Id};
 use log::{Log, Offset, Record, Writer};
 use nix::{Daemon, StorePath, System};
-use protocol::{Declaration, Deploys, Status, Statuses};
+use protocol::{Declaration, Declarations, Deploys, Status, Statuses};
 use tokio::process::Command;
 use tokio::signal::unix::Signal;
 use tokio::sync::watch;
 use tracing::info;
 
-use super::Declarations;
 use super::backoff::Backoff;
 use super::install::{self, Installer};
 use super::switch;

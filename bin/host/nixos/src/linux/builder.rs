@@ -25,11 +25,10 @@ use log::{Log, Offset, Writer};
 use nix::{Daemon, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Deploy, Deploys};
+use protocol::{Build, Declarations, Deploy, Deploys};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use super::Declarations;
 use super::backoff::Backoff;
 use super::install::{self, Installer};
 

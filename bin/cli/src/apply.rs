@@ -38,7 +38,7 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, StorePath, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declaration, Deploy, Deploys, Diagnostic, Statuses};
+use protocol::{Build, Declaration, Declarations, Deploy, Deploys, Diagnostic, Statuses};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -119,9 +119,7 @@ pub(crate) async fn run(
 
     let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let statuses = log.fold(Statuses::insert);
     let folded = async { Ok::<_, log::Error>((declarations.await?, statuses.await?)) };
     let declarations = answer(&log_host, folded)
@@ -511,7 +509,7 @@ fn build_log<'a>(
 
 /// The folds `apply` follows once it has appended.
 struct Folds {
-    declarations: watch::Receiver<Option<Record<Declaration>>>,
+    declarations: Declarations,
     deploys: watch::Receiver<Deploys>,
     statuses: watch::Receiver<Statuses>,
     diagnostics: watch::Receiver<Diagnostics>,

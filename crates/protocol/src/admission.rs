@@ -19,11 +19,10 @@ use iroh::endpoint::{
 };
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
-use log::{Payload as _, Record};
-use tokio::sync::watch;
+use log::Payload as _;
 use tracing::debug;
 
-use crate::declaration::Declaration;
+use crate::declaration::{Declaration, Declarations};
 use crate::topology::Topology;
 
 /// The ALPN of the admission protocol.
@@ -58,9 +57,6 @@ const UNSIGNED: usize = 256;
 
 /// Open admission connections, counted by their endpoint.
 type Connections = Arc<Mutex<BTreeMap<EndpointId, usize>>>;
-
-/// The newest `Declaration`, as the declaration fold holds it.
-type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// A host's admission: the cluster's id, the newest `Declaration` once the fold of its topic is
 /// set, the endpoints whose signature the host holds, each with its count of open admission
@@ -130,7 +126,7 @@ impl Admission {
     /// # Panics
     ///
     /// Panics when the fold is already set.
-    pub fn set_declarations(&self, declarations: watch::Receiver<Option<Record<Declaration>>>) {
+    pub fn set_declarations(&self, declarations: Declarations) {
         assert!(
             self.0.declarations.set(declarations).is_ok(),
             "the declaration fold is set once"

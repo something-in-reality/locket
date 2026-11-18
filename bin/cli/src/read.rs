@@ -5,8 +5,7 @@ use std::io::{self, Write as _};
 
 use anyhow::{Context as _, Result};
 use log::{Log, Payload, Record};
-use protocol::{Declaration, Deploy, Diagnostic, Status, Topology};
-use tokio::sync::watch;
+use protocol::{Declaration, Declarations, Deploy, Diagnostic, Status, Topology};
 
 use crate::cluster::{Cluster, answer};
 use crate::settings::Settings;
@@ -24,17 +23,12 @@ pub(crate) enum Topic {
     Diagnostic,
 }
 
-/// The fold of the `declaration` topic to its newest record, which names each record's author.
-type Declarations = watch::Receiver<Option<Record<Declaration>>>;
-
 /// Prints `topic`'s records to its end, and with `follow`, each record the log stores after.
 pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
     let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let declarations = answer(&host, declarations).await??;
     match topic {
         Topic::Declaration => print::<Declaration>(&log, &host, declarations, follow).await,

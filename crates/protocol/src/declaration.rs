@@ -1,16 +1,21 @@
 //! [`Declaration`], the record of a published declaration, with each host's [`Build`]: a `Format`
-//! on the `declaration` topic, and `Display` as one line.
+//! on the `declaration` topic, and `Display` as one line. [`Declarations`] is the topic's fold.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use identity::{EndpointId, Format, Host, Id, Name};
-use log::Payload;
+use log::{Payload, Record};
 use nix::{Derivation, System};
 use object::Closure;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::topology::Topology;
+
+/// The fold of the `declaration` topic to its newest record, the cluster's declaration:
+/// `log.fold(Declaration::newest)`.
+pub type Declarations = watch::Receiver<Option<Record<Declaration>>>;
 
 /// The record of a published declaration, which a `belmont` process the cluster's key signed
 /// appends: the cluster's topology, and the build of each host's system. The newest
@@ -50,6 +55,11 @@ impl Format for Declaration {
 }
 
 impl Declaration {
+    /// Folds `record` in as the newest.
+    pub fn newest(newest: &mut Option<Record<Declaration>>, record: Record<Declaration>) {
+        *newest = Some(record);
+    }
+
     /// Returns the build this declaration names for `host`, and the id of its builder, when the
     /// topology names both.
     #[must_use]

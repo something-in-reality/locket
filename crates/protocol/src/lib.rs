@@ -15,8 +15,8 @@
 //! - The process's configuration: [`process::Process`], what a host's process reads of its closure,
 //!   which `build` writes and the process reads.
 //! - The folds, [`Deploys`] and [`Statuses`], each folded record by record with `insert`, and
-//!   idempotent under redelivery. The newest `Declaration` is a fold whose state is
-//!   `Option<Record<Declaration>>`.
+//!   idempotent under redelivery. The newest `Declaration` is the fold
+//!   [`Declarations`], folded with [`Declaration::newest`].
 //! - The decisions: methods of the folds and of the newest `Declaration`, which read time only
 //!   from records, so a recorded log replays to the same decisions.
 //!
@@ -45,7 +45,7 @@ pub mod process;
 pub mod status;
 mod topology;
 
-pub use declaration::{Build, Declaration};
+pub use declaration::{Build, Declaration, Declarations};
 pub use deploy::Deploy;
 pub use diagnostic::{Diagnostic, Priority};
 pub use error::{Error, Result};

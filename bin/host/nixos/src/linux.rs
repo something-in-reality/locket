@@ -20,8 +20,8 @@ use identity::Credential;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
+use log::Log;
 use log::server::Server;
-use log::{Log, Record};
 use object::server::Store;
 use protocol::admission::{self, Admission};
 use protocol::process::Process;
@@ -32,9 +32,6 @@ use tracing::info;
 use tracing_subscriber::prelude::*;
 
 use install::Installer;
-
-/// The fold of the `declaration` topic to its newest record.
-type Declarations = tokio::sync::watch::Receiver<Option<Record<Declaration>>>;
 
 /// The link to the directory the host's secrets are opened into, which `lib.compose` links each
 /// destination through.
@@ -155,9 +152,7 @@ async fn serve(config: &Path) -> Result<()> {
     let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
-    let declarations = log
-        .fold(|newest: &mut Option<Record<Declaration>>, record| *newest = Some(record))
-        .await?;
+    let declarations = log.fold(Declaration::newest).await?;
     admission.set_declarations(declarations.clone());
     let deploys = log.fold(Deploys::insert).await?;
     let statuses = log.fold(Statuses::insert).await?;

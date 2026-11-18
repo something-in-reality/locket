@@ -9,11 +9,10 @@ use anyhow::{Context as _, Result};
 use identity::{Host, Id};
 use iroh::Endpoint;
 use object::server::Store;
-use protocol::Deploys;
+use protocol::{Declarations, Deploys};
 use tokio::sync::watch;
 use tracing::warn;
 
-use super::Declarations;
 use super::backoff::Backoff;
 use super::install;
 

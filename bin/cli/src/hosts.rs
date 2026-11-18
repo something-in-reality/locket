@@ -23,9 +23,7 @@ pub(crate) async fn run(settings: &Settings) -> Result<()> {
     let cluster = Cluster::open(settings).await?;
     let (log, name) = cluster.log();
     let host = format!("the log's host `{name}`");
-    let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
-        *newest = Some(record);
-    });
+    let declarations = log.fold(Declaration::newest);
     let declarations = answer(&host, declarations).await??;
     let deploys = answer(&host, log.fold(Deploys::insert)).await??;
     let statuses = answer(&host, log.fold(Statuses::insert)).await??;
