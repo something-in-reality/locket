@@ -108,7 +108,9 @@ mod tests {
         let started = tokio::time::Instant::now();
         let refused = answer("the log's host `a`", std::future::pending::<()>()).await;
         assert_eq!(started.elapsed(), ANSWER);
-        let refused = refused.expect_err("a host that does not answer").to_string();
+        let refused = refused
+            .expect_err("a host that does not answer")
+            .to_string();
         assert_eq!(refused, "the log's host `a` did not answer within 30 s");
     }
 
