@@ -11,7 +11,7 @@ use exec::Client;
 use futures_util::future::join_all;
 use identity::Name;
 
-use crate::operator::{Operator, answer};
+use crate::cluster::{Cluster, answer};
 use crate::settings::Settings;
 
 /// The host and the user `belmont exec` names: `<host>` or `<user>@<host>`.
@@ -47,15 +47,15 @@ pub(crate) async fn run(
     target: Option<Target>,
     command: Vec<String>,
 ) -> Result<ExitCode> {
-    let operator = Operator::open(settings).await?;
+    let cluster = Cluster::open(settings).await?;
     let Some(target) = target else {
-        list(&operator, &local_user()?).await?;
+        list(&cluster, &local_user()?).await?;
         return Ok(ExitCode::SUCCESS);
     };
     let user = target.user.map_or_else(local_user, Ok)?;
     let host = &target.host;
-    let id = operator.declaration.host(host)?.id();
-    let client = Client::new(operator.endpoint().clone(), id.into());
+    let id = cluster.declaration.host(host)?.id();
+    let client = Client::new(cluster.endpoint().clone(), id.into());
     let status = if command.is_empty() {
         let terminal = std::io::stdin();
         if !terminal.is_terminal() {
@@ -69,7 +69,7 @@ pub(crate) async fn run(
             .run(
                 &user,
                 command,
-                tokio::io::stdin(),
+                std::io::stdin(),
                 tokio::io::stdout(),
                 tokio::io::stderr(),
             )
@@ -81,9 +81,9 @@ pub(crate) async fn run(
 
 /// Prints `user`'s sessions on each host, by host: one line per session, with its state. A host
 /// that fails to answer is reported on standard error.
-async fn list(operator: &Operator, user: &str) -> Result<()> {
-    let listings = operator.declaration.hosts().map(|host| async move {
-        let client = Client::new(operator.endpoint().clone(), host.id().into());
+async fn list(cluster: &Cluster, user: &str) -> Result<()> {
+    let listings = cluster.declaration.hosts().map(|host| async move {
+        let client = Client::new(cluster.endpoint().clone(), host.id().into());
         let name = host.name();
         let sessions = answer(format!("host `{name}`"), client.list(user))
             .await

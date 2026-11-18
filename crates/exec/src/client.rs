@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 use std::fs::File;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
@@ -71,7 +71,7 @@ const TERM: &str = "xterm-256color";
 /// let client = Client::new(endpoint, host);
 /// let argv = vec!["uname".to_owned(), "-a".to_owned()];
 /// let status = client
-///     .run("root", argv, tokio::io::stdin(), tokio::io::stdout(), tokio::io::stderr())
+///     .run("root", argv, std::io::stdin(), tokio::io::stdout(), tokio::io::stderr())
 ///     .await?;
 /// Ok(ExitCode::from(status))
 /// # }
@@ -93,7 +93,9 @@ impl Client {
     /// status. The host executes the vector as given, without parsing it.
     ///
     /// The command reads `stdin`, then its end; its stdout and stderr reach `stdout` and `stderr`.
-    /// Dropping the future hangs up the command.
+    /// `stdin` is read on a thread of its own, as tokio's documentation recommends for standard
+    /// input: the status returns once the command exits, and the runtime shuts down without
+    /// waiting for a read that never ends. Dropping the future hangs up the command.
     ///
     /// # Errors
     ///
@@ -105,7 +107,7 @@ impl Client {
         &self,
         user: &str,
         argv: Vec<String>,
-        stdin: impl AsyncRead + Unpin,
+        stdin: impl io::Read + Send + 'static,
         stdout: impl AsyncWrite + Unpin,
         stderr: impl AsyncWrite + Unpin,
     ) -> Result<Status> {
@@ -120,7 +122,7 @@ impl Client {
         tokio::pin!(receiving);
         let status = tokio::select! {
             status = &mut receiving => status,
-            Err(error) = send(&inputs, stdin) => match error {
+            Err(error) = send(&inputs, reader(stdin)) => match error {
                 // The host closed its end of the input, and its output holds the reason.
                 Error::Connection(_) => receiving.await,
                 error => Err(error),
@@ -333,13 +335,13 @@ async fn send(inputs: &mpsc::Sender<Input>, mut stdin: impl AsyncRead + Unpin) -
     }
 }
 
-/// Returns `terminal`'s input, read on a thread of its own: a blocking read is never cancelled,
-/// and the thread ends with the terminal's end or the process.
-fn reader(mut terminal: File) -> impl AsyncRead + Unpin {
+/// Returns what `input` yields, read on a thread of its own: a blocking read is never cancelled,
+/// and the thread ends with the input's end, the reader's drop, or the process.
+fn reader(mut input: impl io::Read + Send + 'static) -> impl AsyncRead + Unpin {
     let (sender, mut chunks) = tokio::sync::mpsc::channel(BUFFER);
     std::thread::spawn(move || {
         let mut buffer = vec![0; CHUNK];
-        while let Ok(read @ 1..) = terminal.read(&mut buffer) {
+        while let Ok(read @ 1..) = input.read(&mut buffer) {
             if sender
                 .blocking_send(Bytes::copy_from_slice(&buffer[..read]))
                 .is_err()

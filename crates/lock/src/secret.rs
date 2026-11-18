@@ -1,7 +1,7 @@
-//! [`Intake`]: a secret sealed under the root at its source, a file in a placement tree.
-//! `belmont secret` writes one with [`Intake::write`], and
-//! [`Manifest::lock`](crate::Manifest::lock) opens each one a host receives to seal a copy for
-//! that host.
+//! [`Secret`]: a secret sealed under the root at its source, a file in a `home/` or `root/` tree.
+//! `belmont secret` writes one with [`Secret::write`], and
+//! [`Manifest::lock`](crate::Manifest::lock) opens each one a host reads to rekey it for that
+//! host.
 
 use std::fmt;
 use std::path::{Component, Path};
@@ -18,9 +18,9 @@ use crate::tree::{self, RootName, Tree};
 /// The suffix that marks a sealed source, which comes off its destination.
 pub(crate) const SUFFIX: &str = ".secret";
 
-/// The grammar of an intake's source, as a refusal names it.
+/// The grammar of a secret's source, as a refusal names it.
 const GRAMMAR: &str =
-    "a sealed placement, `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`";
+    "a sealed managed file, `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`";
 
 /// Returns the name a sealed file's destination takes: `name` less `.secret`, when `name` ends in
 /// `.secret` after at least one character.
@@ -28,33 +28,32 @@ pub(crate) fn sealed_stem(name: &str) -> Option<&str> {
     name.strip_suffix(SUFFIX).filter(|stem| !stem.is_empty())
 }
 
-/// A secret's intake: the infra-relative path of a sealed file in a placement tree,
+/// A secret: the infra-relative path of a sealed file in a `home/` or `root/` tree,
 /// `<features|settings|users>/<name>/…/<home|root>/…/<file>.secret`.
 ///
-/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, a selection under one
+/// `TryFrom<&Path>` and `FromStr` parse the path: plain names joined by `/`, an import under one
 /// of the three roots with a `home/` or `root/` tree below it, and a file named with the `.secret`
-/// suffix. The intake's file
-/// holds the secret sealed under the root with the path as associated data.
+/// suffix. The file holds the secret sealed under the root with the path as associated data.
 ///
 /// # Examples
 ///
 /// ```
 /// use identity::{Root, Seed};
-/// use lock::Intake;
+/// use lock::Secret;
 ///
 /// let workdir = tempfile::tempdir()?;
-/// let intake: Intake = "users/dyl/home/.netrc.secret".parse()?;
-/// intake.write(&Seed::<Root>::generate(), workdir.path(), b"machine example.com")?;
+/// let secret: Secret = "users/dyl/home/.netrc.secret".parse()?;
+/// secret.write(&Seed::<Root>::generate(), workdir.path(), b"machine example.com")?;
 /// assert!(workdir.path().join("users/dyl/home/.netrc.secret").is_file());
-/// assert!("users/dyl/.netrc.secret".parse::<Intake>().is_err());
+/// assert!("users/dyl/.netrc.secret".parse::<Secret>().is_err());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Intake(String);
+pub struct Secret(String);
 
-impl Intake {
-    /// Seals `plaintext` under `root`, with the intake's path as associated data, into the
-    /// intake's file below `workdir`, the infra directory.
+impl Secret {
+    /// Seals `plaintext` under `root`, with the secret's path as associated data, into the
+    /// secret's file below `workdir`, the infra directory.
     ///
     /// # Errors
     ///
@@ -74,7 +73,7 @@ impl Intake {
         Ok(())
     }
 
-    /// Opens the intake's file within `infra`, the infra directory, under `root`, with its path
+    /// Opens the secret's file within `infra`, the infra directory, under `root`, with its path
     /// as associated data.
     pub(crate) fn open(
         &self,
@@ -84,7 +83,7 @@ impl Intake {
         let path = Path::new(&self.0);
         let Some(FileSystemObject::Regular { contents, .. }) = tree::within(infra, path) else {
             return Err(Error::declared(format!(
-                "expected the intake {}, found none",
+                "expected the secret {}, found none",
                 self.0
             )));
         };
@@ -102,16 +101,16 @@ impl Intake {
     }
 }
 
-impl TryFrom<&Path> for Intake {
+impl TryFrom<&Path> for Secret {
     type Error = Error;
 
-    /// Parses an intake's source.
+    /// Parses a secret's source.
     ///
     /// # Errors
     ///
     /// [`Error::Value`] when the path breaks the grammar: a component other than a plain UTF-8
-    /// name, a root other than the three, a selection name its root refuses, no placement tree
-    /// below the selection, or a file name without the `.secret` suffix.
+    /// name, a root other than the three, an import name its root refuses, no `home/` or `root/`
+    /// tree below the import, or a file name without the `.secret` suffix.
     fn try_from(source: &Path) -> Result<Self> {
         let refused = || Error::value(GRAMMAR, source.display().to_string());
         let names = source
@@ -125,34 +124,34 @@ impl TryFrom<&Path> for Intake {
             })
             .collect::<Option<Vec<&str>>>()
             .ok_or_else(refused)?;
-        let [top, selection, below @ .., file] = names.as_slice() else {
+        let [top, import, below @ .., file] = names.as_slice() else {
             return Err(refused());
         };
-        let selected = match top.parse::<tree::Root>().map_err(|_| refused())? {
-            tree::Root::Users => UserName::try_from((*selection).to_owned()).is_ok(),
+        let named = match top.parse::<tree::Root>().map_err(|_| refused())? {
+            tree::Root::Users => UserName::try_from((*import).to_owned()).is_ok(),
             tree::Root::Features | tree::Root::Settings => {
-                RootName::try_from((*selection).to_owned()).is_ok()
+                RootName::try_from((*import).to_owned()).is_ok()
             }
         };
-        let placed = below.iter().any(|name| name.parse::<Tree>().is_ok());
-        if selected && placed && sealed_stem(file).is_some() {
-            Ok(Intake(names.join("/")))
+        let in_tree = below.iter().any(|name| name.parse::<Tree>().is_ok());
+        if named && in_tree && sealed_stem(file).is_some() {
+            Ok(Secret(names.join("/")))
         } else {
             Err(refused())
         }
     }
 }
 
-impl FromStr for Intake {
+impl FromStr for Secret {
     type Err = Error;
 
-    /// Parses an intake's source, as [`Intake::try_from`] does.
+    /// Parses a secret's source, as [`Secret::try_from`] does.
     fn from_str(source: &str) -> Result<Self> {
-        Intake::try_from(Path::new(source))
+        Secret::try_from(Path::new(source))
     }
 }
 
-impl fmt::Display for Intake {
+impl fmt::Display for Secret {
     /// Writes the source path.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(&self.0)
@@ -164,15 +163,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_is_a_sealed_file_inside_a_selections_tree() {
+    fn source_is_a_sealed_file_inside_an_imports_tree() {
         for source in [
             "users/dyl/home/.netrc.secret",
             "settings/base/root/var/lib/token.secret",
             "features/shell/zsh/home/.netrc.secret",
             "users/_build/home/key.secret",
         ] {
-            let intake: Intake = source.parse().expect(source);
-            assert_eq!(intake.to_string(), source);
+            let secret: Secret = source.parse().expect(source);
+            assert_eq!(secret.to_string(), source);
         }
         for source in [
             "users/dyl/home/.netrc",
@@ -186,7 +185,7 @@ mod tests {
             "./users/dyl/home/.netrc.secret",
             "clusters/dev/root/token.secret",
         ] {
-            let refusal = source.parse::<Intake>().expect_err(source);
+            let refusal = source.parse::<Secret>().expect_err(source);
             assert!(
                 matches!(refusal, Error::Value { .. }),
                 "{source}: {refusal}"

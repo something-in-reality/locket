@@ -2,6 +2,7 @@
 //! on other endpoints, every endpoint on loopback with relays disabled.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use identity::{Cluster, EndpointId, Host, Id, Root, SecretKey, Seed, Signature};
@@ -34,20 +35,23 @@ impl ProtocolHandler for Echo {
     }
 }
 
-/// Returns a builder of an endpoint on loopback alone, with relays disabled, finding others
-/// through `lookup`.
-fn builder(lookup: &MemoryLookup) -> Builder {
+/// The loopback address an endpoint binds a free port of.
+const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// Returns a builder of an endpoint bound at `bind` alone, a loopback address, with relays
+/// disabled, finding others through `lookup`.
+fn builder(lookup: &MemoryLookup, bind: SocketAddr) -> Builder {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .clear_ip_transports()
-        .bind_addr("127.0.0.1:0")
+        .bind_addr(bind)
         .expect("a loopback address")
         .address_lookup(lookup.clone())
 }
 
 /// Binds a plain endpoint under `key`, which `lookup` finds.
 async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
-    let endpoint = builder(lookup)
+    let endpoint = builder(lookup, LOOPBACK)
         .secret_key(key)
         .bind()
         .await
@@ -56,14 +60,33 @@ async fn endpoint(key: SecretKey, lookup: &MemoryLookup) -> Endpoint {
     endpoint
 }
 
-/// Serves `admission` and [`Echo`] on an endpoint under `key`, its hook `admission`.
-async fn host(key: SecretKey, admission: &Admission, lookup: &MemoryLookup) -> Router {
-    let endpoint = builder(lookup)
-        .secret_key(key)
-        .hooks(admission.clone())
-        .bind()
-        .await
-        .expect("the host's endpoint");
+/// Serves `admission` and [`Echo`] on an endpoint under `key` bound at `bind`, its hook
+/// `admission`. An address a closed endpoint held is bound once its socket is released, within
+/// [`WAIT`].
+async fn host(
+    key: SecretKey,
+    admission: &Admission,
+    lookup: &MemoryLookup,
+    bind: SocketAddr,
+) -> Router {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let endpoint = loop {
+        let bound = builder(lookup, bind)
+            .secret_key(key.clone())
+            .hooks(admission.clone())
+            .bind()
+            .await;
+        match bound {
+            Ok(endpoint) => break endpoint,
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the host's endpoint: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
     lookup.add_endpoint_info(endpoint.addr());
     Router::builder(endpoint)
         .accept(admission::ALPN, admission.clone())
@@ -165,13 +188,13 @@ async fn hosts_are_admitted_by_the_declaration_and_processes_by_signature() {
         |key: &SecretKey| -> Id<Host> { key.public().to_string().parse().expect("an id") };
     let (server, dev) = (host_id(&server_key), host_id(&dev_key));
     let admission = Admission::new(cluster.id());
-    let router = host(server_key, &admission, &lookup).await;
+    let router = host(server_key, &admission, &lookup, LOOPBACK).await;
     let host = router.endpoint().id();
     let (dev_endpoint, stranger) = (
         endpoint(dev_key, &lookup).await,
         endpoint(stranger_key, &lookup).await,
     );
-    let client = Client::bind(builder(&lookup), &cluster, [host])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [host])
         .await
         .expect("the client");
     let process = client.endpoint().id();
@@ -210,10 +233,16 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
     let (cluster, other) = clusters();
     let lookup = MemoryLookup::new();
     let admission = Admission::new(cluster.id());
-    let router = host(SecretKey::from_bytes(&[1; 32]), &admission, &lookup).await;
+    let router = host(
+        SecretKey::from_bytes(&[1; 32]),
+        &admission,
+        &lookup,
+        LOOPBACK,
+    )
+    .await;
     let host = router.endpoint().id();
 
-    let client = Client::bind(builder(&lookup), &cluster, [])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
         .await
         .expect("the client");
     let process = client.endpoint().id();
@@ -243,23 +272,27 @@ async fn signature_admits_its_own_endpoint_while_its_connection_is_open() {
 }
 
 // A host whose process restarts holds no admission; the client presents its signature to the new
-// process before its next connection, without its caller acting.
+// process before its next connection, without its caller acting. The new process binds the
+// address the old one held, so the client waits on its admission alone, and not on finding a
+// new path to the host.
 #[tokio::test(flavor = "multi_thread")]
 async fn client_is_admitted_again_by_a_restarted_host() {
     let (cluster, _) = clusters();
     let lookup = MemoryLookup::new();
     let key = SecretKey::from_bytes(&[1; 32]);
     let admission = Admission::new(cluster.id());
-    let router = host(key.clone(), &admission, &lookup).await;
+    let router = host(key.clone(), &admission, &lookup, LOOPBACK).await;
     let host_id = router.endpoint().id();
-    let client = Client::bind(builder(&lookup), &cluster, [])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [])
         .await
         .expect("the client");
     assert!(reaches(client.endpoint(), host_id).await);
 
+    let bound = router.endpoint().bound_sockets()[0];
     router.shutdown().await.expect("the router stops");
+    drop(router);
     let restarted = Admission::new(cluster.id());
-    let router = host(key, &restarted, &lookup).await;
+    let router = host(key, &restarted, &lookup, bound).await;
     eventually("the client admitted by the restarted host", async || {
         reaches(client.endpoint(), host_id).await
     })
@@ -276,7 +309,7 @@ async fn client_admits_its_declared_hosts() {
     let lookup = MemoryLookup::new();
     let declared = endpoint(SecretKey::from_bytes(&[1; 32]), &lookup).await;
     let stranger = endpoint(SecretKey::from_bytes(&[2; 32]), &lookup).await;
-    let client = Client::bind(builder(&lookup), &cluster, [declared.id()])
+    let client = Client::bind(builder(&lookup, LOOPBACK), &cluster, [declared.id()])
         .await
         .expect("the client");
     lookup.add_endpoint_info(client.endpoint().addr());

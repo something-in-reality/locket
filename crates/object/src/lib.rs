@@ -12,7 +12,7 @@
 //! size.
 //!
 //! Blobs move by pull alone. The `server` feature holds closures: [`server::Store`], on disk or in
-//! memory, adds a closure from nix's store, keeps exactly the closures it is given under tags,
+//! memory, adds a closure from nix's store, tags exactly the closures it is given,
 //! fetches the ones it lacks from their providers, refusing a closure the disk lacks room for,
 //! observes when a peer holds one, installs one from itself, and serves them as an iroh protocol
 //! handler, on [`ALPN`], refusing every push.

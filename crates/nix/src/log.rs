@@ -2,8 +2,9 @@
 //! writes, and the activity, result and message frames the daemon sends.
 //!
 //! Each source yields [`Event`]s. An activity is a span under its parent activity, or under the
-//! span the operation runs in; a result is an event in its activity's span; a message is an event
-//! at its own level; any other line is an event carrying the line.
+//! span the operation runs in; a result is an event in its activity's span, at `info` for a line
+//! of a build's log and at `trace` otherwise; a message is an event at its own level; any other
+//! line is an event carrying the line.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,7 +14,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 use strum::{FromRepr, IntoStaticStr};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
-use tracing::{Span, debug, info, trace};
+use tracing::{Span, info, trace};
 
 use crate::error::{Error, Result};
 
@@ -234,7 +235,7 @@ impl Log {
                     [Field::Text(line)],
                 ) = (kind, fields.as_slice())
                 {
-                    debug!(parent: span, "{line}");
+                    info!(parent: span, "{line}");
                 } else {
                     let result: &'static str = kind.into();
                     trace!(parent: span, result, ?fields);

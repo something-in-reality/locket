@@ -1,4 +1,4 @@
-//! [`Input`]: everything nix and the host's process read of one host, rendered as TOML.
+//! [`Configuration`]: everything nix and the host's process read of one host, rendered as TOML.
 //! Evaluation passes it on standard input, `lib.compose` reads it with `builtins.fromTOML`, and the
 //! host's NixOS module renders it back into the closure as the process's `--config`.
 
@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use identity::Name;
-use lock::placement::File;
+use lock::file::File;
 use lock::role::Roles;
 use lock::{Declaration, Host, UserName};
 use nix::{FlakeRef, Platform};
@@ -18,25 +18,25 @@ use crate::error::{Error, Result};
 /// pin, the release its state follows, its modules, packages, users and files, and the roles it
 /// holds.
 ///
-/// The input holds what this host is and nothing of the rest of the cluster. TOML has no null, so
-/// an input omits what it lacks, and `lib.compose` reads each such field as `host.<field> or
-/// <default>`. The generic system's input names no host and holds no role.
+/// The configuration holds what this host is and nothing of the rest of the cluster. TOML has no
+/// null, so a configuration omits what it lacks, and `lib.compose` reads each such field as
+/// `host.<field> or <default>`. The base system's configuration names no host and holds no role.
 ///
 /// # Examples
 ///
-/// The host's process, reading its input:
+/// Reading a host's configuration back from its rendering:
 ///
 /// ```no_run
-/// use build::Input;
+/// use build::Configuration;
 ///
-/// let input: Input = fs_err::read_to_string("/nix/store/…-belmont.toml")?.parse()?;
-/// let log = input.roles.log;
+/// let configuration: Configuration = fs_err::read_to_string("host.toml")?.parse()?;
+/// let log = configuration.roles.log;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Input {
-    /// The host's name, its `networking.hostName`; absent on the generic system.
+pub struct Configuration {
+    /// The host's name, its `networking.hostName`; absent on the base system.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Name>,
     /// The platform the system builds for.
@@ -45,38 +45,39 @@ pub struct Input {
     pub nixpkgs: FlakeRef,
     /// The NixOS release the host's state follows.
     pub state_version: String,
-    /// The infra modules the host's selections name.
+    /// The infra modules the host's imports hold.
     pub modules: Vec<String>,
-    /// The packages the host's selections name.
+    /// The packages the host's imports name.
     pub packages: BTreeSet<String>,
     /// The users the host carries.
     pub users: Vec<UserName>,
-    /// The files the host places.
+    /// The files the host manages.
     pub files: Vec<File>,
     /// The roles the host holds.
     #[serde(default)]
     pub roles: Roles,
 }
 
-impl Input {
-    /// Returns the input of `host`, a host of `declaration`: the generic system's input on the
-    /// host's platform, with the host's name, what its selections compose and its roles.
+impl Configuration {
+    /// Returns the configuration of `host`, a host of `declaration`: the base system's
+    /// configuration on the host's platform, with the host's name, what its imports compose and
+    /// its roles.
     pub(crate) fn host(declaration: &Declaration, host: &Host) -> Self {
-        Input {
+        Configuration {
             name: Some(host.name().clone()),
             modules: host.modules().to_vec(),
             packages: host.packages().clone(),
             users: host.users().to_vec(),
             files: host.files().to_vec(),
             roles: host.roles().clone(),
-            ..Input::generic(declaration, host.platform())
+            ..Configuration::base(declaration, host.platform())
         }
     }
 
-    /// Returns the generic system's input: no host, on `platform`, from `declaration`'s nixpkgs
-    /// pin and release.
-    pub(crate) fn generic(declaration: &Declaration, platform: Platform) -> Self {
-        Input {
+    /// Returns the base system's configuration: no host, on `platform`, from `declaration`'s
+    /// nixpkgs pin and release.
+    pub(crate) fn base(declaration: &Declaration, platform: Platform) -> Self {
+        Configuration {
             name: None,
             platform,
             nixpkgs: FlakeRef::from(declaration.nixpkgs()),
@@ -90,21 +91,21 @@ impl Input {
     }
 }
 
-impl FromStr for Input {
+impl FromStr for Configuration {
     type Err = Error;
 
-    /// Parses the input as `lib.compose` and the host's module render it.
+    /// Parses the configuration as `lib.compose` and the host's module render it.
     ///
     /// # Errors
     ///
-    /// [`Error::Input`] when the text breaks the input's grammar.
+    /// [`Error::Configuration`] when the text breaks the configuration's grammar.
     fn from_str(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(Error::Input)
+        toml::from_str(text).map_err(Error::Configuration)
     }
 }
 
-impl std::fmt::Display for Input {
-    /// Writes the input as TOML.
+impl std::fmt::Display for Configuration {
+    /// Writes the configuration as TOML.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let text = toml::to_string(self).map_err(|_| std::fmt::Error)?;
         f.write_str(&text)
@@ -119,57 +120,61 @@ mod tests {
     use super::*;
 
     fn here() -> PathBuf {
-        [env!("CARGO_MANIFEST_DIR"), "tests", "input"]
+        [env!("CARGO_MANIFEST_DIR"), "tests", "configuration"]
             .iter()
             .collect()
     }
 
-    /// Holds `input` to the committed rendering `name`, and reads the rendering back to `input`;
-    /// `BLESS=1` rewrites it.
-    fn known(name: &str, input: &Input) {
+    /// Holds `configuration` to the committed rendering `name`, and reads the rendering back to
+    /// `configuration`; `BLESS=1` rewrites it.
+    fn known(name: &str, configuration: &Configuration) {
         let path = here().join(format!("{name}.toml"));
-        let rendered = input.to_string();
+        let rendered = configuration.to_string();
         if std::env::var_os("BLESS").is_some() {
             fs::create_dir_all(here()).expect("the directory");
             fs::write(&path, &rendered).expect("blessing");
         }
-        let committed = fs::read_to_string(&path).expect("the committed input");
+        let committed = fs::read_to_string(&path).expect("the committed configuration");
         assert_eq!(
             committed,
             rendered,
-            "{} is not the input; BLESS=1 rewrites it",
+            "{} is not the configuration; BLESS=1 rewrites it",
             path.display()
         );
-        let read: Input = committed.parse().expect("the input reads back");
-        assert_eq!(&read, input);
+        let read: Configuration = committed.parse().expect("the configuration reads back");
+        assert_eq!(&read, configuration);
     }
 
-    // Each host of lock's fixture cluster renders its committed input, and so does the generic
-    // system; each reads back as itself.
+    // Each host of lock's fixture cluster renders its committed configuration, and so does the
+    // base system; each reads back as itself.
     #[tokio::test]
-    async fn input_is_the_known_answer() {
+    async fn configuration_is_the_known_answer() {
         let declaration = crate::cluster::tests::fixture_declaration().await;
         for host in declaration.hosts() {
-            known(host.name().as_str(), &Input::host(&declaration, host));
+            known(
+                host.name().as_str(),
+                &Configuration::host(&declaration, host),
+            );
         }
         known(
-            "generic",
-            &Input::generic(&declaration, Platform::Aarch64Linux),
+            "base",
+            &Configuration::base(&declaration, Platform::Aarch64Linux),
         );
     }
 
-    // An input refuses a field its grammar does not name.
+    // A configuration refuses a field its grammar does not name.
     #[test]
-    fn input_refuses_an_unknown_field() {
-        let server = fs::read_to_string(here().join("local-server.toml")).expect("the input");
-        assert!(server.parse::<Input>().is_ok());
+    fn configuration_refuses_an_unknown_field() {
+        let server =
+            fs::read_to_string(here().join("local-server.toml")).expect("the configuration");
+        assert!(server.parse::<Configuration>().is_ok());
         for edited in [
             format!("topology = {{}}\n{server}"),
             server.replacen("[roles]\n", "[roles]\nrepositories = []\n", 1),
         ] {
             assert_ne!(edited, server);
-            let refusal = edited.parse::<Input>().expect_err(&edited);
-            assert!(matches!(refusal, Error::Input(_)), "{refusal}");
+            let refusal = edited.parse::<Configuration>().expect_err(&edited);
+            assert!(matches!(refusal, Error::Configuration(_)), "{refusal}");
         }
     }
 }

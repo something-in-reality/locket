@@ -294,7 +294,7 @@ async fn run(
 }
 
 /// Sends what `reader` yields as `output`s until it ends. A terminal's master reads `EIO` once
-/// every holder of its other end has closed it, which ends it as end of file does.
+/// every process holding its other end has closed it, which ends it as end of file does.
 async fn relay(
     reader: &mut (impl AsyncRead + Unpin),
     tx: &mpsc::Sender<Output>,

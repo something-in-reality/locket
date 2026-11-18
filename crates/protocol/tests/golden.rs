@@ -7,7 +7,7 @@ use identity::{Format, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
 use object::Closure;
-use protocol::{Build, Declaration, Deploy, Roles, Status, Topology};
+use protocol::{Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
@@ -117,5 +117,26 @@ fn status_is_the_known_answer() {
     known(
         &failed,
         &format!("00{}01{}", string(SYSTEM), string("activation failed")),
+    );
+}
+
+// The version, the unit, the priority as its number, the time as microseconds since the epoch in
+// postcard's zigzag varint, then the message.
+#[test]
+fn diagnostic_is_the_known_answer() {
+    let diagnostic = Diagnostic {
+        unit: "belmont.service".into(),
+        priority: Priority::Warning,
+        time: "2026-11-18T09:30:00.123456Z".parse().expect("a time"),
+        message: "building".into(),
+    };
+    known(
+        &diagnostic,
+        &format!(
+            "00{}04{}{}",
+            string("belmont.service"),
+            "80e1e0fab4a2b006",
+            string("building")
+        ),
     );
 }

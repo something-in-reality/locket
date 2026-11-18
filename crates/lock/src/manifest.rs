@@ -1,4 +1,4 @@
-//! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration an operator writes, parsed and
+//! [`Manifest`]: `clusters/<name>/cluster.toml`, the declaration its owner writes, parsed and
 //! held to the relations its grammar cannot state alone, with the infra directory it sits in.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::host::Declared;
 use crate::resolution::PinName;
 use crate::role::{self, Builder};
-use crate::tree::{self, Selections};
+use crate::tree::{self, Imports};
 
 /// The file a cluster's declaration is written in.
 pub(crate) const MANIFEST: &str = "cluster.toml";
@@ -26,7 +26,7 @@ pub const CLUSTERS: &str = "clusters";
 ///
 /// It names the nixpkgs branch the hosts build from, where belmont is fetched from, the NixOS
 /// release the hosts' state follows, each role with the hosts that hold it, each NixOS host with
-/// its selections. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
+/// its imports. [`Manifest::lock`] resolves it into a [`Declaration`](crate::Declaration).
 ///
 /// # Examples
 ///
@@ -121,7 +121,7 @@ impl Document {
         let holds = |role| {
             self.roles
                 .iter()
-                .any(|(held, holder)| held == role && holder == host)
+                .any(|(held, name)| held == role && name == host)
         };
         role::Roles {
             log: holds(Role::Log),
@@ -175,8 +175,8 @@ impl Document {
         for (host, declared) in &self.nixos.hosts {
             let mut seen = BTreeSet::new();
             if let Some(twice) = declared
-                .selected()
-                .find(|selected| !seen.insert((selected.root, selected.name)))
+                .imports()
+                .find(|import| !seen.insert((import.root, import.name)))
             {
                 return Err(Error::declared(format!(
                     "host `{host}`: expected each name once in {}, found `{}` twice",
@@ -239,15 +239,15 @@ impl Manifest {
         })
     }
 
-    /// Walks every selection the manifest's hosts name, once.
-    pub(crate) fn walk(&self) -> Result<Selections> {
-        let mut selections = Selections::default();
+    /// Walks every directory the manifest's hosts import, once.
+    pub(crate) fn walk(&self) -> Result<Imports> {
+        let mut imports = Imports::default();
         for (host, declared) in &self.document.nixos.hosts {
-            selections
-                .walk(&self.directory, declared.selected())
+            imports
+                .walk(&self.directory, declared.imports())
                 .map_err(|error| Error::declared(format!("host `{host}`: {error}")))?;
         }
-        Ok(selections)
+        Ok(imports)
     }
 }
 
@@ -376,7 +376,7 @@ mod tests {
             (
                 "architecture = \"aarch64\"",
                 "architecture = \"aarch64\"\nfeatures = [\"shell/tmux\"]",
-                "a top-level selection name",
+                "a top-level import name",
             ),
             (
                 "architecture = \"aarch64\"",

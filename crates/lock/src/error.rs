@@ -35,7 +35,8 @@ pub enum Error {
         found: String,
     },
     /// The declaration or its tree states what the grammar's relations forbid: a role naming an
-    /// undeclared host, a selection no root holds, a destination two sources claim.
+    /// undeclared host, an import no root holds, a destination two sources claim.
+
     #[error("{0}")]
     Declared(String),
     /// The cluster declares no host of this name.

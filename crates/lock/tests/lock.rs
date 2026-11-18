@@ -1,5 +1,5 @@
 //! The crate against a real tree, through its public surface. `tests/fixture/` is an infra
-//! directory whose intakes and `cluster.lock` are what authoring writes under the known-answer
+//! directory whose secrets and `cluster.lock` are what authoring writes under the known-answer
 //! root, with the resolution stubbed. `BLESS=1` re-authors them.
 
 use std::cell::RefCell;
@@ -9,15 +9,15 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use identity::{Name, Root, Seed};
-use lock::placement::{Content, SealedCopy};
-use lock::{Declaration, Error, Intake, Manifest, Pin, PinName};
+use lock::file::{Content, RekeyedSecret};
+use lock::{Declaration, Error, Manifest, Pin, PinName, Secret};
 use nix::{FileSystemObject, FlakeRef};
 
 /// The known-answer root: the bytes 0 to 31, as identity's vectors use it.
 const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
-/// The fixture's intakes and their plaintexts.
-const INTAKES: [(&str, &[u8]); 2] = [
+/// The fixture's secrets and their plaintexts.
+const SECRETS: [(&str, &[u8]); 2] = [
     (
         "settings/tuning/root/var/lib/secrets/token.secret",
         b"a token for every host\n",
@@ -173,19 +173,19 @@ async fn open(dir: &Path) -> lock::Result<Declaration> {
         .await
 }
 
-// The committed intakes, lock and sealed copies are what authoring writes from the tree under the
+// The committed secrets, lock and rekeyed secrets are what authoring writes from the tree under the
 // known-answer root, byte for byte, with every pin the caller lacks resolved once.
 #[tokio::test]
 async fn committed_fixture_is_what_authoring_writes() {
     let dir = tempfile::tempdir().expect("a directory");
     copy(&fixture(), dir.path(), |relative| !authored(relative));
     let root = known_root();
-    for (source, plaintext) in INTAKES {
+    for (source, plaintext) in SECRETS {
         source
-            .parse::<Intake>()
-            .expect("an intake's source")
+            .parse::<Secret>()
+            .expect("a secret's source")
             .write(&root, dir.path(), plaintext)
-            .expect("an intake");
+            .expect("a secret");
     }
     let calls = RefCell::default();
     relock(dir.path(), &calls).await.expect("the lock");
@@ -221,7 +221,7 @@ async fn committed_fixture_is_what_authoring_writes() {
 }
 
 // A second lock of an unchanged cluster keeps every pin, writes the same bytes, and resolves to
-// the same declaration: every host's input, its sealed copies included, is equal.
+// the same declaration: every host's configuration, its rekeyed secrets included, is equal.
 #[tokio::test]
 async fn relock_keeps_pins_and_writes_nothing_new() {
     let dir = fixture_copy();
@@ -234,7 +234,7 @@ async fn relock_keeps_pins_and_writes_nothing_new() {
         .await
         .expect("the lock");
     assert_eq!(declaration, again);
-    assert!(!copies(&declaration).is_empty());
+    assert!(!rekeyed(&declaration).is_empty());
     let opened = open(&fixture()).await.expect("the fixture");
     assert_eq!(
         declaration.hosts().collect::<Vec<_>>(),
@@ -413,18 +413,18 @@ fn toml(error: &Error) -> bool {
     matches!(error, Error::Toml { .. })
 }
 
-/// The edits that break the declaration's relations, its intakes, or its resolutions.
+/// The edits that break the declaration's relations, its secrets, or its resolutions.
 fn cases() -> Vec<Case> {
     vec![
         (
-            "an intake that is no sealed bytes",
+            "a secret that is no sealed bytes",
             Box::new(|dir| {
                 // Version 1, then a length past the bytes that follow it.
                 fs::write(
                     dir.join("settings/tuning/root/var/lib/secrets/token.secret"),
                     b"\x00plaintext",
                 )
-                .expect("the intake");
+                .expect("the secret");
             }),
             |error| matches!(error, Error::Sealed { .. }),
             "settings/tuning/root/var/lib/secrets/token.secret: expected sealed bytes",
@@ -491,58 +491,58 @@ async fn declaration_refuses_each_broken_relation() {
     );
 }
 
-/// Every sealed copy the fixture's hosts receive, with the host and the plaintext it seals.
-fn copies(declaration: &Declaration) -> Vec<(Name, SealedCopy, Vec<u8>)> {
-    let intake = |source: &str| {
-        INTAKES
+/// Every rekeyed secret the fixture's hosts read, with the host and the plaintext it seals.
+fn rekeyed(declaration: &Declaration) -> Vec<(Name, RekeyedSecret, Vec<u8>)> {
+    let plaintext = |source: &str| {
+        SECRETS
             .iter()
-            .find(|(intake, _)| *intake == source)
+            .find(|(secret, _)| *secret == source)
             .map(|(_, plaintext)| plaintext.to_vec())
-            .expect("a known intake")
+            .expect("a known secret")
     };
-    let mut copies = Vec::new();
+    let mut rekeyed = Vec::new();
     for host in declaration.hosts() {
         for file in host.files() {
-            if let Content::Copy(copy) = &file.content {
-                let plaintext = intake(&copy.associated_data[0]);
-                copies.push((host.name().clone(), copy.clone(), plaintext));
+            if let Content::Secret(secret) = &file.content {
+                let plaintext = plaintext(&secret.associated_data[0]);
+                rekeyed.push((host.name().clone(), secret.clone(), plaintext));
             }
         }
     }
-    copies
+    rekeyed
 }
 
-// A sealed copy opens for its own host, with its own associated data, to its own plaintext, and
-// for no other host.
+// A rekeyed secret opens for its own host, with its own associated data, to its own plaintext,
+// and for no other host.
 #[tokio::test]
-async fn copy_opens_at_its_host_and_associated_data_alone() {
+async fn rekeyed_secret_opens_at_its_host_and_associated_data_alone() {
     let declaration = open(&fixture()).await.expect("the fixture");
     let cluster = known_root().child(&name("dev"));
-    let copies = copies(&declaration);
-    assert_eq!(copies.len(), 4, "{copies:?}");
-    for (host, copy, plaintext) in &copies {
-        let [source, destination] = &copy.associated_data;
+    let rekeyed = rekeyed(&declaration);
+    assert_eq!(rekeyed.len(), 4, "{rekeyed:?}");
+    for (host, secret, plaintext) in &rekeyed {
+        let [source, destination] = &secret.associated_data;
         let associated_data = [source.as_bytes(), destination.as_bytes()];
         let opened = cluster
             .child(host)
-            .open(&associated_data, &copy.sealed)
-            .expect("its own copy opens");
+            .open(&associated_data, &secret.sealed)
+            .expect("its own secret opens");
         assert_eq!(*opened, *plaintext, "{host}: {source}");
         for other in ["dev-3", "local-server"].map(name) {
             if &other != host {
-                let refused = cluster.child(&other).open(&associated_data, &copy.sealed);
+                let refused = cluster.child(&other).open(&associated_data, &secret.sealed);
                 assert!(refused.is_err(), "{source} opened for {other}");
             }
         }
         let refused = cluster
             .child(host)
-            .open(&[source.as_bytes(), b"/elsewhere"], &copy.sealed);
+            .open(&[source.as_bytes(), b"/elsewhere"], &secret.sealed);
         assert!(refused.is_err(), "{source} opened at /elsewhere");
     }
 }
 
 // Each host holds its roles, its builder and its users; a plain file is its store copy, and a
-// sealed file is its host's copy.
+// sealed file is the secret rekeyed for its host.
 #[tokio::test]
 async fn hosts_resolve_their_roles_users_and_files() {
     let declaration = open(&fixture()).await.expect("the fixture");
@@ -573,7 +573,7 @@ async fn hosts_resolve_their_roles_users_and_files() {
             .iter()
             .find(|file| file.destination == destination)
             .map(|file| file.content.clone())
-            .expect("a placed file")
+            .expect("a managed file")
     };
     assert_eq!(
         content(dev, "/home/dyl/.config/git/config"),
@@ -589,7 +589,7 @@ async fn hosts_resolve_their_roles_users_and_files() {
     );
     assert!(matches!(
         content(dev, "/home/dyl/.config/git/credentials"),
-        Content::Copy(_)
+        Content::Secret(_)
     ));
 }
 
@@ -689,10 +689,10 @@ async fn topology_is_the_known_answer() {
     assert_eq!(roles.builder, [name("local-server"), name("dev-3")]);
 }
 
-// An intake that an ignore file excludes is no part of the declaration: it is never sealed, and
-// nothing places it.
+// A secret that an ignore file excludes is no part of the declaration: it is never rekeyed, and
+// no host manages it.
 #[tokio::test]
-async fn ignored_intake_is_never_sealed() {
+async fn ignored_secret_is_never_rekeyed() {
     let dir = fixture_copy();
     fs::write(dir.path().join(".gitignore"), "credentials.secret\n").expect("an ignore file");
     let declaration = relock(dir.path(), &RefCell::default())

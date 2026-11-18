@@ -104,7 +104,7 @@ impl Deploys {
             .collect()
     }
 
-    /// Returns the closures `holder` tags in its blob store, `declaration` being the newest
+    /// Returns the closures `host` tags in its blob store, `declaration` being the newest
     /// `Declaration`.
     ///
     /// An object host tags the closure of every build, and for each host the closure of its
@@ -112,11 +112,11 @@ impl Deploys {
     /// each build assigned to it, and the closure of each such `Deploy` it authored. Any other
     /// host tags nothing.
     #[must_use]
-    pub fn keep(&self, declaration: &Record<Declaration>, holder: Id<Host>) -> BTreeSet<Closure> {
+    pub fn tags(&self, declaration: &Record<Declaration>, host: Id<Host>) -> BTreeSet<Closure> {
         let topology = &declaration.payload.topology;
         let holds = |role| {
             topology
-                .name(&holder.into())
+                .name(&host.into())
                 .is_some_and(|name| topology.holds(role, name))
         };
         let (object, builder) = (holds(Role::Object), holds(Role::Builder));
@@ -124,14 +124,14 @@ impl Deploys {
         let derivations: Vec<Closure> = if object {
             builds.values().map(|build| build.closure).collect()
         } else {
-            let assigned = declaration.payload.assigned(holder);
+            let assigned = declaration.payload.assigned(host);
             assigned.map(|(_, build)| build.closure).collect()
         };
         let systems = topology
             .hosts()
             .values()
-            .filter_map(|host| self.get(declaration, *host))
-            .filter(|deploy| object || (builder && deploy.author == EndpointId::from(holder)))
+            .filter_map(|deployed| self.get(declaration, *deployed))
+            .filter(|deploy| object || (builder && deploy.author == EndpointId::from(host)))
             .filter_map(|deploy| deploy.payload.result.as_ref().ok().copied());
         derivations.into_iter().chain(systems).collect()
     }

@@ -9,7 +9,7 @@ use log::Payload as _;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::record::{Deploy, Status};
+use crate::record::{Deploy, Diagnostic, Status};
 
 /// A responsibility a cluster declares once, in `cluster.toml`'s `[roles]`, spelled in
 /// lowercase.
@@ -128,7 +128,7 @@ impl Roles {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Parts")]
+#[serde(try_from = "Fields")]
 pub struct Topology {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
@@ -137,16 +137,16 @@ pub struct Topology {
 /// A topology's fields before they parse.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Parts {
+struct Fields {
     hosts: BTreeMap<Name, Id<Host>>,
     roles: Roles,
 }
 
-impl TryFrom<Parts> for Topology {
+impl TryFrom<Fields> for Topology {
     type Error = Error;
 
-    fn try_from(parts: Parts) -> Result<Self> {
-        Topology::new(parts.hosts, parts.roles)
+    fn try_from(fields: Fields) -> Result<Self> {
+        Topology::new(fields.hosts, fields.roles)
     }
 }
 
@@ -197,7 +197,7 @@ impl Topology {
     }
 
     /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
-    /// by the builders, and `status` by every host.
+    /// by the builders, and `status` and `diagnostic` by every host.
     #[must_use]
     pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
         let Some(name) = self.name(endpoint) else {
@@ -205,7 +205,7 @@ impl Topology {
         };
         match topic {
             Deploy::TOPIC => self.holds(Role::Builder, name),
-            Status::TOPIC => true,
+            Status::TOPIC | Diagnostic::TOPIC => true,
             _ => false,
         }
     }
@@ -214,7 +214,7 @@ impl Topology {
     pub(crate) fn holds(&self, role: Role, name: &Name) -> bool {
         self.roles
             .iter()
-            .any(|(held, holder)| held == role && holder == name)
+            .any(|(held, host)| held == role && host == name)
     }
 
     /// Returns the id of each host that holds `role`.

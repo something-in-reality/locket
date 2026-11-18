@@ -6,10 +6,12 @@
 //! and adds the derivation's closure to a store in memory; and prints the plan, one line per host
 //! against the newest `Declaration` the log holds. Then it serves those closures, appends a
 //! `Declaration` conditional on the one the plan read, waits until an object host holds every
-//! closure the record names, and follows the `deploy` and `status` topics, printing each change of
-//! a host's [`Progress`] until every host it waits for runs its system or has failed, or until
-//! nothing has been heard for [`QUIET`]. It waits for each host the plan names changed or new, and
-//! each unchanged host that runs another system than its own as the plan is read.
+//! closure the record names, and follows the `deploy`, `status` and `diagnostic` topics, printing
+//! each change of a host's [`Progress`] until every host it waits for runs its system or has
+//! failed, or until nothing has been heard for [`QUIET`]. A failed build's line holds the last
+//! lines its builder forwarded before the build's `Deploy`. It waits for each host the plan names
+//! changed or new, and each unchanged host that runs another system than its own as the plan is
+//! read; a diagnostic from one of them or from its builder is heard.
 //!
 //! Standard output holds one line per host and event, `<host> <word> <detail>` in columns, so a
 //! program reads it with `awk`; standard error holds what the run does between them.
@@ -22,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::future::{join_all, select_ok, try_join_all};
-use identity::{Host, Id, Name};
+use identity::{EndpointId, Host, Id, Name};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use lock::PinName;
@@ -30,19 +32,27 @@ use log::{Offset, Record};
 use nix::{Daemon, Derivation, System};
 use object::Closure;
 use object::server::Store;
-use protocol::{Build, Declaration, Deploys, Statuses};
+use protocol::{Build, Declaration, Deploy, Deploys, Diagnostic, Statuses};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
-use crate::operator::{ANSWER, Operator, answer};
-use crate::progress::Progress;
+use crate::cluster::{ANSWER, Cluster, answer};
+use crate::progress::{Failure, Progress};
 use crate::settings::Settings;
 
 /// How long an object host has to take the closures a `Declaration` names.
 const HOLD: Duration = Duration::from_secs(300);
 
-/// How long `apply` follows the cluster with nothing heard before it ends.
-const QUIET: Duration = Duration::from_secs(300);
+/// How long `apply` follows the cluster with nothing heard before it ends: longer than a host
+/// takes to fall back from a system that fails at boot, three boots of it and one of the system
+/// before.
+const QUIET: Duration = Duration::from_mins(10);
+
+/// How many of a failed build's last lines `apply` prints, as many as nix prints.
+const LOG_LINES: usize = 25;
+
+/// The diagnostics `apply` has heard since its declaration, by author.
+type Diagnostics = BTreeMap<EndpointId, Vec<Record<Diagnostic>>>;
 
 /// The exit code of an `apply` an interrupt ended: 128 and `SIGINT`.
 const INTERRUPTED: u8 = 130;
@@ -61,17 +71,17 @@ pub(crate) async fn run(
     let mut daemon = Daemon::connect()
         .await
         .context("connecting to the local nix daemon")?;
-    let operator = Operator::new(declaration.clone(), &root).await?;
-    let cluster = build::Cluster::new(&mut daemon, declaration)
+    let cluster = Cluster::new(declaration.clone(), &root).await?;
+    let composition = build::Cluster::new(&mut daemon, declaration)
         .await
         .context("adding the infra directory to the nix store")?;
     let store = Store::memory();
     let mut builds = BTreeMap::new();
     let mut held = Vec::new();
-    for host in cluster.declaration().hosts() {
+    for host in composition.declaration().hosts() {
         let evaluating = || format!("evaluating host `{}`; nothing was appended", host.name());
-        let derivation = cluster.system(host).await.with_context(evaluating)?;
-        let builder = cluster
+        let derivation = composition.system(host).await.with_context(evaluating)?;
+        let builder = composition
             .declaration()
             .builder(host)
             .map(|builder| builder.name().clone());
@@ -82,7 +92,7 @@ pub(crate) async fn run(
         held.push(tag);
     }
 
-    let (log, log_host) = operator.log();
+    let (log, log_host) = cluster.log();
     let log_host = format!("the log's host `{log_host}`");
     let declarations = log.fold(|newest: &mut Option<Record<Declaration>>, record| {
         *newest = Some(record);
@@ -124,7 +134,7 @@ pub(crate) async fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let (declarations, statuses) = declarations.context("nothing was appended")?;
-    let hosts = operator.declaration.topology().hosts();
+    let hosts = cluster.declaration.topology().hosts();
     let waiting: Vec<_> = plan
         .iter()
         .filter(|(host, change, system)| match change {
@@ -138,13 +148,25 @@ pub(crate) async fn run(
         .map(|(host, _, system)| (host.clone(), hosts[host], system.clone()))
         .collect();
 
-    let router = Router::builder(operator.endpoint().clone())
+    let heard: BTreeSet<EndpointId> = waiting
+        .iter()
+        .flat_map(|(host, id, _)| {
+            let builder = builds[host]
+                .builder
+                .as_ref()
+                .and_then(|builder| hosts.get(builder));
+            std::iter::once(*id).chain(builder.copied())
+        })
+        .map(EndpointId::from)
+        .collect();
+
+    let router = Router::builder(cluster.endpoint().clone())
         .accept(object::ALPN, store.clone())
         .spawn();
-    let holders = reachable(&operator).await.context("nothing was appended")?;
+    let object_hosts = reachable(&cluster).await.context("nothing was appended")?;
     let closures: BTreeSet<Closure> = builds.values().map(|build| build.closure).collect();
     let record = Declaration {
-        topology: operator.declaration.topology().clone(),
+        topology: cluster.declaration.topology().clone(),
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);
@@ -160,17 +182,31 @@ pub(crate) async fn run(
         })?;
     eprintln!("appended declaration {appended}");
 
-    let holder = hold(&store, &operator, &holders, &closures)
+    let object_host = hold(&store, &cluster, &object_hosts, &closures)
         .await
         .with_context(|| format!("declaration {appended} stands"))?;
     eprintln!(
-        "object host `{holder}` holds the {} derivation closures",
+        "object host `{object_host}` holds the {} derivation closures",
         closures.len()
     );
 
     let deploys = answer(&log_host, log.fold(Deploys::insert)).await??;
+    let diagnostics = log.fold(
+        move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
+            if record.offset > appended && heard.contains(&record.author) {
+                diagnostics.entry(record.author).or_default().push(record);
+            }
+        },
+    );
+    let diagnostics = answer(&log_host, diagnostics).await??;
     let mut report = Report::new(appended, waiting.into_iter());
-    let outcome = follow(&mut report, &lines, declarations, deploys, statuses).await?;
+    let folds = Folds {
+        declarations,
+        deploys,
+        statuses,
+        diagnostics,
+    };
+    let outcome = follow(&mut report, &lines, folds).await?;
     drop(held);
     router.shutdown().await.ok();
     Ok(outcome.into())
@@ -313,12 +349,14 @@ impl Report {
 
     /// Reads each host's progress from the folds and `declaration`, the newest `Declaration`,
     /// and returns each host whose progress changed, with its line's detail. A host's `Deploy`
-    /// counts once the declaration fold holds the report's declaration.
+    /// counts once the declaration fold holds the report's declaration. A failed build's detail
+    /// holds the build's log from `diagnostics`.
     fn update(
         &mut self,
         declaration: Option<&Record<Declaration>>,
         deploys: &Deploys,
         statuses: &Statuses,
+        diagnostics: &Diagnostics,
     ) -> Vec<(Name, Progress, String)> {
         let declaration = declaration.filter(|newest| newest.offset == self.declaration);
         let mut changed = Vec::new();
@@ -329,8 +367,14 @@ impl Report {
             let deploy = declaration.and_then(|declaration| deploys.get(declaration, *id));
             let progress = Progress::new(*id, system, self.declaration, deploy, statuses);
             if progress != *printed {
-                let detail = match &progress {
-                    Progress::Failed(failure) => failure.to_string(),
+                let detail = match (&progress, deploy) {
+                    (Progress::Failed(failure @ Failure::Build(_)), Some(deploy)) => {
+                        std::iter::once(failure.to_string())
+                            .chain(build_log(diagnostics, deploy))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    (Progress::Failed(failure), _) => failure.to_string(),
                     _ => system.to_string(),
                 };
                 changed.push((host.clone(), progress.clone(), detail));
@@ -369,16 +413,44 @@ impl Report {
     }
 }
 
+/// Returns the messages of the last [`LOG_LINES`] of `diagnostics` that the author of `deploy`, a
+/// failed build's, forwarded before it: the build's log, which a builder forwards before its
+/// `Deploy`.
+fn build_log<'a>(
+    diagnostics: &'a Diagnostics,
+    deploy: &Record<Deploy>,
+) -> impl Iterator<Item = String> + 'a {
+    let before: Vec<_> = diagnostics
+        .get(&deploy.author)
+        .into_iter()
+        .flatten()
+        .filter(|diagnostic| diagnostic.offset < deploy.offset)
+        .collect();
+    let skipped = before.len().saturating_sub(LOG_LINES);
+    before
+        .into_iter()
+        .skip(skipped)
+        .map(|diagnostic| diagnostic.payload.message.clone())
+}
+
+/// The folds `apply` follows once it has appended.
+struct Folds {
+    declarations: watch::Receiver<Option<Record<Declaration>>>,
+    deploys: watch::Receiver<Deploys>,
+    statuses: watch::Receiver<Statuses>,
+    diagnostics: watch::Receiver<Diagnostics>,
+}
+
 /// Follows the folds and prints each change of `report`'s hosts, until every host is running or
 /// failed, a newer declaration supersedes the report's, [`QUIET`] passes with nothing heard, or
 /// an interrupt comes. Returns how it ended.
-async fn follow(
-    report: &mut Report,
-    lines: &Lines,
-    mut declarations: watch::Receiver<Option<Record<Declaration>>>,
-    mut deploys: watch::Receiver<Deploys>,
-    mut statuses: watch::Receiver<Statuses>,
-) -> Result<Outcome> {
+async fn follow(report: &mut Report, lines: &Lines, folds: Folds) -> Result<Outcome> {
+    let Folds {
+        mut declarations,
+        mut deploys,
+        mut statuses,
+        mut diagnostics,
+    } = folds;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut deadline = Instant::now() + QUIET;
@@ -387,6 +459,7 @@ async fn follow(
             declarations.borrow_and_update().as_ref(),
             &deploys.borrow_and_update(),
             &statuses.borrow_and_update(),
+            &diagnostics.borrow_and_update(),
         );
         if !changed.is_empty() {
             deadline = Instant::now() + QUIET;
@@ -424,6 +497,10 @@ async fn follow(
             changed = deploys.changed() => changed.map_err(|_| ended())?,
             changed = statuses.changed() => changed.map_err(|_| ended())?,
             changed = declarations.changed() => changed.map_err(|_| ended())?,
+            changed = diagnostics.changed() => {
+                changed.map_err(|_| ended())?;
+                deadline = Instant::now() + QUIET;
+            }
             () = sleep_until(deadline) => {
                 let mut stdout = io::stdout().lock();
                 for (host, detail) in report.pending() {
@@ -470,16 +547,16 @@ async fn add(
     Ok((build, tag))
 }
 
-/// Returns the name of the first of `holders` to hold every one of `closures`, which `store`
+/// Returns the name of the first of `object_hosts` to hold every one of `closures`, which `store`
 /// provides on this process's endpoint, within [`HOLD`].
 async fn hold(
     store: &Store,
-    operator: &Operator,
-    holders: &[(Name, identity::EndpointId)],
+    cluster: &Cluster,
+    object_hosts: &[(Name, EndpointId)],
     closures: &BTreeSet<Closure>,
 ) -> Result<Name> {
-    let endpoint = operator.endpoint();
-    let observed = holders.iter().map(|(name, id)| {
+    let endpoint = cluster.endpoint();
+    let observed = object_hosts.iter().map(|(name, id)| {
         Box::pin(async move {
             let held = closures
                 .iter()
@@ -503,12 +580,12 @@ async fn hold(
 
 /// Returns each object host that answers on the object store's protocol within [`answer`]'s
 /// bound, by name.
-async fn reachable(operator: &Operator) -> Result<Vec<(Name, identity::EndpointId)>> {
-    let topology = operator.declaration.topology();
+async fn reachable(cluster: &Cluster) -> Result<Vec<(Name, EndpointId)>> {
+    let topology = cluster.declaration.topology();
     let attempts = topology.roles().object.iter().map(|name| async move {
         let id = topology.hosts()[name].into();
         let host = format!("object host `{name}`");
-        let connected = answer(&host, operator.endpoint().connect(id, object::ALPN))
+        let connected = answer(&host, cluster.endpoint().connect(id, object::ALPN))
             .await
             .and_then(|connected| connected.with_context(|| host.clone()));
         (name.clone(), id, connected)
@@ -533,7 +610,7 @@ mod tests {
     use std::process::Stdio;
 
     use nix::StorePath;
-    use protocol::{Deploy, Status};
+    use protocol::Status;
     use tokio::process::{Child, Command};
 
     use super::*;
@@ -679,7 +756,7 @@ mod tests {
 
     const A: &str = "fade3997b67c26dd261cd77d56be7d1dd9e3482dcf9cd8bcf968b3a51bd3c7eb";
     const B: &str = "be19de7fbecb4e75f845f191815f72e63df7e4d89afcccb8f1e426d20ec20942";
-    const OPERATOR: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
+    const PROCESS: &str = "ebaa9f5f7f2559d8cc403adfaecdf7385e66f00746721c8201f4548b3167aa98";
 
     fn name(text: &str) -> Name {
         text.parse().expect("a name")
@@ -804,6 +881,7 @@ mod tests {
         lines: Lines,
         deploys: Deploys,
         statuses: Statuses,
+        diagnostics: Diagnostics,
         printed: Vec<String>,
     }
 
@@ -815,11 +893,12 @@ mod tests {
             let hosts =
                 [("a", A), ("b", B)].map(|(host, text)| (name(host), id(text), system(host, 2)));
             Recorded {
-                declaration: record(10, OPERATOR, declaration(&[("a", 2), ("b", 2)])),
+                declaration: record(10, PROCESS, declaration(&[("a", 2), ("b", 2)])),
                 report: Report::new(Offset::from(10), hosts.into_iter()),
                 lines: Lines::new([name("a"), name("b")].iter()),
                 deploys: Deploys::default(),
                 statuses,
+                diagnostics: Diagnostics::new(),
                 printed: Vec::new(),
             }
         }
@@ -833,10 +912,12 @@ mod tests {
                 self.statuses.insert(status);
             }
             let declaration = Some(&self.declaration);
-            for (host, progress, detail) in
-                self.report
-                    .update(declaration, &self.deploys, &self.statuses)
-            {
+            for (host, progress, detail) in self.report.update(
+                declaration,
+                &self.deploys,
+                &self.statuses,
+                &self.diagnostics,
+            ) {
                 self.printed.push(self.lines.line(&host, progress, detail));
             }
         }
@@ -866,6 +947,39 @@ mod tests {
         );
         assert_eq!(recorded.report.outcome(), Outcome::Failed);
         assert_eq!(ExitCode::from(Outcome::Failed), ExitCode::FAILURE);
+    }
+
+    // A recorded log: `a` forwards thirty lines of `b`'s build, then `b`'s failed `Deploy`, then
+    // another line; `b`'s failed line holds the last 25 lines before the `Deploy`.
+    #[test]
+    fn a_failed_build_prints_its_last_lines() {
+        let mut recorded = Recorded::new();
+        for index in 1..=30u64 {
+            let diagnostic = Diagnostic {
+                unit: "belmont.service".into(),
+                priority: protocol::Priority::Informational,
+                time: "2026-11-18T09:00:00Z".parse().expect("a time"),
+                message: format!("line {index}"),
+            };
+            let after = record(if index == 30 { 50 } else { 10 + index }, A, diagnostic);
+            recorded
+                .diagnostics
+                .entry(after.author)
+                .or_default()
+                .push(after);
+        }
+        recorded.fold(
+            vec![deploy(40, B, 10, Err("error: builder failed"))],
+            vec![],
+        );
+        let indent = " ".repeat(14);
+        let lines: String = (5..=29)
+            .map(|index| format!("\n{indent}line {index}"))
+            .collect();
+        assert_eq!(
+            recorded.printed,
+            [format!("b  failed     build: error: builder failed{lines}")]
+        );
     }
 
     // A recorded log: both build; `a` runs its system, and `b`'s switch fails and is reported

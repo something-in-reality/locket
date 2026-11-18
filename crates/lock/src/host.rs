@@ -1,4 +1,4 @@
-//! A host: what `cluster.toml` declares of it (its architecture, what it selects from the three
+//! A host: what `cluster.toml` declares of it (its architecture, what it imports from the three
 //! roots), and [`Host`], what it resolves to with what `cluster.lock` records.
 
 use std::collections::BTreeSet;
@@ -9,11 +9,12 @@ use nix::Platform;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::placement::File;
+use crate::file::File;
 use crate::role::Roles;
 use crate::tree::{Root, RootName};
 
-/// The superuser: the owner of an absolute placement, and the name [`UserName`] refuses.
+/// The superuser: the owner of a managed file at an absolute path, and the name [`UserName`]
+/// refuses.
 pub(crate) const ROOT: &str = "root";
 
 /// The longest user name, the limit of Linux's shadow utilities.
@@ -52,20 +53,20 @@ pub(crate) struct Declared {
     pub(crate) users: Vec<UserName>,
 }
 
-/// One of a host's selections: the root that names it, its name, and the users that carry its
-/// home placements. A `users/` selection is carried by its own user, every other by every user
+/// One directory a host imports: the root that names it, its name, and the users that carry its
+/// `home/` files. A `users/` import is carried by its own user, every other by every user
 /// the host declares.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Selected<'a> {
+pub(crate) struct Import<'a> {
     pub(crate) root: Root,
     pub(crate) name: &'a str,
     pub(crate) carriers: &'a [UserName],
 }
 
 impl Declared {
-    /// Returns every selection, with its root and its carriers, in placement order.
-    pub(crate) fn selected(&self) -> impl Iterator<Item = Selected<'_>> {
-        let users = self.users.iter().map(|user| Selected {
+    /// Returns every import, with its root and its carriers, in the order its files apply.
+    pub(crate) fn imports(&self) -> impl Iterator<Item = Import<'_>> {
+        let users = self.users.iter().map(|user| Import {
             root: Root::Users,
             name: user.as_str(),
             carriers: std::slice::from_ref(user),
@@ -76,20 +77,21 @@ impl Declared {
     }
 }
 
-/// Returns each of `names` under `root` as a selection `carriers` carry.
+/// Returns each of `names` under `root` as an import `carriers` carry.
 fn carried<'a>(
     root: Root,
     names: &'a [RootName],
     carriers: &'a [UserName],
-) -> impl Iterator<Item = Selected<'a>> {
-    names.iter().map(move |name| Selected {
+) -> impl Iterator<Item = Import<'a>> {
+    names.iter().map(move |name| Import {
         root,
         name: name.as_str(),
         carriers,
     })
 }
 
-/// A host of the cluster, resolved: its name and id, what it builds for, the roles it holds with their inputs, what its selections compose, and its users.
+/// A host of the cluster, resolved: its name and id, what it builds for, the roles it holds with
+/// their configuration, what its imports compose, and its users.
 ///
 /// [`Declaration::hosts`](crate::Declaration::hosts) returns every host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,13 +131,13 @@ impl Host {
         &self.roles
     }
 
-    /// Returns the `.nix` fragments its selections name, infra-relative, in placement order.
+    /// Returns the `.nix` fragments its imports hold, infra-relative, in import order.
     #[must_use]
     pub fn modules(&self) -> &[String] {
         &self.modules
     }
 
-    /// Returns the packages its `features/` selections name, each an attribute of nixpkgs.
+    /// Returns the packages its `features/` imports name, each an attribute of nixpkgs.
     #[must_use]
     pub fn packages(&self) -> &BTreeSet<String> {
         &self.packages
@@ -147,17 +149,17 @@ impl Host {
         &self.users
     }
 
-    /// Returns the files its selections place, in placement order.
+    /// Returns the managed files its imports hold, in import order.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files
     }
 }
 
-/// A user a host declares: a selection into `users/`, and the NixOS user it becomes.
+/// A user a host declares: an import from `users/`, and the NixOS user it becomes.
 ///
 /// The grammar is POSIX's portable user name, `[a-z_][a-z0-9_-]*`, at most 32 characters. The
-/// superuser's files are placed by absolute path, so `root` is refused.
+/// superuser's files are managed by absolute path, so `root` is refused.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct UserName(String);

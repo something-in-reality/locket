@@ -172,7 +172,7 @@ pub(crate) fn others(
         .filter(move |provider| *provider != own)
 }
 
-/// Where an installation reads a closure's blobs: a provider over a connection, or a holder's
+/// Where an installation reads a closure's blobs: a provider over a connection, or an object host's
 /// own store in process.
 pub(crate) trait Source {
     /// Returns the blob `hash` whole.

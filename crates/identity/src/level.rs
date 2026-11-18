@@ -44,7 +44,7 @@ pub trait Parent: Level {
     const CONTEXT: &'static str;
 }
 
-/// The root level: the operator's seed, which derives every cluster.
+/// The root level: the seed of whoever runs `belmont`, which derives every cluster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Root {}
 

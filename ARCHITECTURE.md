@@ -67,7 +67,7 @@ once, where it is written.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
   topic admits only its writers. Records carry no signatures.
-- iroh runs with n0's relays and discovery, and with mDNS on the local network.
+- iroh runs with n0's relays and lookup.
 
 ## The declaration
 
@@ -115,12 +115,12 @@ users        = ["dyl"]
   declaration, which `apply` computes and the `Declaration` names.
 - Secrets are sealed at rest. `belmont secret` seals plaintext under the root seed with its source
   path as associated data. As `belmont` opens the declaration, it opens each secret a host reads
-  and seals a copy under that host's seed. The copy is part of the host's
-  system and is kept nowhere else; equal inputs seal to equal bytes, so an unchanged secret
-  leaves the system unchanged. The host's process opens its copies into a new directory on a
-  tmpfs, each owned by its user and readable by no one else, and swaps one link to that
-  directory, so a secret stays readable across a switch. Each destination is a link to its
-  opened copy.
+  and rekeys it: seals it again under that host's seed, with its source and destination as
+  associated data. The rekeyed secret is part of the host's system and is kept nowhere else;
+  equal inputs seal to equal bytes, so an unchanged secret leaves the system unchanged. The
+  host's process opens its rekeyed secrets into a new directory on a tmpfs, each owned by its
+  user and readable by no one else, and swaps one link to that directory, so a secret stays
+  readable across a switch. Each destination is a link to its opened secret.
 - A managed file that is not a secret is a link to its copy in the nix store.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
@@ -133,11 +133,13 @@ users        = ["dyl"]
   against, and the log refuses it when a newer one exists, so of two `apply` runs at once the
   second is told and neither change is lost.
 - `apply` then stays attached and prints, for each host, its build's result and its switch as
-  the records arrive. It ends when every host that changed runs its declared system or has
-  failed, or when nothing has been heard for a bound, naming the hosts it still waits for. It
-  exits non-zero when a build or a switch failed. An interrupt ends it and leaves the cluster
-  converging, saying so. A `Declaration` stands whatever its builds do: who is in the cluster
-  never waits on a build.
+  the records arrive, and with a failed build the last lines its builder forwarded of it. It
+  ends when every host that changed runs its declared system or has failed, or when nothing has
+  been heard for ten minutes, longer than a host takes to fall back from a system that fails at
+  boot, naming the hosts it still waits for. A record or a diagnostic from a host it waits for,
+  or from that host's builder, is heard. It exits non-zero when a build or a switch failed. An
+  interrupt ends it and leaves the cluster converging, saying so. A `Declaration` stands
+  whatever its builds do: who is in the cluster never waits on a build.
 - Derivations are all that leaves the machine that applies. The directory, its history and its
   backup are its owner's, and belmont uses no git.
 - belmont's behaviour is defaults in code. A tunable, once one is needed, is declared in
@@ -297,11 +299,15 @@ pub struct Record<T> {
   skip the records the newer belmont appends, until its hosts are re-imaged.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
-- Diagnostics are records. Every belmont process logs to journald, and each host forwards the
-  journal entries of belmont's own units to the `diagnostic` topic, saving its journal cursor
-  when an append returns, so `belmont read diagnostic --follow` is the cluster's journal of
-  belmont. What belmont logs is the topic's only bound, and the log's service logs nothing for
-  an append.
+- Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
+  included, and a build's output reaches the journal under the builder's unit. Each host follows
+  the journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json
+  --follow` after its saved cursor, as Vector's journald source does, appends one `Diagnostic`
+  per entry, and saves the entry's cursor when the append returns, so a restarted process
+  resumes after the last entry the log holds. `belmont read diagnostic --follow` is the
+  cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
+  only bound: forwarding logs nothing per entry, and the log's service nothing per append, so
+  the topic never feeds itself.
 
 ## The host process
 
@@ -319,8 +325,8 @@ pub struct Record<T> {
 - A switch tries, then commits. The unit activates the target without recording it, as
   `switch-to-configuration test` does, reloads `belmont.service`, and waits a bound for
   confirmation: the host's process, restarted or reloaded, observes the system it runs, and a
-  new fold of the log resolves while it runs that system. Confirmed, the unit sets the system profile and the boot
-  entry. Unconfirmed or failed, it activates the system that was running,
+  new fold of the log resolves while it runs that system. Confirmed, the unit sets the system
+  profile and the boot entry. Unconfirmed or failed, it activates the system that was running,
   by its store path. The profile and the boot menu therefore hold only systems that were
   confirmed, and a reboot during a trial boots the system from before it.
 - Before a trial the host records its target where a reboot keeps it. A process that starts
@@ -333,11 +339,13 @@ pub struct Record<T> {
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds
   the system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the
-  error. A reconcile that fails for another reason retries on a doubling backoff and records
-  nothing.
+  error once the host has forwarded the build's output, so on the log a failed build's output
+  precedes its `Deploy`. A reconcile that fails for another reason retries on a doubling backoff
+  and records nothing.
 - State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
   restarts it; the fifth start within five minutes reboots the host. A switch resets that count
-  for the starts its trial caused.
+  for the starts its trial caused. The unit's open-file limit is systemd's hard limit, which a
+  blob store installing a closure of thousands of paths needs.
 
 ## Exec
 

@@ -1,14 +1,14 @@
-//! lock: the one reader of what an operator declares.
+//! lock: the one reader of a cluster's declaration.
 //!
-//! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] an operator writes, and
+//! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] its owner writes, and
 //! `clusters/<name>/cluster.lock`, its resolutions: a [`Pin`] for each flake
 //! reference it names, the ids of the cluster and its hosts, and the id of the log's host.
 //!
-//! Everything runs under the root seed. [`Intake::write`] seals a plaintext under the root at its
+//! Everything runs under the root seed. [`Secret::write`] seals a plaintext under the root at its
 //! source. [`Manifest::lock`] resolves each pin `cluster.lock` lacks or the caller names, derives
 //! every id, writes `cluster.lock` when it changed, and returns the [`Declaration`]: every
-//! [`Host`] resolved, with the modules and packages its selections name, the
-//! [`placement::File`]s they place, each secret sealed under the host's seed, its users, and the
+//! [`Host`] resolved, with the modules and packages its imports name, the
+//! [`file::File`]s they manage, each secret rekeyed under the host's seed, its users, and the
 //! [`role::Roles`] it holds. [`directory`] reads the infra directory as the store holds it.
 //!
 //! # Examples
@@ -32,18 +32,18 @@
 
 mod declaration;
 mod error;
+pub mod file;
 mod host;
-mod intake;
 mod manifest;
-pub mod placement;
 mod resolution;
 pub mod role;
+mod secret;
 mod tree;
 
 pub use declaration::Declaration;
 pub use error::{Error, Result};
 pub use host::{Host, UserName};
-pub use intake::Intake;
 pub use manifest::{CLUSTERS, Manifest};
 pub use resolution::{Pin, PinName};
+pub use secret::Secret;
 pub use tree::directory;

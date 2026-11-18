@@ -3,14 +3,14 @@
 //! `main` parses the command line and dispatches to one verb, each a module with one `run`. The
 //! verbs share what they reach the cluster with, each built once: the [`Settings`] the command
 //! line or the environment names, through which every verb opens its declaration, and
-//! `operator::Operator`: the declaration, and this process's endpoint, which the cluster's key
+//! `cluster::Cluster`: the declaration, and this process's endpoint, which the cluster's key
 //! admits to each host, and through it the cluster's log.
 
 mod apply;
 mod build;
+mod cluster;
 mod exec;
-mod operator;
-mod overview;
+mod hosts;
 mod pin;
 mod progress;
 mod read;
@@ -94,9 +94,9 @@ enum Command {
     },
     /// seal a secret from standard input
     Secret {
-        /// The intake's path in the infra directory, ending in `.secret`
+        /// The secret's path in the infra directory, ending in `.secret`
         #[arg(value_name = "path")]
-        path: ::lock::Intake,
+        path: ::lock::Secret,
     },
     /// the root seed
     Seed {
@@ -136,7 +136,7 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
     let settings = &arguments.settings;
     match arguments.command {
-        None => overview::run(settings).await?,
+        None => hosts::run(settings).await?,
         Some(Command::Apply { update, dry_run }) => {
             let update = match update {
                 Some(names) if names.is_empty() => PinName::ALL.into_iter().collect(),
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn no_verb_is_the_overview() {
+    fn no_verb_lists_the_hosts() {
         assert!(command(&[]).is_none());
     }
 
@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_takes_an_intake() {
+    fn secret_takes_a_path() {
         let Some(Command::Secret { path }) = command(&["secret", "users/dyl/home/.netrc.secret"])
         else {
             panic!("expected secret");

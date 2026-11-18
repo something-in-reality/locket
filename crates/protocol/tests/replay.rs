@@ -71,7 +71,7 @@ struct Decisions {
     at: u64,
     switch: Vec<Switch>,
     missing: Vec<Missing>,
-    keep: Vec<Keep>,
+    tags: Vec<Tags>,
     host: Vec<HostAnswers>,
     topology: TopologyAnswers,
 }
@@ -117,11 +117,11 @@ struct Unbuilt {
     hosts: Vec<Id<Host>>,
 }
 
-/// The closures `holder` keeps.
+/// The closures `host` tags.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Keep {
-    holder: Id<Host>,
+struct Tags {
+    host: Id<Host>,
     closures: BTreeSet<Closure>,
 }
 
@@ -281,13 +281,13 @@ fn builder_replays_to_the_known_answer() {
 }
 
 #[test]
-fn keep_replays_to_the_known_answer() {
+fn tags_replay_to_the_known_answer() {
     let replay = Replay::read();
     let folds = replay.folds(replay.decisions.at);
     let declaration = folds.declaration.as_ref().expect("a declaration");
-    for case in &replay.decisions.keep {
-        let keep = folds.deploys.keep(declaration, case.holder);
-        assert_eq!(keep, case.closures, "{case:?}");
+    for case in &replay.decisions.tags {
+        let tags = folds.deploys.tags(declaration, case.host);
+        assert_eq!(tags, case.closures, "{case:?}");
     }
 }
 

@@ -49,7 +49,7 @@ pub(crate) async fn run(settings: &Settings, host: &Name) -> Result<()> {
     let kind = if cluster.boots_own_image(&declared) {
         format!("host `{host}`'s own image")
     } else {
-        format!("the generic {} image", declared.platform())
+        format!("the base {} image", declared.platform())
     };
     let out_link = tempfile::tempdir()?;
     let image = image

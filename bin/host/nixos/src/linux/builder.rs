@@ -4,7 +4,9 @@
 //! A reconcile builds what `Deploys::unbuilt` names for this builder. For each host it installs the
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
-//! a `Deploy`. A failed build appends a `Deploy` holding the error. Any other failure, of the
+//! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
+//! has forwarded the build's log, so on the log a failed build's output precedes its `Deploy`.
+//! Any other failure, of the
 //! daemon's connection, an installation, the blob store or the log, fails the reconcile and
 //! appends nothing, so it runs again after a backoff.
 
@@ -16,6 +18,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use identity::{EndpointId, Host, Id};
 use iroh_blobs::api::TempTag;
+use jiff::Timestamp;
 use log::{Log, Offset, Writer};
 use nix::{Daemon, System};
 use object::Closure;
@@ -25,8 +28,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::Declarations;
+use super::backoff::Backoff;
 use super::install::{self, Installer};
-use super::pass::Backoff;
 
 /// The longest the deploy fold takes to hold a `Deploy` this builder appended.
 const FOLDED: Duration = Duration::from_mins(1);
@@ -34,8 +37,12 @@ const FOLDED: Duration = Duration::from_mins(1);
 /// The longest one system takes to build.
 const BUILD: Duration = Duration::from_hours(6);
 
+/// The longest a failed build's `Deploy` waits for the forwarder to forward the build's log.
+const FORWARDED: Duration = Duration::from_secs(30);
+
 /// A builder: its host, its directory, the blob store its closures enter, its writer of `Deploy`,
-/// and the temporary tag holding each host's newest closure until the keep loop tags it.
+/// the temporary tag holding each host's newest closure until the store tags it, and the
+/// journal time of the newest entry the forwarder has forwarded.
 #[derive(Debug)]
 pub(crate) struct Builder {
     host: Id<Host>,
@@ -44,16 +51,23 @@ pub(crate) struct Builder {
     writer: Writer<Deploy>,
     appended: Option<(Id<Host>, Offset)>,
     tags: BTreeMap<Id<Host>, TempTag>,
+    forwarded: watch::Receiver<Timestamp>,
 }
 
 impl Builder {
-    /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`
-    /// and appending to `log`.
+    /// Returns the builder `host`, keeping its out-links below `state`, adding closures to `store`,
+    /// appending to `log`, and reading from `forwarded` how far the journal's forwarder has come.
     ///
     /// # Errors
     ///
     /// Its directory failing to be created.
-    pub(crate) fn new(host: Id<Host>, state: &Path, store: Store, log: &Log) -> Result<Builder> {
+    pub(crate) fn new(
+        host: Id<Host>,
+        state: &Path,
+        store: Store,
+        log: &Log,
+        forwarded: watch::Receiver<Timestamp>,
+    ) -> Result<Builder> {
         let dir = state.join("builder");
         fs_err::create_dir_all(dir.join("systems"))?;
         Ok(Builder {
@@ -63,6 +77,7 @@ impl Builder {
             writer: log.writer(),
             appended: None,
             tags: BTreeMap::new(),
+            forwarded,
         })
     }
 
@@ -152,7 +167,10 @@ impl Builder {
                     Ok(closure)
                 }
                 Err(error) => {
+                    let failed = Timestamp::now();
                     warn!(%host, %error, "building");
+                    let forwarded = self.forwarded.wait_for(|forwarded| *forwarded >= failed);
+                    tokio::time::timeout(FORWARDED, forwarded).await.ok();
                     Err(error)
                 }
             };
@@ -339,21 +357,22 @@ mod tests {
         endpoint
     }
 
-    // The operator evaluates three hosts' systems into its own store and serves two derivation
-    // closures; the third host's system is in the builder's store already, and its closure is
-    // held nowhere. A reconcile installs and builds the first, appends a `Deploy` holding the closure
-    // of the system the `Declaration` names, appends a `Deploy` holding the error of the second's failing build,
-    // and deploys the third without fetching. A second reconcile appends nothing.
+    // A `belmont` process evaluates three hosts' systems into its own store and serves two
+    // derivation closures; the third host's system is in the builder's store already, and its
+    // closure is held nowhere. A reconcile installs and builds the first, appends a `Deploy`
+    // holding the closure of the system the `Declaration` names, appends a `Deploy` holding the
+    // error of the second's failing build, and deploys the third without fetching. A second
+    // reconcile appends nothing.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs this machine's nix daemon to build"]
-    async fn pass_installs_builds_and_deploys_each_unbuilt_host() {
-        let mut operator = TestStore::new().await;
+    async fn reconcile_installs_builds_and_deploys_each_unbuilt_host() {
+        let mut process = TestStore::new().await;
         let mut builder_store = TestStore::new().await;
         let (builder, built, failing, held) = (id(1), id(2), id(3), id(4));
-        let succeeds = operator
+        let succeeds = process
             .derivation("belmont-builder-succeeds", "echo built > $out")
             .await;
-        let fails = operator.derivation("belmont-builder-fails", "exit 1").await;
+        let fails = process.derivation("belmont-builder-fails", "exit 1").await;
         let in_store = builder_store
             .derivation("belmont-builder-held", "echo held > $out")
             .await;
@@ -364,17 +383,17 @@ mod tests {
             .expect("the held system");
 
         let lookup = MemoryLookup::new();
-        let operator_endpoint = endpoint(9, &lookup).await;
+        let process_endpoint = endpoint(9, &lookup).await;
         let served = Store::memory();
         let succeeds_tag = served
-            .add(succeeds.drv_path(), &mut operator.daemon)
+            .add(succeeds.drv_path(), &mut process.daemon)
             .await
             .expect("the closure");
         let fails_tag = served
-            .add(fails.drv_path(), &mut operator.daemon)
+            .add(fails.drv_path(), &mut process.daemon)
             .await
             .expect("the closure");
-        let router = Router::builder(operator_endpoint.clone())
+        let router = Router::builder(process_endpoint.clone())
             .accept(object::ALPN, served)
             .spawn();
 
@@ -403,7 +422,7 @@ mod tests {
         let declaration = Record {
             offset: Offset::from(7),
             time: "2026-11-01T09:00:00Z".parse().expect("a time"),
-            author: operator_endpoint.id(),
+            author: process_endpoint.id(),
             payload: Declaration {
                 topology,
                 builds: BTreeMap::from([
@@ -441,7 +460,9 @@ mod tests {
         let builder_endpoint = endpoint(1, &lookup).await;
         let store = Store::memory();
         let installer = Installer::new(builder_endpoint, Some(store.clone()));
-        let mut pass = Builder::new(builder, state.path(), store, &log).expect("a builder");
+        let (_, forwarded) = watch::channel(Timestamp::MAX);
+        let mut task =
+            Builder::new(builder, state.path(), store, &log, forwarded).expect("a builder");
         authorized.store(true, Ordering::SeqCst);
         let mut records = log
             .fold(Vec::<Record<Deploy>>::push)
@@ -449,14 +470,14 @@ mod tests {
             .expect("the deploys");
         let deploys = log.fold(Deploys::insert).await.expect("the fold");
 
-        pass.reconcile(
+        task.reconcile(
             &installer,
             &declarations,
             &deploys,
             &mut builder_store.daemon,
         )
         .await
-        .expect("the pass");
+        .expect("the reconcile");
         records
             .wait_for(|records| records.len() == 3)
             .await
@@ -467,7 +488,7 @@ mod tests {
             .map(|record| (record.payload.host, record.payload.clone()))
             .collect();
         let closure = appended[&built].result.as_ref().expect("a built system");
-        assert_eq!(pass.tags[&built].hash(), (*closure).into());
+        assert_eq!(task.tags[&built].hash(), (*closure).into());
         assert_eq!(appended[&built].declaration, Offset::from(7));
         let built_contents = builder_store
             .daemon
@@ -487,17 +508,18 @@ mod tests {
             appended[&failing]
         );
         let closure = appended[&held].result.as_ref().expect("the held system");
-        assert_eq!(pass.tags[&held].hash(), (*closure).into());
+        assert_eq!(task.tags[&held].hash(), (*closure).into());
 
-        // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to build.
-        pass.reconcile(
+        // A second reconcile waits for the fold to hold the last `Deploy`, then has nothing to
+        // build.
+        task.reconcile(
             &installer,
             &declarations,
             &deploys,
             &mut builder_store.daemon,
         )
         .await
-        .expect("the second pass");
+        .expect("the second reconcile");
         let mut writer = log.writer::<Deploy>();
         let sentinel = Deploy {
             host: builder,
@@ -515,7 +537,7 @@ mod tests {
             .skip(3)
             .map(|record| record.payload.clone())
             .collect();
-        assert_eq!(after, [sentinel], "a second pass appends nothing");
+        assert_eq!(after, [sentinel], "a second reconcile appends nothing");
         router.shutdown().await.expect("the router stops");
     }
 }

@@ -10,7 +10,7 @@ host by name over [iroh](https://iroh.computer). The design is
 
 - **Declare** each host in one directory: its roles, NixOS modules, packages, users and files.
 - **One root seed** derives every key; a new machine boots an image carrying its own credential.
-- **Secrets** are sealed in the directory under the root seed, sealed again to each host that
+- **Secrets** are sealed in the directory under the root seed, rekeyed for each host that
   reads them as it is evaluated, and open into a tmpfs.
 - **Deploy by pull**: a builder builds what changed; a host switches, or switches back and
   records why.
@@ -22,28 +22,30 @@ host by name over [iroh](https://iroh.computer). The design is
 ## A first cluster
 
 belmont needs nix with flakes and its daemon, and a builder for the hosts' platform. In a
-directory holding the declaration below and the directories it selects (`tests/cluster/infra` is
-a complete one):
+directory holding the declaration below and the directories its hosts import
+(`tests/cluster/infra` is a complete one):
 
 ```sh
 nix shell path:<belmont checkout>   # belmont, carrying the pin cluster.lock records
 export BELMONT_SEED=~/.config/belmont/seed   # or --seed <path> on each command
 belmont seed new                    # the root seed
-belmont build server                # resolves cluster.lock; server.raw: the image, with server's credential
+belmont build server                # resolves cluster.lock; server.raw: server's own image, with its credential
 dd if=server.raw of=/dev/sdX bs=4M conv=fsync   # then boot the machine from that disk
 belmont apply                       # the plan, then each host's build and switch as they happen
 belmont                             # each host: declared, progress, running
 ```
 
 Every verb that reads the declaration writes what `cluster.lock` lacks, so the first `build`
-records the pins and ids. Every further host starts the same way: `belmont build <host>`, then
-boot the image, and it fetches its system from the cluster. Every later change is an edit and
-`belmont apply`, or `belmont apply --dry-run` to see the plan alone.
+records the pins and ids. The log's host, an object host and a builder of its own system boot
+their own image, which carries their system; `belmont build` says which image it wrote. Every
+further host boots the base image of its platform with its credential, and fetches its system
+from the cluster once `belmont apply` declares it. Every later change is an edit and `belmont
+apply`, or `belmont apply --dry-run` to see the plan alone.
 
 ```sh
 belmont exec server                              # a shell, or the session left detached
 belmont exec root@server -- journalctl -u belmont
-belmont read status --follow
+belmont read diagnostic --follow                 # belmont's journal on every host
 belmont secret users/alice/home/.netrc.secret < netrc   # the next apply delivers it
 belmont apply --update nixpkgs                   # resolve the nixpkgs pin again
 ```
@@ -68,9 +70,9 @@ belmont seed new           create the root seed
 `belmont apply` prints one line per host on standard output, `<host> <word> <detail>`, and what
 it does between them on standard error. The plan's words are `unchanged`, `changes`, `new` and
 `removed`, each with the host's system; then, for each host whose system changes, `built`,
-`running`, or `failed` with the build's or the switch's error, and `pending` for a host not heard
-from within five minutes. It exits non-zero when a build or a switch failed. An interrupt leaves
-the cluster converging.
+`running`, or `failed` with the build's or the switch's error, a failed build's last lines of
+output beneath it, and `pending` for a host not heard from within ten minutes. It exits non-zero
+when a build or a switch failed. An interrupt leaves the cluster converging.
 
 ```
 cluster `home`, 2 hosts, against declaration 41 of 2026-11-18T09:30:00Z
@@ -102,13 +104,13 @@ server = { architecture = "x86_64", settings = ["base"], users = ["alice"] }
 laptop = { architecture = "x86_64", features = ["git"], users = ["alice"] }
 ```
 
-A host selects directories by name. Each `.nix` file holds `{ nixos = <NixOS module>; }`.
+A host imports directories by name. Each `.nix` file holds `{ nixos = <NixOS module>; }`.
 
 ```
 features/<name>/   what a host does; a directory with at most default.nix also installs <name>
 settings/<name>/   how a host is configured
-users/<name>/      a user, on each host that selects it
-.../home/          files placed in the home of each user the host carries; .../root/ places at /
+users/<name>/      a user, on each host that imports it
+.../home/          files managed in the home of each user the host carries; .../root/ at /
 *.secret           a file sealed by `belmont secret`
 ```
 
@@ -128,19 +130,22 @@ that applies. The log stays on the host the first `cluster.lock` names.
   alone, and admit only the hosts the newest declaration names and a `belmont` holding the
   cluster's key. Of two `apply` runs at once, the second is told the cluster moved, and appends
   nothing.
-- **Converge.** A host switches to the system the newest declaration names once its build is
-  reported. If the new system fails to start belmont, the host switches back and records the
-  failure; the next `apply` tries again.
+- **Converge.** A host switches to the system the newest declaration names once its builder
+  reports it built. A switch tries the system, and keeps it, in the system profile and the boot
+  menu, once the host's belmont has read the log from it. Otherwise the host activates the system
+  it ran and records the failure; a system that fails at boot is left by the boot loader. The
+  next `apply` tries a failed host again.
 
 ## Status
 
 Pre-1.0: the declaration, the records and the CLI still change. The end-to-end test boots two
 x86_64 QEMU guests from belmont's own images and drives them through `belmont apply`: the first
 boot; a plan, publish and deploy, interrupted while a host is pending; a secret read on a host; a
-second host converging from the generic image; commands and sessions as a user and as root; a
-planned change converging while a session survives and is attached again; a broken system
-reported failed, switched back and not retried; reboots. Not yet exercised: boot counting's
-fallback, aarch64, several builders, physical machines, and a pin by revision.
+second host converging from the base image over a direct path; commands and sessions as a user
+and as root; a planned change converging while a session survives; a secret's change; two
+broken systems reported failed, switched back and not retried, each in the diagnostics; reboots;
+a crash during a switch; and the boot loader falling back from a system that fails at boot. Not
+yet exercised: aarch64, several builders, physical machines, and a pin by revision.
 
 ## Develop
 
@@ -151,7 +156,7 @@ nix flake check
 ```
 
 is the gate: formatting, clippy with warnings denied, the tests, the doc tests, the packages and,
-on Linux, the generic system. A test the build sandbox cannot run is `#[ignore]`d with what it
+on Linux, the base system. A test the build sandbox cannot run is `#[ignore]`d with what it
 needs, and
 
 ```sh

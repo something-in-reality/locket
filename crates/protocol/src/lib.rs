@@ -4,8 +4,8 @@
 //! - The records: a `belmont` process the cluster's key signed appends a [`Declaration`] naming
 //!   the cluster's [`Topology`] and the [`Build`] of each host's system, which names the host's
 //!   target; a builder appends a [`Deploy`] reporting each build; each host appends a
-//!   [`Status`]. Each is a `log::Payload` on
-//!   its own topic, encoded through `identity`'s `Format`.
+//!   [`Status`] of the system it runs and a [`Diagnostic`] for each journal entry of belmont's
+//!   units. Each is a `log::Payload` on its own topic, encoded through `identity`'s `Format`.
 //! - The topology: the hosts and the [`Roles`] they hold, and what the roles decide: the hosts of
 //!   the cluster, the providers of blobs, and the writers of each host's topic.
 //! - Admission: one [`admission::Admission`] per host answers who reaches its endpoint and who
@@ -42,5 +42,5 @@ mod topology;
 
 pub use error::{Error, Result};
 pub use fold::{Deploys, Statuses};
-pub use record::{Build, Declaration, Deploy, Status};
+pub use record::{Build, Declaration, Deploy, Diagnostic, Priority, Status};
 pub use topology::{Role, Roles, Topology};

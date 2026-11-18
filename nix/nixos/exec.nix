@@ -18,7 +18,7 @@ let
   cfg = config.services.belmont;
   shpool = pkgs.callPackage ./shpool.nix { };
   toml = pkgs.formats.toml { };
-  users = lib.unique ((cfg.input.users or [ ]) ++ [ "root" ]);
+  users = lib.unique ((cfg.configuration.users or [ ]) ++ [ "root" ]);
   directory = user: "/run/shpool/${user}";
   socket = user: "${directory user}/shpool.socket";
 in

@@ -66,11 +66,11 @@ pub(crate) enum Item {
     Opened(u128),
     /// The subscriber followed another log: the subscription follows the log of this id, from
     /// the first offset.
-    Wiped(u128),
+    Reset(u128),
     /// The subscription is refused, for the reason given.
     Refused(String),
     /// A record, its payload encoded.
     Record(Record<Vec<u8>>),
     /// Every record that existed when the subscription opened has been sent; live records follow.
-    CaughtUp,
+    Live,
 }

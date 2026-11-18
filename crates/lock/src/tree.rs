@@ -1,6 +1,6 @@
-//! The infra directory, read as nix's store models it, and the walk over it: one selection under
-//! one root becomes the modules nix imports, the packages it resolves by name, and the files it
-//! places. The walk runs once, in Rust, and nix reads its result as given.
+//! The infra directory, read as nix's store models it, and the walk over it: one directory a host
+//! imports under one root becomes the modules nix imports, the packages it resolves by name, and
+//! the files it manages. The walk runs once, in Rust, and nix reads its result as given.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -16,11 +16,11 @@ use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr};
 
 use crate::error::{Error, Result};
-use crate::host::Selected;
-use crate::intake;
+use crate::host::Import;
+use crate::secret;
 
-/// One of the infra directory's three roots. A selection names a directory at the top level of
-/// one of them, and the root decides what the selection means. Each is spelled as its directory.
+/// One of the infra directory's three roots. An import names a directory at the top level of one
+/// of them, and the root decides what the import means. Each is spelled as its directory.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Display, EnumString, IntoStaticStr,
 )]
@@ -47,7 +47,7 @@ impl Root {
 pub(crate) struct RootName(String);
 
 impl RootName {
-    /// Returns the name as the selection spells it.
+    /// Returns the name as the import spells it.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -65,16 +65,16 @@ impl TryFrom<String> for RootName {
             return Ok(RootName(text));
         }
         let expected = if text.contains('/') {
-            "a top-level selection name; a nested path composes an unnamed set"
+            "a top-level import name; a nested path composes an unnamed set"
         } else {
-            "a selection name of lowercase letters, digits and dashes"
+            "an import name of lowercase letters, digits and dashes"
         };
         Err(Error::value(expected, text))
     }
 }
 
-/// A placement tree, at any depth of a selection: `home/` places below each carrying user's home,
-/// `root/` at the filesystem root. Each is spelled as its directory.
+/// A tree of managed files, at any depth of an import: `home/` lands below each carrying user's
+/// home, `root/` at the filesystem root. Each is spelled as its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum Tree {
@@ -91,65 +91,65 @@ impl Tree {
     }
 }
 
-/// Every selection a cluster's hosts name, walked once, by root and name.
+/// Every directory a cluster's hosts import, walked once, by root and name.
 #[derive(Debug, Default)]
-pub(crate) struct Selections(BTreeMap<Root, BTreeMap<String, Selection>>);
+pub(crate) struct Imports(BTreeMap<Root, BTreeMap<String, Contents>>);
 
-impl Selections {
-    /// Walks each selection in `selected` within `infra`, the infra directory, that is yet to be
-    /// walked, and keeps it.
+impl Imports {
+    /// Walks each of `imports` within `infra`, the infra directory, that is yet to be walked, and
+    /// keeps it.
     pub(crate) fn walk<'a>(
         &mut self,
         infra: &FileSystemObject,
-        selected: impl IntoIterator<Item = Selected<'a>>,
+        imports: impl IntoIterator<Item = Import<'a>>,
     ) -> Result<()> {
-        for Selected { root, name, .. } in selected {
+        for Import { root, name, .. } in imports {
             let walked = self.0.entry(root).or_default();
             if !walked.contains_key(name) {
-                walked.insert(name.to_owned(), selection(infra, root, name)?);
+                walked.insert(name.to_owned(), contents(infra, root, name)?);
             }
         }
         Ok(())
     }
 }
 
-impl Index<(Root, &str)> for Selections {
-    type Output = Selection;
+impl Index<(Root, &str)> for Imports {
+    type Output = Contents;
 
-    /// Returns the selection `name` under `root`.
+    /// Returns the contents of the import `name` under `root`.
     ///
     /// # Panics
     ///
-    /// Panics when the walk covered no such selection.
-    fn index(&self, (root, name): (Root, &str)) -> &Selection {
+    /// Panics when the walk covered no such import.
+    fn index(&self, (root, name): (Root, &str)) -> &Contents {
         &self.0[&root][name]
     }
 }
 
-/// One selection of one root, walked: the modules nix imports, the packages it resolves by name,
-/// and the files it places.
+/// What one import of one root holds, walked: the modules nix imports, the packages it resolves by
+/// name, and the files it manages.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Selection {
+pub(crate) struct Contents {
     /// The `.nix` fragments, infra-relative. A leaf is its directory.
     pub(crate) modules: Vec<String>,
     /// The leaf-convention package names, under `features/` alone.
     pub(crate) packages: Vec<String>,
-    /// The files the selection places, in walk order.
-    pub(crate) files: Vec<Placement>,
+    /// The files it manages, in walk order.
+    pub(crate) files: Vec<ManagedFile>,
 }
 
-/// One placed file: its source in the infra directory, and where the tree places it.
+/// One managed file: its source in the infra directory, and where its tree lands it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Placement {
+pub(crate) struct ManagedFile {
     /// The file's infra-relative path.
     pub(crate) source: String,
-    /// Where the tree places it, before a `~` is expanded onto the users that carry it.
+    /// Where the tree lands it, before a `~` is expanded onto the users that carry it.
     pub(crate) destination: Destination,
     /// Whether the source is sealed, a `.secret`.
     pub(crate) sealed: bool,
 }
 
-/// A placement's destination, one case per tree.
+/// A managed file's destination, one case per tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Destination {
     /// `~/<path>`: below every carrying user's home.
@@ -178,15 +178,15 @@ impl fmt::Display for Destination {
     }
 }
 
-/// Returns whether a placement of `tree` under `root` lands on a host whose selection is carried
-/// by users when `carried`: a `users/` selection and a `root/` tree always land, and a `home/`
-/// tree elsewhere needs a user to carry it.
-pub(crate) fn places(root: Root, tree: Tree, carried: bool) -> bool {
+/// Returns whether a managed file of `tree` under `root` lands on a host whose import is carried
+/// by users when `carried`: a `users/` import and a `root/` tree always land, and a `home/` tree
+/// elsewhere needs a user to carry it.
+pub(crate) fn lands(root: Root, tree: Tree, carried: bool) -> bool {
     root == Root::Users || carried || tree == Tree::Root
 }
 
-/// Walks `root/name` within `infra`: its modules, its packages and its placements.
-fn selection(infra: &FileSystemObject, root: Root, name: &str) -> Result<Selection> {
+/// Walks `root/name` within `infra`: its modules, its packages and its managed files.
+fn contents(infra: &FileSystemObject, root: Root, name: &str) -> Result<Contents> {
     let top: &'static str = root.into();
     let dir = Path::new(top).join(name);
     let Some(object @ FileSystemObject::Directory(_)) = within(infra, &dir) else {
@@ -203,10 +203,10 @@ fn selection(infra: &FileSystemObject, root: Root, name: &str) -> Result<Selecti
             Item::Package(name) => packages.push(name),
         }
     }
-    Ok(Selection {
+    Ok(Contents {
         modules,
         packages,
-        files: placements(&dir, &files),
+        files: managed_files(&dir, &files),
     })
 }
 
@@ -222,7 +222,7 @@ pub(crate) fn within<'a>(
         })
 }
 
-/// One file of a selection, as the walk read it.
+/// One file of an import, as the walk read it.
 #[derive(Debug)]
 struct File {
     /// Where it sits.
@@ -231,7 +231,7 @@ struct File {
     empty: bool,
 }
 
-/// What the walk classifies a selection's tree to.
+/// What the walk classifies an import's tree to.
 #[derive(Debug)]
 enum Item {
     /// A `.nix` fragment or a leaf directory, infra-relative.
@@ -250,8 +250,8 @@ const DEFAULT: &str = "default.nix";
 ///
 /// A directory whose only `.nix` is `default.nix`, or that holds none, is a leaf and takes its own
 /// name; one holding several is a group, importing every fragment and walking every subdirectory.
-/// A leaf's subdirectories are its own implementation. `home/` and `root/` are placement wherever
-/// they sit.
+/// A leaf's subdirectories are its own implementation. `home/` and `root/` hold managed files
+/// wherever they sit.
 fn items(dir: &Path, name: &str, root: Root, files: &[File]) -> Vec<Item> {
     let (fragments, subdirs) = children(dir, files);
     let leaf = fragments.iter().all(|file| named(&file.path) == DEFAULT);
@@ -280,7 +280,8 @@ fn items(dir: &Path, name: &str, root: Root, files: &[File]) -> Vec<Item> {
 }
 
 /// Returns the `.nix` fragments `dir` holds and the subdirectories below it, each with the files it
-/// holds, in the walk's sorted order. Placement trees are skipped; [`placements`] reads them.
+/// holds, in the walk's sorted order. `home/` and `root/` trees are skipped; [`managed_files`]
+/// reads them.
 fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, &'a [File])>) {
     let (mut fragments, mut subdirs) = (Vec::new(), Vec::new());
     for below in files.chunk_by(|a, b| child_of(dir, a) == child_of(dir, b)) {
@@ -303,10 +304,10 @@ fn children<'a>(dir: &Path, files: &'a [File]) -> (Vec<&'a File>, Vec<(PathBuf, 
 fn child_of<'a>(dir: &Path, file: &'a File) -> &'a OsStr {
     file.path
         .strip_prefix(dir)
-        .expect("the walk yields paths below the selection")
+        .expect("the walk yields paths below the import")
         .iter()
         .next()
-        .expect("a path below the selection has a first component")
+        .expect("a path below the import has a first component")
 }
 
 /// Returns a path's final component.
@@ -314,24 +315,24 @@ fn named(path: &Path) -> Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// Returns every file the selection places, in walk order: a `home/` tree at `~`, a `root/` tree
+/// Returns every file the import manages, in walk order: a `home/` tree at `~`, a `root/` tree
 /// at `/`, a sealed file's suffix off its destination.
-fn placements(dir: &Path, files: &[File]) -> Vec<Placement> {
+fn managed_files(dir: &Path, files: &[File]) -> Vec<ManagedFile> {
     files
         .iter()
         .filter_map(|file| tree_of(dir, &file.path).map(|(tree, below)| (&file.path, tree, below)))
         .map(|(path, tree, below)| {
-            let sealed = intake::sealed_stem(&named(path)).is_some();
-            let placed = if sealed {
-                below.strip_suffix(intake::SUFFIX).unwrap_or(&below)
+            let sealed = secret::sealed_stem(&named(path)).is_some();
+            let landed = if sealed {
+                below.strip_suffix(secret::SUFFIX).unwrap_or(&below)
             } else {
                 &below
             };
-            Placement {
+            ManagedFile {
                 source: relative(path),
                 destination: match tree {
-                    Tree::Home => Destination::Home(placed.to_owned()),
-                    Tree::Root => Destination::Absolute(placed.to_owned()),
+                    Tree::Home => Destination::Home(landed.to_owned()),
+                    Tree::Root => Destination::Absolute(landed.to_owned()),
                 },
                 sealed,
             }
@@ -339,8 +340,8 @@ fn placements(dir: &Path, files: &[File]) -> Vec<Placement> {
         .collect()
 }
 
-/// Returns the placement tree `path` sits in below `dir` and its path within it. Components before
-/// the tree group, and are skipped.
+/// Returns the `home/` or `root/` tree `path` sits in below `dir` and its path within it.
+/// Components before the tree group, and are skipped.
 fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
     let below = path.strip_prefix(dir).ok()?;
     let mut components = below.components();
@@ -352,7 +353,7 @@ fn tree_of(dir: &Path, path: &Path) -> Option<(Tree, String)> {
 
 /// Appends every regular file of `object`, at `path`, to `files`, sorted per directory. A `.nix`
 /// fragment's contents are read for emptiness, and a link is refused where it sits, because nix
-/// reads fragments and placed files as regular files.
+/// reads fragments and managed files as regular files.
 fn walk(object: &FileSystemObject, path: &Path, files: &mut Vec<File>) -> Result<()> {
     match object {
         FileSystemObject::Directory(entries) => {
@@ -488,12 +489,12 @@ mod tests {
         write(infra.path(), "features/shell/zsh/default.nix", "{ }\n");
         write(infra.path(), "features/shell/eza.nix", "\n");
         write(infra.path(), "features/shell/zsh/home/.zshrc", "z\n");
-        let shell = selection(
+        let shell = contents(
             &directory(infra.path()).expect("the directory"),
             Root::Features,
             "shell",
         )
-        .expect("the selection");
+        .expect("the import");
         assert_eq!(
             shell.modules,
             ["features/shell/tmux.nix", "features/shell/zsh"]
@@ -503,10 +504,10 @@ mod tests {
         assert_eq!(shell.files[0].destination.to_string(), "~/.zshrc");
     }
 
-    // A file lands where its tree places it, and a sealed file's name loses its suffix; a file
-    // named `.secret` alone is placed as it is.
+    // A file lands where its tree puts it, and a sealed file's name loses its suffix; a file
+    // named `.secret` alone lands as it is.
     #[test]
-    fn placement_is_the_trees_position() {
+    fn destination_is_the_trees_position() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "settings/base/root/etc/issue", "012\n");
         write(infra.path(), "settings/base/git/home/.gitconfig", "[]\n");
@@ -516,13 +517,13 @@ mod tests {
             "sealed\n",
         );
         write(infra.path(), "settings/base/root/etc/.secret", "plain\n");
-        let base = selection(
+        let base = contents(
             &directory(infra.path()).expect("the directory"),
             Root::Settings,
             "base",
         )
-        .expect("the selection");
-        let placed: Vec<_> = base
+        .expect("the import");
+        let managed: Vec<_> = base
             .files
             .iter()
             .map(|file| {
@@ -534,7 +535,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            placed,
+            managed,
             [
                 (
                     "settings/base/git/home/.gitconfig",
@@ -557,12 +558,12 @@ mod tests {
     }
 
     #[test]
-    fn link_anywhere_in_a_selection_is_refused() {
+    fn link_anywhere_in_an_import_is_refused() {
         let infra = tempfile::tempdir().expect("a directory");
         write(infra.path(), "features/dev/default.nix", "{ }\n");
         let at = infra.path().join("features/dev/linked");
         std::os::unix::fs::symlink("/dev/null", &at).expect("a link");
-        let refusal = selection(
+        let refusal = contents(
             &directory(infra.path()).expect("the directory"),
             Root::Features,
             "dev",
@@ -575,9 +576,9 @@ mod tests {
     }
 
     #[test]
-    fn absent_selection_names_its_root() {
+    fn absent_import_names_its_root() {
         let infra = tempfile::tempdir().expect("a directory");
-        let refusal = selection(
+        let refusal = contents(
             &directory(infra.path()).expect("the directory"),
             Root::Features,
             "ghost",

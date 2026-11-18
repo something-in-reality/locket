@@ -5,12 +5,12 @@
 //! directory the declaration was read with to the store, a [`nix::Tree`], and names belmont by the
 //! declaration's pin.
 //!
-//! nix reads the tree, the pinned belmont, and the host's [`Input`], which Rust resolves and
-//! passes as TOML on standard input. One constant expression applies belmont's `lib.compose` to
-//! the input and the tree, and the host's module renders the same input into the closure for the
-//! host's process. [`Cluster::system`] evaluates a host's system, whose toplevel's store path
-//! identifies it before it is built; [`Cluster::image`] evaluates its disk image,
-//! [`Cluster::generic_image`] the image of the system that composes no host, and
+//! nix reads the tree, the pinned belmont, and the host's [`Configuration`], which Rust resolves
+//! and passes as TOML on standard input. One constant expression applies belmont's `lib.compose`
+//! to the configuration and the tree, and the host's module renders the same configuration into
+//! the closure for the host's process. [`Cluster::system`] evaluates a host's system, whose
+//! toplevel's store path identifies it before it is built; [`Cluster::image`] evaluates its disk
+//! image, [`Cluster::base_image`] the image of the system that composes no host, and
 //! [`Cluster::boot_image`] the one a new machine for a host boots. Building an image reads where
 //! its ESP sits, and [`Image::stamp`] copies it with a host's credential.
 //!
@@ -45,11 +45,11 @@
 //! ```
 
 mod cluster;
+mod configuration;
 mod error;
 mod image;
-mod input;
 
 pub use cluster::Cluster;
+pub use configuration::Configuration;
 pub use error::{Error, Result};
 pub use image::Image;
-pub use input::Input;

@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 
 use crate::{Id, Level, Name, Root, Seed};
 
-/// The known-answer root seed: the bytes 0 to 31, as an operator's root seed file holds them.
+/// The known-answer root seed: the bytes 0 to 31, as a root seed file holds them.
 pub(crate) const ROOT: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 /// The DNS label grammar as a proptest regex.

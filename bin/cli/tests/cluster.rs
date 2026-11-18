@@ -45,9 +45,12 @@ const CHECKPOINTS: [(&str, Checkpoint); 11] = [
     ("11. a fallback", fallback),
 ];
 
-/// The cluster's guests: name, the last byte of the mesh interface's MAC address, memory in MiB,
-/// and processors.
-const GUESTS: [(&str, &str, u32, u32); 2] = [("a", "0a", 8192, 8), ("b", "0b", 4096, 4)];
+/// The cluster's guests: name, the last byte of the shared link's MAC address and of its IPv4
+/// address in [`SHARED`], memory in MiB, and processors.
+const GUESTS: [(&str, u8, u32, u32); 2] = [("a", 10, 8192, 8), ("b", 11, 4096, 4)];
+
+/// The private IPv4 network of the link the guests share, a /24.
+const SHARED: &str = "10.99.0";
 
 /// The cluster's declared user.
 const USER: &str = "tester";
@@ -110,7 +113,11 @@ fn build(cluster: &mut Cluster) -> Result<()> {
         let built = cluster
             .belmont_within(&["build", guest], Duration::from_mins(60))?
             .success()?;
-        let kind = if guest == "a" { "own image" } else { "generic" };
+        let kind = if guest == "a" {
+            "own image"
+        } else {
+            "the base"
+        };
         ensure!(
             built.contains(kind),
             "expected `build {guest}` to write the {kind} image, found {built}"
@@ -227,13 +234,40 @@ fn publish(cluster: &mut Cluster) -> Result<()> {
     Ok(())
 }
 
-/// Checkpoint 4: `b` boots the generic image, installs its closure from `a`, switches, agrees,
+/// Checkpoint 4: `b` boots the base image, installs its closure from `a`, switches, agrees,
 /// runs under its declared name, and its unit `reader` reads the secret.
 fn second_host(cluster: &mut Cluster) -> Result<()> {
     let start = Instant::now();
     cluster.boot("b")?;
     cluster.converged("b")?;
     eprintln!("b converged {:.0?} after it booted", start.elapsed());
+    for guest in ["a", "b"] {
+        let descriptors = cluster
+            .exec(
+                &format!("root@{guest}"),
+                &[
+                    "sh",
+                    "-c",
+                    "ls /proc/$(systemctl show --property=MainPID --value belmont)/fd | wc -l",
+                ],
+            )?
+            .success()?;
+        eprintln!(
+            "{guest}'s belmont-nixos holds {} file descriptors",
+            descriptors.trim()
+        );
+    }
+    let (_, a, ..) = GUESTS[0];
+    let flow = format!("dst={SHARED}.{a} ");
+    cluster.eventually("a direct path from b to a", BOOT, |cluster| {
+        let flows = cluster
+            .exec("root@b", &["cat", "/proc/net/nf_conntrack"])?
+            .success()?;
+        Ok(flows
+            .lines()
+            .any(|line| line.contains(" udp ") && line.contains(&flow))
+            .then_some(()))
+    })?;
     let read = cluster.read_secret()?;
     ensure!(
         read.last().is_some_and(|line| line == "first"),
@@ -297,7 +331,7 @@ fn exec(cluster: &mut Cluster) -> Result<()> {
 /// and when the switch restarted `b`'s process, its client attached it again by itself and said
 /// so. `a` keeps its system.
 fn change(cluster: &mut Cluster) -> Result<()> {
-    let before = cluster.overview()?;
+    let before = cluster.hosts()?;
     let pid = |cluster: &mut Cluster| -> Result<String> {
         let shown = cluster.exec("root@b", &["systemctl", "show", "-P", "MainPID", "belmont"])?;
         Ok(shown.success()?.trim().to_owned())
@@ -350,7 +384,7 @@ fn change(cluster: &mut Cluster) -> Result<()> {
         "expected hello's greeting, found {hello}"
     );
     cluster.attached(&format!("{USER}@b"))?;
-    let after = cluster.overview()?;
+    let after = cluster.hosts()?;
     ensure!(
         after["a"].running == before["a"].running
             && after["a"].running_at == before["a"].running_at,
@@ -391,7 +425,7 @@ fn secret(cluster: &mut Cluster) -> Result<()> {
 /// to the system it ran, the system profile still names it, and no retry follows. The repaired
 /// declaration converges.
 fn bad_changes(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     for (setting, reason) in [
         ("broken", "switch-to-configuration"),
         ("offline", "did not reach the log"),
@@ -420,6 +454,23 @@ fn bad_changes(cluster: &mut Cluster) -> Result<()> {
             "expected no retry of the failed switch to `{setting}`"
         );
     }
+    let diagnostics = cluster.belmont(&["read", "diagnostic"])?.success()?;
+    for (guest, ..) in GUESTS {
+        ensure!(
+            diagnostics
+                .lines()
+                .any(|line| line.split(' ').nth(2) == Some(guest)),
+            "expected a diagnostic from {guest}, found {diagnostics}"
+        );
+    }
+    ensure!(
+        diagnostics.lines().any(|line| {
+            line.split(' ').nth(2) == Some("b")
+                && line.contains(" belmont-switch.service warning: switching back")
+                && line.contains("switch-to-configuration")
+        }),
+        "expected b's diagnostic of the failed switch, found {diagnostics}"
+    );
     let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     ensure!(
         repaired
@@ -497,7 +548,7 @@ fn reboot(cluster: &mut Cluster) -> Result<()> {
 /// Checkpoint 10: A system whose activation resets the machine: `b` boots the system it ran,
 /// appends the failed switch, which `apply` reports, and tries the system once.
 fn crash(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     cluster.refused("crash", "did not complete")?;
     cluster.runs("b", &good)?;
     let statuses = cluster.records("status", "b")?;
@@ -512,11 +563,12 @@ fn crash(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 11: A system whose `belmont.service` starts when switched to and cannot start once
-/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's start limit reboots it
-/// until systemd-boot boots the generation before, whose process appends the failed `Status`.
+/// booted: `apply` reports `b` running it, the switch commits it, and on `b`'s reboot the unit's
+/// start limit reboots it until systemd-boot boots the generation before, whose process appends
+/// the failed `Status`.
 /// The repaired declaration finds `b` running.
 fn fallback(cluster: &mut Cluster) -> Result<()> {
-    let good = cluster.overview()?["b"].running.clone();
+    let good = cluster.hosts()?["b"].running.clone();
     let fragile = "[\"console\", \"reader\", \"fragile\"]";
     cluster.declare("b", "settings", SETTINGS, fragile)?;
     let report = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
@@ -525,7 +577,7 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
         report.lines().any(|line| line.starts_with("b  running  ")),
         "expected apply to report b running the fragile system, found {report}"
     );
-    let committed = cluster.overview()?["b"].running.clone();
+    let committed = cluster.hosts()?["b"].running.clone();
     cluster.eventually(
         "b's profile naming the fragile system",
         COMMAND,
@@ -547,6 +599,23 @@ fn fallback(cluster: &mut Cluster) -> Result<()> {
     cluster.failed("b", "fell back")?;
     eprintln!("b fell back {:.0?} after its reboot", start.elapsed());
     cluster.runs("b", &good)?;
+    let diagnostics = cluster.belmont(&["read", "diagnostic"])?.success()?;
+    for (guest, ..) in GUESTS {
+        ensure!(
+            diagnostics
+                .lines()
+                .any(|line| line.split(' ').nth(2) == Some(guest)),
+            "expected a diagnostic from {guest}, found {diagnostics}"
+        );
+    }
+    ensure!(
+        diagnostics.lines().any(|line| {
+            line.split(' ').nth(2) == Some("b")
+                && line.contains(" belmont-switch.service warning: switching back")
+                && line.contains("switch-to-configuration")
+        }),
+        "expected b's diagnostic of the failed switch, found {diagnostics}"
+    );
     let repaired = cluster.belmont_within(&["apply"], CONVERGE)?.success()?;
     ensure!(
         repaired
@@ -643,9 +712,13 @@ impl Cluster {
     }
 
     /// Boots `guest` from its disk, its first interface on user networking and its second on the
-    /// mesh it shares with the other guest.
+    /// link it shares with the other guest, with its private address there from first boot.
+    ///
+    /// The address reaches every system the guest boots, the base image's included, as SMBIOS
+    /// credentials systemd reads: a unit that adds the address to the interface of the shared
+    /// link's MAC address, and a drop-in by which `multi-user.target` wants it.
     fn boot(&mut self, guest: &'static str) -> Result<()> {
-        let (_, mac, memory, processors) = GUESTS
+        let (_, byte, memory, processors) = GUESTS
             .into_iter()
             .find(|(name, ..)| *name == guest)
             .context("a declared guest")?;
@@ -661,7 +734,22 @@ impl Cluster {
             fs_err::set_permissions(&variables, Permissions::from_mode(0o644))?;
         }
         let path = |name: &str| dir.join(name).display().to_string();
-        let mesh = |name: &str| self.dir.join(format!("{name}.mesh")).display().to_string();
+        let shared = |name: &str| self.dir.join(format!("{name}.link")).display().to_string();
+        let mac = format!("52:54:00:be:00:{byte:02x}");
+        let unit = format!(
+            "[Unit]\n\
+             Description=The address of the link the guests share\n\
+             [Service]\n\
+             Type=oneshot\n\
+             RemainAfterExit=yes\n\
+             Restart=on-failure\n\
+             RestartSec=1\n\
+             ExecStart=/bin/sh -c 'for link in /sys/class/net/*; do \
+             if /run/current-system/sw/bin/grep -q {mac} $$link/address; then \
+             /run/current-system/sw/bin/ip link set dev $${{link##*/}} up && \
+             exec /run/current-system/sw/bin/ip address add {SHARED}.{byte}/24 dev $${{link##*/}}; \
+             fi; done; exit 1'\n"
+        );
         let child = Command::new(&self.qemu)
             .args([
                 "-enable-kvm",
@@ -706,14 +794,24 @@ impl Cluster {
             .args([
                 "-netdev",
                 &format!(
-                    "dgram,id=mesh,local.type=unix,local.path={},remote.type=unix,remote.path={}",
-                    mesh(guest),
-                    mesh(peer)
+                    "dgram,id=shared,local.type=unix,local.path={},remote.type=unix,remote.path={}",
+                    shared(guest),
+                    shared(peer)
                 ),
             ])
             .args([
                 "-device",
-                &format!("virtio-net-pci,netdev=mesh,mac=52:54:00:be:00:{mac},romfile="),
+                &format!("virtio-net-pci,netdev=shared,mac={mac},romfile="),
+            ])
+            .args([
+                "-smbios",
+                &format!(
+                    "type=11,value=io.systemd.credential:systemd.extra-unit.shared-link.service={}",
+                    unit.replace(',', ",,")
+                ),
+                "-smbios",
+                "type=11,value=io.systemd.credential:systemd.unit-dropin.multi-user.target=\
+                 [Unit]\nWants=shared-link.service\n",
             ])
             .stdin(Stdio::null())
             .stdout(File::create(dir.join("qemu.log"))?)
@@ -984,20 +1082,20 @@ impl Cluster {
         Ok(())
     }
 
-    /// Returns the overview's rows by host.
-    fn overview(&mut self) -> Result<BTreeMap<String, Row>> {
+    /// Returns the rows `belmont` prints, by host.
+    fn hosts(&mut self) -> Result<BTreeMap<String, Row>> {
         let table = self.belmont(&[])?.success()?;
         table.lines().skip(1).map(Row::from_line).collect()
     }
 
-    /// Waits until the overview shows `host` running its declared system.
+    /// Waits until `belmont` shows `host` running its declared system.
     fn converged(&mut self, host: &str) -> Result<()> {
         self.eventually(
             &format!("{host} running what is declared"),
             CONVERGE,
             |cluster| {
                 Ok(cluster
-                    .overview()?
+                    .hosts()?
                     .get(host)
                     .is_some_and(|row| row.progress == "running")
                     .then_some(()))
@@ -1132,7 +1230,7 @@ impl Drop for Background {
     }
 }
 
-/// One host's row of the overview.
+/// One host's row of what `belmont` prints.
 #[derive(Debug, Clone)]
 struct Row {
     host: String,
@@ -1142,8 +1240,8 @@ struct Row {
 }
 
 impl Row {
-    /// Reads a row of the overview: `HOST DECLARED PROGRESS RUNNING AT`, where an error's cell
-    /// holds single spaces.
+    /// Reads a row of what `belmont` prints: `HOST DECLARED PROGRESS RUNNING AT`, where an
+    /// error's cell holds single spaces.
     fn from_line(line: &str) -> Result<(String, Row)> {
         let cells: Vec<&str> = line
             .split("  ")
@@ -1151,7 +1249,7 @@ impl Row {
             .filter(|cell| !cell.is_empty())
             .collect();
         let [host, _, progress, running, running_at] = cells[..] else {
-            bail!("expected five cells in the overview's row, found `{line}`");
+            bail!("expected five cells in a host's row, found `{line}`");
         };
         let row = Row {
             host: host.to_owned(),

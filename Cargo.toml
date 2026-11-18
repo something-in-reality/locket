@@ -83,8 +83,6 @@ proptest = "1"
 tempfile = "3"
 iroh-base = { version = "1.4.1", features = ["key"] }
 iroh = "1.4.1"
-# Peers on the local network, found over multicast DNS.
-iroh-mdns-address-lookup = "0.6"
 # The object store: closures as hash sequences, verified as they stream. `fs-store` is the server's,
 # through object's `server` feature; `rpc` matches the irpc the log's protocol enables.
 iroh-blobs = { version = "0.105.0", default-features = false, features = ["rpc"] }
