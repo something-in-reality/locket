@@ -840,10 +840,11 @@ async fn credential_is_minted_under_the_lock_root() {
     assert!(matches!(refusal, Error::UnknownHost { .. }), "{refusal}");
 }
 
-// A cluster that declares a relay mints credentials that carry it, and one that declares none
-// mints credentials without; cluster.lock holds nothing of it.
+// The first resolution pins the cluster's relay in cluster.lock, and every credential carries
+// it. From then on a declaration that names another relay, or none, is refused, as one that names
+// a relay is by a cluster.lock that pins none: each imaged host's credential holds the pinned one.
 #[tokio::test]
-async fn credential_carries_the_declared_relay() {
+async fn relay_is_pinned_by_the_first_resolution() {
     let declaration = open(&fixture()).await.expect("the fixture");
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration
@@ -852,15 +853,35 @@ async fn credential_carries_the_declared_relay() {
     assert_eq!((declaration.relay(), credential.relay()), (None, None));
 
     let dir = fixture_copy();
-    let lock = fs::read(dir.path().join("clusters/dev/cluster.lock")).expect("cluster.lock");
-    rewrite(dir.path(), "clusters/dev/cluster.toml", |text| {
-        text.replacen(
-            "state-version = \"26.11\"",
-            "state-version = \"26.11\"\nrelay = \"https://relay.example.org\"",
-            1,
-        )
-    });
-    let declaration = open(dir.path()).await.expect("the fixture with a relay");
+    let manifest = fs::read_to_string(dir.path().join(MANIFEST)).expect("cluster.toml");
+    let declare = |relay: Option<&str>| {
+        let stated = relay.map_or_else(String::new, |relay| format!("\nrelay = \"{relay}\""));
+        let version = "state-version = \"26.11\"";
+        assert!(manifest.contains(version));
+        let text = manifest.replacen(version, &format!("{version}{stated}"), 1);
+        fs::write(dir.path().join(MANIFEST), text).expect("cluster.toml");
+    };
+    let lock = dir.path().join("clusters/dev/cluster.lock");
+    let calls = RefCell::default();
+
+    declare(Some("https://relay.example.org"));
+    let refusal = open(dir.path()).await.expect_err("a relay added");
+    assert!(matches!(refusal, Error::RelayMoved { .. }), "{refusal}");
+    assert_eq!(
+        chain(&refusal),
+        "expected [cluster] relay to be absent, as cluster.lock pins it and each imaged host's \
+         credential holds it, found `https://relay.example.org/`; moving the relay is not built"
+    );
+
+    fs::remove_file(&lock).expect("cluster.lock");
+    let declaration = update(dir.path(), &[], &calls)
+        .await
+        .expect("the first resolution");
+    let pinned = fs::read_to_string(&lock).expect("cluster.lock");
+    assert!(
+        pinned.contains("relay = \"https://relay.example.org/\""),
+        "{pinned}"
+    );
     let host = declaration.host(&name("dev-3")).expect("the host");
     let credential = declaration
         .credential(&known_root(), host)
@@ -868,8 +889,28 @@ async fn credential_carries_the_declared_relay() {
     let relay = credential.relay().map(|relay| relay.as_str());
     assert_eq!(relay, Some("https://relay.example.org/"));
     assert_eq!(declaration.relay(), credential.relay());
-    let after = fs::read(dir.path().join("clusters/dev/cluster.lock")).expect("cluster.lock");
-    assert_eq!(after, lock);
+    open(dir.path()).await.expect("the pinned relay");
+    assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
+
+    for (relay, found) in [
+        (
+            Some("https://other.example.org"),
+            "`https://other.example.org/`",
+        ),
+        (None, "none"),
+    ] {
+        declare(relay);
+        let refusal = open(dir.path()).await.expect_err("a relay moved");
+        assert_eq!(
+            chain(&refusal),
+            format!(
+                "expected [cluster] relay to be `https://relay.example.org/`, as cluster.lock \
+                 pins it and each imaged host's credential holds it, found {found}; moving the \
+                 relay is not built"
+            )
+        );
+        assert_eq!(fs::read_to_string(&lock).expect("cluster.lock"), pinned);
+    }
 }
 
 /// Returns whether `host` boots its own image in a copy of the fixture whose `cluster.toml` has

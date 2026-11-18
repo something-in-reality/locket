@@ -1,6 +1,6 @@
 //! [`Lock`]: `clusters/<name>/cluster.lock`, what the declaration resolves to: a [`Pin`] for each
-//! flake reference it names, by its [`PinName`], the id of the cluster, and the id of the log's
-//! host.
+//! flake reference it names, by its [`PinName`], the id of the cluster, the id of the log's
+//! host, and the cluster's relay.
 //! TOML, with a `version` read first and any other than this crate's refused by number.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use identity::{Cluster, Host, Id};
+use identity::{Cluster, Host, Id, RelayUrl};
 use nix::FlakeRef;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,7 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 pub(crate) struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) log: Id<Host>,
+    pub(crate) relay: Option<RelayUrl>,
     pub(crate) pins: Pins,
 }
 
@@ -61,12 +62,14 @@ struct Persisted {
     pins: BTreeMap<String, Resolution>,
 }
 
-/// The cluster's table: its id, and the id of the log's host.
+/// The cluster's table: its id, the id of the log's host, and its relay when it declares one.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClusterTable {
     id: Id<Cluster>,
     log: Id<Host>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<RelayUrl>,
 }
 
 /// A pin as written, under its reference.
@@ -145,6 +148,7 @@ impl FromStr for Lock {
         Ok(Lock {
             cluster: cluster.id,
             log: cluster.log,
+            relay: cluster.relay,
             pins,
         })
     }
@@ -158,6 +162,7 @@ impl fmt::Display for Lock {
             cluster: ClusterTable {
                 id: self.cluster,
                 log: self.log,
+                relay: self.relay.clone(),
             },
             pins: self
                 .pins
@@ -272,11 +277,13 @@ mod tests {
         (
             id::<Cluster>(),
             id::<Host>(),
+            proptest::option::of("https://[a-z]{1,12}\\.example\\.org"),
             proptest::collection::vec(pin(), 0..4),
         )
-            .prop_map(|(cluster, log, pins)| Lock {
+            .prop_map(|(cluster, log, relay, pins)| Lock {
                 cluster,
                 log,
+                relay: relay.map(|relay| relay.parse().expect("a relay's URL")),
                 pins: pins
                     .into_iter()
                     .map(|pin| (pin.reference.to_string(), pin))
@@ -323,6 +330,7 @@ mod tests {
         let lock = Lock {
             cluster: hex_id([1; 32]).parse().expect("an id"),
             log: hex_id([2; 32]).parse().expect("an id"),
+            relay: None,
             pins: Pins::new(),
         };
         let text = lock.to_string();

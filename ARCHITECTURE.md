@@ -49,8 +49,13 @@ once, where it is written.
   to its source and destination.
 - The credential holds the host seed, the cluster and host names, the cluster's id, the id of
   the log's host, and the cluster's relay when it declares one. It is everything a host knows
-  before it reads the log. Minting one takes
-  the root seed.
+  before it reads the log. Minting one takes the root seed.
+- A credential is written once, when `belmont build` stamps its host's image, and no host
+  rewrites it: it stays at the version of the belmont that imaged the host, which the next
+  version's belmont reads as the version before. A belmont two versions of the credential on
+  refuses it, so its `belmont.service` fails to start when the host tries that system, the
+  switch goes back, and the host stays on the system it ran and reports the failed switch
+  until it is imaged again. A change of the credential's format therefore strands no host.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential never
   enters the nix store.
@@ -76,17 +81,24 @@ once, where it is written.
   that declares one, `[cluster] relay`, gives every endpoint that relay alone: each endpoint's
   home relay is then known, so an endpoint's address is its id and the relay's URL, and the preset
   resolves every id to it with no lookup service. Two endpoints meet through the relay, exchange
-  their addresses and move to a direct path, as with n0's. `belmont` reads the URL from the
-  declaration and a host from its credential, since a host reaches the relay before it reads the
-  log; a cluster that moves its relay images its hosts again, as one that moves its log does.
-  Running the relay is NixOS's: nixpkgs' `iroh-relay` on a machine with a public address, which
-  a host's modules enable. No role names it.
+  their addresses and move to a direct path, as with n0's.
+- The relay is pinned as the log's host is. The first resolution writes it into `cluster.lock`;
+  `belmont` binds with the pinned relay and each credential holds it, since a host reaches the
+  relay before it reads the log. A declaration that names another relay, adds one or removes
+  one is refused by name, as a moved log is: every imaged host holds the pinned one, and moving
+  a cluster's relay is not built.
+- A relay's URL is `https` under a certificate of a public authority: iroh verifies a relay
+  against the roots it embeds, and the host's own trust store is not read. Running the relay is
+  the cluster owner's. nixpkgs packages `iroh-relay` and ships no NixOS module for it, so its
+  unit, its certificate, its QUIC address discovery, by which a host behind NAT learns its
+  public address, and its access control, without which it serves any endpoint, are modules of
+  the host that runs it. No role names it.
 
 ## The declaration
 
 - `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, the
-  cluster's id, which holds the file to its root seed, and the id of the log's host, which the
-  first resolution pins. A host's id is derived from the seed wherever it is read.
+  cluster's id, which holds the file to its root seed, and the id of the log's host and the
+  cluster's relay, which the first resolution pins. A host's id is derived from the seed wherever it is read.
   `lock::Manifest::lock` reads both, writes `cluster.lock` when its resolutions changed, and
   returns one typed value, `lock::Declaration`, as Cargo reads and writes `Cargo.toml` and
   `Cargo.lock`. Every verb opens its declaration through it. Rust reads the declaration and walks
@@ -133,7 +145,7 @@ users        = ["dyl"]
   declaration with a darwin host names nix-darwin, and its release follows nixpkgs', which
   nix-darwin checks.
 - `[cluster] relay` is optional: the URL of the relay the cluster's endpoints use, in place of
-  n0's. `cluster.lock` holds nothing of it.
+  n0's. `cluster.lock` pins it, or its absence, with the log's host.
 - A pin is a flake reference resolved to a revision and a NAR hash. Every verb that reads the
   declaration resolves what `cluster.lock` lacks and writes it, as Cargo writes `Cargo.lock`,
   and keeps every pin the file holds. `belmont apply --update` resolves them all again, and
@@ -573,7 +585,11 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   binary cache, which the builder substitutes from as from cache.nixos.org. The test's images
   are composed from the configurations `build` renders of the test's cluster, which a golden
   test holds, so `belmont build` finds them built. Its script waits on events with the test
-  driver's own waits.
+  driver's own waits. The test models one LAN, and states what it leaves out: NAT between
+  hosts, so no connection stays on the relay and no host needs QUIC address discovery; TLS to
+  the relay, which serves plain HTTP at an address, so neither its certificate nor its name is
+  resolved; n0's relays and lookup; the public cache; and `belmont build` building an image,
+  which it finds built.
 - **Prose.** Comments state what code does, in concise technical English, and are rewritten when
   the code changes. No history, alternatives, negation-defined terms or em-dashes.
 - **Versions.** Conventional commits; one workspace semver (pre-1.0: a breaking change bumps the
