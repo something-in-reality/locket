@@ -39,8 +39,8 @@ feature that cannot be given one waits.
 3. `belmont apply` resolves the pins, derives every id, seals each secret to the hosts that read
    it, evaluates every host to its derivation, and prints which hosts change. It appends a
    `Declaration` naming the cluster's topology and each host's derivation, provides each
-   derivation's closure until an object host holds it, and then reports each build and each
-   switch as its record arrives.
+   derivation's closure until an object host holds it, makes the provider changes its hosts
+   imply, and then reports each build and each switch as its record arrives.
 4. Each builder follows the `declaration` topic, installs the derivation of each host it builds
    for, builds it, adds the system's closure to its blob store, and appends one `Deploy` per
    host.
@@ -175,7 +175,8 @@ users        = ["dyl"]
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
   host: unchanged, changes, new, or removed, against the newest `Declaration` the log holds, or
-  against nothing, saying so, when the log does not answer. `--dry-run` stops there.
+  against nothing, saying so, when the log does not answer; then a line for each provider
+  resource that is not unchanged, as "Providers" states. `--dry-run` stops there.
 - A darwin host is evaluated with the rest, and `apply` publishes and waits for nothing of it.
   The log holds nothing of a darwin host, so only the host itself knows what it runs: on the
   machine that bears the host's name the plan holds its line, against `/run/current-system`;
@@ -364,7 +365,7 @@ pub struct Record<T> {
 - One global sequence of offsets spans every topic. The log holds every record.
 - The service speaks irpc over iroh with postcard, on fjall, with group commit. Every admitted
   endpoint reads every topic. A read creates no storage.
-- There are four records, each a `Format`:
+- There are five records, each a `Format`:
 
 | Record | Topic | Writers | Holds |
 |---|---|---|---|
@@ -372,6 +373,7 @@ pub struct Record<T> {
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
 | `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
+| `Provision` | `provision` | a `belmont` process the cluster's key signed | `resource` (account, kind, name), `action`, `outcome`: none while the provider is asked, then done with its id, refused, or unknown |
 
 - A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
   for each host, its derivation, the system that derivation builds, the derivation's closure,
@@ -460,6 +462,82 @@ pub struct Record<T> {
   the check runs once a boot, so the reboot is for a boot that fails. The unit's open-file limit is
   systemd's hard limit, which a blob store installing a closure of thousands of paths needs.
 
+## Providers
+
+- A provider is a service whose API holds resources for the cluster, named as OpenTofu names
+  it: `google`, `cloudflare`. An account is one file,
+  `clusters/<cluster>/providers/<provider>/<account>.toml`, and one token, `<account>.secret`
+  beside it, sealed with `belmont secret`. A Google account's file names its project and its
+  token is a service account's key; a Cloudflare account's file names its zones and its token
+  is an API token with Zone Read and DNS Write on them. `belmont apply` opens the tokens with
+  the root seed, and no other verb opens one. No host holds a token.
+- A resource is one object a provider's API holds, of a kind the provider names: an
+  `instance`, an `address`, a `firewall`, a `dns_record`. It has a name, declared fields that
+  belmont holds it to, and assigned fields the provider sets: its id, an address. A field the
+  declaration leaves out is the provider's.
+- A host's `instance` table derives its resources: the instance
+  `belmont-<cluster>-<host>`; and with `hostname`, a static address of that name in the
+  zone's region, a firewall rule of that name that passes all ingress to the instance, and an
+  `A` record of the name in the declared zone it ends in. The host's own firewall, which NixOS
+  enables, states its ports. A darwin host has no instance.
+
+  ```toml
+  [nixos.hosts.cloud.instance.google]
+  machine-type   = "e2-micro"
+  zone           = "us-west1-b"
+  boot-disk-size = 30
+  hostname       = "cloud.012.dev"
+  ```
+
+- A key belmont defines is kebab case. A key that is the provider's data, a zone's name, keeps
+  the provider's spelling.
+- `Provision` is the record of one change at a provider. `apply` appends it before it asks
+  the provider, naming the resource and the action, and again with the outcome: done, with
+  the provider's id; refused, when the provider answered no; unknown, when no answer came. A
+  resource is pending from the record of its creation, owned from a done outcome, and
+  neither after a refusal, a deletion or an orphaning. The cluster changes and deletes only
+  what it owns, and finds it at the provider by its id. A Compute Engine call carries a request
+  id derived from its record's offset, so the same call sent again is the same operation.
+- belmont writes the cluster's id, lower-case base32, on what it creates: an instance's and an
+  image's and a bucket's label `belmont-cluster`, and `belmont <id>` as an address's and a
+  firewall rule's `description` and a Cloudflare record's `comment`. A resource that bears it
+  and that the log does not name is the cluster's, which is how a cluster whose log was lost
+  finds its resources.
+- `apply` reads each account with one list per kind, the accounts at once, and plans. Declared
+  and held by nobody, a resource is `new`. Owned and held, it is `unchanged`, or `changes` with
+  the declared fields that differ; a change of an instance's zone or boot disk, or
+  `--replace <host>`, replaces the instance. Owned and no longer declared, it is `removed`.
+  Pending, it is confirmed when the provider holds it with the cluster's id, and otherwise
+  `pending`, which a person settles: create it again, or forget it. Declared and held with the
+  cluster's id while the log names no owner, it is `import`. Held at a declared name without
+  the cluster's id, it is `conflict`, which ends `apply` before anything is appended. A
+  resource neither declared nor owned is left alone and is not printed.
+- A plan that removes a resource asks before anything is appended: delete it, orphan it,
+  which leaves it at the provider and ends the cluster's ownership, or neither, which ends
+  `apply`. Without a terminal, `--delete` answers. A resource whose account is no longer
+  declared can only be orphaned.
+- `apply` appends the `Declaration`, then makes the changes as steps in one order: addresses;
+  instances, each deletion before a creation; firewall rules; records; then the deletions of
+  records, firewall rules and addresses. A record therefore stands only over an address that
+  stands, and one host's seed runs on one machine. The first change that fails stops the pass,
+  and `apply` names the steps that did not run. An account that cannot be read fails its
+  step.
+- An instance boots the image `belmont build <host>` writes: `apply` builds it, stamps the
+  host's credential into it, packs it as Compute Engine imports a disk, uploads it to a bucket
+  of a random name it creates with the cluster's label, public access prevention enforced and
+  soft delete off, makes it an image, deletes the upload and the bucket, creates the instance
+  and deletes the image. A run that died leaves staging that the next `apply` that is no dry
+  run deletes by its label. From its first boot an instance is a host like any other. A host
+  whose new instance has appended no `Status` when `apply` stops following is failed, with the
+  last lines of the instance's serial output.
+- Nothing a provider assigns reaches a host's system: `apply` evaluates the hosts and appends
+  the `Declaration` before it asks a provider for a change. A change is recorded before it is
+  asked, so the log's host is no instance `apply` creates.
+- `provision` owns the providers, each one module with its account's grammar, its kinds and
+  its calls over `reqwest`, with `gcp_auth` exchanging Google's key for a token, and owns
+  `Provision`, its fold and the plan's decision. Removing a provider is removing its module
+  and its lines in `provision`.
+
 ## Exec
 
 - `belmont exec <host> -- <command>` runs the argument vector on the host in the user's home,
@@ -486,8 +564,9 @@ pub struct Record<T> {
 
 ```
 belmont                    each host: declared, progress, running
-belmont apply [--update [<name>...]] [--dry-run]
-                           plan, publish, and report each build and switch
+belmont apply [--update [<name>...]] [--dry-run] [--delete] [--replace <host>...]
+                           plan, publish, make the provider changes, and report each build
+                           and switch
 belmont build <host>       the image for a new machine, or a darwin host's system
 belmont exec [[<user>@]<host> [-- <command>]]
 belmont read <topic> [--follow]
@@ -504,7 +583,7 @@ belmont seed new           create the root seed
   the system the host runs. `belmont apply` reports with the same words, one line per host and
   event on standard output, `<host> <word> <detail>`, and what it does between them on standard
   error.
-- A `belmont` process appends `Declaration` and nothing else. `belmont read` names a topic of the
+- A `belmont` process appends `Declaration` and `Provision`, and nothing else. `belmont read` names a topic of the
   records and prints each record as one line, its author named by the newest `Declaration`'s
   topology, or by its endpoint id.
 
@@ -518,7 +597,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 - A user's home on the log: a fold of one topic, contents as blobs in the blob store.
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
   deploy; `belmont new` writes one from a template.
-- Provider accounts reconciled from the declaration, managing what the cluster owns.
+- A zone's own records, a sending domain at Resend and repositories at GitHub, each a module
+  of `provision`.
 - Secrets on a darwin host.
 - A darwin host on the log: a process that appends the system it runs.
 - Moving the log to another host; replication of the log; self-hosted relays.
@@ -532,6 +612,7 @@ crates/nix/          store types, the daemon client, evaluation, nix's structure
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       Closure; `server`: the blob store
 crates/protocol/     the records, the topology, admission, the decisions, the process's configuration
+crates/provision/    provider accounts, Provision and its fold, the plan's decision, the pass; `google`, `cloudflare`
 crates/lock/         the declaration, the tree walk, resolutions, secrets; `darwin`: a darwin host
 crates/build/        Cluster, the host's configuration, evaluation, images and disks; `darwin`
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
@@ -540,8 +621,8 @@ bin/host/nixos/      belmont-nixos
 nix/                 the workspace's flake module, lib.compose, the NixOS modules
 ```
 
-- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`,
-  then `lock`, then `build`, then `belmont`. `exec` and `belmont-nixos` depend on neither `lock`
+- Dependencies point one way: `identity`, then `nix`, then `log` and `object`, then `protocol`
+  and `provision`, then `lock`, then `build`, then `belmont`. `exec` and `belmont-nixos` depend on neither `lock`
   nor `build`.
 - A boundary to an external tool lives inside its only consumer: nix's daemon and command inside
   `nix`, sealing inside `identity`.
