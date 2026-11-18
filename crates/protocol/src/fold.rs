@@ -16,7 +16,9 @@ use crate::topology::Role;
 /// The `deploy` topic folded per host: the `Deploy`s naming the newest declaration any `Deploy`
 /// for the host names, the newest of each author.
 ///
-/// A `Deploy` naming an older declaration than the one held for its host changes nothing.
+/// A `Deploy` naming an older declaration than the one held for its host changes nothing, and
+/// neither does one naming an offset at or after its own, which no `Declaration` it could have
+/// been built from holds.
 #[derive(Debug, Clone, Default)]
 pub struct Deploys(BTreeMap<EndpointId, HostDeploys>);
 
@@ -32,6 +34,9 @@ impl Deploys {
     pub fn insert(&mut self, record: Record<Deploy>) {
         let host = EndpointId::from(record.payload.host);
         let declaration = record.payload.declaration;
+        if declaration >= record.offset {
+            return;
+        }
         let deploys = self.0.entry(host).or_insert_with(|| HostDeploys {
             declaration,
             authors: BTreeMap::new(),
