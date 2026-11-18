@@ -75,20 +75,19 @@ once, where it is written.
   to its source and destination.
 - The credential holds the host seed, the cluster and host names, the cluster's id, the id of
   the log's host, and the cluster's relay when it declares one. It is everything a host knows
-  before it reads the log. Minting one takes the root seed: the cluster seed signs the host's id
-  and the credential's contents, as a certificate authority signs a host key, and a credential
-  decodes only when that signature verifies against the cluster id it carries. A credential is
-  trusted as read, as a host's private key is: the signature states which root minted it, and
-  the ESP's permissions keep the file.
+  before it reads the log. Minting one takes the root seed, because only the root derives a
+  host's seed. A credential is trusted as read, as an SSH host key is: whoever can write a
+  host's ESP holds that host.
 - A credential is written once, when `belmont build` stamps its host's image, and no host
   rewrites it: it stays at the version of the belmont that imaged the host, which the next
   version's belmont reads as the version before. A belmont two versions of the credential on
   refuses it, so its `belmont.service` fails to start when the host tries that system, the
   switch goes back, and the host stays on the system it ran and reports the failed switch
   until it is imaged again. A change of the credential's format therefore strands no host,
-  with one exception: version 4, the first that carries the signature, reads no version
-  before it, since a version 3 credential names ids its cluster's keys no longer derive, and a
-  host imaged before it is imaged again.
+  with one exception: version 4 has version 3's shape and reads no version before it. Each
+  level's keys now derive under contexts of their own, so every cluster's and host's id
+  changed, and a version 3 credential names a cluster and a log that no seed derives: a host
+  imaged before version 4 is imaged again.
 - The credential is a plain file at the root of the host's ESP, `/boot/belmont`, which the host's
   unit loads with `LoadCredential=`. The ESP mounts with `umask=0077`, and the credential never
   enters the nix store.
@@ -376,13 +375,12 @@ users        = ["dyl"]
 ```rust
 pub trait Payload: Format + Send + 'static {
     const TOPIC: &'static str;
-    type Author: Level;
 }
 
-impl<A: Level> Log<A> {
-    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log<A>;
-    pub fn after(&self, offset: Offset) -> Log<A>;
-    pub fn writer<T: Payload<Author = A>>(&self) -> Writer<T>;
+impl Log {
+    pub fn new(endpoint: Endpoint, log: Id<Host>) -> Log;
+    pub fn after(&self, offset: Offset) -> Log;
+    pub fn writer<T: Payload>(&self) -> Writer<T>;
     pub async fn fold<T: Payload, S: Default + Send + Sync + 'static>(
         &self,
         f: impl FnMut(&mut S, Record<T>) + Send + 'static,
@@ -414,10 +412,7 @@ pub struct Record<T> {
   history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
-- A topic's payload names the level whose endpoints write it: `Declaration` is written by a
-  `belmont` process the cluster's key admits, `Cluster`, and every other record by a host,
-  `Host`. A host's process holds a `Log<Host>` and `belmont` a `Log<Cluster>`, so neither makes a
-  writer of the other's topics; the log's `Admission` still decides each append by role.
+- Who may write a topic is decided when an append arrives, by the log's `Admission`.
 - Every wait for the log's answer has one bound, `log::ANSWER`, 30 s: the time after which iroh
   gives up a relayed path that carries no traffic, so past it the transport itself counts the
   log's host lost. An append the log answers nothing to within it ends with an error, as does a
@@ -847,8 +842,9 @@ tests/cluster/       the cluster test's infra directory and its hosts' configura
   the types: each crate's `tests/ui` holds the illegal states its types refuse, a program each
   that `trybuild` compiles and that fails with the compiler's message in the `.stderr` beside it,
   so a change that makes one compile fails the gate; and `exports`, which walks rustdoc's JSON of
-  each library crate and fails on an export no other crate's live code names, unless
-  `nix/exports.allowed` lists it with the reason its rustdoc states. The `.stderr` files are the
+  each library crate and fails on an export whose name appears in no other crate's live code,
+  unless `nix/exports.allowed` lists it with the reason its rustdoc states. It matches names as
+  text, so an export with a common name passes whether or not another crate calls it. The `.stderr` files are the
   pinned toolchain's messages: a toolchain bump rewrites them with `TRYBUILD=overwrite` and each
   diff is read, as a golden test's.
 - **Dependencies.** belmont mirrors its dependencies' primitives: the log's service, the blob
