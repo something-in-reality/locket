@@ -154,7 +154,8 @@ through the relay and converging from the base image over a direct path; command
 as a user and as root; a planned change converging while a session survives; a secret's change;
 two broken systems reported failed, switched back and tried once, each in the diagnostics;
 reboots; a crash during a switch; and the boot loader falling back from a system that fails at
-boot. Not yet exercised: n0's relays, aarch64, several builders, physical machines, and a pin by
+boot. Not yet exercised: NAT between hosts and a connection that stays on the relay, TLS to the
+relay, n0's relays, the public cache, aarch64, several builders, physical machines, and a pin by
 revision.
 
 ## Develop

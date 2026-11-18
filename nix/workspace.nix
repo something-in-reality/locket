@@ -63,9 +63,10 @@
         BELMONT_NAR_HASH = self.narHash;
       };
 
-      # The package's NixOS tests, as nixpkgs holds a package's: outside the checks, each built by
-      # name. The cluster test's `belmont` pins its source's store path, which nix reads with no
-      # network.
+      # The package's NixOS tests, in `passthru.tests` as nixpkgs holds a package's: outside the
+      # checks, each built by name. The cluster test's `belmont` pins its source's store path,
+      # which nix reads with no network, where the package built from a clean tree pins its
+      # revision: the test's `belmont` is this source, and its pin is the other kind.
       tests = lib.optionalAttrs (system == "x86_64-linux") {
         cluster = import ./tests/cluster.nix {
           inherit self inputs pkgs;
@@ -81,11 +82,13 @@
         default = config.packages.belmont;
         # The `belmont` command, carrying its own pin: the source's store path and NAR hash, and
         # the revision when the tree is clean.
-        belmont =
-          binary "belmont" (source // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; })
+        belmont = binary "belmont" (
+          source
+          // lib.optionalAttrs (self ? rev) { BELMONT_REVISION = self.rev; }
           // {
-            inherit tests;
-          };
+            passthru = { inherit tests; };
+          }
+        );
         belmont-nixos = binary "belmont-nixos" { };
       }
       // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

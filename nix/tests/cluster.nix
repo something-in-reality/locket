@@ -4,15 +4,24 @@
 #
 # The test's network is one LAN with no route out, and it models what a cluster reaches outside
 # itself: `relay` runs iroh's relay server, which the declaration names, so every endpoint finds
-# the others through it and then connects directly, as hosts do through a relay on the internet;
-# `cache` is the binary cache the builder substitutes from, as cache.nixos.org is; and `relay`
-# leases the hosts their addresses, as a LAN's router does. The hosts keep NixOS's firewall.
+# the others through it and then connects directly; `cache` is the binary cache the builder
+# substitutes from, as cache.nixos.org is; and `relay` leases the hosts their addresses, as a
+# LAN's router does. The hosts keep NixOS's firewall, and `belmont` runs as an ordinary user.
 #
 # `deployer` evaluates with no network: its store holds the sources of nixpkgs, of belmont and of
 # belmont's flake inputs, and the declaration names nixpkgs by that store path. Its store also
 # holds `a`'s image and the base image, composed here from the configurations build renders of
 # the test's cluster (tests/cluster/configuration, held to Rust's rendering by build's tests), so
 # `belmont build` stamps them and builds nothing.
+#
+# What the test leaves out of the model:
+# - NAT between hosts. Every endpoint is on one LAN, so each connection moves to a direct path,
+#   none stays on the relay, and no host needs the relay's QUIC address discovery.
+# - TLS to the relay. The relay serves plain HTTP at an address, where a cluster's relay is an
+#   `https` URL of a name, under a certificate of a public authority.
+# - n0's relays and lookup, which a cluster that declares no relay uses, and the public cache.
+# - `belmont build` building an image, and a `belmont` pinned by its revision: the test's pins
+#   its source's store path.
 {
   self,
   inputs,
@@ -95,9 +104,9 @@ pkgs.testers.runNixOSTest {
     a = host 4096 4;
     b = host 2048 2;
 
-    # The cluster's relay, as a host of the internet runs it: iroh's relay server from nixpkgs,
-    # over plain HTTP. It also leases the LAN's hosts their addresses, with no router and no name
-    # server.
+    # The cluster's relay: nixpkgs' `iroh-relay` package in a unit of the test's own, as a
+    # cluster's owner writes one, here over plain HTTP. The node also leases the LAN's hosts their
+    # addresses, with no router and no name server.
     relay = {
       systemd.services.iroh-relay = {
         description = "iroh's relay server";
@@ -122,25 +131,31 @@ pkgs.testers.runNixOSTest {
       };
       networking.firewall.allowedTCPPorts = [ 3340 ];
       networking.firewall.allowedUDPPorts = [ 67 ];
+      virtualisation.restrictNetwork = true;
     };
 
     # The binary cache, in place of cache.nixos.org: what nixpkgs builds of a NixOS system's
     # build inputs, which a builder substitutes when it builds a host's system.
     cache = {
-      nix.enable = true;
       services.nix-serve = {
         enable = true;
         openFirewall = true;
       };
-      virtualisation.additionalPaths = substitutes;
+      virtualisation = {
+        additionalPaths = substitutes;
+        restrictNetwork = true;
+      };
     };
 
-    # The machine `belmont` runs on: nix with no substituter, the sources its evaluation reads,
-    # and the two images `belmont build` stamps.
+    # The machine `belmont` runs on, as its ordinary user `tester`, a client of the nix daemon
+    # without its trust: nix with no substituter, the sources its evaluation reads, and the two
+    # images `belmont build` stamps.
     deployer = {
+      users.users.tester.isNormalUser = true;
       virtualisation = {
         memorySize = 4096;
         cores = 4;
+        restrictNetwork = true;
         additionalPaths = [
           (build "a").image
           (build "base").image
@@ -148,7 +163,6 @@ pkgs.testers.runNixOSTest {
         ++ map (input: input.outPath) (lib.attrValues (lib.removeAttrs inputs [ "self" ]))
         ++ [ self.outPath ];
       };
-      nix.enable = true;
       nix.settings = {
         substituters = lib.mkForce [ ];
         experimental-features = [

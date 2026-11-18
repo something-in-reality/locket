@@ -46,23 +46,23 @@ impl Preset for Relay {
             Some(relay) => presets::Minimal
                 .apply(builder)
                 .relay_mode(RelayMode::custom([relay.clone()]))
-                .address_lookup(Home(relay)),
+                .address_lookup(RelayLookup(relay)),
         }
     }
 }
 
 /// The address lookup of a cluster with one relay: every endpoint's home relay is that relay.
 #[derive(Debug)]
-struct Home(RelayUrl);
+struct RelayLookup(RelayUrl);
 
-impl AddressLookup for Home {
+impl AddressLookup for RelayLookup {
     /// Resolves `endpoint` to its id at the cluster's relay.
     fn resolve(
         &self,
         endpoint: EndpointId,
     ) -> Option<BoxStream<'static, Result<Item, address_lookup::Error>>> {
         let address = EndpointAddr::new(endpoint).with_relay_url(self.0.clone());
-        let item = Item::new(EndpointInfo::from(address), "relay", None);
+        let item = Item::new(EndpointInfo::from(address), "relay_lookup", None);
         Some(stream::iter([Ok(item)]).boxed())
     }
 }
