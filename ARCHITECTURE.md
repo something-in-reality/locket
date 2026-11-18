@@ -57,8 +57,9 @@ are read only by the belmont that declaration pins.
   The host verifies the signature against the cluster id its credential holds, and the endpoint
   is admitted while that connection stays open. A process whose connection closes presents its
   signature again.
-- Each host holds one set of admitted endpoints. The endpoint's hook, the log and exec all read
-  that set, so each admits exactly what the others do.
+- Each host holds one `protocol::Admission`: the newest `Declaration`'s topology and the
+  processes whose signature it holds. The endpoint's hook, the log's service and exec all ask
+  it, so each admits exactly what the others do.
 - A `belmont` process admits the hosts its declaration names, so a blob store can fetch from it.
 - Authorship is the authenticated connection. The log stamps each record's author from it, and a
   topic admits only its writers. Records carry no signatures.
@@ -66,7 +67,8 @@ are read only by the belmont that declaration pins.
 
 ## The declaration
 
-- `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin and each id.
+- `cluster.toml` is the declaration; `cluster.lock` holds resolutions only: each pin, each id,
+  and the id of the log's host, which the first `lock` pins.
   `lock::Declaration::open(dir)` reads both and returns one typed value, as Cargo reads
   `Cargo.toml` and `Cargo.lock`. Rust reads the declaration and walks the tree; nix parses
   neither.
@@ -114,7 +116,7 @@ users        = ["dyl"]
 - A managed file that is not a secret is a link to its copy in the nix store.
 - `belmont lock` reads the directory as it stands, leaving out what its ignore files exclude, and
   refuses a declaration that fails to parse, lacks a secret's copy or an id, names a host that
-  fails to evaluate, or names another host for the log than the cluster's log holds. It writes
+  fails to evaluate, or names another host for the log than `cluster.lock` pins. It writes
   `cluster.lock` and the sealed copies first. When the log's host or every object host is
   unreachable it stops there with an error and appends nothing; a later `lock` publishes. Every
   `lock` that publishes appends a `Declaration`, changed or not, and the newest supersedes the
@@ -221,8 +223,9 @@ pub struct Record<T> {
   topic's history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
-- An append is authorized when it arrives, against the log's access control list. Appends are at
-  least once, so a fold's function is idempotent under redelivery.
+- An append is authorized when it arrives: the log's service asks the host's `Admission` whether
+  the author writes the topic. Appends are at least once, so a fold's function is idempotent
+  under redelivery.
 - One global sequence of offsets spans every topic. The log holds every record.
 - The service speaks irpc over iroh with postcard, on fjall, with group commit. Every admitted
   endpoint reads every topic. A read creates no storage.
@@ -241,13 +244,13 @@ pub struct Record<T> {
 - The newest `Declaration` is the cluster's declaration: the log's order is the only order, and
   its topology is the one source of who may do what. Each host watches that one topology and
   derives from it what it needs: the hosts it admits, the stores that provide blobs, and on the
-  log's host the access control list, `log::Access`. A host that has read no `Declaration` admits
-  no host, and its log takes a `Declaration` and nothing else. A host's closure decides only
-  which roles the host runs.
-- `protocol` owns the records, the topology and the decisions over their folds: the system each
-  host should run, the closures a store tags, and what a builder has yet to build. A host's
-  `Deploy` from the newest declaration is the one that counts, so a builder that finishes an
-  older one late changes nothing.
+  log's host the writers of each topic. A host that has read no `Declaration` admits no host,
+  and its log takes a `Declaration` and nothing else. A host's closure decides only which roles
+  the host runs.
+- `protocol` owns the records, the topology, admission and the decisions over their folds: the
+  system each host should run, the closures a store tags, and what a builder has yet to build.
+  A host's `Deploy` from the newest declaration is the one that counts, so a builder that
+  finishes an older one late changes nothing.
 - A record's format changes readers first. A fold logs and skips a record whose version is newer
   than it reads.
 - Every decision is a function of folds and reads time only from records, so a recorded log
@@ -337,7 +340,7 @@ crates/identity/     seeds and ids, sealing, the credential, the persisted Forma
 crates/nix/          store types, the daemon client, evaluation, nix's structured log
 crates/log/          the writer and the fold; `server`: the irpc service over fjall
 crates/object/       Closure; `server`: the blob store
-crates/protocol/     the records, the topology, the decisions
+crates/protocol/     the records, the topology, admission, the decisions
 crates/lock/         the declaration, the tree walk, resolutions, secrets
 crates/build/        Cluster, the host's configuration, the evaluator, images and disks
 crates/exec/         the exec protocol, its client, and `server`: commands and sessions
