@@ -45,7 +45,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
 use crate::build::secrets_left_out;
-use crate::cluster::{ANSWER, Cluster, answer};
+use crate::cluster::{Cluster, answer, warn_skipped};
 use crate::columns::Columns;
 use crate::settings::Settings;
 
@@ -134,6 +134,9 @@ pub(crate) async fn run(
         Ok((declarations, _)) => declarations.borrow().clone(),
         Err(_) => None,
     };
+    if declarations.is_ok() {
+        warn_skipped(&log, &log_host).await?;
+    }
     let declared: BTreeMap<Name, System> = builds
         .iter()
         .map(|(host, build)| (host.clone(), build.system()))
@@ -153,7 +156,7 @@ pub(crate) async fn run(
     let against = match (&declarations, &newest) {
         (Err(_), _) => format!(
             "against nothing: {log_host} did not answer within {} s",
-            ANSWER.as_secs()
+            log::ANSWER.as_secs()
         ),
         (Ok(_), None) => String::from("against no declaration: the log holds none"),
         (Ok(_), Some(newest)) => format!(

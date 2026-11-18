@@ -75,24 +75,38 @@ impl Deploys {
             .flatten()
     }
 
-    /// Returns the system `host` switches to from `running`, and its closure: the system
-    /// `declaration`, the newest `Declaration`, names for `host`, when that is another system,
-    /// its `Deploy` for `declaration` ([`Deploys::get`]) succeeded, and `statuses` holds no failed
-    /// switch of `host` to it newer than that `Deploy`. A newer `Deploy` therefore tries a failed
-    /// system again.
+    /// Returns the system `host` switches to from `committed`, the system it has committed, and
+    /// its closure: the system `declaration`, the newest `Declaration`, names for `host`, when
+    /// that is another system, its `Deploy` for `declaration` ([`Deploys::get`]) succeeded, and
+    /// `statuses` holds no failed switch of `host` to it newer than that `Deploy`. A newer
+    /// `Deploy` therefore tries a failed system again, and a host that runs its target without
+    /// having committed it, as one whose switch was cut short, switches to it again.
     #[must_use]
     pub fn switch(
         &self,
         declaration: &Record<Declaration>,
         statuses: &Statuses,
         host: Id<Host>,
-        running: &System,
+        committed: &System,
     ) -> Option<(System, Closure)> {
         let system = declaration.payload.build(host)?.system();
         let deploy = self.get(declaration, host)?;
         let closure = *deploy.payload.result.as_ref().ok()?;
-        let failed = statuses.failure(host, &system, deploy.offset).is_some();
-        (system != *running && !failed).then_some((system, closure))
+        let since = self.since(declaration, host, &system);
+        let failed = statuses.failure(host, &system, since).is_some();
+        (system != *committed && !failed).then_some((system, closure))
+    }
+
+    /// Returns the offset of the record a switch of `host` to `system` is tried from,
+    /// `declaration` being the newest `Declaration`: `host`'s `Deploy` for it ([`Deploys::get`])
+    /// when the declaration names `system` for `host`, and the log's first offset for any other
+    /// system, which no `Deploy` that counts names.
+    fn since(&self, declaration: &Record<Declaration>, host: Id<Host>, system: &System) -> Offset {
+        let build = declaration.payload.build(host);
+        let deploy = build
+            .filter(|build| build.system() == *system)
+            .and_then(|_| self.get(declaration, host));
+        deploy.map_or_else(Offset::default, |deploy| deploy.offset)
     }
 
     /// Returns what `builder` has yet to build of `declaration`, the newest `Declaration`: each
@@ -221,16 +235,28 @@ impl Statuses {
         (failed.offset > since).then_some(failed)
     }
 
-    /// Returns whether the log is missing `status` from `host`: for a successful switch, its
-    /// newest successful `Status` names another system; for a failed one, the log holds no failed
-    /// switch of `host` to that system newer than the record at `since` ([`Statuses::failure`]).
+    /// Returns whether the log is missing `status` from `host`, `declaration` being the newest
+    /// `Declaration`: for a successful switch, its newest successful `Status` names another
+    /// system; for a failed one, the log holds no failed switch of `host` to that system
+    /// ([`Statuses::failure`]) newer than the record the switch was tried from, which is the
+    /// host's `Deploy` in `deploys` for `declaration` when the declaration names the system for
+    /// the host. A failure reported once therefore holds until the next `Deploy` of its system.
     #[must_use]
-    pub fn missing(&self, host: Id<Host>, status: &Status, since: Offset) -> bool {
+    pub fn missing(
+        &self,
+        host: Id<Host>,
+        status: &Status,
+        declaration: &Record<Declaration>,
+        deploys: &Deploys,
+    ) -> bool {
         match status.result {
             Ok(()) => self
                 .running(host)
                 .is_none_or(|held| held.payload.system != status.system),
-            Err(_) => self.failure(host, &status.system, since).is_none(),
+            Err(_) => {
+                let since = deploys.since(declaration, host, &status.system);
+                self.failure(host, &status.system, since).is_none()
+            }
         }
     }
 }

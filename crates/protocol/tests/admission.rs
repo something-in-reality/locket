@@ -69,24 +69,21 @@ async fn host(
     lookup: &MemoryLookup,
     bind: SocketAddr,
 ) -> Router {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let endpoint = loop {
-        let bound = builder(lookup, bind)
-            .secret_key(key.clone())
-            .hooks(admission.clone())
-            .bind()
-            .await;
-        match bound {
-            Ok(endpoint) => break endpoint,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "the host's endpoint: {error}"
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
+    let bound = async {
+        loop {
+            let bound = builder(lookup, bind)
+                .secret_key(key.clone())
+                .hooks(admission.clone())
+                .bind()
+                .await;
+            match bound {
+                Ok(endpoint) => break endpoint,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
     };
+    let endpoint = tokio::time::timeout(WAIT, bound).await;
+    let endpoint = endpoint.expect("the host's endpoint binds");
     lookup.add_endpoint_info(endpoint.addr());
     Router::builder(endpoint)
         .accept(admission::ALPN, admission.clone())
@@ -113,11 +110,13 @@ async fn reaches(endpoint: &Endpoint, host: EndpointId) -> bool {
 
 /// Waits until `check` holds, for [`WAIT`].
 async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !check().await {
-        assert!(tokio::time::Instant::now() < deadline, "expected {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let held = async {
+        while !check().await {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let held = tokio::time::timeout(WAIT, held).await;
+    assert!(held.is_ok(), "expected {what}");
 }
 
 /// Presents `signature` from `endpoint` to `host` by hand, and returns whether the host answered
@@ -288,6 +287,10 @@ async fn unsigned_admission_connections_are_bounded() {
     .await;
     let host = router.endpoint().id();
     let silent = endpoint(SecretKey::from_bytes(&[4; 32]), &lookup).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test measures how long the host keeps an unsigned connection"
+    )]
     let opened = tokio::time::Instant::now();
     let mut connections = Vec::new();
     for _ in 0..4 {
