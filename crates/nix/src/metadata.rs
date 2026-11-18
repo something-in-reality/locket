@@ -14,7 +14,7 @@ use crate::tree::Tree;
 #[serde(from = "Printed")]
 pub struct Metadata {
     /// The tree in the store, pinned by its NAR hash.
-    pub tree: Tree,
+    pub(crate) tree: Tree,
     /// The reference locked to the tree, as nix writes it: a revision in place of a branch, and
     /// the NAR hash.
     pub locked: FlakeRef,

@@ -41,13 +41,13 @@ impl Tree {
         Ok(Tree::new(path_info.store_path, path_info.nar_hash))
     }
 
-    /// Returns where the tree is.
+    /// Returns where the tree is. Public for `tests/daemon.rs`, which checks the daemon's answers.
     #[must_use]
     pub fn store_path(&self) -> &StorePath {
         &self.store_path
     }
 
-    /// Returns the NAR hash of its contents.
+    /// Returns the NAR hash of its contents. Public for `tests/daemon.rs`.
     #[must_use]
     pub fn nar_hash(&self) -> &NarHash {
         &self.nar_hash

@@ -25,7 +25,8 @@ pub trait Output: Sized {
     ///
     /// # Errors
     ///
-    /// The type's own refusal of what it finds at `out_path`.
+    /// The type's own refusal of what it finds at `out_path`. Public as the trait member an
+    /// output outside this crate implements.
     fn from_out_path(out_path: StorePath) -> Result<Self, Self::Error>;
 }
 
