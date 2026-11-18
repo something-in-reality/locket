@@ -8,6 +8,29 @@ iroh, by name.
 
 This document is the design. Crates are built to it.
 
+## Intent
+
+belmont is a platform for one person's infrastructure. One seed owns everything: the machines,
+what they run, the data that follows their owner between them, the accounts at outside services,
+and later the apps built on top. Everything is declared in one directory and made so by one
+verb, and the log shows all of it in one place.
+
+It is built for its owner, in public, and written so that someone else could understand it and
+run it. It holds no feature its owner does not use.
+
+Three measures decide a design, in this order:
+
+1. **It fits in one head.** Few concepts, each a good abstraction; a change that adds a concept
+   removes one where it can.
+2. **A part can be changed alone.** Each crate has a deep interface, serves a consumer it was
+   not written for, and is proven by its own tests.
+3. **It reads like what it stands on.** nix's, NixOS's, iroh's and Rust's names and shapes,
+   used as their maintainers intend; no vocabulary of belmont's own.
+
+State is derived, not stored: a host is a function of the log, a system is a function of the
+declaration, and a decision is a function of folds. Each component has one clear purpose, and a
+feature that cannot be given one waits.
+
 ## The system
 
 1. The infra directory declares a cluster: its hosts, the modules each imports, its managed
