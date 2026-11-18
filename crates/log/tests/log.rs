@@ -11,7 +11,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, RelayMode};
 use log::server::Server;
-use log::{Error, Log, Payload, Record};
+use log::{Error, Log, Offset, Payload, Record};
 use serde::{Deserialize, Serialize};
 
 /// A test topic's payload.
@@ -357,6 +357,54 @@ async fn fold_restarts_when_the_log_is_found_empty_again() {
         .clone();
     assert_eq!(refolded[0].offset, again);
 
+    router.shutdown().await.expect("the router stops");
+}
+
+// A writer appends more payloads together than its stream buffers, over a connection: each is
+// answered in its place, the log holds them in the order given, and a conditional writer's
+// payloads each follow the one before.
+#[tokio::test(flavor = "multi_thread")]
+async fn payloads_appended_together_are_stored_in_order() {
+    let lookup = MemoryLookup::new();
+    let store = tempfile::tempdir().expect("a directory");
+    let (router, _server) = serve(key(1), &lookup, store.path(), |_, _| true).await;
+    let log = Log::new(endpoint(key(2), &lookup).await, key(1).public());
+
+    let notes: Vec<Note> = (0..200).map(|index| Note(index.to_string())).collect();
+    let appended = log.writer::<Note>().append_all(&notes).await;
+    let offsets: Vec<Offset> = appended
+        .into_iter()
+        .map(|offset| offset.expect("an offset"))
+        .collect();
+    assert_eq!(offsets.len(), notes.len());
+    assert!(offsets.is_sorted());
+
+    let last = offsets.last().copied();
+    let conditional = [Note("first".into()), Note("second".into())];
+    let appended = log
+        .writer::<Note>()
+        .after(last)
+        .append_all(&conditional)
+        .await;
+    assert!(appended.iter().all(Result::is_ok), "{appended:?}");
+    let stale = log
+        .writer::<Note>()
+        .after(last)
+        .append_all(&[Note("third".into()), Note("fourth".into())])
+        .await;
+    assert!(
+        stale
+            .iter()
+            .all(|refusal| matches!(refusal, Err(Error::Conflict { .. }))),
+        "{stale:?}"
+    );
+
+    let folded = log.fold(Vec::<Record<Note>>::push).await.expect("the fold");
+    let expected: Vec<String> = (0..200)
+        .map(|index| index.to_string())
+        .chain(["first".into(), "second".into()])
+        .collect();
+    assert_eq!(texts(&folded.borrow()), expected);
     router.shutdown().await.expect("the router stops");
 }
 

@@ -16,6 +16,8 @@ clap.workspace = true
 # exec's service, on the router.
 exec = { workspace = true, features = ["server"] }
 fs-err.workspace = true
+# The journal's entries, in the bursts `journalctl` yields them.
+futures-util.workspace = true
 identity.workspace = true
 iroh.workspace = true
 # The temporary tag that holds a closure the builder adds until the store tags it.
@@ -37,6 +39,8 @@ serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "process", "net"] }
+# `journalctl`'s output as lines of a bounded length.
+tokio-util = { workspace = true, features = ["codec"] }
 tracing.workspace = true
 tracing-journald.workspace = true
 tracing-subscriber.workspace = true

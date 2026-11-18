@@ -246,6 +246,10 @@ impl Log {
 impl<T: Payload> Writer<T> {
     pub fn after(self, newest: Option<Offset>) -> Writer<T>;
     pub async fn append(&mut self, payload: &T) -> Result<Offset>;
+    pub async fn append_all<'a>(
+        &mut self,
+        payloads: impl IntoIterator<Item = &'a T>,
+    ) -> Vec<Result<Offset>>;
 }
 
 pub struct Record<T> {
@@ -256,7 +260,9 @@ pub struct Record<T> {
 }
 ```
 
-- There is one way to write a topic and one way to read one. `writer` appends. `fold` folds a
+- There is one way to write a topic and one way to read one. `writer` appends: `append` is
+  `append_all` of one payload, and the payloads of one `append_all` reach the log together and
+  are committed as a group. `fold` folds a
   topic's records into a state from the topic's first record, resolves when it has folded the
   topic's history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
@@ -306,8 +312,9 @@ pub struct Record<T> {
   included, and a build's output reaches the journal under the builder's unit. Each host follows
   the journal of `belmont.service` and `belmont-switch.service` with `journalctl --output=json
   --follow` after its saved cursor, as Vector's journald source does, appends one `Diagnostic`
-  per entry, and saves the entry's cursor when the append returns, so a restarted process
-  resumes after the last entry the log holds. `belmont read diagnostic --follow` is the
+  per entry, the entries the journal has yielded together in one burst that the log commits as a
+  group, and saves the cursor of the last entry stored when the log answers, so a restarted
+  process resumes after the last entry the log holds. `belmont read diagnostic --follow` is the
   cluster's journal of belmont, each entry named by its host. What belmont logs is the topic's
   only bound: forwarding logs nothing per entry, and the log's service nothing per append, so
   the topic never feeds itself.
