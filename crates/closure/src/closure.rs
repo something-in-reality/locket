@@ -128,10 +128,11 @@ impl Closure {
     /// from its NAR, in the metadata's order. `endpoint`'s own id is left out of `providers`.
     ///
     /// With `store`, the host's blob store, the closure is fetched into it from `providers` when
-    /// it lacks any of it ([`Store::fetch`]), and installed from its blobs, in process. Without a
-    /// blob store, or when `store` fails to fetch the closure or to read a blob of it, the paths
-    /// still lacking are streamed from the first of `providers` that serves them, each dialled
-    /// with `endpoint`.
+    /// it lacks any of it ([`Store::fetch`]), and installed from its blobs, in process, held by a
+    /// temporary tag from before the fetch until its last path is in nix's store, so the
+    /// collector takes no blob of it meanwhile. Without a blob store, or when `store` fails to
+    /// fetch the closure or to read a blob of it, the paths still lacking are streamed from the
+    /// first of `providers` that serves them, each dialled with `endpoint`.
     ///
     /// Each path is a temporary root of `daemon`'s connection from before the store is asked for
     /// it, so the garbage collector keeps every path a later path refers to. BLAKE3 verifies
@@ -158,6 +159,8 @@ impl Closure {
         let providers: Vec<EndpointId> = providers.collect();
         if let Some(store) = store {
             let installed = async {
+                let _held = store.tags().temp_tag(*self).await;
+                let _held = _held.map_err(object::Error::from)?;
                 store.fetch(*self, providers.iter().copied()).await?;
                 self.install_from(store, daemon).await
             };
