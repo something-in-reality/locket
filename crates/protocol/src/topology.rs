@@ -226,7 +226,8 @@ impl Topology {
     }
 
     /// Returns whether `endpoint` writes `topic` as one of the topology's hosts: `deploy` written
-    /// by the builders, and `status` and `diagnostic` by every host.
+    /// by the builders, and `status` and `diagnostic` by every host. Public for `tests/replay.rs`,
+    /// which holds each decision to its recorded answer.
     #[must_use]
     pub fn writes(&self, endpoint: &EndpointId, topic: &str) -> bool {
         let Some(name) = self.name(endpoint) else {

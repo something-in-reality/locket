@@ -224,6 +224,7 @@ impl Statuses {
 
     /// Returns `host`'s failed switch to `system`: its newest failed `Status` naming `system`,
     /// when that is newer than the record at `since`, the `Deploy` the switch was tried from.
+    /// Public for `tests/replay.rs`, which holds each decision to its recorded answer.
     #[must_use]
     pub fn failure(
         &self,
