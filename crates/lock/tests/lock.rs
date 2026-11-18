@@ -479,6 +479,15 @@ fn cases() -> Vec<Case> {
              `laptop`, found none",
         ),
         edited(
+            "a secret on a darwin host",
+            MANIFEST,
+            "users        = [\"sam\"],",
+            "users        = [\"dyl\"],",
+            declared,
+            "host `laptop`: expected plain files on a darwin host, found the secret \
+             `users/dyl/home/.config/git/credentials.secret`; darwin hosts take no secrets yet",
+        ),
+        edited(
             "two hosts for the log",
             MANIFEST,
             "log     = \"local-server\"",
@@ -634,9 +643,9 @@ async fn hosts_resolve_their_roles_users_and_files() {
     ));
 }
 
-// A darwin host holds what its imports compose, as a NixOS host of the same imports does, with
-// its files below `/Users` and in macOS's groups, and the nix-darwin pin. It holds no secret, and
-// neither the topology nor a NixOS lookup names it.
+// A darwin host holds what its imports compose, a feature group as a NixOS host importing it
+// does, with its files below `/Users` and in macOS's groups, and the nix-darwin pin. Neither the
+// topology nor a NixOS lookup names it.
 #[tokio::test]
 async fn darwin_host_composes_its_imports_outside_the_topology() {
     let declaration = open(&fixture()).await.expect("the fixture");
@@ -647,16 +656,18 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
     assert_eq!(laptop.platform().to_string(), "aarch64-darwin");
     assert_eq!(laptop.nix_darwin(), &pinned(NIX_DARWIN));
     let dev = declaration.host(&name("dev-3")).expect("the host");
-    let shared = |modules: &[String]| {
-        modules
-            .iter()
-            .filter(|module| !module.starts_with("features/base"))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(laptop.modules(), shared(dev.modules()));
+    assert_eq!(
+        laptop.modules(),
+        [
+            "features/shell/tmux.nix",
+            "features/shell/zsh",
+            "settings/macbook-pro",
+            "users/sam"
+        ]
+    );
     assert_eq!(laptop.packages(), dev.packages());
-    assert_eq!(laptop.users(), dev.users());
+    let users: Vec<_> = laptop.users().iter().map(lock::UserName::as_str).collect();
+    assert_eq!(users, ["sam"]);
     let files: Vec<_> = laptop
         .files()
         .iter()
@@ -677,22 +688,22 @@ async fn darwin_host_composes_its_imports_outside_the_topology() {
         files,
         [
             (
-                "/Users/dyl/.zshrc",
-                "dyl:staff".to_owned(),
+                "/Users/sam/.zshrc",
+                "sam:staff".to_owned(),
                 vec![],
                 "features/shell/zsh/home/.zshrc"
             ),
             (
-                "/etc/issue",
+                "/etc/motd",
                 "root:wheel".to_owned(),
                 vec![],
-                "settings/tuning/root/etc/issue"
+                "settings/macbook-pro/root/etc/motd"
             ),
             (
-                "/Users/dyl/.config/git/config",
-                "dyl:staff".to_owned(),
-                vec!["/Users/dyl/.config", "/Users/dyl/.config/git"],
-                "users/dyl/home/.config/git/config"
+                "/Users/sam/.config/git/config",
+                "sam:staff".to_owned(),
+                vec!["/Users/sam/.config", "/Users/sam/.config/git"],
+                "users/sam/home/.config/git/config"
             ),
         ]
     );

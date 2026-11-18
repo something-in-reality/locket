@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     // The darwin host of lock's fixture cluster renders its committed configuration: its files
-    // below `/Users`, its nix-darwin pin, and neither a role, a secret nor a state version.
+    // below `/Users`, its nix-darwin pin, and neither a role nor a state version.
     // `BLESS=1` rewrites it.
     #[tokio::test]
     async fn configuration_is_the_known_answer() {
@@ -121,6 +121,5 @@ mod tests {
         for absent in ["roles", "state-version"] {
             assert!(!read.contains_key(absent), "{absent}");
         }
-        assert!(!committed.contains("secret"), "{committed}");
     }
 }

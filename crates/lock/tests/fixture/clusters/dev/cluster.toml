@@ -2,8 +2,9 @@
 # fragment, an empty fragment naming a package and a leaf subtree with a home file; a settings
 # import carrying a root-owned sealed file; a user with a home tree and a sealed file of their
 # own, on both hosts; both list roles, with two builders of different platforms; a third host
-# holding no role and built by another; a darwin host importing what the NixOS hosts import, and
-# the nix-darwin that composes it. tests/lock.rs holds cluster.lock and the secrets to be what
+# holding no role and built by another; a darwin host importing a feature group the NixOS hosts
+# import, a settings import with a root-owned file and a user of its own, none holding a secret,
+# and the nix-darwin that composes it. tests/lock.rs holds cluster.lock and the secrets to be what
 # authoring writes from this tree under the known-answer root (BLESS=1 re-authors them).
 
 [cluster]
@@ -40,6 +41,6 @@ local-server = {
 laptop = {
   architecture = "aarch64",
   features     = ["shell"],
-  settings     = ["tuning"],
-  users        = ["dyl"],
+  settings     = ["macbook-pro"],
+  users        = ["sam"],
 }

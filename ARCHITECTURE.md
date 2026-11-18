@@ -140,8 +140,9 @@ users        = ["dyl"]
   readable across a switch. Each destination is a link to its opened secret.
 - A managed file that is not a secret is a link to its copy in the nix store.
 - On a darwin host a user's home is `/Users/<name>`, and a managed file is a link to its copy in
-  the nix store, placed when nix-darwin activates the system. A secret its imports hold is left
-  out of it: the host holds no seed to open one.
+  the nix store, placed when nix-darwin activates the system. The host holds no seed to open a
+  secret, so a declaration whose imports place one on a darwin host is refused, naming the
+  secret and the host.
 - `belmont apply` reads the directory as it stands, leaving out what its ignore files exclude,
   and refuses a declaration that fails to parse, names a host that fails to evaluate, or names
   another host for the log than `cluster.lock` pins. It prints the plan, one line for each
@@ -445,7 +446,8 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Apps: WebAssembly components whose topics are typed by their own WIT, validated before they
   deploy; `belmont new` writes one from a template.
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
-- A darwin host on the log: a process that opens its secrets and appends the system it runs.
+- Secrets on a darwin host.
+- A darwin host on the log: a process that appends the system it runs.
 - Moving the log to another host; replication of the log; self-hosted relays.
 - A cluster that moves across a change of a record's format without being re-imaged.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.

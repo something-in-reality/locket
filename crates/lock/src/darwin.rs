@@ -93,7 +93,8 @@ impl Host {
     }
 
     /// Returns the managed files its imports hold, in import order, each a link to its store
-    /// copy. A secret its imports hold is left out: the host holds no seed to open one.
+    /// copy. None is a secret: the host holds no seed to open one, and a declaration that places
+    /// one on it is refused.
     #[must_use]
     pub fn files(&self) -> &[File] {
         &self.files

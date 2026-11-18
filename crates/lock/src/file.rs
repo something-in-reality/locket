@@ -2,7 +2,8 @@
 //! host. A `~` expands onto every user that carries it, ownership and the directories on the way
 //! follow from tree position and the host's class, a secret is rekeyed for the host, sealed again
 //! under its seed with the associated data that opens it, and a plain file is a link to its store
-//! copy. A host without a seed, a darwin host, manages its plain files alone.
+//! copy. A host without a seed, a darwin host, manages plain files alone, and a secret among its
+//! imports' files is refused.
 
 use std::collections::BTreeMap;
 
@@ -92,8 +93,13 @@ pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Rekeyed
 /// order: a `home/` file once per carrying user, an absolute one once, and one source per
 /// destination.
 ///
-/// A secret holds what `rekey` returns for it. A host without `rekey` holds no seed, and manages
-/// its plain files alone.
+/// A secret holds what `rekey` returns for it. A host without `rekey` is a darwin host, which
+/// holds no seed.
+///
+/// # Errors
+///
+/// [`Error::Declared`] when two sources claim one destination, or a host without `rekey` manages
+/// a secret; and whatever `rekey` refuses.
 pub(crate) fn files(
     host: &Name,
     class: Class,
@@ -112,7 +118,13 @@ pub(crate) fn files(
             }
             let content = match (managed.sealed, &mut rekey) {
                 (false, _) => Content::Source(managed.source.clone()),
-                (true, None) => continue,
+                (true, None) => {
+                    return Err(Error::declared(format!(
+                        "host `{host}`: expected plain files on a darwin host, found the secret \
+                         `{}`; darwin hosts take no secrets yet",
+                        managed.source
+                    )));
+                }
                 (true, Some(rekey)) => {
                     let destination = managed.destination.to_string();
                     Content::Secret(rekey(&managed.source, [&managed.source, &destination])?)
