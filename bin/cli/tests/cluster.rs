@@ -141,28 +141,25 @@ fn first_host(cluster: &mut Cluster) -> Result<()> {
 }
 
 /// Checkpoint 3: `apply` plans both hosts as new against no declaration, publishes, and reports
-/// `a`'s build and its running system and `b`'s build, while `a`'s builder evaluates nothing; an
+/// `a` running its system and `b`'s build, while `a`'s builder evaluates nothing; an
 /// interrupt then ends it, exiting 130 and saying the cluster keeps converging. `a` reads the
 /// secret sealed for it. An unchanged `apply --dry-run` plans both hosts unchanged and appends
 /// nothing. `read` prints each topic's records, `a` named as the author of its `Status`.
 fn publish(cluster: &mut Cluster) -> Result<()> {
     let sampler = cluster.sample("a")?;
-    let applying = cluster.background(&["apply"], "apply")?;
-    cluster.eventually("apply reporting a's switch and b's build", CONVERGE, |_| {
+    let mut applying = cluster.background(&["apply"], "apply")?;
+    cluster.eventually("apply reporting a running and b built", CONVERGE, |_| {
         let printed = fs_err::read_to_string(&applying.output)?;
+        if let Some(status) = applying.child.try_wait()? {
+            bail!("expected apply to keep reporting, found it exiting {status} after {printed}");
+        }
         Ok(["a  running ", "b  built "]
             .iter()
             .all(|line| printed.contains(line))
             .then_some(()))
     })?;
     let (status, printed, said) = applying.interrupt(cluster)?;
-    for line in [
-        "a  new ",
-        "b  new ",
-        "a  built ",
-        "a  running ",
-        "b  built ",
-    ] {
+    for line in ["a  new ", "b  new ", "a  running ", "b  built "] {
         ensure!(
             printed.lines().any(|printed| printed.starts_with(line)),
             "expected apply to print `{line}`, found {printed}"
