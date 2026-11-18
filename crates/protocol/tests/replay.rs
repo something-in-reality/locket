@@ -188,9 +188,11 @@ impl Replay {
             })
         });
         let statuses = self.status.iter().map(|recorded| {
-            recorded.record(|payload| Status {
-                system: System::from(payload.system.clone()),
-                result: result(payload.error.as_ref(), || ()),
+            recorded.record(|payload| {
+                Status::new(
+                    System::from(payload.system.clone()),
+                    result(payload.error.as_ref(), || ()),
+                )
             })
         });
         Folds {
@@ -230,10 +232,10 @@ fn converge(folds: &Folds, switch: &[Switch], missing: &[Missing]) {
         assert_eq!(switched, expected, "{case:?}");
     }
     for case in missing {
-        let status = Status {
-            system: System::from(case.system.clone()),
-            result: result(case.error.as_ref(), || ()),
-        };
+        let status = Status::new(
+            System::from(case.system.clone()),
+            result(case.error.as_ref(), || ()),
+        );
         let since = Offset::from(case.since);
         let missing = folds.statuses.missing(case.host, &status, since);
         assert_eq!(missing, case.missing, "{case:?}");

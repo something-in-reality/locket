@@ -7,7 +7,10 @@ use identity::{Format, Name};
 use log::Offset;
 use nix::{Derivation, StorePath, System};
 use object::Closure;
-use protocol::{Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology};
+use protocol::status::v1;
+use protocol::{
+    Build, Declaration, Deploy, Diagnostic, Priority, Roles, Status, Topology, Version,
+};
 
 /// The toplevel of lock's fixture host `dev-3`, as this cycle's evaluation gave it.
 const SYSTEM: &str = "/nix/store/zcc3z2y8968rngbmsmwl6lbcpbwhplmg-nixos-system-dev-3-26.11pre-git";
@@ -102,22 +105,57 @@ fn deploy_is_the_known_answer() {
     );
 }
 
-// The version, the system, then the result as `Ok` or as `Err` and its reason.
+// Version 2, the system, the result as `Ok` or as `Err` and its reason, then the belmont as its
+// text.
 #[test]
 fn status_is_the_known_answer() {
     let switched = Status {
         system: system(),
         result: Ok(()),
+        belmont: Version::new(0, 52, 0),
     };
-    known(&switched, &format!("00{}00", string(SYSTEM)));
+    known(
+        &switched,
+        &format!("01{}00{}", string(SYSTEM), string("0.52.0")),
+    );
     let failed = Status {
         system: system(),
         result: Err("activation failed".into()),
+        belmont: Version::new(0, 52, 0),
     };
     known(
         &failed,
-        &format!("00{}01{}", string(SYSTEM), string("activation failed")),
+        &format!(
+            "01{}01{}{}",
+            string(SYSTEM),
+            string("activation failed"),
+            string("0.52.0")
+        ),
     );
+}
+
+// Version 1 of a status, which belmont wrote up to 0.51.0: the system, then the result. A status
+// reads from it as that belmont's, and writes to it without its belmont.
+#[test]
+fn status_of_the_version_before_is_the_known_answer() {
+    let bytes = format!("00{}01{}", string(SYSTEM), string("activation failed"));
+    let before = v1::Status {
+        system: system(),
+        result: Err("activation failed".into()),
+    };
+    known(&before, &bytes);
+    let status = Status {
+        system: system(),
+        result: Err("activation failed".into()),
+        belmont: Version::new(0, 51, 0),
+    };
+    let read = Status::decode(&hex::decode(&bytes).expect("the vector is hex"));
+    assert_eq!(read.expect("the version before decodes"), status);
+    let newer = Status {
+        belmont: Version::new(0, 52, 0),
+        ..status
+    };
+    assert_eq!(hex::encode(newer.encode_previous()), bytes);
 }
 
 // The version, the unit, the priority as its number, the time as microseconds since the epoch in

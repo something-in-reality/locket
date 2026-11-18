@@ -23,7 +23,7 @@ use log::{Payload as _, Record};
 use tokio::sync::watch;
 use tracing::debug;
 
-use crate::record::Declaration;
+use crate::declaration::Declaration;
 use crate::topology::Topology;
 
 /// The ALPN of the admission protocol.

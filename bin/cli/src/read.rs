@@ -126,10 +126,10 @@ mod tests {
             offset: Offset::from(42),
             time: "2026-11-18T09:30:00.123Z".parse().expect("a time"),
             author: author.parse().expect("an endpoint id"),
-            payload: Status {
-                system: System::from(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
-                result: Ok(()),
-            },
+            payload: Status::new(
+                System::from(SYSTEM.parse::<nix::StorePath>().expect("a store path")),
+                Ok(()),
+            ),
         }
     }
 

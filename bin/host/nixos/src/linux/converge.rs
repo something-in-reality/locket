@@ -223,10 +223,7 @@ impl Converge {
         if system(CURRENT_SYSTEM)? != self.running {
             return Ok(());
         }
-        let runs = Status {
-            system: self.running.clone(),
-            result: Ok(()),
-        };
+        let runs = Status::new(self.running.clone(), Ok(()));
         self.append(declaration, deploys, statuses, &runs).await
     }
 
@@ -283,12 +280,12 @@ fn observe(state: &Path) -> Result<(System, Vec<Status>, Option<Status>)> {
     let mut failures = Vec::new();
     let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
     if booted == running && profile != booted {
-        failures.push(Status {
-            system: profile,
-            result: Err(format!(
+        failures.push(Status::new(
+            profile,
+            Err(format!(
                 "the boot loader fell back from it to {booted}: its boots did not complete"
             )),
-        });
+        ));
     }
     Ok((running, failures, trial))
 }

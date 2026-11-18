@@ -293,7 +293,7 @@ pub struct Record<T> {
 |---|---|---|---|
 | `Declaration` | `declaration` | a `belmont` process the cluster's key signed | `topology`, and per host its `Build`: `derivation` (its `.drv` and the system it builds), `closure`, `builder` |
 | `Deploy` | `deploy` | the builders | `host`, `declaration`, `result`: the system's `closure`, or the error |
-| `Status` | `status` | every host | `system`, `result` |
+| `Status` | `status` | every host | `system`, `result`, `belmont` |
 | `Diagnostic` | `diagnostic` | every host | a journal entry: its unit, priority, time and message |
 
 - A `Declaration` names the topology (each host's name and id, and the hosts of each role) and,
@@ -312,9 +312,17 @@ pub struct Record<T> {
   system each host should run, the closures a store tags, and what a builder has yet to build.
   A host's `Deploy` from the newest declaration is the one that counts, so a builder that
   finishes an older one late changes nothing.
-- A record's `Format` reads its own version alone, and a fold logs and skips a record of any
-  other version. A change to a record's format therefore strands a running cluster, whose hosts
-  skip the records the newer belmont appends, until its hosts are re-imaged.
+- A cluster moves across a change of format by Kubernetes' version skew rule. A belmont reads
+  each record and persisted format at its own version and the one before: a format whose
+  encoding changes keeps the type of the version before beside its own, in the format's module,
+  with the conversions between the two and a golden test for each. Each host's `Status` reports
+  the belmont it runs, as a kubelet reports its version. While the newest `Status` of any host
+  the declaration names reports an older belmont, or none, `belmont apply` appends the
+  `Declaration` at the version before, which every host reads; once every host reports this
+  belmont it appends its own version. A change of format therefore reaches the log one `apply`
+  after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
+  any other version, so a host that missed two versions reads no newer `Declaration`, and is
+  re-imaged.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
@@ -434,7 +442,6 @@ Each returns as its own designed addition, in this order of intent. Its research
 - Provider accounts reconciled from the declaration, managing what the cluster owns.
 - darwin hosts, declared and composed from the same modules, without a belmont process.
 - Moving the log to another host; replication of the log; self-hosted relays.
-- A cluster that moves across a change of a record's format without being re-imaged.
 - Whether built systems rest in the blob store or in nix stores alone, decided with apps.
 
 ## Code map
@@ -475,8 +482,8 @@ nix/                 the workspace's flake module, lib.compose, the NixOS module
   of one name are told apart by their paths: `lock::Declaration` is an opened directory, and
   `protocol::Declaration` the record naming a published one.
 - **Formats.** TOML for configuration. Postcard on the wire and at rest. JSON only where nix
-  speaks it. Every persisted value is a `Format`, which states its version and refuses every
-  other by number.
+  speaks it. Every persisted value is a `Format`, which states its version, reads it and the
+  one before, and refuses every other by number.
 - **Errors.** One `thiserror` enum per library crate: what was found, what was expected. An
   error a record carries is its message, as text.
 - **Lints.** `clippy::all` is denied; `unsafe_code` is forbidden.

@@ -152,10 +152,7 @@ impl Switch {
 
 /// Returns the failed `Status` of `system` with `error`.
 fn failed(system: &System, error: &str) -> Status {
-    Status {
-        system: system.clone(),
-        result: Err(error.to_owned()),
-    }
+    Status::new(system.clone(), Err(error.to_owned()))
 }
 
 /// Returns whether `trial` awaits its confirmation on a host that runs `running`: it is a trial of

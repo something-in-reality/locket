@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::future::{join_all, select_ok, try_join_all};
-use identity::{EndpointId, Host, Id, Name};
+use identity::{EndpointId, Format as _, Host, Id, Name};
 use iroh::protocol::Router;
 use iroh_blobs::api::TempTag;
 use lock::PinName;
@@ -170,16 +170,31 @@ pub(crate) async fn run(
         builds,
     };
     let planned = newest.as_ref().map(|newest| newest.offset);
-    let appended = answer(&log_host, log.writer().after(planned).append(&record))
-        .await?
-        .map_err(|error| match error {
-            log::Error::Conflict { found, .. } => anyhow!(
-                "the log holds declaration {found}, appended since this plan read {}; nothing \
+    let mut writer = log.writer().after(planned);
+    let belmont = protocol::version();
+    if !statuses
+        .borrow()
+        .run_at_least(hosts.values().copied(), &belmont)
+    {
+        if record.encode_previous() != record.encode() {
+            eprintln!(
+                "a host has yet to report belmont {belmont}; the declaration is appended at the \
+                 version the belmont before reads"
+            );
+        }
+        writer = writer.previous();
+    }
+    let appended =
+        answer(&log_host, writer.append(&record))
+            .await?
+            .map_err(|error| match error {
+                log::Error::Conflict { found, .. } => anyhow!(
+                    "the log holds declaration {found}, appended since this plan read {}; nothing \
                  was appended; run `belmont apply` again to plan against it",
-                planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
-            ),
-            error => anyhow::Error::from(error).context("nothing was appended"),
-        })?;
+                    planned.map_or_else(|| String::from("none"), |offset| offset.to_string())
+                ),
+                error => anyhow::Error::from(error).context("nothing was appended"),
+            })?;
     eprintln!("appended declaration {appended}");
 
     let object_host = hold(&store, &cluster, &object_hosts, &closures)
@@ -876,10 +891,10 @@ mod tests {
     }
 
     fn status(offset: u64, host: &str, version: u8, result: Result<(), &str>) -> Record<Status> {
-        let status = Status {
-            system: system(if host == A { "a" } else { "b" }, version),
-            result: result.map_err(str::to_owned),
-        };
+        let status = Status::new(
+            system(if host == A { "a" } else { "b" }, version),
+            result.map_err(str::to_owned),
+        );
         record(offset, host, status)
     }
 

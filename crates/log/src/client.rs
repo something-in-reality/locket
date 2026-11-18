@@ -4,15 +4,15 @@
 //!
 //! The client reconnects on its own: a writer reopens its stream and sends its payloads again, a
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
-//! an exponential backoff. A fold skips a record whose payload is a version of its format other
-//! than the one this build reads, logging it at `warn`.
+//! an exponential backoff. A fold reads a record whose payload is its format's version or the one
+//! before, and skips a record of any other version, logging it at `warn`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::time::Duration;
 
 use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-use identity::{EndpointId, Format};
+use identity::EndpointId;
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
@@ -86,6 +86,7 @@ impl Log {
             client: self.client.clone(),
             opened: None,
             end: None,
+            previous: false,
             payload: PhantomData,
         }
     }
@@ -97,7 +98,7 @@ impl Log {
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
     /// the log is found empty again, the topic is folded again from `S::default()` and replaces
     /// the value once complete. A task extends the value until every receiver is dropped. A
-    /// record of a version other than the one `T` reads is skipped.
+    /// record of a version other than those `T` reads is skipped.
     ///
     /// # Errors
     ///
@@ -124,13 +125,15 @@ impl Log {
     }
 }
 
-/// A writer of `T`'s topic, the stream it appends on while one is open, and, for a conditional
-/// writer, the offset the topic's records must end before.
+/// A writer of `T`'s topic, the stream it appends on while one is open, for a conditional
+/// writer the offset the topic's records must end before, and whether it writes the version
+/// before `T`'s own.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
     opened: Option<Opened>,
     end: Option<Offset>,
+    previous: bool,
     payload: PhantomData<fn(&T)>,
 }
 
@@ -150,6 +153,17 @@ impl<T: Payload> Writer<T> {
     pub fn after(self, newest: Option<Offset>) -> Writer<T> {
         Writer {
             end: Some(newest.map_or_else(Offset::default, Offset::next)),
+            ..self
+        }
+    }
+
+    /// Makes the writer append each payload at the version before `T`'s own
+    /// (`Format::encode_previous`), which a reader one belmont older folds, and a reader of this
+    /// belmont folds as well.
+    #[must_use]
+    pub fn previous(self) -> Writer<T> {
+        Writer {
+            previous: true,
             ..self
         }
     }
@@ -186,7 +200,12 @@ impl<T: Payload> Writer<T> {
     where
         T: 'a,
     {
-        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(Format::encode).collect();
+        let encode = if self.previous {
+            T::encode_previous
+        } else {
+            T::encode
+        };
+        let encoded: Vec<Vec<u8>> = payloads.into_iter().map(encode).collect();
         let mut appended = Vec::with_capacity(encoded.len());
         let mut backoff = BACKOFF.build();
         while appended.len() < encoded.len() {
@@ -403,7 +422,7 @@ where
 }
 
 /// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
-/// a version of `T`'s format other than the one this build reads.
+/// a version of `T`'s format other than those this build reads.
 ///
 /// # Errors
 ///
