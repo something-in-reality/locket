@@ -69,7 +69,7 @@ pub(crate) async fn run(
             .run(
                 &user,
                 command,
-                tokio::io::stdin(),
+                std::io::stdin(),
                 tokio::io::stdout(),
                 tokio::io::stderr(),
             )

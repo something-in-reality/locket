@@ -6,6 +6,7 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -107,6 +108,43 @@ fn own_user() -> String {
         .into_owned()
 }
 
+// A command's status returns once the command exits while its input stays open, as a pipe the
+// caller never closes holds it, and the runtime then shuts down: the read of the input never
+// holds the process.
+#[test]
+#[ignore = "needs the user's login shell"]
+fn a_command_returns_while_its_input_stays_open() {
+    let (input, held) = io::pipe().expect("a pipe");
+    let ran = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let status = runtime.block_on(async {
+            let user = own_user();
+            let sockets = tempfile::tempdir().expect("a directory");
+            let host = Host::serve(&user, sockets.path()).await;
+            let client = host.client(2).await;
+            let argv = vec!["true".to_owned()];
+            let status = client
+                .run(&user, argv, input, tokio::io::sink(), tokio::io::sink())
+                .await;
+            host.router.shutdown().await.expect("the router stops");
+            status
+        });
+        drop(runtime);
+        status
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !ran.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected the command's status and the runtime's shutdown within 60 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = ran.join().expect("the client's thread").expect("a status");
+    assert_eq!(status, Status::Code(0));
+    drop(held);
+}
+
 /// The output of a command run to its end.
 struct Ran {
     status: Status,
@@ -119,7 +157,13 @@ async fn run(client: &Client, user: &str, argv: &[&str], stdin: &[u8]) -> exec::
     let argv = argv.iter().map(|&argument| argument.to_owned()).collect();
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let status = client
-        .run(user, argv, stdin, &mut stdout, &mut stderr)
+        .run(
+            user,
+            argv,
+            io::Cursor::new(stdin.to_vec()),
+            &mut stdout,
+            &mut stderr,
+        )
         .await?;
     Ok(Ran {
         status,
