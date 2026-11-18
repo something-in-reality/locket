@@ -388,7 +388,8 @@ pub struct Record<T> {
 ## The host process
 
 - `belmont-nixos` is each NixOS host's one process. `belmont-nixos serve` reads its
-  configuration from `--config` and its credential from systemd, binds the host's endpoint,
+  configuration from `--config`, the paths it shares with the host's modules from `--secrets`
+  and `--sessions`, and its credential from systemd, binds the host's endpoint,
   serves its protocols on one `iroh::protocol::Router`, and runs its tasks in one set. Each is
   an iroh `ProtocolHandler`, a future, or both; belmont adds no trait of its own.
 - Every host serves admission and exec, converges, and forwards its journal. A host serves the
@@ -424,7 +425,7 @@ pub struct Record<T> {
   A reconcile that fails for another reason, as when no provider is reached, retries on a
   doubling backoff and records nothing. An installation or a build ends once the newest
   `Declaration` names its derivation for no host.
-- State lives in the unit's `StateDirectory=`. The process exits when a task fails, and systemd
+- State lives in the unit's `StateDirectory=`, which a switch's transient unit is handed. The process exits when a task fails, and systemd
   restarts it, without a limit and without a reboot: the check runs once a boot, so the reboot
   is for a boot that fails. The unit's open-file limit is systemd's hard limit, which a
   blob store installing a closure of thousands of paths needs.

@@ -71,10 +71,10 @@ let
 
   # A managed file's tmpfiles rules: a `d` rule for each directory on the way to it, owned as the
   # file is, and an `L+` rule linking it to its store copy, or for a secret, to the secret the
-  # host's process opens at the destination below the link /run/belmont-secrets. One directory
+  # host's process opens at the destination below the link `secrets`. One directory
   # stated by two files must state one mode and owner.
   rules =
-    file:
+    secrets: file:
     lib.listToAttrs (
       map (
         directory:
@@ -91,7 +91,7 @@ let
       ${file.destination}."L+".argument = "${source file.source}";
     }
     // lib.optionalAttrs (file ? secret) {
-      ${file.destination}."L+".argument = "/run/belmont-secrets${file.destination}";
+      ${file.destination}."L+".argument = "${secrets}${file.destination}";
     };
 
   # A managed file's activation commands on darwin, where tmpfiles rules have no reader: each
@@ -115,22 +115,27 @@ let
         ./nixos/image.nix
         ./nixos/belmont.nix
         options
-        {
-          # The kernel takes the name from systemd-sysctl, which a switch restarts when its
-          # configuration changes, so a host converged from the base system runs under its name.
-          boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
-          system.stateVersion = host.state-version;
-          system.extraDependencies = [ self.outPath ];
-          users.users = lib.genAttrs host.process.users (_: {
-            isNormalUser = true;
-          });
-          systemd.tmpfiles.settings.belmont = lib.mkMerge (map rules (host.files ++ host.process.files));
-          boot.binfmt.emulatedSystems = host.emulated-systems;
-          services.belmont = {
-            enable = true;
-            inherit (host) process;
-          };
-        }
+        (
+          { config, ... }:
+          {
+            # The kernel takes the name from systemd-sysctl, which a switch restarts when its
+            # configuration changes, so a host converged from the base system runs under its name.
+            boot.kernel.sysctl."kernel.hostname" = lib.mkIf (name != null) name;
+            system.stateVersion = host.state-version;
+            system.extraDependencies = [ self.outPath ];
+            users.users = lib.genAttrs host.process.users (_: {
+              isNormalUser = true;
+            });
+            systemd.tmpfiles.settings.belmont = lib.mkMerge (
+              map (rules config.services.belmont.secrets) (host.files ++ host.process.files)
+            );
+            boot.binfmt.emulatedSystems = host.emulated-systems;
+            services.belmont = {
+              enable = true;
+              inherit (host) process;
+            };
+          }
+        )
       ]
       ++ map module host.modules;
     };

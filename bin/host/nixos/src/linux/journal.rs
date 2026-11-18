@@ -29,10 +29,6 @@ use tokio::sync::watch;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::warn;
 
-/// The journal matches of belmont's units: the host process and the transient unit a switch runs
-/// as.
-pub(crate) const UNITS: [&str; 2] = ["--unit=belmont.service", "--unit=belmont-switch.service"];
-
 /// The longest line of `journalctl`'s output the forwarder appends as an entry: above the 48 KiB
 /// journald's `LineMax=` gives a line of a unit's output, with the entry's other fields, and
 /// below the 16 MiB one message of the log's protocol carries.

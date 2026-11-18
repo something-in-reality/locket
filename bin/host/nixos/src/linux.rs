@@ -35,12 +35,20 @@ use tracing_subscriber::prelude::*;
 
 use install::Installer;
 
-/// The link to the directory the host's secrets are opened into, which `lib.compose` links each
-/// destination through.
-const SECRETS: &str = "/run/belmont-secrets";
+/// The host process's unit, `services.belmont`'s.
+const UNIT: &str = "belmont.service";
 
-/// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
-const SHPOOL: &str = "/run/shpool";
+/// The transient unit a switch runs as.
+const SWITCH_UNIT: &str = "belmont-switch.service";
+
+/// The link to the system the host runs, which NixOS's activation writes.
+const CURRENT_SYSTEM: &str = "/run/current-system";
+
+/// The link to the system the host booted.
+const BOOTED_SYSTEM: &str = "/run/booted-system";
+
+/// The system profile, which names the boot loader's default.
+const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 
 /// The longest a fold takes to hold a record this process appended.
 const FOLDED: Duration = Duration::from_mins(1);
@@ -75,6 +83,13 @@ enum Command {
         /// The process's configuration, as TOML.
         #[arg(long)]
         config: PathBuf,
+        /// The link to the directory the host's secrets are opened into, which each secret's
+        /// destination links through.
+        #[arg(long)]
+        secrets: PathBuf,
+        /// The directory that holds each user's shpool socket.
+        #[arg(long)]
+        sessions: PathBuf,
     },
     /// Switches the host to `system`, confirms the new process, and switches back on failure.
     #[command(hide = true)]
@@ -94,7 +109,11 @@ pub(crate) async fn main() -> Result<()> {
         .with(filter)
         .init();
     match arguments.command {
-        Command::Serve { config } => serve(&config).await,
+        Command::Serve {
+            config,
+            secrets,
+            sessions,
+        } => serve(&config, &secrets, sessions).await,
         Command::Switch(switch) => switch.run().await,
     }
 }
@@ -103,12 +122,13 @@ pub(crate) async fn main() -> Result<()> {
 /// down, which closes the blob store.
 ///
 /// The process binds the host's endpoint with its [`Admission`] as the hook, serves admission,
-/// exec, and the log and the blob store when its roles name them, on one router, opens its
-/// secrets, and tells systemd it is ready. It then folds the `declaration`, `deploy` and `status`
+/// exec over the shpool sockets below `sessions`, and the log and the blob store when its roles
+/// name them, on one router, opens its secrets below the link `secrets`, and tells systemd it is
+/// ready. It then folds the `declaration`, `deploy` and `status`
 /// topics, hands the declaration fold to its admission, and runs the journal's forwarder and
 /// converge, on a host with a blob store the task that keeps its tags, and on a builder the
 /// builder, each a task of one set.
-async fn serve(config: &Path) -> Result<()> {
+async fn serve(config: &Path, secrets: &Path, sessions: PathBuf) -> Result<()> {
     let process: Process = fs_err::read_to_string(config)?.parse().with_context(|| {
         format!(
             "reading {} as the process's configuration",
@@ -161,13 +181,13 @@ async fn serve(config: &Path) -> Result<()> {
         exec::server::Server::new(
             move |endpoint| signed.is_signed(endpoint),
             users.collect(),
-            SHPOOL,
+            sessions,
         ),
     );
 
     let router = router.spawn();
     info!(id = %endpoint.id(), roles = ?process.roles, "serving");
-    secrets::open(&process.files, credential.seed(), SECRETS.as_ref())?;
+    secrets::open(&process.files, credential.seed(), secrets)?;
     let hangups = signal(SignalKind::hangup()).context("handling SIGHUP")?;
     sd_notify::notify(&[sd_notify::NotifyState::Ready]).context("notifying systemd")?;
 
@@ -178,8 +198,8 @@ async fn serve(config: &Path) -> Result<()> {
     let installer = Installer::new(endpoint.clone(), store.clone());
 
     let mut tasks: JoinSet<Result<Infallible>> = JoinSet::new();
-    let (journal, forwarded) =
-        journal::Journal::new(journal::UNITS, state.join("journal-cursor"), &log);
+    let units = [UNIT, SWITCH_UNIT].map(|unit| format!("--unit={unit}"));
+    let (journal, forwarded) = journal::Journal::new(units, state.join("journal-cursor"), &log);
     tasks.spawn(journal.run(declarations.clone()));
     if let Some(server) = server {
         tasks.spawn(async move {

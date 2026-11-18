@@ -30,18 +30,7 @@ use super::backoff::Backoff;
 use super::folded;
 use super::install::{self, Installer};
 use super::switch;
-
-/// The link to the system the host runs.
-const CURRENT_SYSTEM: &str = "/run/current-system";
-
-/// The link to the system the host booted.
-const BOOTED_SYSTEM: &str = "/run/booted-system";
-
-/// The system profile, which names the boot loader's default.
-const PROFILE: &str = "/nix/var/nix/profiles/system";
-
-/// The transient unit a switch runs as.
-const UNIT: &str = "belmont-switch";
+use super::{BOOTED_SYSTEM, CURRENT_SYSTEM, SWITCH_UNIT, SYSTEM_PROFILE};
 
 /// The longest `systemd-run` takes to start the switch.
 const START: Duration = Duration::from_secs(30);
@@ -270,7 +259,7 @@ fn observe(state: &Path) -> Result<(System, Vec<Status>, Option<Status>)> {
     let running = system(CURRENT_SYSTEM)?;
     let trial = switch::trial(state)?;
     let mut failures = Vec::new();
-    let (booted, profile) = (system(BOOTED_SYSTEM)?, system(PROFILE)?);
+    let (booted, profile) = (system(BOOTED_SYSTEM)?, system(SYSTEM_PROFILE)?);
     if booted == running && profile != booted {
         failures.push(Status::new(
             profile,
@@ -294,15 +283,16 @@ fn system(path: impl AsRef<Path>) -> Result<System> {
 }
 
 /// Starts `belmont-nixos switch <system>` as the transient unit, as `nixos-rebuild` starts
-/// `switch-to-configuration`, with this unit's `PATH` and the state directory.
+/// `switch-to-configuration`, with this unit's `PATH` and state directory.
 async fn start(system: &System) -> Result<()> {
     let program = std::env::current_exe().context("locating this program")?;
     let mut command = Command::new("systemd-run");
     command
-        .arg(format!("--unit={UNIT}"))
+        .arg(format!("--unit={SWITCH_UNIT}"))
         .args(["--collect", "--no-ask-password", "--quiet"])
-        .args(["--service-type=exec", "--property=StateDirectory=belmont"])
+        .arg("--service-type=exec")
         .args(["-E", "PATH", "-E", "LOCALE_ARCHIVE", "-E", "NIXOS_NO_CHECK"])
+        .args(["-E", "STATE_DIRECTORY"])
         .arg(program)
         .arg("switch")
         .arg(PathBuf::from(system.store_path()))
