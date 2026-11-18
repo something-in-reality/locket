@@ -24,7 +24,7 @@ pub struct Declaration {
     pub builds: BTreeMap<Name, Build>,
 }
 
-/// One host's system as `belmont lock` evaluated it: the derivation, whose output is the system,
+/// One host's system as `belmont apply` evaluated it: the derivation, whose output is the system,
 /// the derivation's closure in the object store, and the builder that builds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Build {

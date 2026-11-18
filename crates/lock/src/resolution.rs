@@ -31,21 +31,8 @@ pub(crate) type Pins = BTreeMap<String, Pin>;
 ///
 /// `FromStr` and `Display` read and write the TOML document; [`Lock::read`] reads a cluster
 /// directory's. [`Manifest::lock`](crate::Manifest::lock) resolves and writes one.
-///
-/// # Examples
-///
-/// ```no_run
-/// use lock::Lock;
-///
-/// if let Some(lock) = Lock::read("infra/clusters/dev")? {
-///     for pin in lock.pins() {
-///         println!("{} at {}", pin.reference, pin.locked);
-///     }
-/// }
-/// # Ok::<(), lock::Error>(())
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Lock {
+pub(crate) struct Lock {
     pub(crate) cluster: Id<Cluster>,
     pub(crate) log: Id<Host>,
     pub(crate) pins: Pins,
@@ -105,7 +92,7 @@ impl Lock {
     /// # Errors
     ///
     /// [`Error::Io`] when the file fails to read, and whatever [`Lock::from_str`] refuses.
-    pub fn read(dir: impl AsRef<Path>) -> Result<Option<Self>> {
+    pub(crate) fn read(dir: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = dir.as_ref().join(LOCK);
         let text = match fs_err::read_to_string(&path) {
             Ok(text) => text,
@@ -119,11 +106,6 @@ impl Lock {
                 error
             }
         })
-    }
-
-    /// Returns every pin, in the order of their references.
-    pub fn pins(&self) -> impl Iterator<Item = &Pin> {
-        self.pins.values()
     }
 }
 

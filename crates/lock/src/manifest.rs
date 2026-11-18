@@ -34,7 +34,6 @@ pub const CLUSTERS: &str = "clusters";
 /// use lock::Manifest;
 ///
 /// let manifest = Manifest::open("infra/clusters/dev")?;
-/// println!("{} fetches belmont from {}", manifest.name(), manifest.belmont());
 /// # Ok::<(), lock::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,19 +237,6 @@ impl Manifest {
             name,
             document,
         })
-    }
-
-    /// Returns the cluster's name.
-    #[must_use]
-    pub fn name(&self) -> &Name {
-        &self.name
-    }
-
-    /// Returns the flake reference belmont's commits are fetched from: the reference of the
-    /// belmont pin.
-    #[must_use]
-    pub fn belmont(&self) -> &FlakeRef {
-        &self.document.cluster.belmont
     }
 
     /// Walks every selection the manifest's hosts name, once.

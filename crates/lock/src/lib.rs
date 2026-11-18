@@ -1,7 +1,7 @@
 //! lock: the one reader of what an operator declares.
 //!
 //! A cluster is `clusters/<name>/cluster.toml`, the [`Manifest`] an operator writes, and
-//! `clusters/<name>/cluster.lock`, the [`Lock`] of its resolutions: a [`Pin`] for each flake
+//! `clusters/<name>/cluster.lock`, its resolutions: a [`Pin`] for each flake
 //! reference it names, the ids of the cluster and its hosts, and the id of the log's host.
 //!
 //! Everything runs under the root seed. [`Intake::write`] seals a plaintext under the root at its
@@ -45,5 +45,5 @@ pub use error::{Error, Result};
 pub use host::{Host, UserName};
 pub use intake::Intake;
 pub use manifest::{CLUSTERS, Manifest};
-pub use resolution::{Lock, Pin, PinName};
+pub use resolution::{Pin, PinName};
 pub use tree::directory;
