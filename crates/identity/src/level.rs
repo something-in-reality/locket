@@ -36,11 +36,13 @@ pub trait Level: private::Sealed {
 /// # Ok::<(), identity::Error>(())
 /// ```
 pub trait Parent: Level {
-    /// The level of the seeds this level derives.
+    /// The level of the seeds this level derives. Public as the level of
+    /// [`Seed::child`](crate::Seed::child)'s seed.
     type Child: Level;
 
     /// The BLAKE3 `derive_key` context of this level's children: hardcoded, globally unique and
-    /// application-specific, in BLAKE3's `"[application] [timestamp] [purpose]"` form.
+    /// application-specific, in BLAKE3's `"[application] [timestamp] [purpose]"` form. Public as a
+    /// member of the sealed trait, which only this crate implements.
     const CONTEXT: &'static str;
 }
 
