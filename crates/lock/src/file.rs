@@ -23,7 +23,8 @@ pub(crate) type Rekey<'a> = &'a mut dyn FnMut(&str, [&str; 2]) -> Result<Option<
 /// order: a `home/` file once per carrying user, an absolute one once, and one source per
 /// destination.
 ///
-/// A secret holds what `rekey` returns for it, and is left out when `rekey` returns none.
+/// A secret holds what `rekey` returns for it. When `rekey` returns none the secret is left out,
+/// once its destination has passed the checks every file passes.
 ///
 /// # Errors
 ///
@@ -45,15 +46,17 @@ pub(crate) fn files(
             if !tree::lands(import.root, managed.destination.tree(), carried) {
                 continue;
             }
-            let content = if managed.sealed {
+            let source = || Content::Source(managed.source.clone());
+            let rekeyed = if managed.sealed {
                 let destination = managed.destination.to_string();
-                match rekey(&managed.source, [&managed.source, &destination])? {
-                    Some(rekeyed) => Content::Secret(rekeyed),
-                    None => continue,
-                }
+                rekey(&managed.source, [&managed.source, &destination])?
             } else {
-                Content::Source(managed.source.clone())
+                None
             };
+            // A secret the host leaves out resolves as the file it would be: it holds its
+            // destination, and passes the checks every file passes.
+            let placed = rekeyed.is_some() || !managed.sealed;
+            let content = rekeyed.map_or_else(source, Content::Secret);
             for file in resolve(class, &managed.destination, import.carriers, content)? {
                 let source = managed.source.as_str();
                 if let Some(other) = sources.insert(file.destination.clone(), source) {
@@ -63,7 +66,9 @@ pub(crate) fn files(
                         file.destination
                     )));
                 }
-                files.push(file);
+                if placed {
+                    files.push(file);
+                }
             }
         }
     }

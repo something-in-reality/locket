@@ -746,6 +746,26 @@ async fn darwin_host_leaves_out_the_secrets_its_imports_hold() {
     );
 }
 
+// A secret a darwin host leaves out still holds its destination: a plain file of another source
+// at the same destination is refused, as it is on a NixOS host.
+#[tokio::test]
+async fn darwin_host_refuses_two_sources_for_a_secrets_destination() {
+    let dir = fixture_copy();
+    fs::copy(
+        dir.path()
+            .join("settings/tuning/root/var/lib/secrets/token.secret"),
+        dir.path().join("settings/macbook-pro/root/etc/motd.secret"),
+    )
+    .expect("a secret beside the plain file");
+    let refused = open(dir.path()).await.expect_err("two sources");
+    assert!(matches!(refused, Error::Declared(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        "host `laptop`: expected one source for `/etc/motd`, found \
+         `settings/macbook-pro/root/etc/motd` and `settings/macbook-pro/root/etc/motd.secret`"
+    );
+}
+
 // The directory value keeps hidden files, executable bits and links, and leaves out `.git` and
 // what an ignore file excludes.
 #[test]
