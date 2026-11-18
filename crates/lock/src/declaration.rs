@@ -206,7 +206,8 @@ impl Manifest {
     /// [`Error::LogMoved`] when `[roles] log` names another host than `cluster.lock` pins,
     /// [`Error::Declared`] when a selection fails to walk, a host fails to compose or an intake
     /// fails to open under `root`, [`Error::Io`] when a file fails to read or write, whatever
-    /// `resolve` refuses, and [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to read.
+    /// `resolve` refuses, and [`Error::Version`] and [`Error::Toml`] when `cluster.lock` fails to
+    /// read.
     pub async fn lock<E: From<Error>>(
         self,
         root: &Seed<Root>,
