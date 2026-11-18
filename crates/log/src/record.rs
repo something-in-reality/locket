@@ -54,16 +54,12 @@ pub struct Record<T> {
 
 impl Record<Vec<u8>> {
     /// Decodes the payload as `T`.
-    pub(crate) fn decode<T: Payload>(self) -> crate::Result<Record<T>> {
-        let payload = T::decode(&self.payload).map_err(|source| crate::Error::Payload {
-            offset: self.offset,
-            source,
-        })?;
+    pub(crate) fn decode<T: Payload>(self) -> identity::Result<Record<T>> {
         Ok(Record {
             offset: self.offset,
             time: self.time,
             author: self.author,
-            payload,
+            payload: T::decode(&self.payload)?,
         })
     }
 }

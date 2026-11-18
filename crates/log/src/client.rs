@@ -5,7 +5,8 @@
 //! The client reconnects on its own: a writer reopens its stream and sends its payloads again, a
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
 //! an exponential backoff. A fold reads a record whose payload is its format's version or the one
-//! before, and skips a record of any other version, logging it at `warn`.
+//! before, and skips every other record: one of another version, logged at `warn`, and one that
+//! fails to decode, logged at `error`.
 
 use std::convert::Infallible;
 use std::marker::PhantomData;
@@ -16,7 +17,7 @@ use identity::EndpointId;
 use iroh::Endpoint;
 use irpc::channel::mpsc;
 use tokio::sync::watch;
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use crate::ALPN;
 use crate::error::{Error, Result};
@@ -111,12 +112,12 @@ impl Log {
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
     /// the log is found empty again, the topic is folded again from `S::default()` and replaces
     /// the value once complete. A task extends the value until every receiver is dropped. A
-    /// record of a version other than those `T` reads is skipped.
+    /// record that fails to read as `T`, of another version than those `T` reads or failing to
+    /// decode, is skipped and logged, so one record ends no fold.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// stored record fails to decode as `T` for a reason other than its version.
+    /// [`Error::Refused`] when the log refuses the subscription.
     pub async fn fold<T, S, F>(&self, mut f: F) -> Result<watch::Receiver<S>>
     where
         T: Payload,
@@ -386,8 +387,7 @@ impl Subscription {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] when the log refuses the subscription, and [`Error::Payload`] when a
-    /// record fails to decode for a reason other than its version.
+    /// [`Error::Refused`] when the log refuses the subscription.
     async fn history<T, S>(&mut self, f: &mut impl FnMut(&mut S, Record<T>)) -> Result<S>
     where
         T: Payload,
@@ -397,7 +397,7 @@ impl Subscription {
         loop {
             match self.recv().await? {
                 Event::Record(record) => {
-                    if let Some(record) = decode::<T>(record)? {
+                    if let Some(record) = decode::<T>(record) {
                         f(&mut folded, record);
                     }
                 }
@@ -422,7 +422,7 @@ where
     loop {
         match subscription.recv().await? {
             Event::Record(record) => {
-                if let Some(record) = decode::<T>(record)? {
+                if let Some(record) = decode::<T>(record) {
                     sender.send_modify(|folded| f(folded, record));
                 }
             }
@@ -434,23 +434,21 @@ where
     }
 }
 
-/// Decodes `record`'s payload as `T`, or returns `None` and logs the record at `warn` when it is
-/// a version of `T`'s format other than those this build reads.
-///
-/// # Errors
-///
-/// [`Error::Payload`] when the payload fails to decode for another reason.
-fn decode<T: Payload>(record: Record<Vec<u8>>) -> Result<Option<Record<T>>> {
+/// Decodes `record`'s payload as `T`, or logs the record and returns `None`: at `warn` when it is
+/// a version of `T`'s format other than those this build reads, and at `error` when it fails to
+/// decode, as a record appended by a faulty writer does.
+fn decode<T: Payload>(record: Record<Vec<u8>>) -> Option<Record<T>> {
+    let offset = record.offset;
     match record.decode::<T>() {
-        Ok(record) => Ok(Some(record)),
-        Err(Error::Payload {
-            offset,
-            source: source @ identity::Error::Version { .. },
-        }) => {
-            warn!(topic = T::TOPIC, %offset, error = %source, "skipping a record of another version");
-            Ok(None)
+        Ok(record) => Some(record),
+        Err(error @ identity::Error::Version { .. }) => {
+            warn!(topic = T::TOPIC, %offset, %error, "skipping a record of another version");
+            None
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            error!(topic = T::TOPIC, %offset, %error, "skipping a record that fails to decode");
+            None
+        }
     }
 }
 

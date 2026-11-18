@@ -1,5 +1,4 @@
-//! The crate's error: the log refusing, a payload that fails to decode, and the store failing
-//! beneath the service.
+//! The crate's error: the log refusing, and the store failing beneath the service.
 
 use crate::offset::Offset;
 
@@ -28,14 +27,6 @@ pub enum Error {
         expected: Option<Offset>,
         /// The topic's newest record.
         found: Offset,
-    },
-    /// A record's payload fails to decode as its topic's type.
-    #[error("reading the payload of the record at offset {offset}")]
-    Payload {
-        /// The record's offset.
-        offset: Offset,
-        /// What the decoding refused.
-        source: identity::Error,
     },
     /// The store failed. Every append of a batch that fails to store shares the failure, and
     /// every later append fails as fjall's `Poisoned`.

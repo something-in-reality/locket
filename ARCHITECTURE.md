@@ -378,6 +378,9 @@ pub struct Record<T> {
   after the cluster has moved to the belmont that brings it. A fold logs and skips a record of
   any other version, so a host that missed two versions reads no newer `Declaration`, and is
   re-imaged.
+- A fold skips a record that fails to decode as it skips one of another version, and logs it at
+  `error`, which reaches the `diagnostic` topic. One record a faulty writer appends therefore
+  ends no fold and fails no host's start, and the cluster stays able to apply its repair.
 - Every decision is a function of folds and reads time only from records, so a recorded log
   replays to the same decisions. Golden tests replay a recorded log through each decision.
 - Diagnostics are records. Every belmont process logs to journald, the switch's transient unit
