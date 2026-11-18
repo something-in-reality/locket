@@ -59,8 +59,8 @@ enum Command {
     /// plan, publish, and report each build and switch
     #[command(override_usage = "belmont apply [--update [<name>...]] [--dry-run]")]
     Apply {
-        /// Resolve the named pins of [cluster] again, `nixpkgs` or `belmont`; alone, every pin
-        #[arg(long, value_name = "name", num_args = 0..)]
+        /// Resolve the named pins of [cluster] again: `nixpkgs`; alone, every pin
+        #[arg(long, value_name = "name", num_args = 0.., value_parser = updated)]
         update: Option<Vec<PinName>>,
         /// Print the plan, and append nothing
         #[arg(long)]
@@ -105,6 +105,17 @@ enum Command {
     },
 }
 
+/// Parses a pin `--update` resolves again. The belmont pin is the commit of the `belmont` that
+/// runs, so `--update` refuses it.
+fn updated(text: &str) -> Result<PinName, String> {
+    match text.parse::<PinName>().map_err(|error| error.to_string())? {
+        PinName::Belmont => Err(String::from(
+            "the belmont pin is the commit of the `belmont` that runs: a newer `belmont` moves it",
+        )),
+        name => Ok(name),
+    }
+}
+
 /// What `belmont seed` does.
 #[derive(Debug, Subcommand)]
 enum Seed {
@@ -139,7 +150,10 @@ async fn run(arguments: Arguments) -> anyhow::Result<ExitCode> {
         None => hosts::run(settings).await?,
         Some(Command::Apply { update, dry_run }) => {
             let update = match update {
-                Some(names) if names.is_empty() => PinName::ALL.into_iter().collect(),
+                Some(names) if names.is_empty() => PinName::ALL
+                    .into_iter()
+                    .filter(|name| *name != PinName::Belmont)
+                    .collect(),
                 Some(names) => names.into_iter().collect(),
                 None => BTreeSet::new(),
             };
@@ -200,9 +214,10 @@ mod tests {
             apply(&["apply", "--update", "nixpkgs", "--dry-run"]),
             (Some(vec![PinName::Nixpkgs]), true)
         );
-        assert_eq!(
-            apply(&["apply", "--update", "nixpkgs", "belmont"]),
-            (Some(vec![PinName::Nixpkgs, PinName::Belmont]), false)
+        let refused = parse(&["apply", "--update", "nixpkgs", "belmont"]).expect_err("belmont");
+        assert!(
+            refused.to_string().contains("the `belmont` that runs"),
+            "{refused}"
         );
         let refused = parse(&["apply", "--update", "state-version"]).expect_err("no pin");
         assert!(

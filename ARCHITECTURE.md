@@ -108,7 +108,7 @@ users        = ["dyl"]
   `belmont apply --update <name>` only the `[cluster]` keys it names. Two evaluations of an
   unchanged directory by one belmont give the same systems.
 - The belmont pin is separate: `apply` sets it to the commit of the `belmont` that runs, fetched
-  from where `[cluster] belmont` names, and `--update` leaves it alone. The `belmont-nixos`
+  from where `[cluster] belmont` names; `--update` leaves it alone and refuses it as a name. The `belmont-nixos`
   every system carries is therefore built from the belmont that parsed, resolved and evaluated
   its declaration, and a cluster moves to a newer belmont when a newer `belmont` applies it. A
   `belmont` built from a tree without a commit pins its source's store path. `belmont build`
