@@ -136,9 +136,9 @@ users        = ["dyl"]
   against, and the log refuses it when a newer one exists, so of two `apply` runs at once the
   second is told and neither change is lost.
 - `apply` then stays attached and prints, for each host, its build's result and its switch as
-  the records arrive, and with a failed build the last lines its builder forwarded of it. It
-  ends when every host that changed runs its declared system or has failed, or when nothing has
-  been heard for ten minutes, longer than a host takes to fall back from a system that fails at
+  the records arrive, and with a failed build the last lines its builder forwarded before the
+  build's `Deploy`, of whichever of its units. It ends when every host that changed runs its
+  declared system or has failed, or when nothing has been heard for ten minutes, longer than a host takes to fall back from a system that fails at
   boot, naming the hosts it still waits for. A record or a diagnostic from a host it waits for,
   or from that host's builder, is heard. It exits non-zero when a build or a switch failed. An
   interrupt ends it and leaves the cluster converging, saying so. A `Declaration` stands
@@ -370,8 +370,8 @@ pub struct Record<T> {
   host the declaration assigns it that has no `Deploy` for this declaration, it installs the
   derivation's closure unless its store already holds the system, builds the derivation, adds
   the system's closure, and appends `Deploy`. A failed build appends a `Deploy` that holds the
-  error once the host has forwarded the build's output, so on the log a failed build's output
-  precedes its `Deploy`. A derivation's closure that fails to install from the providers that
+  error once the host has forwarded the build's output, or after 30 s without it, so on the log
+  a failed build's output precedes its `Deploy` unless the forwarder is that far behind. A derivation's closure that fails to install from the providers that
   were reached, and a built system the blob store fails to take, append a failed `Deploy` too.
   A reconcile that fails for another reason, as when no provider is reached, retries on a
   doubling backoff and records nothing. An installation or a build ends once the newest

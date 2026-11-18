@@ -5,7 +5,8 @@
 //! derivation's closure unless the store holds the system already, builds the derivation rooted
 //! at an out-link in the state directory, adds the system's closure to the blob store, and appends
 //! a `Deploy`. A failed build appends a `Deploy` holding the error once the journal's forwarder
-//! has forwarded the build's log, so on the log a failed build's output precedes its `Deploy`.
+//! has forwarded the build's log, or after [`FORWARDED`] without it, so on the log a failed
+//! build's output precedes its `Deploy` unless the forwarder is that far behind.
 //! So does a derivation's closure that fails to install from the providers that were reached,
 //! and a built system the blob store fails to take. Any other failure, of the daemon's
 //! connection, of reaching a provider or of the log, fails the reconcile and appends nothing,
