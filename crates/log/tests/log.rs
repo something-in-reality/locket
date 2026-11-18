@@ -103,7 +103,8 @@ fn texts(notes: &[Record<Note>]) -> Vec<&str> {
 }
 
 // A writer appends; a fold resolves once it has folded the history, skipping a record of a newer
-// version, and follows each live record; an append dropped once its payload is sent leaves the
+// version, and follows each live record; a fold of the log after a record folds the records
+// after it; an append dropped once its payload is sent leaves the
 // next append's answer its own; and the log's own host writes in process, as its own endpoint.
 #[tokio::test(flavor = "multi_thread")]
 async fn fold_resolves_after_the_history_and_follows_appends() {
@@ -167,6 +168,11 @@ async fn fold_resolves_after_the_history_and_follows_appends() {
         .expect("the fourth note")
         .clone();
     assert_eq!(stored.last().map(|note| &note.payload.0[..]), Some("four"));
+
+    let later = reading.after(two).fold(Vec::<Record<Note>>::push).await;
+    let later = later.expect("the fold");
+    assert_eq!(texts(&later.borrow()), texts(&stored)[2..]);
+    assert_eq!(later.borrow().first().map(|note| note.offset), Some(three));
 
     let local = server
         .client(host_id)

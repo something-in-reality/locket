@@ -68,6 +68,7 @@ const BACKOFF: ExponentialBuilder = ExponentialBuilder::new()
 #[derive(Debug, Clone)]
 pub struct Log {
     pub(crate) client: irpc::Client<Protocol>,
+    pub(crate) from: Offset,
 }
 
 impl Log {
@@ -76,6 +77,17 @@ impl Log {
     pub fn new(endpoint: Endpoint, log: EndpointId) -> Log {
         Log {
             client: irpc::Client::iroh(endpoint, log, ALPN),
+            from: Offset::default(),
+        }
+    }
+
+    /// Returns the log as read after the record at `offset`: its folds fold each topic from the
+    /// first record after that one, as [`Writer::after`] names the record an append follows.
+    #[must_use]
+    pub fn after(&self, offset: Offset) -> Log {
+        Log {
+            client: self.client.clone(),
+            from: offset.next(),
         }
     }
 
@@ -91,8 +103,9 @@ impl Log {
         }
     }
 
-    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record, and returns the
-    /// folded value, which `f` then extends with each live record.
+    /// Folds `T`'s topic into an `S` with `f`, from the topic's first record, or the first after
+    /// the record [`Log::after`] names, and returns the folded value, which `f` then extends
+    /// with each live record.
     ///
     /// The returned receiver holds only complete values: it exists once every record stored as
     /// the fold subscribes is folded, and dropping the future before then stops the fold. When
@@ -110,7 +123,7 @@ impl Log {
         S: Default + Send + Sync + 'static,
         F: FnMut(&mut S, Record<T>) + Send + 'static,
     {
-        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC);
+        let mut subscription = Subscription::new(self.client.clone(), T::TOPIC, self.from);
         let folded = subscription.history(&mut f).await?;
         let (sender, receiver) = watch::channel(folded);
         tokio::spawn(async move {
@@ -305,13 +318,13 @@ struct Subscription {
 }
 
 impl Subscription {
-    /// Returns the subscription to `topic` from its first record, which subscribes on its first
-    /// receive.
-    fn new(client: irpc::Client<Protocol>, topic: &'static str) -> Self {
+    /// Returns the subscription to `topic` from the record at `from`, which subscribes on its
+    /// first receive.
+    fn new(client: irpc::Client<Protocol>, topic: &'static str, from: Offset) -> Self {
         Subscription {
             client,
             topic,
-            from: Offset::default(),
+            from,
             log: None,
             items: None,
             backoff: BACKOFF.build(),

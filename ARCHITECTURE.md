@@ -168,7 +168,8 @@ users        = ["dyl"]
   build's `Deploy`, of whichever of its units. It ends when every host that changed runs its
   declared system or has failed, or when nothing has been heard for ten minutes, longer than a host takes to fall back from a system that fails at
   boot, naming the hosts it still waits for. A record or a diagnostic from a host it waits for,
-  or from that host's builder, is heard. It exits non-zero when a build or a switch failed. An
+  or from that host's builder, is heard; it reads the `diagnostic` topic after its own
+  `Declaration`. It exits non-zero when a build or a switch failed. An
   interrupt ends it and leaves the cluster converging, saying so. A `Declaration` stands
   whatever its builds do: who is in the cluster never waits on a build.
 - Derivations are all that leaves the machine that applies. The directory, its history and its
@@ -294,6 +295,7 @@ pub trait Payload: Format + Send + 'static {
 
 impl Log {
     pub fn new(endpoint: Endpoint, log: EndpointId) -> Log;
+    pub fn after(&self, offset: Offset) -> Log;
     pub fn writer<T: Payload>(&self) -> Writer<T>;
     pub async fn fold<T: Payload, S: Default + Send + Sync + 'static>(
         &self,
@@ -321,8 +323,9 @@ pub struct Record<T> {
 - There is one way to write a topic and one way to read one. `writer` appends: `append` is
   `append_all` of one payload, and the payloads of one `append_all` reach the log together and
   are committed as a group. `fold` folds a
-  topic's records into a state from the topic's first record, resolves when it has folded the
-  topic's history, and keeps the state current while a receiver is held; when the log is found
+  topic's records into a state from the topic's first record, or for a log read after a record,
+  `Log::after`, from the first record after it, resolves when it has folded the topic's
+  history, and keeps the state current while a receiver is held; when the log is found
   empty again it folds from `S::default()`. Every reader is a fold: each decision, `belmont` and
   `belmont read` alike.
 - An append is authorized when it arrives: the log's service asks the host's `Admission` whether

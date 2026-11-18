@@ -247,14 +247,12 @@ pub(crate) async fn run(
     );
 
     let deploys = answer(&log_host, log.fold(Deploys::insert)).await??;
-    let diagnostics = log.fold(
-        move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
-            if record.offset > appended && heard.contains(&record.author) {
-                diagnostics.entry(record.author).or_default().push(record);
-            }
-        },
-    );
-    let diagnostics = answer(&log_host, diagnostics).await??;
+    let hear = move |diagnostics: &mut Diagnostics, record: Record<Diagnostic>| {
+        if heard.contains(&record.author) {
+            diagnostics.entry(record.author).or_default().push(record);
+        }
+    };
+    let diagnostics = answer(&log_host, log.after(appended).fold(hear)).await??;
     let mut report = Report::new(appended, waiting.into_iter());
     let folds = Folds {
         declarations,
