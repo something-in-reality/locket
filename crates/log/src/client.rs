@@ -1,5 +1,6 @@
-//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, and a
-//! fold keeps a value of one topic current.
+//! [`Log`]: a log service's client, reached over iroh. A [`Writer`] appends to one topic, each
+//! append conditional on the topic's newest record once [`Writer::after`] names it, and a fold
+//! keeps a value of one topic current.
 //!
 //! The client reconnects on its own: a writer reopens its stream and sends its payload again, a
 //! fold's subscription resumes after the last record it folded, and both wait between attempts on
@@ -20,7 +21,7 @@ use tracing::{debug, warn};
 use crate::ALPN;
 use crate::error::{Error, Result};
 use crate::offset::Offset;
-use crate::protocol::{Answer, Append, Item, Protocol, Subscribe};
+use crate::protocol::{Answer, Append, Item, Payload as Appended, Protocol, Subscribe};
 use crate::record::{Payload, Record};
 
 /// How many items a stream buffers between the log and its reader.
@@ -84,6 +85,7 @@ impl Log {
         Writer {
             client: self.client.clone(),
             opened: None,
+            end: None,
             payload: PhantomData,
         }
     }
@@ -122,33 +124,48 @@ impl Log {
     }
 }
 
-/// A writer of `T`'s topic, and the stream it appends on while one is open.
+/// A writer of `T`'s topic, the stream it appends on while one is open, and, for a conditional
+/// writer, the offset the topic's records must end before.
 #[derive(Debug)]
 pub struct Writer<T> {
     client: irpc::Client<Protocol>,
     opened: Option<Opened>,
+    end: Option<Offset>,
     payload: PhantomData<fn(&T)>,
 }
 
 /// An open stream of appends: the payloads it sends, and the log's answers.
 #[derive(Debug)]
 struct Opened {
-    payloads: mpsc::Sender<Vec<u8>>,
+    payloads: mpsc::Sender<Appended>,
     answers: mpsc::Receiver<Answer>,
 }
 
 impl<T: Payload> Writer<T> {
+    /// Makes the writer conditional: the log stores its next append only while the topic's
+    /// newest record is `newest`, or while the topic is empty when `newest` is `None`, as
+    /// Kubernetes stores an update only at the `resourceVersion` it names. Each stored append
+    /// becomes the newest record the writer's next append expects.
+    #[must_use]
+    pub fn after(self, newest: Option<Offset>) -> Writer<T> {
+        Writer {
+            end: Some(newest.map_or_else(Offset::default, Offset::next)),
+            ..self
+        }
+    }
+
     /// Appends `payload` and returns its offset.
     ///
     /// The log authorizes the append as it arrives. An append whose answer is lost is sent again
-    /// on a new stream, so a payload is stored at least once. The open stream leaves the writer
-    /// while an append awaits its answer, so a dropped append leaves the next append to open
-    /// another.
+    /// on a new stream, so a payload is stored at least once; a conditional append delivered
+    /// again is answered with the offset it was stored at. The open stream leaves the writer while
+    /// an append awaits its answer, so a dropped append leaves the next append to open another.
     ///
     /// # Errors
     ///
     /// [`Error::Refused`] when the log refuses the append: this endpoint is outside the topic's
-    /// writers, or the topic's name is outside the log's bounds. The writer stays usable.
+    /// writers, or the topic's name is outside the log's bounds. [`Error::Conflict`] when the
+    /// writer is conditional and the topic's newest record is another. The writer stays usable.
     pub async fn append(&mut self, payload: &T) -> Result<Offset> {
         let bytes = payload.encode();
         let mut backoff = BACKOFF.build();
@@ -173,14 +190,25 @@ impl<T: Payload> Writer<T> {
                 mut answers,
             }) = opened
             {
-                let answer = match payloads.send(bytes.clone()).await {
+                let appended = Appended {
+                    bytes: bytes.clone(),
+                    end: self.end,
+                };
+                let answer = match payloads.send(appended).await {
                     Ok(()) => answers.recv().await.ok().flatten(),
                     Err(_) => None,
                 };
                 if let Some(answer) = answer {
                     self.opened = Some(Opened { payloads, answers });
                     return match answer {
-                        Answer::Appended(offset) => Ok(offset),
+                        Answer::Appended(offset) => {
+                            self.end = self.end.map(|_| offset.next());
+                            Ok(offset)
+                        }
+                        Answer::Conflict(newest) => Err(Error::Conflict {
+                            expected: self.end.and_then(Offset::previous),
+                            found: newest,
+                        }),
                         Answer::Refused(reason) => Err(Error::Refused { reason }),
                     };
                 }

@@ -27,6 +27,11 @@ impl Offset {
         )
     }
 
+    /// Returns the offset before this one, or `None` at the first.
+    pub(crate) fn previous(self) -> Option<Offset> {
+        self.0.checked_sub(1).map(Offset)
+    }
+
     /// Returns the offset as a store key: its big-endian bytes, which order as the offsets do.
     #[cfg(feature = "server")]
     pub(crate) fn to_key(self) -> [u8; 8] {
