@@ -41,6 +41,11 @@ pub(crate) async fn run(settings: &Settings, topic: Topic, follow: bool) -> Resu
 /// Folds `T`'s topic by printing each record as a line, with its author named by the newest
 /// declaration's topology, and with `follow` holds the fold until the log ends it. A line that
 /// fails to write stops the printing and returns its error.
+///
+/// The fold's function writes the line itself, so standard output paces the log's stream and
+/// the process holds one record at a time. It prints what the log holds: an append the log
+/// stored twice is two records and two lines, and a log found empty again is printed from its
+/// first record.
 async fn print<T: Payload + Display>(
     log: &Log,
     host: &str,

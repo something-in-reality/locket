@@ -202,7 +202,7 @@ impl Declaration {
     ///
     /// # Errors
     ///
-    /// [`Error::Root`] when `root` is other than the root the cluster was locked under.
+    /// [`Error::Root`] when `root` is other than the root `cluster.lock` was written under.
     pub fn credential(&self, root: &Seed<Root>, host: &Host) -> Result<Credential> {
         let derived = root.child(&self.name).id();
         if derived != self.id {

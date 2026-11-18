@@ -320,20 +320,20 @@ impl fmt::Debug for Client {
 
 /// The hooks of a [`Client`]'s endpoint. Clones share one state.
 #[derive(Debug, Clone)]
-struct Hooks(Arc<Presenter>);
+struct Hooks(Arc<Shared>);
 
-/// What a [`Client`]'s hooks hold: the signature it presents, the hosts it admits, its endpoint
-/// while the client lives, and its admission connection to each host it reached.
-struct Presenter {
+/// What the clones of a [`Client`]'s hooks share: the signature it presents, the hosts it admits,
+/// its endpoint while the client lives, and its admission connection to each host it reached.
+struct Shared {
     signature: Signature,
     hosts: BTreeSet<EndpointId>,
     endpoint: Mutex<Option<Endpoint>>,
     admissions: Mutex<BTreeMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
 }
 
-impl fmt::Debug for Presenter {
+impl fmt::Debug for Shared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Presenter")
+        f.debug_struct("Shared")
             .field("hosts", &self.hosts)
             .finish_non_exhaustive()
     }
@@ -352,7 +352,7 @@ impl Client {
         hosts: impl IntoIterator<Item = EndpointId>,
     ) -> Result<Client, BindError> {
         let key = SecretKey::generate();
-        let hooks = Hooks(Arc::new(Presenter {
+        let hooks = Hooks(Arc::new(Shared {
             signature: cluster.sign(&key.public()),
             hosts: hosts.into_iter().collect(),
             endpoint: Mutex::default(),
@@ -377,7 +377,7 @@ impl Drop for Client {
     }
 }
 
-impl Presenter {
+impl Shared {
     /// Returns whether this endpoint holds an open admission connection to `host`, presenting
     /// its signature on a new one when it holds none.
     async fn admitted(&self, host: EndpointId) -> bool {
