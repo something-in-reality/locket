@@ -241,6 +241,22 @@ fn second_host(cluster: &mut Cluster) -> Result<()> {
     cluster.boot("b")?;
     cluster.converged("b")?;
     eprintln!("b converged {:.0?} after it booted", start.elapsed());
+    for guest in ["a", "b"] {
+        let descriptors = cluster
+            .exec(
+                &format!("root@{guest}"),
+                &[
+                    "sh",
+                    "-c",
+                    "ls /proc/$(systemctl show --property=MainPID --value belmont)/fd | wc -l",
+                ],
+            )?
+            .success()?;
+        eprintln!(
+            "{guest}'s belmont-nixos holds {} file descriptors",
+            descriptors.trim()
+        );
+    }
     let (_, a, ..) = GUESTS[0];
     let flow = format!("dst={SHARED}.{a} ");
     cluster.eventually("a direct path from b to a", BOOT, |cluster| {
