@@ -66,6 +66,11 @@ async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool)
     Ok(())
 }
 
+/// The events that reach the journal under the process's unit, unless `RUST_LOG` names others:
+/// those at `info` and above, and of QUIC's state machine its errors alone. It warns of each
+/// path it gives up on, which every client that leaves without closing its connection causes.
+const EVENTS: &str = "info,noq_proto=error";
+
 /// The command line.
 #[derive(Debug, Parser)]
 #[command(version, about = "Runs a NixOS host's belmont process")]
@@ -98,11 +103,8 @@ enum Command {
 #[tokio::main]
 pub(crate) async fn main() -> Result<()> {
     let arguments = Arguments::parse();
-    // Events at `info` and above reach the journal under the process's unit, or those `RUST_LOG`
-    // names.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-        .from_env_lossy();
+    let filter = env::var("RUST_LOG").unwrap_or_else(|_| EVENTS.to_owned());
+    let filter = tracing_subscriber::EnvFilter::new(filter);
     tracing_subscriber::registry()
         .with(tracing_journald::layer().context("connecting to the journal")?)
         .with(filter)

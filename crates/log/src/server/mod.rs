@@ -260,14 +260,22 @@ fn refusal(topic: &str) -> Option<String> {
 
 impl ProtocolHandler for Server {
     /// Answers each request on `connection`, each on a task of its own, as the endpoint at its
-    /// other end.
+    /// other end, until the connection ends. A connection its peer left without closing, as
+    /// when the peer's process is killed or its machine sleeps, ends as a closed one does.
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let author = connection.remote_id();
         debug!(%author, "accepted a connection");
-        while let Some(message) = irpc::rpc::read_request::<Protocol>(&connection).await? {
-            tokio::spawn(self.clone().handle(author, message));
+        loop {
+            match irpc::rpc::read_request::<Protocol>(&connection).await {
+                Ok(Some(message)) => drop(tokio::spawn(self.clone().handle(author, message))),
+                Ok(None) => return Ok(()),
+                Err(error) if connection.close_reason().is_some() => {
+                    debug!(%author, %error, "the connection ended");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
-        Ok(())
     }
 }
 
