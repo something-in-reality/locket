@@ -3,6 +3,7 @@
 # another crate now names. Entries only leave: a new export earns a caller or its reason.
 exec::Session
 identity::Format::decode_previous
+identity::Level
 identity::Parent::Child
 identity::Parent::CONTEXT
 nix::NarHash

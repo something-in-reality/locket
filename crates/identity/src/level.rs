@@ -6,7 +6,8 @@
 ///
 /// The trait is sealed, so these three types are its only implementors. A [`Seed`](crate::Seed)
 /// and an [`Id`](crate::Id) carry their level as a type parameter, and every method shared by all
-/// levels is written once over `L: Level`.
+/// levels is written once over `L: Level`. Public as the bound of `Seed<L>`'s and `Id<L>`'s
+/// methods.
 pub trait Level: private::Sealed {
     /// The level's name, as `Debug` writes it: `Host`.
     const NAME: &'static str;
