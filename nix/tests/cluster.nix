@@ -155,6 +155,8 @@ pkgs.testers.runNixOSTest {
       virtualisation = {
         memorySize = 4096;
         cores = 4;
+        # Room for the two images `belmont build` writes in its user's home.
+        diskSize = 8192;
         restrictNetwork = true;
         additionalPaths = [
           (build "a").image
