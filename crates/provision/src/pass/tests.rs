@@ -883,3 +883,61 @@ async fn a_read_lists_each_kind_and_deletes_leftover_staging() {
         "{entries:?}"
     );
 }
+
+// An operation the provider accepted and whose wait fails leaves its create unknown: the fold
+// holds it pending, and the pass stops at its step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_wait_leaves_the_create_pending() {
+    let server = MockServer::start().await;
+    let declaration = declaration(Some("us-west1-b"));
+    Mock::given(method("POST"))
+        .and(path(format!("{PROJECT}/regions/us-west1/addresses")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "operation-a", "status": "RUNNING",
+            "region": "https://compute.googleapis.com/compute/v1/projects/belmont-012/regions/us-west1",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "{PROJECT}/regions/us-west1/operations/operation-a/wait"
+        )))
+        .and(wiremock::matchers::header_exists("content-length"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let held = Held::from([
+        ((Provider::Google, name("012")), Ok(Vec::new())),
+        ((Provider::Cloudflare, name("012")), Ok(Vec::new())),
+    ]);
+    let accounts = accounts(&declaration, &server);
+    let (passed, recorded) = pass(
+        &accounts,
+        &declaration,
+        &Provisions::default(),
+        &held,
+        Removal::Delete,
+    )
+    .await;
+    assert!(passed.stopped.is_some());
+    assert_eq!(
+        recorded.lines(),
+        [
+            "google/012/address/us-west1/belmont-012-cloud create",
+            "google/012/address/us-west1/belmont-012-cloud create unknown: 503: no message",
+        ]
+    );
+    let address = Resource {
+        account: name("012"),
+        kind: Kind::Google(google::Kind::Address {
+            region: "us-west1".into(),
+            name: "belmont-012-cloud".into(),
+        }),
+    };
+    assert!(matches!(
+        recorded.fold().get(&address),
+        Some(State::Pending { .. })
+    ));
+}

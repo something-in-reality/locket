@@ -383,7 +383,7 @@ impl Client {
     }
 
     /// Waits for `operation` within [`OPERATION`], and returns the id of its target, or the
-    /// refusal its errors hold.
+    /// refusal its errors hold. A wait that fails leaves the operation's outcome unknown.
     async fn wait(&self, mut operation: Operation) -> Call<String> {
         let deadline = Instant::now() + OPERATION;
         while operation.status != "DONE" {
@@ -400,9 +400,12 @@ impl Client {
                 (None, None) => String::from("global"),
             };
             let url = self.compute(&format!("{scope}/operations/{}/wait", operation.name));
-            operation = self
-                .call(Method::POST, &url, &[], |request| request.timeout(WAIT))
-                .await?;
+            let waited = self.call(Method::POST, &url, &[], |request| {
+                request.json(&json!({})).timeout(WAIT)
+            });
+            operation = waited
+                .await
+                .map_err(|failure| Failure::Unknown(failure.message().to_owned()))?;
         }
         if let Some(error) = operation.error {
             let errors: Vec<String> = error
@@ -427,7 +430,7 @@ impl Client {
         let operation: Operation = self
             .call(method, url, &query, |request| match body {
                 Some(body) => request.json(body),
-                None => request,
+                None => request.header(CONTENT_LENGTH, 0),
             })
             .await?;
         self.wait(operation).await
