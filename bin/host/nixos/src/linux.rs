@@ -13,6 +13,7 @@ mod switch;
 use std::convert::Infallible;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
@@ -27,6 +28,7 @@ use protocol::admission::{self, Admission};
 use protocol::process::Process;
 use protocol::{Declaration, Deploys, Role, Statuses};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 use tracing_subscriber::prelude::*;
@@ -39,6 +41,23 @@ const SECRETS: &str = "/run/belmont-secrets";
 
 /// The directory exec finds each user's shpool socket in, as exec's NixOS module places it.
 const SHPOOL: &str = "/run/shpool";
+
+/// The longest a fold takes to hold a record this process appended.
+const FOLDED: Duration = Duration::from_mins(1);
+
+/// Returns once `fold` holds a record this process appended, which `holds` recognises, so the
+/// task's next decision reads it.
+///
+/// # Errors
+///
+/// The fold outlasting [`FOLDED`], and the fold ending.
+async fn folded<S>(fold: &mut watch::Receiver<S>, holds: impl FnMut(&S) -> bool) -> Result<()> {
+    tokio::time::timeout(FOLDED, fold.wait_for(holds))
+        .await
+        .context("a fold holding the record this process appended")?
+        .context("a fold ended")?;
+    Ok(())
+}
 
 /// The command line.
 #[derive(Debug, Parser)]

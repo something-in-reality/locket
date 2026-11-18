@@ -27,6 +27,7 @@ use tokio::sync::watch;
 use tracing::info;
 
 use super::backoff::Backoff;
+use super::folded;
 use super::install::{self, Installer};
 use super::switch;
 
@@ -44,9 +45,6 @@ const UNIT: &str = "belmont-switch";
 
 /// The longest `systemd-run` takes to start the switch.
 const START: Duration = Duration::from_secs(30);
-
-/// The longest the status fold takes to hold a `Status` this host appended.
-const FOLDED: Duration = Duration::from_mins(1);
 
 /// The converge task: this host, the system it runs, its writer of `Status`, how it installs a
 /// closure, the state directory a switch records its trial in, the failures to report, and the
@@ -249,16 +247,11 @@ impl Converge {
         }
         let offset = self.writer.append(status).await?;
         info!(system = %status.system, result = ?status.result, %offset, "reported");
-        let folded = statuses.wait_for(|statuses| {
-            statuses
-                .get(self.host)
-                .is_some_and(|newest| newest.offset >= offset)
-        });
-        tokio::time::timeout(FOLDED, folded)
-            .await
-            .context("the status fold holding the reported status")?
-            .context("the status fold ended")?;
-        Ok(())
+        let holds = |statuses: &Statuses| {
+            let newest = statuses.get(self.host);
+            newest.is_some_and(|newest| newest.offset >= offset)
+        };
+        folded(statuses, holds).await
     }
 }
 
